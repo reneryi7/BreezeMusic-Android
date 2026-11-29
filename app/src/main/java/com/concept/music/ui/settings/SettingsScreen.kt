@@ -874,6 +874,19 @@ fun SettingsScreen(
     var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     var showChangelogSubPage by rememberSaveable { mutableStateOf(false) }
     var showDownloadHistorySubPage by rememberSaveable { mutableStateOf(false) }
+    var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
+    var scrollToWidgetStudioTick by remember { mutableIntStateOf(0) }
+    val appearanceListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsState()
+    LaunchedEffect(pendingWidgetStudioRequest) {
+        val req = pendingWidgetStudioRequest ?: return@LaunchedEffect
+        showChangelogSubPage = false
+        showDownloadHistorySubPage = false
+        activeCategoryName = SettingsCategory.APPEARANCE.name
+        requestedWidgetStudioSizeName = req.second
+        scrollToWidgetStudioTick += 1
+        com.concept.music.MainActivity.openWidgetStudioRequestFlow.value = null
+    }
     val activeCategory = remember(activeCategoryName) {
         activeCategoryName?.let { name -> runCatching { SettingsCategory.valueOf(name) }.getOrNull() }
     }
@@ -1138,7 +1151,18 @@ fun SettingsScreen(
             }
 
             val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage ->
+                val detailListState = if (category == SettingsCategory.APPEARANCE) {
+                    appearanceListState
+                } else {
+                    androidx.compose.foundation.lazy.rememberLazyListState()
+                }
+                LaunchedEffect(category, scrollToWidgetStudioTick) {
+                    if (category == SettingsCategory.APPEARANCE && scrollToWidgetStudioTick > 0) {
+                        detailListState.animateScrollToItem(2)
+                    }
+                }
                 LazyColumn(
+                    state = detailListState,
                     modifier = detailMod,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
@@ -1280,7 +1304,10 @@ fun SettingsScreen(
                                 }
 
                                 item {
-                                    SettingsWidgetStudioSection(viewModel = viewModel)
+                                    SettingsWidgetStudioSection(
+                                        viewModel = viewModel,
+                                        requestedSizeClassName = requestedWidgetStudioSizeName
+                                    )
                                 }
 
                                 item {

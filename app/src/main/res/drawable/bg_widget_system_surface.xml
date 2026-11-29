@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 硬件 Outline 裁切容器背景（微弱非全透明色值满足 Outline.canClip() 与 HyperOS/AOSP Morph 过渡动画要求，不遮挡低透明壁纸通透质感） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="@dimen/widget_system_bg_radius" />
+    <solid android:color="#05FFFFFF" />
+</shape>

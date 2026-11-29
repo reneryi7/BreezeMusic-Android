@@ -41,7 +41,10 @@ internal enum class BreezeWidgetControlIcon {
 internal object BreezeWidgetRenderer {
 
     /**
-     * 绘制小组件全幅克制圆角背景底图（严格控制像素规模，防止 RemoteViews Binder 内存超限）。
+     * 绘制小组件全幅背景底图（严格控制像素规模，防止 RemoteViews Binder 内存超限）。
+     * - clipToSystemOutline = true（Android 12+ 桌面宿主）：绘制满铺直角底图交由宿主 @android:id/background +
+     *   @android:dimen/system_app_widget_background_radius 硬件 Outline 实时裁切，避免双层圆角穿帮与拖拽椭圆畸变；
+     * - clipToSystemOutline = false（Android 8–11 与应用内工坊实时预览）：离屏精绘克制圆角与顶部微光描边。
      */
     fun renderCardBackground(
         widthPx: Int,
@@ -51,7 +54,8 @@ internal object BreezeWidgetRenderer {
         palette: BreezeWidgetPalette,
         coverBitmap: Bitmap?,
         backgroundAlpha: Float,
-        isStage4x4: Boolean = false
+        isStage4x4: Boolean = false,
+        clipToSystemOutline: Boolean = false
     ): Bitmap {
         val w = widthPx.coerceIn(64, 520)
         val h = heightPx.coerceIn(48, 520)
@@ -64,11 +68,13 @@ internal object BreezeWidgetRenderer {
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val radius = cornerRadiusPx.coerceIn(8f, min(w, h) * 0.34f)
 
-        val clipPath = Path().apply {
-            addRoundRect(rect, radius, radius, Path.Direction.CW)
-        }
         canvas.save()
-        canvas.clipPath(clipPath)
+        if (!clipToSystemOutline) {
+            val clipPath = Path().apply {
+                addRoundRect(rect, radius, radius, Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+        }
 
         // 1. 基底渐变画布
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -98,24 +104,37 @@ internal object BreezeWidgetRenderer {
             drawStage4x4ArchitecturalDepth(canvas, w.toFloat(), h.toFloat(), palette, alphaFactor)
         }
 
-        // 3. 顶部柔和玻璃感微细内高光（无生硬矩形边框，提升深浅壁纸上的分离质感）
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.style = Paint.Style.STROKE
-            strokeWidth = max(1.2f, min(w, h) * 0.0065f)
-            shader = LinearGradient(
-                0f, 0f, 0f, h.toFloat(),
-                withAlpha(palette.hairlineHighlight, alphaFactor * 0.90f),
-                withAlpha(palette.hairlineHighlight, alphaFactor * 0.16f),
-                Shader.TileMode.CLAMP
+        // 3. 顶部柔和玻璃感微细内高光（API 31+ 系统圆角裁切模式下沿顶部柔光铺设，避免与宿主动态圆角错位）
+        if (clipToSystemOutline) {
+            val topGlowHeight = max(2.2f, min(w, h) * 0.022f)
+            val topSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, topGlowHeight,
+                    withAlpha(palette.hairlineHighlight, alphaFactor * 0.80f),
+                    0x00000000,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), topGlowHeight, topSheenPaint)
+        } else {
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = max(1.2f, min(w, h) * 0.0065f)
+                shader = LinearGradient(
+                    0f, 0f, 0f, h.toFloat(),
+                    withAlpha(palette.hairlineHighlight, alphaFactor * 0.90f),
+                    withAlpha(palette.hairlineHighlight, alphaFactor * 0.16f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val inset = strokePaint.strokeWidth * 0.5f
+            canvas.drawRoundRect(
+                RectF(inset, inset, w - inset, h - inset),
+                (radius - inset).coerceAtLeast(4f),
+                (radius - inset).coerceAtLeast(4f),
+                strokePaint
             )
         }
-        val inset = strokePaint.strokeWidth * 0.5f
-        canvas.drawRoundRect(
-            RectF(inset, inset, w - inset, h - inset),
-            (radius - inset).coerceAtLeast(4f),
-            (radius - inset).coerceAtLeast(4f),
-            strokePaint
-        )
 
         canvas.restore()
         return output
@@ -396,8 +415,8 @@ internal object BreezeWidgetRenderer {
                 isPlaying = isPlaying
             )
             BreezeWidgetSizeClass.STAGE_4X4 -> renderSquareOrStageArtwork(
-                widthPx = 336,
-                heightPx = 264,
+                widthPx = 288,
+                heightPx = 226,
                 style = style,
                 primaryCover = primaryCover,
                 nextCover1 = nextCover1,

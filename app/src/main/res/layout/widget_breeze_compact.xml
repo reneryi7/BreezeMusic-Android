@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 4×1 灵动胶囊条（克制 16dp 圆角，圆润饱满控钮） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent">
+    android:background="@drawable/bg_widget_system_surface_capsule"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/widget_bg_image"

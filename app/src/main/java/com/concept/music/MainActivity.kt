@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         internal val incomingSharedTextFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         internal val openNowPlayingRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
         internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Bundle?>?>(null)
     }
 
@@ -135,6 +136,21 @@ class MainActivity : ComponentActivity() {
             openNowPlayingRequestFlow.value = System.nanoTime()
             runCatching {
                 intent.removeExtra(com.concept.music.service.ConceptMusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING)
+            }
+        }
+        val wantsWidgetStudio = runCatching {
+            intent.getBooleanExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_OPEN_WIDGET_STUDIO, false)
+        }.getOrDefault(false)
+        if (wantsWidgetStudio && !BuildConfig.IS_CAR_FLAVOR &&
+            com.concept.music.util.SecurityGuards.verifyInternalIntent(this, intent)
+        ) {
+            val sizeName = runCatching {
+                intent.getStringExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_WIDGET_STUDIO_SIZE_CLASS)
+            }.getOrNull()
+            openWidgetStudioRequestFlow.value = System.nanoTime() to sizeName
+            runCatching {
+                intent.removeExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_OPEN_WIDGET_STUDIO)
+                intent.removeExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_WIDGET_STUDIO_SIZE_CLASS)
             }
         }
     }
@@ -231,6 +247,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        com.concept.music.widget.BreezeWidgetManager.onAppThemeChanged(this)
         if (BuildConfig.IS_CAR_FLAVOR) {
             val isDarkNow = com.concept.music.ui.theme.ThemeManager.isDarkTheme(this)
             if (isDarkNow) {
@@ -397,6 +414,20 @@ fun MainContent(
     val lifecycleOwner = LocalLifecycleOwner.current
     val incomingIntentShareText by MainActivity.incomingSharedTextFlow.collectAsState()
     val openNowPlayingRequestToken by MainActivity.openNowPlayingRequestFlow.collectAsState()
+    val openWidgetStudioRequest by MainActivity.openWidgetStudioRequestFlow.collectAsState()
+
+    // 0b. 响应桌面长按小组件「编辑/设置」：直达设置 → 外观与播放样式 → 桌面小组件工坊
+    LaunchedEffect(openWidgetStudioRequest) {
+        if (openWidgetStudioRequest == null) return@LaunchedEffect
+        showNowPlaying = false
+        showCommentsScreen = false
+        showViperEffectOverlay = false
+        activeResourceCommentTarget = null
+        showGlobalQueueSheet = false
+        actionSheetSong = null
+        detailSheetSong = null
+        navController.navigate("settings") { launchSingleTop = true }
+    }
 
     // 0. 响应桌面小组件点击：直达全屏沉浸播放页（清理残留浮层与陈旧返回标记，支持冷启动等待队列水合后自动滑出）
     LaunchedEffect(openNowPlayingRequestToken, currentSong) {

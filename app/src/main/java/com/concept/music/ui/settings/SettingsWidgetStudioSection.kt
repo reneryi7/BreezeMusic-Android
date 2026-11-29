@@ -11,9 +11,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.DarkMode
@@ -32,6 +35,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,34 +86,54 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsWidgetStudioSection(
-    viewModel: MusicPlayerViewModel
+    viewModel: MusicPlayerViewModel,
+    requestedSizeClassName: String? = null
 ) {
     val context = LocalContext.current
     val isAppDark = LocalIsDarkTheme.current
+    val isSystemDark = isSystemInDarkTheme()
     LaunchedEffect(context) {
         BreezeWidgetPrefs.init(context)
+        BreezeWidgetManager.syncGeneratedPickerPreviews(context, userInitiated = false)
     }
 
     val config by BreezeWidgetPrefs.config.collectAsState()
     val playerState by viewModel.uiState.collectAsState()
 
-    var selectedSize by remember { mutableStateOf(BreezeWidgetSizeClass.CARD_4X2) }
+    var selectedSize by remember {
+        mutableStateOf(
+            requestedSizeClassName?.let { name ->
+                runCatching { BreezeWidgetSizeClass.valueOf(name) }.getOrNull()
+            } ?: BreezeWidgetSizeClass.CARD_4X2
+        )
+    }
+    LaunchedEffect(requestedSizeClassName) {
+        val parsed = requestedSizeClassName?.let { name ->
+            runCatching { BreezeWidgetSizeClass.valueOf(name) }.getOrNull()
+        }
+        if (parsed != null) {
+            selectedSize = parsed
+        }
+    }
     var darkWallpaperPreview by remember { mutableStateOf(isAppDark) }
     var activeWidgetCount by remember { mutableIntStateOf(BreezeWidgetManager.countActiveWidgets(context)) }
     val detectedRom = remember { BreezeWidgetPinAdapter.detectCurrentRom() }
     var pinGuidanceDialog by remember { mutableStateOf<OemWidgetPinGuidance?>(null) }
     var lastPinAttemptResult by remember { mutableStateOf<WidgetPinAttemptResult?>(null) }
-    var pendingPinBaselineCount by remember { mutableIntStateOf(-1) }
+    var sessionConfirmedBlockedByRom by remember { mutableStateOf(false) }
+    var pendingPinBaselineIds by remember { mutableStateOf<Set<Int>?>(null) }
     var pendingPinTargetSize by remember { mutableStateOf<BreezeWidgetSizeClass?>(null) }
     var pinWatchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val studioScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
+    val currentWindowFocused by rememberUpdatedState(windowInfo.isWindowFocused)
 
     // 监听小组件真实落地广播（ColorOS / AOSP / OneUI 确认添加后立即刷新计数与反馈）
     LaunchedEffect(Unit) {
         BreezeWidgetManager.widgetPinnedEvents.collect { pinnedSize ->
             activeWidgetCount = BreezeWidgetManager.countActiveWidgets(context)
-            pendingPinBaselineCount = -1
+            pendingPinBaselineIds = null
             pendingPinTargetSize = null
             pinGuidanceDialog = null
             Toast.makeText(
@@ -120,15 +144,16 @@ internal fun SettingsWidgetStudioSection(
         }
     }
 
-    // 返回前台时同步桌面已放置数量（兼容鸿蒙/澎湃OS 不触发 successCallback 的情况）
+    // 返回前台时比对活跃 Widget ID 集合差值（兼容鸿蒙/荣耀/澎湃OS 不触发 successCallback 的情况）
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val nowCount = BreezeWidgetManager.countActiveWidgets(context)
-                activeWidgetCount = nowCount
-                if (pendingPinBaselineCount >= 0 && nowCount > pendingPinBaselineCount) {
+                val nowIds = BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                activeWidgetCount = nowIds.size
+                val baseIds = pendingPinBaselineIds
+                if (baseIds != null && nowIds.any { it !in baseIds }) {
                     val addedSize = pendingPinTargetSize ?: selectedSize
-                    pendingPinBaselineCount = -1
+                    pendingPinBaselineIds = null
                     pendingPinTargetSize = null
                     pinGuidanceDialog = null
                     Toast.makeText(
@@ -212,13 +237,14 @@ internal fun SettingsWidgetStudioSection(
         )
     }
 
-    val palette = remember(config, isAppDark, loadedArtwork.extractedPalette) {
+    val palette = remember(config, isAppDark, isSystemDark, loadedArtwork.extractedPalette) {
         resolveBreezeWidgetPalette(
             config = config,
             isAppDark = isAppDark,
             coverSeedColor = loadedArtwork.extractedPalette?.dominantAccent,
             coverSecondaryColor = loadedArtwork.extractedPalette?.secondaryAccent,
-            coverTertiaryColor = loadedArtwork.extractedPalette?.tertiaryAccent
+            coverTertiaryColor = loadedArtwork.extractedPalette?.tertiaryAccent,
+            isSystemDark = isSystemDark
         )
     }
 
@@ -229,9 +255,19 @@ internal fun SettingsWidgetStudioSection(
 
     fun triggerAdaptedPin(
         targetSize: BreezeWidgetSizeClass,
-        initialStrategy: WidgetPinStrategy = WidgetPinStrategy.STANDARD_CLEAN
+        initialStrategy: WidgetPinStrategy = WidgetPinStrategy.STANDARD_CLEAN,
+        bypassSessionFastGuide: Boolean = false
     ) {
         pinWatchJob?.cancel()
+        // 本次会话已实测 ColorOS 桌面直接拦截关闭确认页时，再次点击零等待直出可视化手动放置指引（引导内仍可手动强试）
+        if (!bypassSessionFastGuide &&
+            sessionConfirmedBlockedByRom &&
+            detectedRom == WidgetHostRom.COLOR_OS &&
+            initialStrategy == WidgetPinStrategy.STANDARD_CLEAN
+        ) {
+            pinGuidanceDialog = BreezeWidgetPinAdapter.buildOemPinGuidance(detectedRom, targetSize)
+            return
+        }
         val result = BreezeWidgetManager.requestPinWidgetAdapted(
             context = context,
             sizeClass = targetSize,
@@ -241,33 +277,33 @@ internal fun SettingsWidgetStudioSection(
         activeWidgetCount = BreezeWidgetManager.countActiveWidgets(context)
         when (result.status) {
             WidgetPinAttemptStatus.BLOCKED_BY_PERMISSION,
+            WidgetPinAttemptStatus.OEM_MANUAL_RECOMMENDED,
             WidgetPinAttemptStatus.LAUNCHER_UNSUPPORTED -> {
-                pendingPinBaselineCount = -1
+                pendingPinBaselineIds = null
                 pendingPinTargetSize = null
                 pinGuidanceDialog = BreezeWidgetPinAdapter.buildOemPinGuidance(result.rom, targetSize)
             }
             WidgetPinAttemptStatus.REQUESTED_MAY_PIN_SILENTLY,
             WidgetPinAttemptStatus.REQUESTED_AWAIT_CONFIRM -> {
-                pendingPinBaselineCount = result.beforeWidgetCount
+                val baselineIds = result.beforeWidgetIds
+                pendingPinBaselineIds = baselineIds
                 pendingPinTargetSize = targetSize
                 pinWatchJob = studioScope.launch {
-                    val canAutoEscalateMinimal =
-                        initialStrategy == WidgetPinStrategy.STANDARD_CLEAN &&
-                            result.strategy == WidgetPinStrategy.STANDARD_CLEAN &&
-                            result.status == WidgetPinAttemptStatus.REQUESTED_AWAIT_CONFIRM &&
-                            result.rom != WidgetHostRom.ORIGIN_OS
-
-                    val firstWaitMs = when {
-                        result.rom == WidgetHostRom.ORIGIN_OS -> 750L
-                        canAutoEscalateMinimal -> 1050L
-                        else -> 1600L
+                    // 单次轻量发起 + 快速回弹检测（ColorOS AddItemActivity 6–30ms 秒退时约 650ms 快速响应）+ 焦点/生命周期/ID集合三信号联合判定
+                    var sawFocusLoss = false
+                    for (tick in 0 until 6) {
+                        delay(110L)
+                        if (!currentWindowFocused) {
+                            sawFocusLoss = true
+                        }
+                        if (pendingPinBaselineIds == null) return@launch
                     }
-                    delay(firstWaitMs)
-                    val countAfterFirst = BreezeWidgetManager.countActiveWidgets(context)
-                    activeWidgetCount = countAfterFirst
-                    if (pendingPinBaselineCount < 0) return@launch
-                    if (countAfterFirst > pendingPinBaselineCount) {
-                        pendingPinBaselineCount = -1
+
+                    val idsAfterFirst = BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                    activeWidgetCount = idsAfterFirst.size
+                    if (idsAfterFirst.any { it !in baselineIds }) {
+                        sessionConfirmedBlockedByRom = false
+                        pendingPinBaselineIds = null
                         pendingPinTargetSize = null
                         Toast.makeText(
                             context,
@@ -276,42 +312,47 @@ internal fun SettingsWidgetStudioSection(
                         ).show()
                         return@launch
                     }
-                    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                        // 页面已失焦（系统确认弹窗已弹出），等待用户操作返回 ON_RESUME 或广播确认
-                        return@launch
-                    }
 
-                    // 若标准零载荷通道未弹框（仍停留前台），自动静默切换极简直通通道 (null, null) 再试一次
-                    if (canAutoEscalateMinimal) {
-                        val minimalRes = BreezeWidgetManager.requestPinWidgetAdapted(
-                            context = context,
-                            sizeClass = targetSize,
-                            strategy = WidgetPinStrategy.MINIMAL_NO_CALLBACK
-                        )
-                        lastPinAttemptResult = minimalRes
-                        if (minimalRes.requestAccepted) {
-                            delay(1050L)
-                            val countAfterSecond = BreezeWidgetManager.countActiveWidgets(context)
-                            activeWidgetCount = countAfterSecond
-                            if (pendingPinBaselineCount < 0) return@launch
-                            if (countAfterSecond > pendingPinBaselineCount) {
-                                pendingPinBaselineCount = -1
-                                pendingPinTargetSize = null
-                                Toast.makeText(
-                                    context,
-                                    "已成功添加「${targetSize.gridSpec} ${targetSize.label}」到桌面",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                return@launch
-                            }
-                            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                                return@launch
-                            }
+                    // 捕获典型快速回弹：曾短暂失焦（桌面确认页拉起）但在 ~660ms 内立即恢复前景聚焦且无新增 ID -> 桌面策略已主动关闭
+                    val quickBounceRejected = sawFocusLoss &&
+                        currentWindowFocused &&
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        result.rom == WidgetHostRom.COLOR_OS
+
+                    if (!quickBounceRejected) {
+                        val remainWaitMs = when (result.rom) {
+                            WidgetHostRom.HYPER_OS_MIUI -> 950L
+                            else -> 650L
+                        }
+                        delay(remainWaitMs)
+                        if (pendingPinBaselineIds == null) return@launch
+                        val idsAfterWait = BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                        activeWidgetCount = idsAfterWait.size
+                        if (idsAfterWait.any { it !in baselineIds }) {
+                            sessionConfirmedBlockedByRom = false
+                            pendingPinBaselineIds = null
+                            pendingPinTargetSize = null
+                            Toast.makeText(
+                                context,
+                                "已成功添加「${targetSize.gridSpec} ${targetSize.label}」到桌面",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@launch
                         }
                     }
 
-                    // 两次通道均未弹框且桌面未新增 -> 系统桌面策略拦截或桌面布局已锁定，给出精准排查与手动引导
-                    pendingPinBaselineCount = -1
+                    // 只要当前页面已失焦（含系统半透明/底部确认浮层）或已退至 PAUSED，说明系统确认框仍处于展示中，交由 ON_RESUME / 广播确认
+                    val isStillForegroundFocused =
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                            currentWindowFocused
+                    if (!isStillForegroundFocused) {
+                        return@launch
+                    }
+
+                    if (result.rom == WidgetHostRom.COLOR_OS) {
+                        sessionConfirmedBlockedByRom = true
+                    }
+                    pendingPinBaselineIds = null
                     pendingPinTargetSize = null
                     pinGuidanceDialog = BreezeWidgetPinAdapter.buildOemPinGuidance(result.rom, targetSize)
                 }
@@ -545,7 +586,9 @@ internal fun SettingsWidgetStudioSection(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 一键添加到桌面按钮（全厂商适配：前台 Activity + 零载荷直通 + 极简通道自动兜底 + 精准引导）
+        // 添加到桌面主按钮（支持自动添加的桌面一键拉起；OriginOS 或已确知拦截的 ColorOS 零等待直出可视化放置指引）
+        val showManualFastLabel = detectedRom == WidgetHostRom.ORIGIN_OS ||
+            (detectedRom == WidgetHostRom.COLOR_OS && sessionConfirmedBlockedByRom)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = ConceptPrimary,
@@ -566,14 +609,18 @@ internal fun SettingsWidgetStudioSection(
                 horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                    imageVector = if (showManualFastLabel) Icons.Rounded.Home else Icons.AutoMirrored.Rounded.AddToHomeScreen,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "添加 ${selectedSize.gridSpec} ${selectedSize.label} 到桌面",
+                    text = if (showManualFastLabel) {
+                        "放置 ${selectedSize.gridSpec} ${selectedSize.label} 到桌面（查看步骤）"
+                    } else {
+                        "添加 ${selectedSize.gridSpec} ${selectedSize.label} 到桌面"
+                    },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -582,34 +629,45 @@ internal fun SettingsWidgetStudioSection(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Row(
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .softClickable(
-                    pressScale = 0.96f,
+                .softCardClickable(
+                    shape = RoundedCornerShape(12.dp),
+                    pressScale = 0.97f,
                     onClick = {
                         pinGuidanceDialog = BreezeWidgetPinAdapter.buildOemPinGuidance(detectedRom, selectedSize)
                     }
                 )
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "本机已适配 ${detectedRom.displayName} · 无法自动添加？查看权限与手动引导",
-                fontSize = 11.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "本机已识别 ${detectedRom.displayName} · 查看全厂商手动放置图解与权限指引",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 
-    pinGuidanceDialog?.let { guidance ->
+    pinGuidanceDialog?.let { initialGuidance ->
         OemWidgetPinGuidanceDialog(
-            guidance = guidance,
+            initialGuidance = initialGuidance,
+            detectedRom = detectedRom,
+            targetSize = selectedSize,
+            currentStyle = config.style,
             lastAttempt = lastPinAttemptResult,
-            onOpenPermissionSettings = {
-                val opened = BreezeWidgetPinAdapter.openOemWidgetPermissionSettings(context, guidance.rom)
+            onOpenPermissionSettings = { activeRom ->
+                val opened = BreezeWidgetPinAdapter.openOemWidgetPermissionSettings(context, activeRom)
                 if (!opened) {
                     Toast.makeText(context, "请手动前往系统设置 → 应用管理 → 微风音乐 → 权限管理检查桌面快捷方式", Toast.LENGTH_LONG).show()
                 }
@@ -618,101 +676,238 @@ internal fun SettingsWidgetStudioSection(
                 pinGuidanceDialog = null
                 triggerAdaptedPin(
                     targetSize = selectedSize,
-                    initialStrategy = WidgetPinStrategy.MINIMAL_NO_CALLBACK
+                    initialStrategy = WidgetPinStrategy.MINIMAL_NO_CALLBACK,
+                    bypassSessionFastGuide = true
                 )
             },
-            onGoHomeDesktop = {
+            onGoHomeDesktop = { activeGuidance ->
                 pinGuidanceDialog = null
                 BreezeWidgetPinAdapter.openSystemHomeLauncher(context)
+                if (activeGuidance.desktopToastHint.isNotBlank()) {
+                    Toast.makeText(context, activeGuidance.desktopToastHint, Toast.LENGTH_LONG).show()
+                }
             },
             onDismiss = { pinGuidanceDialog = null }
         )
     }
 }
 
+private val GUIDANCE_ROM_TABS = listOf(
+    WidgetHostRom.COLOR_OS to "ColorOS",
+    WidgetHostRom.HYPER_OS_MIUI to "澎湃OS",
+    WidgetHostRom.ORIGIN_OS to "OriginOS",
+    WidgetHostRom.HARMONY_EMUI to "鸿蒙/荣耀",
+    WidgetHostRom.ONE_UI to "One UI",
+    WidgetHostRom.AOSP_OTHER to "原生桌面"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OemWidgetPinGuidanceDialog(
-    guidance: OemWidgetPinGuidance,
+    initialGuidance: OemWidgetPinGuidance,
+    detectedRom: WidgetHostRom,
+    targetSize: BreezeWidgetSizeClass,
+    currentStyle: BreezeWidgetStyle,
     lastAttempt: WidgetPinAttemptResult?,
-    onOpenPermissionSettings: () -> Unit,
+    onOpenPermissionSettings: (WidgetHostRom) -> Unit,
     onRetryPin: () -> Unit,
-    onGoHomeDesktop: () -> Unit,
+    onGoHomeDesktop: (OemWidgetPinGuidance) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var viewingRom by remember(initialGuidance.rom) { mutableStateOf(initialGuidance.rom) }
+    val guidance = remember(viewingRom, targetSize) {
+        if (viewingRom == initialGuidance.rom) {
+            initialGuidance
+        } else {
+            BreezeWidgetPinAdapter.buildOemPinGuidance(viewingRom, targetSize)
+        }
+    }
+    val scrollState = rememberScrollState()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text(
-                text = guidance.title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = guidance.title,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = ConceptPrimary.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = "目标卡片：微风音乐 · ${targetSize.gridSpec} ${targetSize.label}（${currentStyle.label}）",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ConceptPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = guidance.subtitle,
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = ConceptPrimary.copy(alpha = 0.10f)
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // 全厂商指引快捷切换胶囊（默认锁定本机 ROM，也支持预览其他系统放置步骤）
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = ConceptPrimary,
+                        GUIDANCE_ROM_TABS.forEach { (romOption, shortLabel) ->
+                            val isMatchCurrent = when (romOption) {
+                                WidgetHostRom.HARMONY_EMUI -> viewingRom == WidgetHostRom.HARMONY_EMUI || viewingRom == WidgetHostRom.MAGIC_OS
+                                WidgetHostRom.AOSP_OTHER -> viewingRom == WidgetHostRom.AOSP_OTHER || viewingRom == WidgetHostRom.FLYME
+                                else -> viewingRom == romOption
+                            }
+                            val isDetected = when (romOption) {
+                                WidgetHostRom.HARMONY_EMUI -> detectedRom == WidgetHostRom.HARMONY_EMUI || detectedRom == WidgetHostRom.MAGIC_OS
+                                WidgetHostRom.AOSP_OTHER -> detectedRom == WidgetHostRom.AOSP_OTHER || detectedRom == WidgetHostRom.FLYME
+                                else -> detectedRom == romOption
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isMatchCurrent) {
+                                    ConceptPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                                },
+                                modifier = Modifier.softClickable(
+                                    pressScale = 0.94f,
+                                    onClick = { viewingRom = romOption }
+                                )
+                            ) {
+                                Text(
+                                    text = if (isDetected) "$shortLabel·本机" else shortLabel,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (isMatchCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isMatchCurrent) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = guidance.subtitle,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // 分步编号视觉时间线
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .padding(top = 1.dp)
-                                .size(16.dp)
-                        )
-                        Text(
-                            text = guidance.permissionTip,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text(
+                                text = "手动放置步骤",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            guidance.manualSteps.forEachIndexed { index, step ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (index == guidance.manualSteps.lastIndex) {
+                                            ConceptVioletAccent.copy(alpha = 0.18f)
+                                        } else {
+                                            ConceptPrimary.copy(alpha = 0.16f)
+                                        },
+                                        modifier = Modifier
+                                            .padding(top = 1.dp)
+                                            .size(19.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "${index + 1}",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (index == guidance.manualSteps.lastIndex) ConceptVioletAccent else ConceptPrimary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = step,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ConceptPrimary.copy(alpha = 0.09f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Security,
+                                contentDescription = null,
+                                tint = ConceptPrimary,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(15.dp)
+                            )
+                            Text(
+                                text = guidance.permissionTip,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (viewingRom == detectedRom) {
+                        lastAttempt?.let { attempt ->
+                            val pkgLabel = attempt.launcherPackage.ifBlank { "未知桌面" }
+                            val statusSummary = when (attempt.status) {
+                                WidgetPinAttemptStatus.BLOCKED_BY_PERMISSION -> "检测到「创建桌面快捷方式」权限被拒"
+                                WidgetPinAttemptStatus.OEM_MANUAL_RECOMMENDED -> "系统策略限制侧载包端内加桌，推荐直接从桌面添加"
+                                WidgetPinAttemptStatus.LAUNCHER_UNSUPPORTED -> if (attempt.isSupported) "被桌面拒绝" else "当前桌面未开放端内添加"
+                                WidgetPinAttemptStatus.REQUESTED_MAY_PIN_SILENTLY -> "已静默派发但未检测到新增（多因快捷方式权限未开）"
+                                WidgetPinAttemptStatus.REQUESTED_AWAIT_CONFIRM -> "系统确认页已自动关闭（受桌面策略或锁定布局限制）"
+                            }
+                            Text(
+                                text = "本机状态：$pkgLabel · $statusSummary（${attempt.strategy.label}）",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                            )
+                        }
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "手动添加步骤",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    guidance.manualSteps.forEachIndexed { index, step ->
-                        Text(
-                            text = "${index + 1}. $step",
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                lastAttempt?.let { attempt ->
-                    val pkgLabel = attempt.launcherPackage.ifBlank { "未知桌面" }
-                    val supportText = if (attempt.isSupported) "支持" else "不支持"
-                    val acceptText = if (attempt.requestAccepted) "已受理但未弹框" else "被桌面拒绝"
-                    Text(
-                        text = "本机状态：$pkgLabel · 系统接口$supportText · $acceptText（${attempt.strategy.label}）",
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                if (guidance.supportsDirectPermissionJump) {
+
+                // 固定置底操作按钮区（独立于滚动区域外，绝不被截断）
+                val preferDesktopPrimary = guidance.rom == WidgetHostRom.COLOR_OS || guidance.rom == WidgetHostRom.ORIGIN_OS
+                if (preferDesktopPrimary) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = ConceptPrimary,
@@ -720,86 +915,180 @@ private fun OemWidgetPinGuidanceDialog(
                             .fillMaxWidth()
                             .softCardClickable(
                                 shape = RoundedCornerShape(12.dp),
-                                onClick = onOpenPermissionSettings
+                                onClick = { onGoHomeDesktop(guidance) }
                             )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Security,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "检查「创建桌面快捷方式」权限",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .softCardClickable(
-                                shape = RoundedCornerShape(12.dp),
-                                onClick = onRetryPin
-                            )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "极简模式重试",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .softCardClickable(
-                                shape = RoundedCornerShape(12.dp),
-                                onClick = onGoHomeDesktop
-                            )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 9.dp),
+                                .padding(vertical = 11.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Home,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(14.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "前往桌面",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = "一键前往桌面放置",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (guidance.supportsDirectPermissionJump) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .softCardClickable(
+                                        shape = RoundedCornerShape(12.dp),
+                                        onClick = { onOpenPermissionSettings(detectedRom) }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Security,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "检查权限",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .softCardClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = onRetryPin
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "尝试端内拉起",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (guidance.supportsDirectPermissionJump) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ConceptPrimary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .softCardClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = { onOpenPermissionSettings(detectedRom) }
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "检查「创建桌面快捷方式」权限",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .softCardClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = onRetryPin
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "极简模式重试",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .softCardClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = { onGoHomeDesktop(guidance) }
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "前往桌面",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }

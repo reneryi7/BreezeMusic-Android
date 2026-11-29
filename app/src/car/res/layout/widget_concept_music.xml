@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 车机专版 4×2 暗色流光玻璃桌面播控卡（高对比度、超大触控盲操热区，适配 DiLink / 嘟嘟桌面 / CarWebGuru） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent">
+    android:background="@drawable/bg_widget_system_surface"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/widget_bg_image"

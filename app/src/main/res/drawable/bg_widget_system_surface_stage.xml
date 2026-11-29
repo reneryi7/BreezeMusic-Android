@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4×4 沉浸唱片台系统圆角硬件 Outline 裁切容器 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="@dimen/widget_system_stage_radius" />
+    <solid android:color="#05FFFFFF" />
+</shape>

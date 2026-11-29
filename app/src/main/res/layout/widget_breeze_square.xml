@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 2×2 精致方卡（克制 18dp 圆角 + 饱满立体大播放钮） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent">
+    android:background="@drawable/bg_widget_system_surface"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/widget_bg_image"

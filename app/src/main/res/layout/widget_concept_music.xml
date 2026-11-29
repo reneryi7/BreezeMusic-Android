@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 4×2 黄金主力卡（克制 18dp 圆角 + 圆润饱满四键播控；保留原文件名保障无缝升级） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent">
+    android:background="@drawable/bg_widget_system_surface"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/widget_bg_image"

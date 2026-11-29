@@ -84,6 +84,18 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- 桌面小组件原生重配入口（支持桌面长按直接编辑样式，Android 12+ 添加零打扰） -->
+        <activity
+            android:name=".widget.BreezeWidgetConfigureActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <!-- 微风音乐四尺寸桌面小组件（仅暴露系统 APPWIDGET_UPDATE，自定义控制动作通过显式组件 256-bit 令牌签名 PendingIntent 派发） -->
         <receiver
             android:name=".service.ConceptMusicWidgetProvider"

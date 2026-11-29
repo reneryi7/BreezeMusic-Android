@@ -76,6 +76,7 @@ enum class BreezeWidgetThemeMode(
     val subtitle: String
 ) {
     FOLLOW_APP("跟随应用", "随微风主题在幽邃微蓝与水彩浸润间自动切换"),
+    FOLLOW_SYSTEM("跟随系统", "自动随手机系统深浅色切换，无缝融入系统桌面卡片"),
     DARK_ABYSS("幽邃微蓝", "深海暗夜基底，透出克制微蓝光感"),
     LIGHT_WATERCOLOR("水彩浸润", "纯白圆润悬浮块配淡彩水彩柔晕");
 
@@ -353,10 +354,12 @@ fun resolveBreezeWidgetPalette(
     isAppDark: Boolean,
     coverSeedColor: Color? = null,
     coverSecondaryColor: Color? = null,
-    coverTertiaryColor: Color? = null
+    coverTertiaryColor: Color? = null,
+    isSystemDark: Boolean = isAppDark
 ): BreezeWidgetPalette {
     val resolvedThemeDark = when (config.themeMode) {
         BreezeWidgetThemeMode.FOLLOW_APP -> isAppDark
+        BreezeWidgetThemeMode.FOLLOW_SYSTEM -> isSystemDark
         BreezeWidgetThemeMode.DARK_ABYSS -> true
         BreezeWidgetThemeMode.LIGHT_WATERCOLOR -> false
     }

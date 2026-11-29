@@ -58,7 +58,11 @@ abstract class BaseBreezeWidgetProvider(
             when (action) {
                 BreezeWidgetActions.ACTION_WIDGET_PINNED -> {
                     if (SecurityGuards.verifyInternalIntent(context, intent)) {
-                        BreezeWidgetManager.onWidgetPinnedConfirmed(context, sizeClass)
+                        val pinnedId = intent.getIntExtra(
+                            AppWidgetManager.EXTRA_APPWIDGET_ID,
+                            AppWidgetManager.INVALID_APPWIDGET_ID
+                        )
+                        BreezeWidgetManager.onWidgetPinnedConfirmed(context, sizeClass, pinnedId)
                     }
                 }
                 BreezeWidgetActions.ACTION_TOGGLE_PLAY,

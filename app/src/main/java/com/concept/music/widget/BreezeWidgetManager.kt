@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -34,6 +35,9 @@ object BreezeWidgetActions {
     const val ACTION_CYCLE_PLAY_MODE = "com.concept.music.ACTION_WIDGET_CYCLE_PLAY_MODE"
     const val ACTION_OPEN_NOW_PLAYING = "com.concept.music.ACTION_WIDGET_OPEN_NOW_PLAYING"
     const val EXTRA_OPEN_NOW_PLAYING = "extra_widget_open_now_playing"
+    const val ACTION_OPEN_WIDGET_STUDIO = "com.concept.music.ACTION_WIDGET_OPEN_STUDIO"
+    const val EXTRA_OPEN_WIDGET_STUDIO = "extra_widget_open_studio"
+    const val EXTRA_WIDGET_STUDIO_SIZE_CLASS = "extra_widget_studio_size_class"
     const val ACTION_WIDGET_PINNED = "com.concept.music.ACTION_WIDGET_PINNED"
     const val EXTRA_PINNED_SIZE_CLASS = "extra_widget_pinned_size_class"
 }
@@ -83,6 +87,9 @@ object BreezeWidgetManager {
     private var pendingPinBaselineCount: Int = -1
 
     @Volatile
+    private var pendingPinBaselineIds: Set<Int>? = null
+
+    @Volatile
     private var pendingPinTimestampMs: Long = 0L
 
     @Volatile
@@ -119,15 +126,19 @@ object BreezeWidgetManager {
         return cachedSnapshot
     }
 
-    fun countActiveWidgets(context: Context): Int {
+    fun snapshotActiveWidgetIds(context: Context): Set<Int> {
         return runCatching {
             val appCtx = context.applicationContext
             val manager = AppWidgetManager.getInstance(appCtx)
-            providerSpecs.sumOf { (_, cls) ->
-                manager.getAppWidgetIds(ComponentName(appCtx, cls))?.size ?: 0
+            buildSet {
+                providerSpecs.forEach { (_, cls) ->
+                    manager.getAppWidgetIds(ComponentName(appCtx, cls))?.forEach { add(it) }
+                }
             }
-        }.getOrDefault(0)
+        }.getOrDefault(emptySet())
     }
+
+    fun countActiveWidgets(context: Context): Int = snapshotActiveWidgetIds(context).size
 
     fun hasAnyActiveWidgets(context: Context): Boolean = countActiveWidgets(context) > 0
 
@@ -177,8 +188,9 @@ object BreezeWidgetManager {
         if (result.requestAccepted) {
             synchronized(pinConfirmLock) {
                 val now = SystemClock.elapsedRealtime()
-                if (pendingPinBaselineCount < 0 || (now - pendingPinTimestampMs) > 45_000L) {
+                if (pendingPinBaselineIds == null || (now - pendingPinTimestampMs) > 45_000L) {
                     pendingPinBaselineCount = result.beforeWidgetCount
+                    pendingPinBaselineIds = result.beforeWidgetIds
                 }
                 pendingPinTimestampMs = now
             }
@@ -186,25 +198,47 @@ object BreezeWidgetManager {
         return result
     }
 
-    internal fun onWidgetPinnedConfirmed(context: Context, sizeClass: BreezeWidgetSizeClass) {
+    internal fun onWidgetPinnedConfirmed(
+        context: Context,
+        sizeClass: BreezeWidgetSizeClass,
+        pinnedWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    ) {
         emitWidgetPinnedOnce(sizeClass)
-        requestRefreshAll(context.applicationContext)
+        val appCtx = context.applicationContext
+        if (pinnedWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            requestUpdateSingle(
+                context = appCtx,
+                sizeClass = sizeClass,
+                providerClass = providerClassFor(sizeClass),
+                appWidgetId = pinnedWidgetId
+            )
+        } else {
+            requestRefreshAll(appCtx)
+        }
         PlaybackService.refreshWidgetLyricTickerIfActive()
     }
 
     /**
-     * 当桌面完成绑定触发 Provider.onEnabled / onUpdate 时，若处于近期一键添加窗口且桌面实例数量增加，
-     * 立即通知工坊页面添加成功（兼容 successCallback = null 极简通道以及不回调 PendingIntent 的国产 ROM）。
+     * 当桌面完成绑定触发 Provider.onEnabled / onUpdate 时，若处于近期一键添加窗口且桌面实例 ID 集合出现新增，
+     * 立即通知工坊页面添加成功（兼容 successCallback = null 极简通道以及不回调 PendingIntent 的华为/荣耀/小米 ROM）。
      */
     internal fun onProviderWidgetsUpdated(context: Context, sizeClass: BreezeWidgetSizeClass) {
         val shouldCheck = synchronized(pinConfirmLock) {
-            pendingPinBaselineCount >= 0 && (SystemClock.elapsedRealtime() - pendingPinTimestampMs) <= 60_000L
+            (pendingPinBaselineIds != null || pendingPinBaselineCount >= 0) &&
+                (SystemClock.elapsedRealtime() - pendingPinTimestampMs) <= 60_000L
         }
         if (!shouldCheck) return
-        val nowCount = countActiveWidgets(context)
+        val nowIds = snapshotActiveWidgetIds(context)
         val detectedAdded = synchronized(pinConfirmLock) {
-            if (pendingPinBaselineCount >= 0 && nowCount > pendingPinBaselineCount) {
+            val baseIds = pendingPinBaselineIds
+            val hasNewId = if (baseIds != null) {
+                nowIds.any { it !in baseIds }
+            } else {
+                pendingPinBaselineCount >= 0 && nowIds.size > pendingPinBaselineCount
+            }
+            if (hasNewId) {
                 pendingPinBaselineCount = -1
+                pendingPinBaselineIds = null
                 pendingPinTimestampMs = 0L
                 true
             } else {
@@ -219,6 +253,7 @@ object BreezeWidgetManager {
     private fun emitWidgetPinnedOnce(sizeClass: BreezeWidgetSizeClass) {
         val shouldEmit = synchronized(pinConfirmLock) {
             pendingPinBaselineCount = -1
+            pendingPinBaselineIds = null
             pendingPinTimestampMs = 0L
             val now = SystemClock.elapsedRealtime()
             if (now - lastPinnedEmitElapsedMs < 1_800L) {
@@ -428,13 +463,15 @@ object BreezeWidgetManager {
                 val config = BreezeWidgetPrefs.config.value
                 if (!config.showLyric) return@launch
                 val isAppDark = ThemeManager.isDarkTheme(appCtx)
+                val isSystemDark = isSystemNightMode(appCtx)
                 val (cachedArt, _) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStackedNextCovers = false)
                 val palette = resolveBreezeWidgetPalette(
                     config = config,
                     isAppDark = isAppDark,
                     coverSeedColor = cachedArt.extractedPalette?.dominantAccent,
                     coverSecondaryColor = cachedArt.extractedPalette?.secondaryAccent,
-                    coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent
+                    coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent,
+                    isSystemDark = isSystemDark
                 )
                 val manager = AppWidgetManager.getInstance(appCtx)
                 val nextSlot = stageFlipperSlot.updateAndGet { (it + 1) and 1 }
@@ -503,15 +540,56 @@ object BreezeWidgetManager {
 
     fun onAppThemeChanged(context: Context) {
         val appCtx = context.applicationContext
+        syncGeneratedPickerPreviews(appCtx, userInitiated = false)
         if (!hasAnyActiveWidgets(appCtx)) return
         scheduleRefreshAll(appCtx, debounceMs = 20L, bypassScreenCheck = true)
     }
 
     fun onConfigChanged(context: Context) {
         val appCtx = context.applicationContext
+        syncGeneratedPickerPreviews(appCtx, userInitiated = true)
         if (!hasAnyActiveWidgets(appCtx)) return
         scheduleRefreshAll(appCtx, debounceMs = 20L, bypassScreenCheck = true)
         PlaybackService.refreshWidgetLyricTickerIfActive()
+    }
+
+    /**
+     * 向 Android 15/16 系统小组件选择器低频推送当前定制风格的实时动态预览（Generated Previews），
+     * 即使桌面尚未放置任何小组件，用户手动打开系统插件/小组件选择器时也能直接看到自己刚配好的主题风格。
+     */
+    fun syncGeneratedPickerPreviews(context: Context, userInitiated: Boolean = false) {
+        if (!BreezeWidgetPreviewPublisher.isSupportedOnDevice()) return
+        val appCtx = context.applicationContext
+        scope.launch {
+            runCatching {
+                ensureSnapshotLoaded(appCtx)
+                BreezeWidgetPrefs.init(appCtx)
+                val config = BreezeWidgetPrefs.config.value
+                val snap = cachedSnapshot
+                val isAppDark = ThemeManager.isDarkTheme(appCtx)
+                val isSystemDark = isSystemNightMode(appCtx)
+                val (cachedArt, _) = BreezeWidgetArtPipeline.peekCachedArtwork(
+                    snap,
+                    needStackedNextCovers = config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+                )
+                BreezeWidgetPreviewPublisher.publishIfEligible(
+                    context = appCtx,
+                    config = config,
+                    snapshot = snap,
+                    isAppDark = isAppDark,
+                    isSystemDark = isSystemDark,
+                    artwork = cachedArt,
+                    userInitiated = userInitiated
+                )
+            }
+        }
+    }
+
+    internal fun isSystemNightMode(context: Context): Boolean {
+        return runCatching {
+            (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }.getOrDefault(false)
     }
 
     fun onScreenInteractiveResumed(context: Context) {
@@ -687,12 +765,14 @@ object BreezeWidgetManager {
         artwork: WidgetLoadedArtwork,
         stageSlot: Int
     ) {
+        val isSystemDark = isSystemNightMode(appCtx)
         val palette = resolveBreezeWidgetPalette(
             config = config,
             isAppDark = isAppDark,
             coverSeedColor = artwork.extractedPalette?.dominantAccent,
             coverSecondaryColor = artwork.extractedPalette?.secondaryAccent,
-            coverTertiaryColor = artwork.extractedPalette?.tertiaryAccent
+            coverTertiaryColor = artwork.extractedPalette?.tertiaryAccent,
+            isSystemDark = isSystemDark
         )
         targets.forEach { (sizeClass, cls, ids) ->
             ids.forEach { id ->
@@ -731,13 +811,15 @@ object BreezeWidgetManager {
             val manager = AppWidgetManager.getInstance(appCtx)
             val resolvedOptions = options ?: runCatching { manager.getAppWidgetOptions(appWidgetId) }.getOrNull()
 
+            val isSystemDark = isSystemNightMode(appCtx)
             fun pushOnce(art: WidgetLoadedArtwork, activeSnap: BreezeWidgetPlaybackSnapshot) {
                 val palette = resolveBreezeWidgetPalette(
                     config = config,
                     isAppDark = isAppDark,
                     coverSeedColor = art.extractedPalette?.dominantAccent,
                     coverSecondaryColor = art.extractedPalette?.secondaryAccent,
-                    coverTertiaryColor = art.extractedPalette?.tertiaryAccent
+                    coverTertiaryColor = art.extractedPalette?.tertiaryAccent,
+                    isSystemDark = isSystemDark
                 )
                 val remoteViews = BreezeWidgetRemoteViewsBuilder.build(
                     context = appCtx,
