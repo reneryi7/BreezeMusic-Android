@@ -108,6 +108,44 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.5.2",
+        date = "2026-11-30",
+        tag = "正式版 · 无缝间奏时间轴与 120Hz 无限动态背景、桌面小组件独立升级及全链路性能/架构优化",
+        summary = "全新推出持久化无缝前/间/尾奏歌词时间轴、C1 连续矢量波点与零分配无限动态背景，恢复手机/平板原生 120Hz 满帧率并将车机动态背景升级至 60/30 FPS；桌面小组件升级为独立设置分类、无边框圆润卡片与 Android 12+/15 跨 OEM 深度融合；同步恢复 30 首完整每日推荐与标签精度，并落地覆盖 Compose Strong Skipping、O(1) 曲目索引、全端低功耗与有界 LRU 缓存的全链路性能与模块化治理",
+        highlights = listOf(
+            "无缝间奏歌词时间轴与无限动态背景引擎：自动探测前奏/句间间奏/尾奏编排进常驻 LyricTimeline（无布局跳动），替换 C1 连续矢量 Canvas 波点消除收尾跳帧；暗夜星尘与流体极光重构为无限不复位 Draw-Phase 零分配引擎，全端覆盖竖屏/独立歌词/横屏与车机座舱",
+            "原生 120Hz 满帧率恢复与离页 0 FPS 省电门控：恢复手机/平板动态背景与间奏波点无节流原生 120Hz VSYNC（强化 Android 15+ 帧率请求），保留 24 FPS 省电档及离页/遮挡/息屏 0 FPS 门控；车机端动态背景升级至 60 FPS（高配）/ 30 FPS（均衡）",
+            "桌面小组件独立分类、无边框精修与跨 OEM 深度融合：小组件独立升格为一级设置分类并支持长按零打扰直达重配；全规格移除进度条与圆框并迁移至 Android 12+ 系统背景圆角硬件裁切，新增跟随系统主题、4×4 Binder 载荷压缩 79%、Android 15/16 动态预览推送与 6-ROM 实机加固引导",
+            "30 首完整每日推荐与全链路性能/功耗/内存治理：对齐桌面端完整 30 首每日推荐并修复曲目标签缓存串染与 Live/纯音乐误判；启用 Compose Strong Skipping、O(N)/O(1) 歌曲索引、全三端 DSP 律动引用计数门控、有界 LRU 内存缓存与在途请求合并，同步完成全工程高内聚模块化重构"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、无缝间奏歌词时间轴、无限动态背景与原生 120Hz / 车机高刷",
+                points = listOf(
+                    "构建持久化无缝歌词时间轴 LyricTimeline（前奏 >=3s、句间间奏 >=3s、尾奏 >=5s 及纯 LRC 推算），保持原始 LyricData.lines 纯净且支持二分检索；竖屏封面页升级为独立间奏波点行 + 即将开唱预告，全量贯通独立歌词页、横屏播放页与车机座舱",
+                    "以 C1 连续矢量 Canvas 绘制 SeamlessInterludeDots 替换旧版笔刷切换，消除波点收尾跳帧；将暗夜星尘与流体极光重构为 Draw-Phase 零分配无限连续动态背景引擎，长时播放零重置跳变",
+                    "恢复手机/平板播放页动态背景与间奏波点原生 120Hz VSYNC 满帧渲染（MainActivity 窗口焦点回调与 Android 15+ View.setRequestedFrameRate 加固），同时守住 24 FPS 省电档及离页/遮挡/息屏 0 FPS 零唤醒门控；车机版动态背景刷新率升级至 HIGH 60 FPS / BALANCED 30 FPS"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、桌面小组件独立设置分类、无边框卡片融合与跨 OEM 加固",
+                points = listOf(
+                    "将「桌面小组件」由外观子项提升为独立一级设置分类（带实时生效数量徽章），新增 BreezeWidgetConfigureActivity（reconfigurable|configuration_optional），首次添加零弹窗打扰，桌面长按小组件即可直达对应尺寸的工坊页面",
+                    "全 4 款手机/平板与车机小组件迁移至 Android 12+ @android:id/background 与 system_app_widget_background_radius 硬件圆角裁切，移除各尺寸线性进度条与按钮圆形外框并更新轻量 WebP 预览图",
+                    "新增跟随系统主题（FOLLOW_SYSTEM）、API 31+ 精准网格尺寸匹配与 Android 15/16 AppWidgetManager.setWidgetPreview 限频动态预览；收紧后台 Binder IPC 体积（4×4 降低 79%），并基于 ColorOS 16 实机诊断加固跨 OEM 一键添加与 6-ROM 切换手动指引"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、每日推荐 30 首完整对齐与全链路流畅度、功耗及内存优化",
+                points = listOf(
+                    "移除客户端每日推荐硬屏蔽删除逻辑，对齐桌面端完整 30 首每日推荐并校准 ios/style 回退通道；修复 SongTagMetadataCache 专辑键导致的 contentFlags 串染缺陷，收紧 Live / 纯音乐 / 推断语种误判规则",
+                    "启用 Jetpack Compose Strong Skipping 与稳定类型白名单，新增 SongIdentityIndex 将歌曲去重与喜欢查询优化至 O(N)/O(1)，补齐状态切片、热路径正则预编译与 Widget ID 内存缓存（主线程 0 次/秒 Binder IPC）",
+                    "全三端变体通过原子引用计数按需门控 DSP 律动遥测，外提 DSP 采样常量、遮挡暂停迷你条动画、复池化着色器并放宽折叠态轮询至 480ms；引入 BoundedLruCache 联动 onTrimMemory 裁剪、合并在途并发请求、复用安全派生网络客户端并完成 38+ 巨型文件模块化治理"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.1",
         date = "2026-11-28",
         tag = "正式版 · 独立车机版首发、四规格三风格微风桌面小组件与蓝牙/车载歌词低延迟精修",

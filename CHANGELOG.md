@@ -10,6 +10,33 @@
 
 ---
 
+## [1.5.2] - 2026-11-30
+
+### 新增 (Added)
+- **持久化无缝前/间/尾奏歌词时间轴与 C1 连续矢量波点**：
+  - 构建无缝展示时间轴 `LyricTimeline`（自动探测前奏 `>=3s`、句间间奏 `>=3s`、尾奏 `>=5s` 及纯 LRC 推算，保持 `LyricData.lines` 原始唱词纯净），将三点间奏波点升级为歌词列表常驻时间轴节点，彻底消除临时弹出/消失导致的布局跳动，全面覆盖竖屏封面页（独立波点行 + 即将开唱预告）、独立歌词页、横屏沉浸页与车机座舱舞台。
+  - 新增 C1 连续矢量 Canvas `SeamlessInterludeDots` 引擎替代旧版文字笔刷切换，彻底消除波点末端收尾跳帧。
+- **桌面小组件独立一级设置分类、零打扰重配与 Android 15/16 动态预览**：
+  - 将「桌面小组件」从外观设置独立提升为一级设置分类（`SettingsCategory.WIDGETS`）并展示实时已添加数量徽章；新增 `BreezeWidgetConfigureActivity`（`reconfigurable|configuration_optional`），首次放置零弹窗打扰，桌面长按小组件编辑即可直达工作台并自动预选对应尺寸。
+  - 新增小组件「跟随系统」深浅主题模式（`FOLLOW_SYSTEM`）、API 31+ `OPTION_APPWIDGET_SIZES` 精准网格尺寸匹配，以及面向 Android 15 / 16（API 35/36）的限频动态预览推送器（`BreezeWidgetPreviewPublisher`），同步用户自定义风格至系统小组件选择器。
+
+### 优化 (Changed)
+- **无限不复位动态背景、原生 120Hz 满帧率恢复与车机 60/30 FPS 升级**：
+  - 重构「暗夜星尘」与「流体极光」为 Draw-Phase 零分配无限连续渲染引擎（`NowPlayingAmbientBackgroundEngine`），长时播放零周期复位跳变。
+  - 恢复手机/平板播放页动态背景与间奏波点的原生 **120Hz VSYNC 满帧渲染**（在 `MainActivity` 通过 `onWindowFocusChanged` 与 Android 15+ `View.setRequestedFrameRate` 强化高刷请求），同时完整保留 **24 FPS 省电档** 与基于前后台可见性、浮层遮挡及息屏状态的 **0 FPS 离页停帧门控**；车机端 `CarPerformanceProfile` 动态背景帧率升级至 **HIGH 60 FPS / BALANCED 30 FPS**（含 VSYNC 抖动容差）。
+- **桌面小组件跨 OEM 融合、无边框圆润精修与 Binder 安全瘦身**：
+  - 手机/平板 4 款及车机小组件与预览统一迁移至 Android 12+ `@android:id/background` + `system_app_widget_background_radius` 硬件 `clipToOutline` 裁切与 `maxResize` 边界；移除全规格线性进度条与圆形按钮外框，优化卡片圆角与轻量化 WebP 预览图。
+  - 压缩后台小组件更新 Binder IPC 载荷（4×4 唱片台载荷降低 79%）；基于 ColorOS 16 实机诊断加固跨 OEM 添加适配器（`FLAG_MUTABLE` 回调、ID 集合差分、窗口焦点校验及 ColorOS / OriginOS 6-ROM 切换手动添加指引与桌面口诀提示）。
+- **全链路流畅度、低功耗、内存与模块化架构优化**：
+  - 启用 Jetpack Compose Strong Skipping 与稳定性白名单（`app/compose_compiler_config.conf`），结合 `distinctUntilChanged` 状态切片、热路径正则预编译与 Widget ID 缓存（主线程 0 次/秒 Binder IPC）全面降低重组与主线程开销；新增 `SongIdentityIndex` 将跨音质歌曲去重降至 O(N)、「是否我喜欢」高频查询降至 O(1)。
+  - 全三端变体通过原子引用计数按需门控 DSP 律动遥测，外提 DSP 逐采样常量，遮挡时挂起迷你播放条动画，池化动态背景与桌面歌词着色器，折叠态进度轮询放宽至 `480ms`。
+  - 引入线程安全 `BoundedLruCache` / `BoundedLruSet` 限制运行时内存缓存上限并联动 `onTrimMemory` 分级裁剪；合并在途音源/歌词/取色并发请求，复用安全派生 `OkHttpClient`，延迟加载历史更新日志并降采样 UI 缩略图；同步完成 38+ 个大型源文件的模块化治理（消除全部 >2,000 行巨型文件）。
+
+### 修复 (Fixed)
+- **每日推荐完整 30 首对齐与曲目标签元数据精度修复**：移除客户端每日推荐硬屏蔽删除逻辑，对齐桌面端完整 30 首每日推荐体验并校准 `ios/style` 回退通道；修复 `SongTagMetadataCache` 专辑键导致 `contentFlags` 跨曲目串染的问题，收紧 Live / 纯音乐 / 推断语种误判规则。
+
+---
+
 ## [1.5.1] - 2026-11-28
 
 ### 新增 (Added)
@@ -155,7 +182,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.4.1...v1.4.2
