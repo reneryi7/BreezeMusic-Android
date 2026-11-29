@@ -205,7 +205,7 @@ internal fun SeamlessInterludeDots(
     var breathAmplitude by remember { mutableFloatStateOf(if (isActiveLine && isPlaying) 1f else 0f) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    // 仅在当前行处于激活间奏且页面可见时运行轻量 60fps Draw-Phase 帧驱动；暂停时平滑阻尼归零后自动退出
+    // 仅在当前行处于激活间奏且页面可见时运行轻量原生满帧（120 FPS）Draw-Phase 帧驱动；暂停时平滑阻尼归零后自动退出
     LaunchedEffect(isActiveLine, isPlaying, effectiveRenderActive) {
         if (!isActiveLine || !effectiveRenderActive) {
             if (!isActiveLine) {
@@ -221,19 +221,12 @@ internal fun SeamlessInterludeDots(
         }
 
         var lastNanos = 0L
-        var lastEmitNanos = 0L
-        val targetMinIntervalNanos = 14_500_000L // ~60 FPS 丝滑且兼顾高刷屏省电
         val angularVelocity = 4.65 // rad/s (~1.35s 柔和呼吸节奏，无界 Double 永不重置)
 
         while (isActive) {
             var keepRunning = false
             withFrameNanos { nanos ->
-                if (lastEmitNanos > 0L && (nanos - lastEmitNanos) < targetMinIntervalNanos) {
-                    keepRunning = true
-                    return@withFrameNanos
-                }
-                lastEmitNanos = nanos
-                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.002f, 0.08f)
+                val dt = if (lastNanos == 0L) 0.0083f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
                 lastNanos = nanos
 
                 val targetAmp = if (isPlaying) 1f else 0f

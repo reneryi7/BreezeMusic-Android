@@ -115,7 +115,7 @@ class CarStandaloneFlavorTest {
             isThermalThrottled = false
         )
         assertEquals(CarResolvedPerformanceTier.HIGH, high.tier)
-        assertEquals(30, high.backgroundMaxFps)
+        assertEquals(60, high.backgroundMaxFps)
         assertTrue(high.enableLyricDepthBlur)
         assertFalse("车机抽屉禁止高开销双通道实时模糊", high.enableDrawerLiveBlur)
 
@@ -129,7 +129,7 @@ class CarStandaloneFlavorTest {
             isThermalThrottled = false
         )
         assertEquals(CarResolvedPerformanceTier.BALANCED, balanced.tier)
-        assertEquals(20, balanced.backgroundMaxFps)
+        assertEquals(30, balanced.backgroundMaxFps)
         assertFalse(balanced.enableLyricDepthBlur)
 
         // 3. 老旧 4 核 3GB 低内存车机

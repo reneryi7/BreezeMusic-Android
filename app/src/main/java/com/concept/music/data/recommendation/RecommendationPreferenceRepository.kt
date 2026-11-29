@@ -479,10 +479,10 @@ open class RecommendationPreferenceRepository(
     }
 
     /**
-     * 唯一硬约束判定（作用范围：猜你喜欢全模式 + 今日每日推荐）：
+     * 唯一硬约束判定（主要服务于「猜你喜欢」全模式）：
      * 1. 命中歌曲或歌手黑名单（含 inactive_singerlist）；
      * 2. 命中 song_lang 权重 = 0 的内容形态（DJ / 翻唱 / Live / AI / 纯音乐）；
-     * 3. 命中 song_lang 权重 = 0 的语种（云端权威语种 100% 严拦；本地字符集推断仅对高确定性的日/韩/纯英文/纯音乐严拦，避免国/粤汉字误杀）。
+     * 3. 命中 song_lang 权重 = 0 的语种（云端权威语种 100% 严拦；本地字符集推断仅对高确定性的日语假名 / 韩语谚文 / 纯音乐严拦，避免误杀华语歌手的英文标题或粤语汉字曲目）。
      */
     fun isHardBlocked(
         song: Song,
@@ -505,10 +505,12 @@ open class RecommendationPreferenceRepository(
             if (!meta.isInferredLanguage) {
                 return true
             }
-            // 对非汉字歧义语种（日语假名、韩语谚文、纯英文标题与歌手、纯音乐）推断准确率极高，也严格拦截；
-            // 若是国语 L1 被屏蔽而曲目仅靠汉字推断（可能是粤语 L5），仅在粤语也屏蔽或无粤语线索时拦截
-            val cantoneseBlocked = preference.weightFor(SongLangTag.CANTONESE) <= 0
-            if (lang != SongLangTag.MANDARIN.code || cantoneseBlocked) {
+            // 未命中云端权威语种时，仅对高确定性非歧义特征（日语假名 L3 / 韩语谚文 L4 / 纯音乐 L6）执行硬拦截，
+            // 避免因华语歌手英文艺名/英文标题或国粤同形汉字导致误杀
+            if (lang == SongLangTag.JAPANESE.code ||
+                lang == SongLangTag.KOREAN.code ||
+                lang == SongLangTag.INSTRUMENTAL.code
+            ) {
                 return true
             }
         }

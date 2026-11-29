@@ -43,7 +43,7 @@ data class CarRenderCapabilities(
 /**
  * 纯 Kotlin 可单测的车机硬件算力与渲染能力决策函数：
  * - 综合 RAM 容量、低内存标识、CPU 核心数、Android API 级别（API 31+ 才具备硬件 RenderEffect）及车机热降频状态；
- * - 即使在高配车机上也将连续背景着色器节流至 30fps，把 60fps 算力优先让给歌词滚动、触控响应与导航/全景多屏同显。
+ * - 高配车机（如 8155 / 8295）动态背景按 60fps 流畅运行，均衡档按 30fps 运行，极简省电档静态化（0fps）。
  */
 fun computeCarRenderCapabilities(
     mode: CarPerformanceMode,
@@ -72,7 +72,7 @@ fun computeCarRenderCapabilities(
     return when (resolvedTier) {
         CarResolvedPerformanceTier.HIGH -> CarRenderCapabilities(
             tier = CarResolvedPerformanceTier.HIGH,
-            backgroundMaxFps = 30,
+            backgroundMaxFps = 60,
             enableAnimatedBackground = true,
             enableLyricDepthBlur = sdkInt >= Build.VERSION_CODES.S,
             enableDrawerLiveBlur = false,
@@ -82,7 +82,7 @@ fun computeCarRenderCapabilities(
         )
         CarResolvedPerformanceTier.BALANCED -> CarRenderCapabilities(
             tier = CarResolvedPerformanceTier.BALANCED,
-            backgroundMaxFps = 20,
+            backgroundMaxFps = 30,
             enableAnimatedBackground = true,
             enableLyricDepthBlur = false,
             enableDrawerLiveBlur = false,

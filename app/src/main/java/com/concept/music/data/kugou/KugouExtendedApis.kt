@@ -230,7 +230,7 @@ internal fun inferSongVersionTag(title: String, rawRemark: String = "", rawTag: 
 }
 
 internal fun isLiveVersionSong(song: Song): Boolean {
-    val combined = "${song.title} ${song.versionTag} ${song.album}"
+    val combined = "${song.title} ${song.versionTag}"
     return liveKeywordRegex.containsMatchIn(combined)
 }
 

@@ -77,29 +77,34 @@ class SongTagMetadataCache(
             rawLanguage: String = "",
             rawTags: Collection<String> = emptyList()
         ): Set<String> {
-            val combined = "${song.title} ${song.versionTag} ${song.album} ${rawTags.joinToString(" ")}".trim()
+            // 仅基于单曲标题与版本标签判定内容形态，避免专辑名（如巡演合辑/钢琴精选）误杀正常录音室曲目
+            val trackText = "${song.title} ${song.versionTag}".trim()
+            val normalizedTags = rawTags.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
             val flags = LinkedHashSet<String>()
-            if (isLiveVersionSong(song) || rawTags.any { it.contains("现场", ignoreCase = true) || it.equals("live", ignoreCase = true) }) {
+            if (isLiveVersionSong(song) || normalizedTags.any { it == "现场" || it == "live" || it == "现场版" }) {
                 flags.add(SongLangTag.LIVE.code)
             }
-            if (djOnlyRegex.containsMatchIn(combined)) {
+            if (djOnlyRegex.containsMatchIn(trackText) || normalizedTags.any { it == "dj" || it == "dj舞曲" || it == "车载dj" }) {
                 flags.add(SongLangTag.DJ.code)
             }
-            if (coverOnlyRegex.containsMatchIn(combined) ||
-                (isCoverOrRemixSong(song) && !djOnlyRegex.containsMatchIn(combined))
+            if (coverOnlyRegex.containsMatchIn(trackText) ||
+                (isCoverOrRemixSong(song) && !djOnlyRegex.containsMatchIn(trackText)) ||
+                normalizedTags.any { it == "翻唱" || it == "cover" }
             ) {
                 flags.add(SongLangTag.COVER.code)
             }
-            if (aiSongRegex.containsMatchIn(combined) ||
-                song.artist.contains("AI", ignoreCase = false) && song.artist.length <= 14 &&
-                (song.artist.startsWith("AI") || song.artist.contains("AI孙燕姿") || song.artist.contains("AI歌手"))
+            if (aiSongRegex.containsMatchIn(trackText) ||
+                normalizedTags.any { it == "ai歌曲" || it == "ai翻唱" } ||
+                (song.artist.contains("AI", ignoreCase = false) && song.artist.length <= 14 &&
+                    (song.artist.startsWith("AI") || song.artist.contains("AI孙燕姿") || song.artist.contains("AI歌手")))
             ) {
                 flags.add(SongLangTag.AI_SONG.code)
             }
             val langCode = mapRawLanguageToCode(rawLanguage)
             if (langCode == SongLangTag.INSTRUMENTAL.code ||
                 isAccompanimentSong(song) ||
-                instrumentalRegex.containsMatchIn(combined)
+                instrumentalRegex.containsMatchIn(trackText) ||
+                normalizedTags.any { it == "纯音乐" || it == "轻音乐" || it == "器乐" || it == "伴奏" }
             ) {
                 flags.add(SongLangTag.INSTRUMENTAL.code)
             }
@@ -199,19 +204,28 @@ class SongTagMetadataCache(
         }
     }
 
-    internal fun candidateCacheKeys(song: Song): List<String> = buildList {
+    internal fun trackCacheKeys(song: Song): List<String> = buildList {
         val cleanHash = song.hash.trim().lowercase(Locale.ROOT)
         if (cleanHash.isNotBlank()) add("h:$cleanHash")
         if (song.albumAudioId > 0L) add("aa:${song.albumAudioId}")
+    }
+
+    internal fun albumLangCacheKey(song: Song): String? {
         val aid = song.albumId.trim()
-        if (aid.isNotBlank() && aid != "0") add("alb:$aid")
+        return if (aid.isNotBlank() && aid != "0") "alb:$aid" else null
     }
 
     fun peek(song: Song): SongTagMeta? {
         ensureLoaded()
         synchronized(lruMap) {
-            for (key in candidateCacheKeys(song)) {
+            for (key in trackCacheKeys(song)) {
                 lruMap[key]?.let { return it }
+            }
+            // 仅从专辑级键复用纯语种字段，绝不继承同专辑其他曲目的单曲 contentFlags（防 Live/伴奏跨曲污染）
+            albumLangCacheKey(song)?.let { albKey ->
+                lruMap[albKey]?.let { albMeta ->
+                    return albMeta.copy(contentFlags = emptySet(), styleIds = emptySet())
+                }
             }
         }
         return null
@@ -219,10 +233,24 @@ class SongTagMetadataCache(
 
     fun put(song: Song, meta: SongTagMeta, persist: Boolean = true) {
         ensureLoaded()
-        val keys = candidateCacheKeys(song)
-        if (keys.isEmpty()) return
+        val trackKeys = trackCacheKeys(song)
+        val albKey = albumLangCacheKey(song)
+        if (trackKeys.isEmpty() && albKey == null) return
         synchronized(lruMap) {
-            keys.forEach { k -> lruMap[k] = meta }
+            trackKeys.forEach { k -> lruMap[k] = meta }
+            // 专辑级键仅缓存已确认的权威语种（不含单曲专属的 contentFlags/styleIds），根治同专辑串染误杀
+            if (albKey != null && !meta.isInferredLanguage && meta.languageCode.isNotBlank() &&
+                meta.languageCode != SongLangTag.INSTRUMENTAL.code
+            ) {
+                lruMap[albKey] = SongTagMeta(
+                    languageCode = meta.languageCode,
+                    isInferredLanguage = false,
+                    contentFlags = emptySet(),
+                    styleIds = emptySet(),
+                    rawLanguage = meta.rawLanguage,
+                    updatedAtMs = meta.updatedAtMs
+                )
+            }
         }
         if (persist) persistAsync()
     }

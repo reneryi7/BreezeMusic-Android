@@ -42,8 +42,7 @@ data class PersonalFmDislikeUndoToken(
 )
 
 class HomeViewModel : ViewModel() {
-    // 每日推荐（今日日推应用权重=0硬屏蔽与黑名单过滤；历史日推快照保持原貌绝不篡改）
-    private val _rawDailySongs = MutableStateFlow<List<Song>>(emptyList())
+    // 每日推荐（保持酷狗官方下发的完整 30 首原貌，与桌面端 BreezeMusic For Windows 完全一致；历史日推快照同样原貌留存）
     private val _songs = MutableStateFlow<List<Song>>(emptyList())
     val dailyRecommendSongs: StateFlow<List<Song>> = _songs.asStateFlow()
 
@@ -139,7 +138,7 @@ class HomeViewModel : ViewModel() {
             hasInitialLoaded = true
             refresh(isBackgroundRevalidate = hasAnyContentLoaded(), allowWhileRestoring = true)
 
-            // 监听设置页/云端偏好变更，实时联动模式徽章、今日日推硬屏蔽与猜你喜欢曲池
+            // 监听设置页/云端偏好变更，实时联动模式徽章与猜你喜欢曲池（不影响每日推荐官方完整 30 首）
             launch {
                 VipManager.recommendationPrefs.uiState.collect { prefState ->
                     val currentUid = accountState.value.currentId
@@ -153,7 +152,6 @@ class HomeViewModel : ViewModel() {
                         _fmSongPoolId.value = nextMode
                     }
                     if (prefChanged && hasInitialLoaded) {
-                        reapplyDailyRecommendHardFilter(currentUid)
                         applyPersonalFmBlacklistFilterOnly()
                         if (modeChanged && !_personalFmRefreshing.value) {
                             refreshPersonalFm()
@@ -217,28 +215,10 @@ class HomeViewModel : ViewModel() {
                 val modeChanged = latestMode != _fmSongPoolId.value
                 _fmSongPoolId.value = latestMode
                 if (changed || modeChanged) {
-                    reapplyDailyRecommendHardFilter(expectedUserId)
                     applyPersonalFmBlacklistFilterOnly()
                     refreshPersonalFm()
                 }
             }
-        }
-    }
-
-    private suspend fun reapplyDailyRecommendHardFilter(userId: String?) {
-        val raw = _rawDailySongs.value.ifEmpty { _songs.value }
-        if (raw.isEmpty()) return
-        val filtered = suspendRunCatching {
-            VipManager.recommendationEngine.filterDailyRecommendHardBlocked(
-                songs = raw,
-                userId = userId,
-                musicRepo = VipManager.music,
-                preferenceRepo = VipManager.recommendationPrefs,
-                tagCache = VipManager.songTagCache
-            )
-        }.getOrDefault(raw)
-        if (accountState.value.currentId == userId && filtered.isNotEmpty() && _songs.value != filtered) {
-            _songs.value = filtered
         }
     }
 
@@ -283,12 +263,7 @@ class HomeViewModel : ViewModel() {
         val cache = VipManager.discoverCache
         val cachedDaily = cache.getDailyRecommend(userId).ifEmpty { cache.getDailyRecommend(null) }
         if (cachedDaily.isNotEmpty()) {
-            _rawDailySongs.value = cachedDaily
-            val pref = VipManager.recommendationPrefs.currentPreference(userId)
-            val quickFilteredDaily = cachedDaily.filterNot { s ->
-                VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-            }.ifEmpty { cachedDaily }
-            _songs.value = quickFilteredDaily
+            _songs.value = cachedDaily
         }
 
         val cachedFm = cache.getPersonalFm(userId).ifEmpty { cache.getPersonalFm(null) }
@@ -359,24 +334,14 @@ class HomeViewModel : ViewModel() {
                 val dailyJob = launch {
                     val daily = runCatching { VipManager.music.dailyRecommend() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && daily.isNotEmpty()) {
-                        _rawDailySongs.value = daily
-                        // 原始日推快照完整保存供历史日推回溯（不篡改历史快照），今日展示层应用硬屏蔽过滤
+                        // 原始日推完整展示（与桌面端 BreezeMusic For Windows 保持 30 首完全一致），并存档供历史日推回溯
                         VipManager.discoverCache.saveDailyRecommend(currentUserId, daily)
                         val todayCompact = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).let { d ->
                             String.format(java.util.Locale.US, "%04d%02d%02d", d.year, d.monthValue, d.dayOfMonth)
                         }
                         VipManager.discoverCache.saveDailyRecommendHistorySnapshot(currentUserId, todayCompact, daily)
-                        val filteredDaily = suspendRunCatching {
-                            VipManager.recommendationEngine.filterDailyRecommendHardBlocked(
-                                songs = daily,
-                                userId = currentUserId,
-                                musicRepo = VipManager.music,
-                                preferenceRepo = VipManager.recommendationPrefs,
-                                tagCache = VipManager.songTagCache
-                            )
-                        }.getOrDefault(daily)
-                        if (accountState.value.currentId == currentUserId && _songs.value != filteredDaily) {
-                            _songs.value = filteredDaily
+                        if (accountState.value.currentId == currentUserId && _songs.value != daily) {
+                            _songs.value = daily
                         }
                     }
                 }
@@ -469,22 +434,12 @@ class HomeViewModel : ViewModel() {
             _dailyRefreshing.value = true
             val daily = runCatching { VipManager.music.dailyRecommend() }.getOrDefault(emptyList())
             if (daily.isNotEmpty()) {
-                _rawDailySongs.value = daily
                 VipManager.discoverCache.saveDailyRecommend(currentUserId, daily)
                 val todayCompact = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).let { d ->
                     String.format(java.util.Locale.US, "%04d%02d%02d", d.year, d.monthValue, d.dayOfMonth)
                 }
                 VipManager.discoverCache.saveDailyRecommendHistorySnapshot(currentUserId, todayCompact, daily)
-                val filteredDaily = suspendRunCatching {
-                    VipManager.recommendationEngine.filterDailyRecommendHardBlocked(
-                        songs = daily,
-                        userId = currentUserId,
-                        musicRepo = VipManager.music,
-                        preferenceRepo = VipManager.recommendationPrefs,
-                        tagCache = VipManager.songTagCache
-                    )
-                }.getOrDefault(daily)
-                _songs.value = filteredDaily
+                _songs.value = daily
             }
             _dailyRefreshing.value = false
             withContext(Dispatchers.Main) {

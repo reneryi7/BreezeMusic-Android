@@ -508,8 +508,9 @@ class MusicApiRepository(
 
     suspend fun dailyRecommend(): List<Song> {
         val session = accounts.context()?.session
-        val primarySongs = if (session != null) {
-            runCatching {
+        if (session != null) {
+            // 通道 1a（首选）：POST /everyday_song_recommend body={platform:"android", userid}
+            val primarySongs = runCatching {
                 val response = transport.call(
                     "/everyday_song_recommend",
                     session,
@@ -519,12 +520,48 @@ class MusicApiRepository(
                 )
                 parseSongs(response.data)
             }.getOrNull()
-        } else null
 
-        if (!primarySongs.isNullOrEmpty()) {
-            val enrichedPrimary = runCatching { enrichSongsPrivilegeLite(primarySongs) }.getOrDefault(primarySongs)
-            recordUserTasteSeeds(enrichedPrimary)
-            return enrichedPrimary
+            if (!primarySongs.isNullOrEmpty()) {
+                val enrichedPrimary = runCatching { enrichSongsPrivilegeLite(primarySongs) }.getOrDefault(primarySongs)
+                recordUserTasteSeeds(enrichedPrimary)
+                return enrichedPrimary
+            }
+
+            // 通道 1b（备选，对齐桌面端与 everyday_recommend.js）：POST /everyday_song_recommend?platform=ios
+            val iosSongs = runCatching {
+                val response = transport.call(
+                    "/everyday_song_recommend",
+                    session,
+                    method = "POST",
+                    query = mapOf("platform" to "ios"),
+                    headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                )
+                parseSongs(response.data)
+            }.getOrNull()
+
+            if (!iosSongs.isNullOrEmpty()) {
+                val enrichedIos = runCatching { enrichSongsPrivilegeLite(iosSongs) }.getOrDefault(iosSongs)
+                recordUserTasteSeeds(enrichedIos)
+                return enrichedIos
+            }
+        }
+
+        // 通道 2（备选，对齐桌面端与 everyday_style_recommend.js）
+        val styleSongs = runCatching {
+            val response = transport.call(
+                "/everydayrec.service/everyday_style_recommend",
+                session,
+                method = "POST",
+                query = mapOf("tagids" to ""),
+                body = JsonObject()
+            )
+            parseSongs(response.data)
+        }.getOrNull()
+
+        if (!styleSongs.isNullOrEmpty()) {
+            val enrichedStyle = runCatching { enrichSongsPrivilegeLite(styleSongs) }.getOrDefault(styleSongs)
+            recordUserTasteSeeds(enrichedStyle)
+            return enrichedStyle
         }
 
         // 当个性化日推暂未生成或未登录时，自动平滑加载概念精选推荐，确保首屏不出现 0 首
@@ -532,7 +569,7 @@ class MusicApiRepository(
             searchSongs("热歌", page = 1, pageSize = 30)
         }.getOrNull()
 
-        return fallbackSongs?.songs?.ifEmpty { null } ?: primarySongs ?: emptyList()
+        return fallbackSongs?.songs ?: emptyList()
     }
 
     suspend fun userPlaylists(): List<Playlist> = auth { ctx ->

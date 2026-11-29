@@ -375,7 +375,7 @@ fun rememberIsScreenActiveAndVisible(): Boolean {
 }
 
 /**
- * 实时感知系统「省电模式 (Power Save Mode)」，供动态背景自动从常态 60 FPS 降档至 24 FPS。
+ * 实时感知系统「省电模式 (Power Save Mode)」，供动态背景在省电模式下从常态原生满帧（120 FPS）自动降档至 24 FPS。
  */
 @Composable
 fun rememberIsPowerSaveMode(): Boolean {

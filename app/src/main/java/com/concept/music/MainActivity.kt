@@ -274,6 +274,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            requestHighRefreshRateDisplayMode()
+        }
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (com.concept.music.service.PlaybackService.handleHeadsetKeyEvent(applicationContext, event)) {
             return true
@@ -282,7 +289,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 主动申请屏幕支持的最高物理刷新率档位（120Hz / 144Hz）
+     * 主动申请屏幕支持的最高物理刷新率档位（120Hz / 144Hz），
+     * 并在 Android 15+ (API 35+) 显式声明高刷新率投票，防止系统 ARR / OEM LTPO 误将应用降档至 60Hz。
      */
     private fun requestHighRefreshRateDisplayMode() {
         runCatching {
@@ -305,6 +313,19 @@ class MainActivity : ComponentActivity() {
                     params.preferredRefreshRate = bestMode.refreshRate
                     window.attributes = params
                 }
+                applyHighFrameRateVoteIfSupported(bestMode.refreshRate)
+            }
+        }
+    }
+
+    private fun applyHighFrameRateVoteIfSupported(targetRefreshRate: Float) {
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                val method = android.view.View::class.java.getMethod(
+                    "setRequestedFrameRate",
+                    Float::class.javaPrimitiveType
+                )
+                method.invoke(window.decorView, targetRefreshRate)
             }
         }
     }
@@ -416,7 +437,7 @@ fun MainContent(
     val openNowPlayingRequestToken by MainActivity.openNowPlayingRequestFlow.collectAsState()
     val openWidgetStudioRequest by MainActivity.openWidgetStudioRequestFlow.collectAsState()
 
-    // 0b. 响应桌面长按小组件「编辑/设置」：直达设置 → 外观与播放样式 → 桌面小组件工坊
+    // 0b. 响应桌面长按小组件「编辑/设置」：直达设置 → 桌面小组件
     LaunchedEffect(openWidgetStudioRequest) {
         if (openWidgetStudioRequest == null) return@LaunchedEffect
         showNowPlaying = false

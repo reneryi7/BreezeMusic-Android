@@ -52,17 +52,17 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 决策动态背景目标渲染帧率上限：
- * - 显式指定 [explicitMaxFps] > 0 时优先遵守（如车机 CarPerformanceProfile 分级）；
+ * 决策动态背景目标渲染帧率上限（返回值 `0` 表示不限帧，跟随屏幕原生满帧刷新率，如 120 FPS）：
+ * - 显式指定 [explicitMaxFps] > 0 时优先遵守（如车机 CarPerformanceProfile 分级 60 / 30 FPS）；
  * - 系统开启省电模式时自动降至 24 FPS；
- * - 常态稳定维持 60 FPS（配合 Draw-Phase 零重组与零对象分配实现极致丝滑与低功耗平衡）。
+ * - 手机/平板常态不限帧（返回 0），跟随屏幕原生 120Hz VSYNC 满帧运行，避免主窗口提交 60 buffers/s 触发 SurfaceFlinger/LTPO 全应用降频。
  */
 internal fun resolveAmbientBackgroundTargetFps(
     explicitMaxFps: Int,
     isPowerSaveMode: Boolean
 ): Int {
     if (explicitMaxFps > 0) return explicitMaxFps.coerceIn(10, 120)
-    return if (isPowerSaveMode) 24 else 60
+    return if (isPowerSaveMode) 24 else 0
 }
 
 /**
@@ -580,7 +580,7 @@ private class AmbientShaderPool {
 }
 
 /**
- * 重构版多模式沉浸式动态背景组件（支持全链路离页/遮挡/息屏零渲染门控 + Draw-Phase 零重组 + 常态 60 FPS）：
+ * 重构版多模式沉浸式动态背景组件（支持全链路离页/遮挡/息屏零渲染门控 + Draw-Phase 零重组 + 常态原生满帧 120 FPS / 省电 24 FPS / 车机 60·30 FPS）：
  * - [renderActive]：由上层播放页可见性、全屏遮挡（评论/音效/海报/预览等）共同决定；为 false 时立即停止帧循环与频谱采样。
  */
 @Composable
@@ -615,7 +615,7 @@ internal fun NowPlayingSelectableBackground(
     val simulation = remember { AmbientBackgroundSimulation() }
     val shaderPool = remember { AmbientShaderPool() }
 
-    // 仅在 Canvas Draw-Phase 读取的帧版本号，确保 60 FPS 渲染期间 0 次 Recomposition
+    // 仅在 Canvas Draw-Phase 读取的帧版本号，确保 120 FPS 渲染期间 0 次 Recomposition
     var frameRevision by remember { mutableLongStateOf(0L) }
 
     val latestStyle by rememberUpdatedState(backgroundStyle)
@@ -652,9 +652,13 @@ internal fun NowPlayingSelectableBackground(
             return@LaunchedEffect
         }
 
-        // 留 2ms VSYNC 抖动容差，确保 60Hz 屏幕稳跑 60 FPS、120Hz 屏幕精准隔帧 60 FPS、省电模式稳跑 24 FPS
-        val rawIntervalNanos = 1_000_000_000L / targetFps.coerceIn(10, 120)
-        val minFrameIntervalNanos = (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
+        // targetFps == 0 时不限帧（原生 120Hz 满帧 VSYNC）；显式限帧（车机 60/30 FPS 或省电 24 FPS）时留 2ms VSYNC 抖动容差
+        val minFrameIntervalNanos = if (targetFps > 0) {
+            val rawIntervalNanos = 1_000_000_000L / targetFps.coerceIn(10, 120)
+            (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
         var lastNanos = 0L
         var lastEmittedNanos = 0L
 
@@ -666,7 +670,7 @@ internal fun NowPlayingSelectableBackground(
                     return@withFrameNanos
                 }
                 lastEmittedNanos = nanos
-                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.002f, 0.08f)
+                val dt = if (lastNanos == 0L) 0.0083f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
                 lastNanos = nanos
 
                 val styleNow = latestStyle

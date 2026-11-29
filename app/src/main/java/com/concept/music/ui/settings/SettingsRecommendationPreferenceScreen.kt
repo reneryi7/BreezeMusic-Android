@@ -176,7 +176,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "屏蔽项（0）在所有模式及今日日推中均严格拦截；减少（25）的语种仅在「尝鲜」模式保留极少破圈试探，连续跳过将自动收紧。",
+                text = "屏蔽项（0）在「猜你喜欢」所有模式中均严格拦截（每日推荐保持官方完整 30 首原貌）；减少（25）的语种仅在「尝鲜」模式保留极少破圈试探，连续跳过将自动收紧。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 fontSize = 11.2.sp,

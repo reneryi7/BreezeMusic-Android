@@ -256,19 +256,24 @@ class InterludeAndAmbientBackgroundTest {
 
     @Test
     fun `动态背景帧率策略与全链路离页功耗门控架构契约检验`() {
-        // 1. 帧率策略校验：常态 60 FPS，省电模式 24 FPS，显式 maxFps 优先
-        assertEquals(60, resolveAmbientBackgroundTargetFps(explicitMaxFps = 0, isPowerSaveMode = false))
+        // 1. 帧率策略校验：常态 0（不限帧，原生 120Hz 满帧），省电模式 24 FPS，显式 maxFps（车机 60/30 FPS）优先
+        assertEquals(0, resolveAmbientBackgroundTargetFps(explicitMaxFps = 0, isPowerSaveMode = false))
         assertEquals(24, resolveAmbientBackgroundTargetFps(explicitMaxFps = 0, isPowerSaveMode = true))
-        assertEquals(30, resolveAmbientBackgroundTargetFps(explicitMaxFps = 30, isPowerSaveMode = false))
-        assertEquals(20, resolveAmbientBackgroundTargetFps(explicitMaxFps = 20, isPowerSaveMode = true))
+        assertEquals(60, resolveAmbientBackgroundTargetFps(explicitMaxFps = 60, isPowerSaveMode = false))
+        assertEquals(30, resolveAmbientBackgroundTargetFps(explicitMaxFps = 30, isPowerSaveMode = true))
 
-        // 2. 关键源码门控链路契约校验
+        // 2. 关键源码门控与 120Hz 满帧链路契约校验
         val root = File(".").canonicalFile.let { dir ->
             if (File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
         val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
         assertTrue("MainActivity 应计算 isNowPlayingVisibleOnScreen 屏蔽被全屏浮层遮挡时的播放页渲染", mainActivityCode.contains("isNowPlayingVisibleOnScreen"))
         assertTrue("MainActivity 应向 NowPlayingSheet 透传 isVisibleOnScreen", mainActivityCode.contains("isVisibleOnScreen = isNowPlayingVisibleOnScreen"))
+        assertTrue("MainActivity 应在窗口获得焦点时复核高刷模式", mainActivityCode.contains("override fun onWindowFocusChanged"))
+        assertTrue("MainActivity 应在 Android 15+ 显式声明高刷新率投票", mainActivityCode.contains("setRequestedFrameRate"))
+
+        val interludeDotsCode = File(root, "app/src/main/java/com/concept/music/ui/components/LyricInterludeDots.kt").readText(Charsets.UTF_8)
+        assertFalse("间奏三点不应硬限 60 FPS 拖累全窗口 120Hz 满帧", interludeDotsCode.contains("14_500_000L"))
 
         val npSheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应综合外部可见性、息屏状态与内部弹窗计算 isPlayerRenderActive", npSheetCode.contains("isPlayerRenderActive"))

@@ -152,13 +152,14 @@ internal fun CarCockpitStage(
             renderCaps.enableAnimatedBackground
         ) {
             var lastNanos = 0L
-            val minIntervalNanos = if (renderCaps.backgroundMaxFps > 0) (1_000_000_000L / renderCaps.backgroundMaxFps) else 33_333_333L
+            val rawIntervalNanos = if (renderCaps.backgroundMaxFps > 0) (1_000_000_000L / renderCaps.backgroundMaxFps) else 33_333_333L
+            val minIntervalNanos = (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
             var lastTick = 0L
             while (isActive) {
                 withFrameNanos { nanos ->
-                    if (lastTick > 0L && (nanos - lastTick) < minIntervalNanos) return@withFrameNanos
+                    if (minIntervalNanos > 0L && lastTick > 0L && (nanos - lastTick) < minIntervalNanos) return@withFrameNanos
                     lastTick = nanos
-                    val dt = if (lastNanos == 0L) 0.033f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.1f)
+                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.002f, 0.1f)
                     lastNanos = nanos
                     vinylRotationDeg = (vinylRotationDeg + dt * 20f) % 360f
                 }

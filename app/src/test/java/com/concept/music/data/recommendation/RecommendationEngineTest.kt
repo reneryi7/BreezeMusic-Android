@@ -365,4 +365,79 @@ class RecommendationEngineTest {
         )
         assertEquals(2, fallback.size)
     }
+
+    @Test
+    fun albumCacheDoesNotPolluteTrackContentFlagsAndDailyRecommendPreservesAllTracks() {
+        val tagCache = SongTagMetadataCache(null)
+        val prefRepo = RecommendationPreferenceRepository(null)
+        prefRepo.activateUser("u_iso", isLoggedIn = false)
+        kotlinx.coroutines.runBlocking {
+            prefRepo.updateSongLangWeight("u_iso", SongLangTag.LIVE, 0, musicRepo = null, isLoggedIn = false)
+            prefRepo.updateSongLangWeight("u_iso", SongLangTag.INSTRUMENTAL, 0, musicRepo = null, isLoggedIn = false)
+            prefRepo.updateSongLangWeight("u_iso", SongLangTag.ENGLISH, 0, musicRepo = null, isLoggedIn = false)
+        }
+        val pref = prefRepo.currentPreference("u_iso")
+
+        // 1. 同专辑内一首 Live 曲写入缓存后，绝不能污染同专辑正常录音室单曲的 contentFlags
+        val liveTrack = Song(
+            id = "s_live",
+            hash = String.format("%032x", 9101),
+            title = "晴天 (Live)",
+            artist = "周杰伦",
+            album = "叶惠美 演唱会版",
+            albumId = "alb_shared_01"
+        )
+        val studioTrack = Song(
+            id = "s_studio",
+            hash = String.format("%032x", 9102),
+            title = "以父之名",
+            artist = "周杰伦",
+            album = "叶惠美 演唱会版",
+            albumId = "alb_shared_01"
+        )
+        tagCache.put(
+            liveTrack,
+            SongTagMeta(
+                languageCode = SongLangTag.MANDARIN.code,
+                isInferredLanguage = false,
+                contentFlags = setOf(SongLangTag.LIVE.code),
+                rawLanguage = "国语"
+            ),
+            persist = false
+        )
+        val studioMeta = tagCache.resolveFast(studioTrack)
+        assertEquals(SongLangTag.MANDARIN.code, studioMeta.languageCode)
+        assertFalse("同专辑 Live 曲目的 contentFlags 不得串染至同专辑录音室单曲", SongLangTag.LIVE.code in studioMeta.contentFlags)
+        assertFalse("专辑名包含演唱会字样的正常录音室单曲不应被硬屏蔽", prefRepo.isHardBlocked(studioTrack, studioMeta, pref))
+
+        // 2. 专辑名或泛化标签包含“钢琴/BGM”的人声曲目不应误判为纯音乐；华语歌手英文标题无权威语种时不应误杀
+        val pianoAlbumVocal = Song(
+            id = "s_piano_alb",
+            hash = String.format("%032x", 9103),
+            title = "夜曲",
+            artist = "周杰伦",
+            album = "十一月的萧邦 钢琴精选"
+        )
+        val pianoFlags = SongTagMetadataCache.detectContentFlags(pianoAlbumVocal, rawLanguage = "国语", rawTags = listOf("钢琴", "伤感"))
+        assertFalse("专辑名或泛标签含钢琴的人声歌曲不得误标纯音乐", SongLangTag.INSTRUMENTAL.code in pianoFlags)
+
+        val chineseSingerEnglishTitle = Song(
+            id = "s_gem_en",
+            hash = String.format("%032x", 9104),
+            title = "Bubble",
+            artist = "G.E.M."
+        )
+        val inferredMeta = tagCache.resolveFast(chineseSingerEnglishTitle)
+        assertFalse("未确认权威语种的英文标题华语歌手单曲不应因字符推断遭英语硬屏蔽误杀", prefRepo.isHardBlocked(chineseSingerEnglishTitle, inferredMeta, pref))
+
+        // 3. 源码回归守卫：HomeViewModel 保持每日推荐原始完整 30 首（与桌面端一致），且 MusicRepository 补齐双通道容灾
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val homeVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readText(Charsets.UTF_8)
+        assertFalse("HomeViewModel 不应对每日推荐执行客户端硬屏蔽删歌", homeVmCode.contains("filterDailyRecommendHardBlocked"))
+        val musicRepoCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepository.kt").readText(Charsets.UTF_8)
+        assertTrue("MusicRepository.dailyRecommend 应具备 platform=ios 备选通道", musicRepoCode.contains("\"platform\" to \"ios\""))
+        assertTrue("MusicRepository.dailyRecommend 应具备 everyday_style_recommend 容灾通道", musicRepoCode.contains("/everydayrec.service/everyday_style_recommend"))
+    }
 }
