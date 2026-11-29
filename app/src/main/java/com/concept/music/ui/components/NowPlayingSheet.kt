@@ -122,6 +122,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.LyricData
+import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongDetailInfo
 import com.concept.music.service.AudioEffectManager
@@ -139,6 +140,7 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
+import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -348,6 +350,7 @@ fun NowPlayingSheet(
     onSyncCarLyricOffset: () -> Unit = {},
     useHoistedBackHandler: Boolean = false,
     onRegisterInnerBackHandler: (((() -> Boolean))?) -> Unit = {},
+    isVisibleOnScreen: Boolean = true,
     positionProvider: () -> Long = { currentPositionMs }
 ) {
     if (song == null) return
@@ -432,21 +435,23 @@ fun NowPlayingSheet(
         }
     }
 
-    // 严格限制横屏自动触发范围：
-    // 1. 仅在封面播放页 (!showLyricView) 且未打开其它弹窗时才允许通过横放手机进入横屏；
-    // 2. 必须同时满足：已开启「设备动作与方向」权限 + 手机系统「自动旋转」开关处于打开状态。
+    // 严格限制横屏自动触发与动态渲染范围：
+    // 1. 结合外部播放页可见态 (isVisibleOnScreen)、屏幕亮屏交互与窗口可见态 (rememberIsScreenActiveAndVisible)
+    //    以及内部全屏弹窗遮挡，统一生成 isPlayerRenderActive，确保不在播放页、被遮挡或熄屏时全部 0 FPS 彻底停渲；
+    // 2. 横放进横屏仅在封面播放页 (!showLyricView) 且无弹窗遮挡时触发。
     var showCarQuickControlSheet by remember { mutableStateOf(false) }
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-    val canSensorTriggerLandscape = isLifecycleStarted &&
+    val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
+    val isInnerFullScreenOverlayOpen = showAudioEffectScreen || showCoverPreviewDialog || showLyricPosterDialog
+    val isPlayerRenderActive = isVisibleOnScreen && isScreenActiveAndVisible && !isInnerFullScreenOverlayOpen
+    val canSensorTriggerLandscape = isPlayerRenderActive &&
         !showLyricView &&
         !showQueueSheet &&
         !showMoreControlSheet &&
         !showCarQuickControlSheet &&
         !showLyricSettingsDialog &&
-        !showLyricPosterDialog &&
         !showShareSongSheet &&
         motionOrientationPermissionEnabled
-    val shouldListenOrientationSensor = isLifecycleStarted &&
+    val shouldListenOrientationSensor = isPlayerRenderActive &&
         (canSensorTriggerLandscape || (isLandscapeMode && enteredLandscapeViaSensor))
 
     DisposableEffect(context, shouldListenOrientationSensor, canSensorTriggerLandscape, isLandscapeMode, enteredLandscapeViaSensor) {
@@ -614,11 +619,11 @@ fun NowPlayingSheet(
     val sheetDragScope = rememberCoroutineScope()
     val verticalDragAnim = remember { Animatable(0f) }
 
-    // 仅在黑胶封面模式且封面页处于前台可见时驱动连续旋转相位；切至全屏歌词页或退后台时自动挂起 120Hz 旋转循环
+    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页或熄屏时自动挂起旋转循环
     val rotationAnim = remember(song.id) { Animatable(0f) }
     var wasVinylPlaying by remember(song.id) { mutableStateOf(isPlaying) }
-    val shouldSpinVinyl = isPlaying && isLifecycleStarted && !showLyricView && coverStyle == CoverStyle.VINYL
-    LaunchedEffect(shouldSpinVinyl, isPlaying, song.id, coverStyle) {
+    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL
+    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, song.id, coverStyle) {
         if (coverStyle == CoverStyle.VINYL) {
             if (shouldSpinVinyl) {
                 wasVinylPlaying = true
@@ -629,7 +634,7 @@ fun NowPlayingSheet(
                         animationSpec = tween(durationMillis = 20000, easing = LinearEasing)
                     )
                 }
-            } else if (wasVinylPlaying && !isPlaying && isLifecycleStarted && !showLyricView) {
+            } else if (wasVinylPlaying && !isPlaying && isPlayerRenderActive && (!showLyricView || effectiveLandscape)) {
                 wasVinylPlaying = false
                 // 物理摩擦惯性减速停转：
                 // 播放态恒定角速度 ω0 = 360° / 20000ms = 18°/s；
@@ -648,11 +653,11 @@ fun NowPlayingSheet(
 
     // 顶层驻留圆角封面色散相位、呼吸脉冲与缩放弹簧状态：
     // 置于 AnimatedContent(showLyricView) 之上，确保进出歌词页或切换横竖屏时相位与光晕状态永不销毁重置，
-    // 同时仅在封面页可见且处于圆角流光模式时才运行 120Hz 相位积分
+    // 同时仅在封面页真正可见且无遮挡时才运行相位积分
     val sharedRoundedCoverMotionState = rememberRoundedCoverMotionState(
         isPlaying = isPlaying,
         songKey = song.coverUrl.ifBlank { song.id },
-        activeAndVisible = isLifecycleStarted && !showLyricView && coverStyle == CoverStyle.SQUARE
+        activeAndVisible = isPlayerRenderActive && !showLyricView && !effectiveLandscape && coverStyle == CoverStyle.SQUARE
     )
 
     // 封面智能动态流光取色（支持主色、副色、第三极光点缀色三色提取）
@@ -821,7 +826,7 @@ fun NowPlayingSheet(
     ) {
         val dimAlpha = if (showLyricView || effectiveLandscape) lyricBackgroundDim.coerceIn(0.40f, 0.92f) else 0.78f
 
-        // 1. 多模式可切换沉浸式背景层（支持三色流光弥散、无封面三色极光、实时音频同频律动光晕与深空暗夜星尘）
+        // 1. 多模式无限演化沉浸式背景层（支持三色流光弥散、无理频液态流体极光、实时音频同频律动光晕与连续物理星尘；离页/遮挡/熄屏自动 0 FPS 停渲）
         NowPlayingSelectableBackground(
             coverUrl = song.coverUrl,
             backgroundStyle = playerBackgroundStyle,
@@ -833,7 +838,8 @@ fun NowPlayingSheet(
             meshColorTertiary = meshColorTertiary,
             accentPrimary = activeAccentColor,
             accentSecondary = activeSecondaryAccent,
-            accentTertiary = activeTertiaryAccent
+            accentTertiary = activeTertiaryAccent,
+            renderActive = isPlayerRenderActive
         )
 
         AnimatedContent(
@@ -908,7 +914,8 @@ fun NowPlayingSheet(
                     },
                     onOpenAudioEffect = openViperAction,
                     onOpenComments = onOpenComments,
-                    onOpenMoreSheet = { showMoreControlSheet = true }
+                    onOpenMoreSheet = { showMoreControlSheet = true },
+                    isRenderActive = isPlayerRenderActive
                 )
             } else {
                 // 2. 竖屏主体内容区（平板竖屏/分屏下受控最大宽度居中展示，避免进度条与按钮过度拉宽）
@@ -1088,7 +1095,8 @@ fun NowPlayingSheet(
                             onCyclePlayMode = onCyclePlayMode,
                             onOpenQueue = { showQueueSheet = true },
                             onOpenComments = onOpenComments,
-                            onLongPressCover = { showCoverPreviewDialog = true }
+                            onLongPressCover = { showCoverPreviewDialog = true },
+                            isRenderActive = isPlayerRenderActive && !showLyricView
                         )
                     } else {
                         RedesignedDedicatedLyricPage(
@@ -1115,6 +1123,7 @@ fun NowPlayingSheet(
                             lyricHighlightTheme = lyricHighlightTheme,
                             dynamicCoverAccent = activeAccentColor,
                             dynamicCoverSecondary = activeSecondaryAccent,
+                            isRenderActive = isPlayerRenderActive && showLyricView,
                             onLineClick = onSeekToLyricLine,
                             onReturnToCover = { showLyricView = false },
                             onTogglePlay = onTogglePlay,
@@ -1381,503 +1390,7 @@ fun NowPlayingSheet(
     }
 }
 
-@Composable
-internal fun NowPlayingSelectableBackground(
-    coverUrl: String,
-    backgroundStyle: PlayerBackgroundStyle,
-    isPlaying: Boolean,
-    showLyricView: Boolean,
-    dimAlpha: Float,
-    meshColorPrimary: Color,
-    meshColorSecondary: Color,
-    meshColorTertiary: Color = Color(0xFF191B38),
-    accentPrimary: Color,
-    accentSecondary: Color,
-    accentTertiary: Color = ConceptVioletAccent,
-    maxFps: Int = 0,
-    enableAnimatedEffect: Boolean = true
-) {
-    val context = LocalContext.current
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-
-    // 播放 <-> 暂停连续动量因子：暂停时从 1f 丝滑减速至 0f (880ms)，恢复播放时从 0f 原位柔和加速至 1f，彻底消除暂停/播放切换时的位置跳变
-    val playMomentum by animateFloatAsState(
-        targetValue = if (isPlaying && isLifecycleStarted && enableAnimatedEffect) 1f else 0f,
-        animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing),
-        label = "bgPlayMomentum"
-    )
-
-    var phase by remember { mutableFloatStateOf(0.85f) }
-    var secPhase by remember { mutableFloatStateOf(1.45f) }
-    var pulsePhase by remember { mutableFloatStateOf(0f) }
-
-    // 律动光晕模式专用的实时音频能量追踪状态（读取 ConceptMasteringAudioProcessor 实时计算的歌曲低/中/高频与节拍脉冲）
-    var liveBassEnergy by remember { mutableFloatStateOf(0.08f) }
-    var liveMidEnergy by remember { mutableFloatStateOf(0.06f) }
-    var liveHighEnergy by remember { mutableFloatStateOf(0.05f) }
-    var liveBeatImpulse by remember { mutableFloatStateOf(0f) }
-
-    val isAnimatedBackground = enableAnimatedEffect && (
-        backgroundStyle == PlayerBackgroundStyle.FLUID_AURORA ||
-            backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO ||
-            backgroundStyle == PlayerBackgroundStyle.STARLIGHT_NEBULA
-        )
-
-    // 车机独立包按需开关 DSP 频谱遥测：仅在前台可见且处于「律动光晕」动态模式时采样三频 RMS，切后台或换背景直接零算力旁路
-    DisposableEffect(isLifecycleStarted, backgroundStyle, enableAnimatedEffect) {
-        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-            com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled =
-                isLifecycleStarted && enableAnimatedEffect && backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO
-        }
-        onDispose {
-            if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled = false
-            }
-        }
-    }
-
-    LaunchedEffect(backgroundStyle, isPlaying, playMomentum > 0.002f, isLifecycleStarted, enableAnimatedEffect, maxFps) {
-        if (isLifecycleStarted && isAnimatedBackground && (isPlaying || playMomentum > 0.002f || liveBassEnergy > 0.09f || liveBeatImpulse > 0.005f)) {
-            var waveClock = 0f
-            var lastNanos = 0L
-            var lastEmittedNanos = 0L
-            val minFrameIntervalNanos = if (maxFps > 0) (1_000_000_000L / maxFps.coerceIn(10, 120)) else 0L
-            val twoPi = (2.0 * PI).toFloat()
-            while (isActive) {
-                var keepRunning = false
-                withFrameNanos { nanos ->
-                    if (minFrameIntervalNanos > 0L && lastEmittedNanos > 0L && (nanos - lastEmittedNanos) < minFrameIntervalNanos) {
-                        keepRunning = true
-                        return@withFrameNanos
-                    }
-                    lastEmittedNanos = nanos
-                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.12f)
-                    lastNanos = nanos
-                    val m = playMomentum.coerceIn(0f, 1f)
-
-                    if (m > 0.001f) {
-                        phase = (phase + dt * 0.349f * m) % twoPi
-                        secPhase = (secPhase + dt * 0.546f * m) % twoPi
-                        pulsePhase = (pulsePhase + dt * 2.416f * m) % twoPi
-                        keepRunning = true
-                    }
-
-                    if (backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO) {
-                        waveClock = (waveClock + dt * m) % 628.318f
-                        val telemetryActive = isPlaying && com.concept.music.service.AudioRhythmTelemetry.isActive()
-                        val rawBass = if (telemetryActive) {
-                            com.concept.music.service.AudioRhythmTelemetry.bassEnergy
-                        } else {
-                            0.24f + 0.14f * abs(sin(waveClock * 2.2f))
-                        }
-                        val rawMid = if (telemetryActive) {
-                            com.concept.music.service.AudioRhythmTelemetry.midEnergy
-                        } else {
-                            0.20f + 0.12f * abs(cos(waveClock * 1.8f + 0.7f))
-                        }
-                        val rawHigh = if (telemetryActive) {
-                            com.concept.music.service.AudioRhythmTelemetry.highEnergy
-                        } else {
-                            0.16f + 0.10f * abs(sin(waveClock * 2.9f + 1.4f))
-                        }
-                        val rawBeat = if (telemetryActive) {
-                            com.concept.music.service.AudioRhythmTelemetry.beatImpulse
-                        } else {
-                            0.12f * abs(sin(waveClock * 2.6f)).pow(3)
-                        }
-
-                        // 按播放动量 m 平滑收放能量，使播放->暂停与暂停->播放拥有连续丝滑的呼吸阻尼过渡
-                        val targetBass = 0.08f + (rawBass - 0.08f) * m
-                        val targetMid = 0.06f + (rawMid - 0.06f) * m
-                        val targetHigh = 0.05f + (rawHigh - 0.05f) * m
-                        val targetBeat = rawBeat * m
-
-                        liveBassEnergy += (targetBass - liveBassEnergy) * (if (targetBass > liveBassEnergy) 0.28f else 0.10f)
-                        liveMidEnergy += (targetMid - liveMidEnergy) * (if (targetMid > liveMidEnergy) 0.25f else 0.10f)
-                        liveHighEnergy += (targetHigh - liveHighEnergy) * (if (targetHigh > liveHighEnergy) 0.30f else 0.12f)
-                        liveBeatImpulse += (targetBeat - liveBeatImpulse) * (if (targetBeat > liveBeatImpulse) 0.36f else 0.12f)
-
-                        if (abs(liveBassEnergy - 0.08f) > 0.004f || liveBeatImpulse > 0.004f) {
-                            keepRunning = true
-                        }
-                    }
-                }
-                if (!keepRunning && !isPlaying && playMomentum <= 0.002f) {
-                    break
-                }
-            }
-        }
-    }
-
-    val pulse = 0.96f + (0.04f + 0.12f * playMomentum) * (0.5f + 0.5f * sin(pulsePhase))
-
-    // 采用 AnimatedContent 包裹五种背景预设，确保切换背景或切歌时图层独立无残留
-    AnimatedContent(
-        targetState = backgroundStyle,
-        transitionSpec = {
-            fadeIn(animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing))
-                .togetherWith(fadeOut(animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)))
-        },
-        modifier = Modifier.fillMaxSize(),
-        label = "NowPlayingBackgroundStyleTransition"
-    ) { activeStyle ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (activeStyle) {
-                PlayerBackgroundStyle.COVER_BLUR -> {
-                    // 还原原版封面虚化视觉，同时将请求尺寸与黑胶唱盘统一为 400x400，彻底修复原版切歌时因 24x24 缓存未命中导致莫名变糊的 BUG
-                    if (coverUrl.isNotEmpty()) {
-                        val bgImageModel = remember(coverUrl) {
-                            ImageRequest.Builder(context)
-                                .data(coverUrl)
-                                .size(400, 400)
-                                .allowHardware(false)
-                                .crossfade(true)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = bgImageModel,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.High,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFF070B12).copy(alpha = dimAlpha),
-                                        Color(0xFF0D1422).copy(alpha = (dimAlpha + 0.06f).coerceAtMost(0.95f)),
-                                        Color(0xFF060910).copy(alpha = (dimAlpha + 0.12f).coerceAtMost(0.97f))
-                                    )
-                                )
-                            )
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        meshColorPrimary.copy(alpha = if (showLyricView) 0.44f else 0.56f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(240f, 360f),
-                                    radius = 980f
-                                )
-                            )
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        meshColorSecondary.copy(alpha = if (showLyricView) 0.38f else 0.48f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(820f, 1420f),
-                                    radius = 1080f
-                                )
-                            )
-                    )
-                }
-
-                PlayerBackgroundStyle.FLUID_AURORA -> {
-                    // 纯净三色流体极光（不显示专辑封面，基于封面提取的三种色彩 + 深邃色阶平滑交融流动）
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val h = size.height
-                        val maxDim = maxOf(w, h).coerceAtLeast(1f)
-
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF060A14),
-                                    meshColorPrimary.copy(alpha = 0.72f),
-                                    meshColorSecondary.copy(alpha = 0.64f),
-                                    Color(0xFF050811)
-                                )
-                            )
-                        )
-
-                        val orb1 = Offset(
-                            w * (0.26f + 0.22f * cos(phase)),
-                            h * (0.24f + 0.14f * sin(phase))
-                        )
-                        val orb2 = Offset(
-                            w * (0.74f + 0.20f * sin(phase * 0.85f + 1.2f)),
-                            h * (0.48f + 0.16f * cos(phase * 0.9f))
-                        )
-                        val orb3 = Offset(
-                            w * (0.38f + 0.24f * sin(secPhase * 0.85f + 2.2f)),
-                            h * (0.76f + 0.12f * cos(phase * 0.75f))
-                        )
-                        val orb4 = Offset(
-                            w * (0.64f - 0.18f * cos(secPhase + 0.8f)),
-                            h * (0.28f + 0.15f * sin(phase * 0.7f + 1.9f))
-                        )
-
-                        // 第一流体主色光团 (Primary Fluid Bloom)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentPrimary.copy(alpha = 0.42f),
-                                    meshColorPrimary.copy(alpha = 0.24f),
-                                    Color.Transparent
-                                ),
-                                center = orb1,
-                                radius = maxDim * 0.62f * pulse
-                            ),
-                            center = orb1,
-                            radius = maxDim * 0.62f * pulse
-                        )
-
-                        // 第二流体副色光团 (Secondary Fluid Bloom)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentSecondary.copy(alpha = 0.38f),
-                                    meshColorSecondary.copy(alpha = 0.22f),
-                                    Color.Transparent
-                                ),
-                                center = orb2,
-                                radius = maxDim * 0.58f * (1.98f - pulse * 0.98f)
-                            ),
-                            center = orb2,
-                            radius = maxDim * 0.58f * (1.98f - pulse * 0.98f)
-                        )
-
-                        // 第三流体极光色团 (Tertiary Fluid Bloom)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentTertiary.copy(alpha = 0.36f),
-                                    meshColorTertiary.copy(alpha = 0.26f),
-                                    Color.Transparent
-                                ),
-                                center = orb3,
-                                radius = maxDim * 0.65f * pulse
-                            ),
-                            center = orb3,
-                            radius = maxDim * 0.65f * pulse
-                        )
-
-                        // 伴随融合流体晕染层，使三种颜色过渡更加饱满丝滑
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentTertiary.copy(alpha = 0.22f),
-                                    accentPrimary.copy(alpha = 0.12f),
-                                    Color.Transparent
-                                ),
-                                center = orb4,
-                                radius = maxDim * 0.52f
-                            ),
-                            center = orb4,
-                            radius = maxDim * 0.52f
-                        )
-
-                        if (showLyricView) {
-                            drawRect(color = Color(0xFF060911).copy(alpha = (dimAlpha * 0.55f).coerceIn(0.20f, 0.78f)))
-                        }
-                    }
-                }
-
-                PlayerBackgroundStyle.RHYTHM_HALO -> {
-                    // 还原原版三层同心圆光晕视觉，同时保留根据当前播放歌曲真实音频能量同频律动与播放/暂停平滑阻尼过渡
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    meshColorPrimary.copy(alpha = 0.85f),
-                                    Color(0xFF080D18),
-                                    Color(0xFF05080F)
-                                )
-                            )
-                        )
-                        val center = Offset(size.width * 0.5f, size.height * 0.40f)
-                        val baseR = size.width * 0.36f
-                        for (ring in 3 downTo 1) {
-                            val ringEnergy = when (ring) {
-                                3 -> liveBassEnergy * 0.55f + liveBeatImpulse * 0.35f
-                                2 -> liveMidEnergy * 0.50f + liveBassEnergy * 0.25f + liveBeatImpulse * 0.25f
-                                else -> liveHighEnergy * 0.45f + liveMidEnergy * 0.30f + liveBeatImpulse * 0.22f
-                            }
-                            val activeScale = (0.94f + ringEnergy * 0.34f).coerceIn(0.90f, 1.32f)
-                            val dynamicPulse = pulse * (1f - playMomentum) + activeScale * playMomentum
-                            val r = baseR * (1f + ring * 0.24f) * dynamicPulse
-                            val alphaBoost = 1f + ringEnergy * 0.55f * playMomentum
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        accentPrimary.copy(alpha = ((0.22f * alphaBoost) / ring).coerceAtMost(0.42f)),
-                                        accentSecondary.copy(alpha = ((0.12f * alphaBoost) / ring).coerceAtMost(0.26f)),
-                                        Color.Transparent
-                                    ),
-                                    center = center,
-                                    radius = r
-                                ),
-                                center = center,
-                                radius = r
-                            )
-                            drawCircle(
-                                color = accentPrimary.copy(alpha = ((0.15f * alphaBoost) / ring).coerceAtMost(0.32f)),
-                                center = center,
-                                radius = r * 0.78f,
-                                style = Stroke(width = 1.4.dp.toPx())
-                            )
-                        }
-                        if (showLyricView) {
-                            drawRect(color = Color(0xFF050811).copy(alpha = (dimAlpha * 0.55f).coerceIn(0.20f, 0.78f)))
-                        }
-                    }
-                }
-
-                PlayerBackgroundStyle.STARLIGHT_NEBULA -> {
-                    // 保留深空星云与柔和圆点星尘美化，彻底去掉十字星芒线条与流星线条，并支持播放/暂停平滑减速过渡
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val h = size.height
-                        val maxDim = maxOf(w, h).coerceAtLeast(1f)
-
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF040711),
-                                    meshColorPrimary.copy(alpha = 0.80f),
-                                    meshColorTertiary.copy(alpha = 0.68f),
-                                    Color(0xFF03050B)
-                                )
-                            )
-                        )
-
-                        val neb1 = Offset(
-                            w * (0.28f + 0.08f * cos(phase)),
-                            h * (0.30f + 0.06f * sin(phase))
-                        )
-                        val neb2 = Offset(
-                            w * (0.74f - 0.07f * sin(phase * 0.8f)),
-                            h * (0.64f + 0.06f * cos(phase * 0.8f))
-                        )
-                        val neb3 = Offset(
-                            w * (0.48f + 0.09f * sin(secPhase)),
-                            h * (0.46f - 0.05f * cos(secPhase))
-                        )
-
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentPrimary.copy(alpha = 0.25f * pulse),
-                                    meshColorPrimary.copy(alpha = 0.16f),
-                                    Color.Transparent
-                                ),
-                                center = neb1,
-                                radius = maxDim * 0.56f
-                            ),
-                            center = neb1,
-                            radius = maxDim * 0.56f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentSecondary.copy(alpha = 0.20f),
-                                    meshColorSecondary.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                ),
-                                center = neb2,
-                                radius = maxDim * 0.52f
-                            ),
-                            center = neb2,
-                            radius = maxDim * 0.52f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentTertiary.copy(alpha = 0.18f),
-                                    Color.Transparent
-                                ),
-                                center = neb3,
-                                radius = maxDim * 0.46f * pulse
-                            ),
-                            center = neb3,
-                            radius = maxDim * 0.46f * pulse
-                        )
-
-                        // 柔和圆点星尘（无十字星芒线条）
-                        val normPhase = phase / (2f * PI.toFloat())
-                        for (i in 0 until 48) {
-                            val layer = i % 3
-                            val seedX = ((i * 73 + 19) % 97) / 97f
-                            val seedY = ((i * 41 + 11) % 89) / 89f
-                            val speed = when (layer) {
-                                0 -> 0.08f
-                                1 -> 0.14f
-                                else -> 0.20f
-                            }
-                            val driftY = (seedY - normPhase * speed + 1f) % 1f
-                            val driftX = (seedX + 0.02f * sin(phase + i * 0.7f)).coerceIn(0.03f, 0.97f)
-                            val twinkle = (0.32f + 0.68f * abs(sin(secPhase * (0.9f + (i % 4) * 0.26f) + i * 1.3f))).coerceIn(0.18f, 1f)
-
-                            val sx = w * driftX
-                            val sy = h * driftY
-                            val sr = when (layer) {
-                                0 -> 1.0f.dp.toPx()
-                                1 -> 1.5f.dp.toPx()
-                                else -> 2.1f.dp.toPx()
-                            }
-                            val starColor = when (i % 5) {
-                                0 -> accentPrimary
-                                1 -> accentSecondary
-                                2 -> accentTertiary
-                                3 -> Color(0xFFFFF4D6)
-                                else -> Color.White
-                            }
-
-                            if (layer >= 1) {
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            starColor.copy(alpha = 0.28f * twinkle),
-                                            Color.Transparent
-                                        ),
-                                        center = Offset(sx, sy),
-                                        radius = sr * 3.2f
-                                    ),
-                                    center = Offset(sx, sy),
-                                    radius = sr * 3.2f
-                                )
-                            }
-
-                            drawCircle(
-                                color = starColor.copy(alpha = (0.42f + layer * 0.20f).coerceAtMost(0.90f) * twinkle),
-                                radius = sr,
-                                center = Offset(sx, sy)
-                            )
-                        }
-
-                        if (showLyricView) {
-                            drawRect(color = Color(0xFF050811).copy(alpha = (dimAlpha * 0.50f).coerceIn(0.18f, 0.75f)))
-                        }
-                    }
-                }
-
-                PlayerBackgroundStyle.DEEP_OLED -> {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawRect(color = Color(0xFF04060A))
-                        val dimFactor = (1.35f - dimAlpha).coerceIn(0.25f, 1.0f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentPrimary.copy(alpha = (if (showLyricView) 0.14f else 0.18f) * dimFactor),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.38f),
-                                radius = size.width * 0.62f
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.38f),
-                            radius = size.width * 0.62f
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
+// NowPlayingSelectableBackground 已迁移重构为独立无限演化低功耗引擎：NowPlayingAmbientBackgroundEngine.kt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2233,7 +1746,8 @@ private fun CoverPlayerPageContent(
     onCyclePlayMode: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenComments: () -> Unit,
-    onLongPressCover: () -> Unit = {}
+    onLongPressCover: () -> Unit = {},
+    isRenderActive: Boolean = true
 ) {
     val favBurstAnim = remember { Animatable(1f) }
     var prevFavState by remember { mutableStateOf(isFavorite) }
@@ -2475,7 +1989,9 @@ private fun CoverPlayerPageContent(
             lyricData = lyricData,
             currentLyricIndex = effectivePreviewIndex,
             currentPositionMs = effectivePreviewPosMs,
+            durationMs = durationMs,
             isPlaying = isPlaying && previewScrubPos == null,
+            isRenderActive = isRenderActive,
             positionProvider = effectivePreviewPosProvider,
             showTranslation = showTranslation && showTranslationButton,
             showPhonetic = showPhonetic && showPhoneticButton,
@@ -2577,6 +2093,7 @@ private fun CoverPlayerPageContent(
             climaxEndMs = climaxEndMs,
             highlightClimaxRange = highlightClimaxRange,
             isPlaying = isPlaying,
+            isRenderActive = isRenderActive,
             playMode = playMode,
             accentPrimary = accentPrimary,
             accentSecondary = accentSecondary,
@@ -2599,7 +2116,9 @@ private fun FullWidthLyricPreviewSection(
     lyricData: LyricData,
     currentLyricIndex: Int,
     currentPositionMs: Long,
+    durationMs: Long = 0L,
     isPlaying: Boolean = true,
+    isRenderActive: Boolean = true,
     positionProvider: () -> Long = { currentPositionMs },
     showTranslation: Boolean,
     showPhonetic: Boolean,
@@ -2609,17 +2128,32 @@ private fun FullWidthLyricPreviewSection(
     accentSecondary: Color = ConceptCyanAccent,
     onLyricClick: () -> Unit
 ) {
+    val timeline = remember(lyricData, durationMs) {
+        lyricData.buildTimeline(songDurationMs = durationMs)
+    }
+    val activeTimelineIndex = rememberActiveTimelineIndex(
+        timeline = timeline,
+        currentLyricIndex = currentLyricIndex,
+        currentPositionMs = currentPositionMs,
+        isPlaying = isPlaying,
+        isRenderActive = isRenderActive,
+        positionProvider = positionProvider
+    )
+    val activeTimelineItem = timeline.items.getOrNull(activeTimelineIndex)
+    val activeInterlude = activeTimelineItem as? LyricTimelineItem.Interlude
+    val activeVocalItem = activeTimelineItem as? LyricTimelineItem.Vocal
+
+    val currentLineObj = activeVocalItem?.line ?: lyricData.lines.getOrNull(currentLyricIndex)
+    val currentLineHasWordTiming = activeInterlude == null && currentLineObj?.hasWordTiming == true
+
     var sampledPositionMs by remember { mutableLongStateOf(positionProvider()) }
-    LaunchedEffect(currentPositionMs, currentLyricIndex) {
+    LaunchedEffect(currentPositionMs, currentLyricIndex, activeTimelineIndex) {
         sampledPositionMs = positionProvider()
     }
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-    val currentLineHasWordTiming = lyricData.lines.getOrNull(currentLyricIndex)?.hasWordTiming == true
-    val hasInterludeCandidate = remember(lyricData, currentLyricIndex) {
-        lyricData.hasInterludeCandidateAt(currentLyricIndex)
-    }
-    LaunchedEffect(isPlaying, isLifecycleStarted, currentLyricIndex, lyricWordByWord, currentLineHasWordTiming, hasInterludeCandidate, positionProvider) {
-        if (isPlaying && isLifecycleStarted && ((lyricWordByWord && currentLineHasWordTiming) || hasInterludeCandidate)) {
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val effectiveRenderActive = isRenderActive && isScreenVisible
+    LaunchedEffect(isPlaying, effectiveRenderActive, activeTimelineIndex, lyricWordByWord, currentLineHasWordTiming, positionProvider) {
+        if (isPlaying && effectiveRenderActive && lyricWordByWord && currentLineHasWordTiming) {
             while (isActive) {
                 withFrameMillis {
                     sampledPositionMs = positionProvider()
@@ -2642,62 +2176,10 @@ private fun FullWidthLyricPreviewSection(
         Color(lyricHighlightTheme.secondaryHex)
     }
 
-    val currentLineObj = lyricData.lines.getOrNull(currentLyricIndex)
-    val mainText = currentLineObj?.text?.takeIf { it.isNotBlank() } ?: "轻触展开全屏歌词"
-    val phoneticText = if (showPhonetic) currentLineObj?.phonetic?.takeIf { it.isNotBlank() } else null
-    val subText = if (showTranslation && !currentLineObj?.translation.isNullOrBlank()) {
-        currentLineObj?.translation.orEmpty()
-    } else {
-        lyricData.lines.getOrNull(currentLyricIndex + 1)?.text.orEmpty()
-    }
-
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
-    val mainFontSp = if (isLargeScreen) 23.5.sp else 19.5.sp
-    val mainLineHeightSp = if (isLargeScreen) 32.sp else 26.5.sp
-    val singleLinePx = with(density) { mainLineHeightSp.toPx() }.coerceAtLeast(1f)
-    val threeLineViewportPx = singleLinePx * 3.05f
-    var measuredMainHeightPx by remember(currentLyricIndex, mainText) { mutableIntStateOf(0) }
-    val wordTopYMap = remember(currentLyricIndex, mainText) { mutableStateMapOf<Int, Float>() }
-
-    val actualLineCount = remember(measuredMainHeightPx, singleLinePx) {
-        if (measuredMainHeightPx <= 0) 1
-        else (measuredMainHeightPx.toFloat() / singleLinePx).roundToInt().coerceAtLeast(1)
-    }
-    // 当主歌词行数 >= 3 行时（超长歌词），三行视口全部用于渲染当前句并开启混动滚动，不显示下一句或翻译
-    val isSuperLongLyric = actualLineCount >= 3
-
-    val maxScrollPx = (measuredMainHeightPx.toFloat() - threeLineViewportPx).coerceAtLeast(0f)
-    val targetScrollPx = if (!isSuperLongLyric || maxScrollPx <= 1f || currentLineObj == null) {
-        0f
-    } else if (currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-        val activeWordIdx = currentLineObj.words.indexOfLast { livePositionMs >= it.startTimeMs }
-            .coerceAtLeast(0)
-        val activeWordY = wordTopYMap[activeWordIdx] ?: 0f
-        // 当演唱推进到第 2 行往后时，平滑向上混动滚动，使当前演唱行保持在三行视口中央区域
-        if (activeWordY <= singleLinePx * 0.85f) {
-            0f
-        } else {
-            (activeWordY - singleLinePx).coerceIn(0f, maxScrollPx)
-        }
-    } else {
-        val nextStartMs = lyricData.lines.getOrNull(currentLyricIndex + 1)?.startTimeMs
-            ?: (currentLineObj.startTimeMs + 5000L)
-        val lineDurationMs = (currentLineObj.durationMs.takeIf { it > 0L }
-            ?: (nextStartMs - currentLineObj.startTimeMs)).coerceAtLeast(2500L)
-        val lineProgress = ((livePositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
-            .coerceIn(0f, 1f)
-        val scrollFraction = ((lineProgress - 0.20f) / 0.68f).coerceIn(0f, 1f)
-        (scrollFraction * maxScrollPx).coerceIn(0f, maxScrollPx)
-    }
-
-    val animatedScrollY by animateFloatAsState(
-        targetValue = if (isSuperLongLyric) targetScrollPx else 0f,
-        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-        label = "superLongLyricScrollY"
-    )
-
+    val transitionKey = activeTimelineItem?.stableKey ?: "fallback_${currentLyricIndex}"
     val lineEnterAnim = remember { Animatable(1f) }
-    LaunchedEffect(currentLyricIndex, mainText) {
+    LaunchedEffect(transitionKey) {
         lineEnterAnim.snapTo(0f)
         lineEnterAnim.animateTo(
             targetValue = 1f,
@@ -2708,7 +2190,7 @@ private fun FullWidthLyricPreviewSection(
         )
     }
 
-    // 固定 92.dp 三行总高度容器（顶部对齐歌词海报按钮正下方区域），绝不随歌词长短被动抬高上方封面与右侧三按钮
+    // 固定三行总高度容器（顶部对齐歌词海报按钮正下方区域），绝不随歌词长短被动抬高上方封面与右侧三按钮
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2726,172 +2208,253 @@ private fun FullWidthLyricPreviewSection(
                 alpha = (0.32f + 0.68f * p).coerceIn(0f, 1f)
             },
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.Top
+        verticalArrangement = if (activeInterlude != null) Arrangement.Center else Arrangement.Top
     ) {
-        if (!phoneticText.isNullOrBlank() && actualLineCount == 1) {
-            Text(
-                text = phoneticText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = activePrimaryColor.copy(alpha = 0.88f),
-                    fontSize = if (isLargeScreen) 15.sp else 12.5.sp,
-                    lineHeight = if (isLargeScreen) 19.sp else 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-        }
+        if (activeInterlude != null) {
+            // 方案 A：三点作为独立的持久化歌词时间轴行，主行单独展示零跳变流光三点，下方副行柔和预告下一句即将开唱的歌词
+            val dotDiameterDp = if (isLargeScreen) 12.dp else 10.dp
+            val dotSpacingDp = if (isLargeScreen) 12.dp else 10.dp
+            val haloTrimDp = dotDiameterDp * 1.1f
+            val upcomingVocalText = activeInterlude.nextVocalLineIndex
+                ?.let { lyricData.lines.getOrNull(it)?.text }
+                ?.trim()
+                .orEmpty()
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clipToBounds()
-                .layout { measurable, constraints ->
-                    val unboundedConstraints = constraints.copy(
-                        minHeight = 0,
-                        maxHeight = Constraints.Infinity
-                    )
-                    val placeable = measurable.measure(unboundedConstraints)
-                    if (measuredMainHeightPx != placeable.height) {
-                        measuredMainHeightPx = placeable.height
-                    }
-                    val maxViewportHeightPx = threeLineViewportPx.roundToInt()
-                    val viewportHeight = placeable.height.coerceAtMost(maxViewportHeightPx)
-                    layout(placeable.width, viewportHeight) {
-                        val yOffset = if (placeable.height > maxViewportHeightPx) {
-                            -animatedScrollY.roundToInt()
-                        } else {
-                            0
-                        }
-                        placeable.placeRelative(0, yOffset)
-                    }
-                }
-        ) {
-            if (currentLineObj != null && currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.Start,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    currentLineObj.words.forEachIndexed { wordIndex, word ->
-                        val wordProgress = when {
-                            word.durationMs > 0L -> ((livePositionMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                            livePositionMs >= word.startTimeMs -> 1f
-                            else -> 0f
-                        }
-                        val isSinging = wordProgress in 0.01f..0.99f
-                        val dimColor = Color.White.copy(alpha = 0.44f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(x = -haloTrimDp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                SeamlessInterludeDots(
+                    progressProvider = {
+                        val dur = activeInterlude.durationMs
+                        if (dur <= 0L) 1f
+                        else ((positionProvider() - activeInterlude.startTimeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    },
+                    isActiveLine = true,
+                    isPlaying = isPlaying,
+                    isRenderActive = effectiveRenderActive,
+                    dotDiameterDp = dotDiameterDp,
+                    dotSpacingDp = dotSpacingDp,
+                    activePrimaryColor = activePrimaryColor,
+                    activeSecondaryColor = activeSecondaryColor
+                )
+            }
 
-                        val annotatedWord = buildAnnotatedString {
-                            if (wordProgress <= 0f) {
-                                withStyle(SpanStyle(color = dimColor)) {
-                                    append(word.text)
-                                }
-                            } else if (wordProgress >= 1f) {
-                                withStyle(SpanStyle(color = activePrimaryColor)) {
-                                    append(word.text)
-                                }
-                            } else {
-                                val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
-                                val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
-                                withStyle(
-                                    SpanStyle(
-                                        brush = Brush.horizontalGradient(
-                                            0.0f to activePrimaryColor,
-                                            leftStop to activeSecondaryColor,
-                                            rightStop to dimColor,
-                                            1.0f to dimColor
-                                        )
-                                    )
-                                ) {
-                                    append(word.text)
-                                }
-                            }
-                        }
-
-                        val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-                        val isLongNote = word.durationMs >= 700L && isSinging
-                        val shimmer = if (isLongNote) 0.86f + 0.14f * sin(wordProgress * PI.toFloat() * 3f) else 1f
-
-                        Text(
-                            text = annotatedWord,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = mainFontSp,
-                                lineHeight = mainLineHeightSp,
-                                shadow = if (isLongNote) {
-                                    Shadow(
-                                        color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
-                                        offset = Offset.Zero,
-                                        blurRadius = (18f * wave * shimmer + 5f).coerceAtLeast(1f)
-                                    )
-                                } else null
-                            ),
-                            modifier = Modifier
-                                .onGloballyPositioned { coords ->
-                                    wordTopYMap[wordIndex] = coords.positionInParent().y
-                                }
-                                .graphicsLayer {
-                                    translationY = -2.8f * wave * shimmer
-                                    val s = 1f + 0.034f * wave * shimmer
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                        )
-                    }
-                }
-            } else {
+            if (upcomingVocalText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(if (isLargeScreen) 6.dp else 4.dp))
                 Text(
-                    text = mainText,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        color = if (currentLineObj != null) activePrimaryColor else Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = mainFontSp,
-                        lineHeight = mainLineHeightSp
+                    text = upcomingVocalText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White.copy(alpha = 0.66f),
+                        fontSize = if (isLargeScreen) 18.sp else 15.sp,
+                        lineHeight = if (isLargeScreen) 24.sp else 21.sp,
+                        fontWeight = FontWeight.Medium
                     ),
-                    maxLines = Int.MAX_VALUE,
-                    overflow = TextOverflow.Clip,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        }
+        } else {
+            val activeVocalIdx = activeVocalItem?.lyricLineIndex ?: currentLyricIndex
+            val mainText = currentLineObj?.text?.takeIf { it.isNotBlank() } ?: "轻触展开全屏歌词"
+            val phoneticText = if (showPhonetic) currentLineObj?.phonetic?.takeIf { it.isNotBlank() } else null
+            val subText = if (showTranslation && !currentLineObj?.translation.isNullOrBlank()) {
+                currentLineObj?.translation.orEmpty()
+            } else {
+                lyricData.lines.getOrNull(activeVocalIdx + 1)?.text.orEmpty()
+            }
 
-        // 仅当主歌词为 1 行或 2 行时，在下方显示小一号的下一句歌词（或外文歌翻译）；若处于前奏/间奏，同步展示无框三点流光呼吸
-        if (!isSuperLongLyric) {
-            Spacer(modifier = Modifier.height(4.dp))
+            val mainFontSp = if (isLargeScreen) 23.5.sp else 19.5.sp
+            val mainLineHeightSp = if (isLargeScreen) 32.sp else 26.5.sp
+            val singleLinePx = with(density) { mainLineHeightSp.toPx() }.coerceAtLeast(1f)
+            val threeLineViewportPx = singleLinePx * 3.05f
+            var measuredMainHeightPx by remember(activeVocalIdx, mainText) { mutableIntStateOf(0) }
+            val wordTopYMap = remember(activeVocalIdx, mainText) { mutableStateMapOf<Int, Float>() }
 
-            val interludeProgress = lyricData.getInterludeProgressAt(livePositionMs, currentLyricIndex)
+            val actualLineCount = remember(measuredMainHeightPx, singleLinePx) {
+                if (measuredMainHeightPx <= 0) 1
+                else (measuredMainHeightPx.toFloat() / singleLinePx).roundToInt().coerceAtLeast(1)
+            }
+            // 当主歌词行数 >= 3 行时（超长歌词），三行视口全部用于渲染当前句并开启混动滚动，不显示下一句或翻译
+            val isSuperLongLyric = actualLineCount >= 3
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            val maxScrollPx = (measuredMainHeightPx.toFloat() - threeLineViewportPx).coerceAtLeast(0f)
+            val targetScrollPx = if (!isSuperLongLyric || maxScrollPx <= 1f || currentLineObj == null) {
+                0f
+            } else if (currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
+                val activeWordIdx = currentLineObj.words.indexOfLast { livePositionMs >= it.startTimeMs }
+                    .coerceAtLeast(0)
+                val activeWordY = wordTopYMap[activeWordIdx] ?: 0f
+                if (activeWordY <= singleLinePx * 0.85f) {
+                    0f
+                } else {
+                    (activeWordY - singleLinePx).coerceIn(0f, maxScrollPx)
+                }
+            } else {
+                val nextStartMs = lyricData.lines.getOrNull(activeVocalIdx + 1)?.startTimeMs
+                    ?: (currentLineObj.startTimeMs + 5000L)
+                val lineDurationMs = (currentLineObj.durationMs.takeIf { it > 0L }
+                    ?: (nextStartMs - currentLineObj.startTimeMs)).coerceAtLeast(2500L)
+                val lineProgress = ((livePositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
+                    .coerceIn(0f, 1f)
+                val scrollFraction = ((lineProgress - 0.20f) / 0.68f).coerceIn(0f, 1f)
+                (scrollFraction * maxScrollPx).coerceIn(0f, maxScrollPx)
+            }
+
+            val animatedScrollY by animateFloatAsState(
+                targetValue = if (isSuperLongLyric) targetScrollPx else 0f,
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                label = "superLongLyricScrollY"
+            )
+
+            if (!phoneticText.isNullOrBlank() && actualLineCount == 1) {
+                Text(
+                    text = phoneticText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = activePrimaryColor.copy(alpha = 0.88f),
+                        fontSize = if (isLargeScreen) 15.sp else 12.5.sp,
+                        lineHeight = if (isLargeScreen) 19.sp else 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val unboundedConstraints = constraints.copy(
+                            minHeight = 0,
+                            maxHeight = Constraints.Infinity
+                        )
+                        val placeable = measurable.measure(unboundedConstraints)
+                        if (measuredMainHeightPx != placeable.height) {
+                            measuredMainHeightPx = placeable.height
+                        }
+                        val maxViewportHeightPx = threeLineViewportPx.roundToInt()
+                        val viewportHeight = placeable.height.coerceAtMost(maxViewportHeightPx)
+                        layout(placeable.width, viewportHeight) {
+                            val yOffset = if (placeable.height > maxViewportHeightPx) {
+                                -animatedScrollY.roundToInt()
+                            } else {
+                                0
+                            }
+                            placeable.placeRelative(0, yOffset)
+                        }
+                    }
             ) {
-                if (interludeProgress >= 0f) {
-                    LyricFloatingBreathingDots(
-                        progress = interludeProgress,
-                        isPlaying = isPlaying,
-                        dotFontSizeSp = 15f,
-                        activePrimaryColor = activePrimaryColor,
-                        activeSecondaryColor = activeSecondaryColor
-                    )
-                }
-                if (subText.isNotBlank() || interludeProgress < 0f) {
+                if (currentLineObj != null && currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.Start,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        currentLineObj.words.forEachIndexed { wordIndex, word ->
+                            val wordProgress = when {
+                                word.durationMs > 0L -> ((livePositionMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
+                                livePositionMs >= word.startTimeMs -> 1f
+                                else -> 0f
+                            }
+                            val isSinging = wordProgress in 0.01f..0.99f
+                            val dimColor = Color.White.copy(alpha = 0.44f)
+
+                            val annotatedWord = buildAnnotatedString {
+                                if (wordProgress <= 0f) {
+                                    withStyle(SpanStyle(color = dimColor)) {
+                                        append(word.text)
+                                    }
+                                } else if (wordProgress >= 1f) {
+                                    withStyle(SpanStyle(color = activePrimaryColor)) {
+                                        append(word.text)
+                                    }
+                                } else {
+                                    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
+                                    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
+                                    withStyle(
+                                        SpanStyle(
+                                            brush = Brush.horizontalGradient(
+                                                0.0f to activePrimaryColor,
+                                                leftStop to activeSecondaryColor,
+                                                rightStop to dimColor,
+                                                1.0f to dimColor
+                                            )
+                                        )
+                                    ) {
+                                        append(word.text)
+                                    }
+                                }
+                            }
+
+                            val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
+                            val isLongNote = word.durationMs >= 700L && isSinging
+                            val shimmer = if (isLongNote) 0.86f + 0.14f * sin(wordProgress * PI.toFloat() * 3f) else 1f
+
+                            Text(
+                                text = annotatedWord,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = mainFontSp,
+                                    lineHeight = mainLineHeightSp,
+                                    shadow = if (isLongNote) {
+                                        Shadow(
+                                            color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
+                                            offset = Offset.Zero,
+                                            blurRadius = (18f * wave * shimmer + 5f).coerceAtLeast(1f)
+                                        )
+                                    } else null
+                                ),
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        wordTopYMap[wordIndex] = coords.positionInParent().y
+                                    }
+                                    .graphicsLayer {
+                                        translationY = -2.8f * wave * shimmer
+                                        val s = 1f + 0.034f * wave * shimmer
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            )
+                        }
+                    }
+                } else {
                     Text(
-                        text = subText.ifBlank { "♪ • • •" },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = if (isLargeScreen) 18.sp else 15.sp,
-                            lineHeight = if (isLargeScreen) 24.sp else 21.sp,
-                            fontWeight = FontWeight.Medium
+                        text = mainText,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            color = if (currentLineObj != null) activePrimaryColor else Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = mainFontSp,
+                            lineHeight = mainLineHeightSp
                         ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        maxLines = Int.MAX_VALUE,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
+            }
+
+            // 仅当主歌词为 1 行或 2 行时，在下方展示独立副行（翻译或下一句预告），彻底与间奏三点分离
+            if (!isSuperLongLyric && subText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = subText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = if (isLargeScreen) 18.sp else 15.sp,
+                        lineHeight = if (isLargeScreen) 24.sp else 21.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
@@ -2906,6 +2469,7 @@ private fun PlayerControlsSection(
     climaxEndMs: Long = 0L,
     highlightClimaxRange: Boolean = false,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     playMode: PlayMode,
     accentPrimary: Color = ConceptPrimary,
     accentSecondary: Color = ConceptCyanAccent,
@@ -2949,10 +2513,10 @@ private fun PlayerControlsSection(
             sampledPositionMs = sampleWithSeekHold()
         }
     }
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-    // 消除每 8ms 重建 animateFloatAsState 协程的 120Hz 全树重组风暴，仅在前台按 66ms 节流采样驱动平滑进度
-    LaunchedEffect(isPlaying, isLifecycleStarted, isInteractingWithBar, positionProvider) {
-        if (isPlaying && isLifecycleStarted && !isInteractingWithBar) {
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    // 消除每 8ms 重建 animateFloatAsState 协程的 120Hz 全树重组风暴，仅在播放页前台无遮挡可见时按 66ms 节流采样驱动平滑进度
+    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar, positionProvider) {
+        if (isPlaying && isScreenVisible && isRenderActive && !isInteractingWithBar) {
             while (isActive) {
                 sampledPositionMs = sampleWithSeekHold()
                 kotlinx.coroutines.delay(66L)
@@ -2991,6 +2555,7 @@ private fun PlayerControlsSection(
             highlightClimaxRange = highlightClimaxRange,
             accentPrimary = accentPrimary,
             accentSecondary = accentSecondary,
+            animateEffect = isRenderActive,
             onDragStart = { startFrac ->
                 val clampedFrac = startFrac.coerceIn(0f, 1f)
                 isInteractingWithBar = true

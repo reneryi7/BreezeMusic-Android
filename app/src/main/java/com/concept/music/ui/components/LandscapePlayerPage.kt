@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricLine
+import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
@@ -206,7 +207,8 @@ internal fun LandscapePlayerPage(
     onToggleDesktopLyric: () -> Unit = {},
     onOpenAudioEffect: () -> Unit = {},
     onOpenComments: () -> Unit = {},
-    onOpenMoreSheet: () -> Unit = {}
+    onOpenMoreSheet: () -> Unit = {},
+    isRenderActive: Boolean = true
 ) {
     val context = LocalContext.current
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
@@ -227,10 +229,12 @@ internal fun LandscapePlayerPage(
         Color(lyricHighlightTheme.secondaryHex)
     }
 
-    // 横屏圆角封面边缘色散光晕与流光框连续相位动画
+    // 横屏圆角封面边缘色散光晕与流光框连续相位动画（严格受 isRenderActive 门控，黑胶模式或离页/遮挡/熄屏零开销）
+    val isUsingRoundedLandscapeCover = !(isTabletLandscape && coverStyle == CoverStyle.VINYL)
     val coverMotionState = rememberRoundedCoverMotionState(
         isPlaying = isPlaying,
-        songKey = song.id.ifBlank { song.coverUrl }
+        songKey = song.id.ifBlank { song.coverUrl },
+        activeAndVisible = isRenderActive && isUsingRoundedLandscapeCover
     )
     val haloBreath = coverMotionState.haloPulse
     val dispersionPhase = coverMotionState.dispersionPhase
@@ -447,6 +451,7 @@ internal fun LandscapePlayerPage(
                 LandscapeBottomControlDock(
                     song = song,
                     isPlaying = isPlaying,
+                    isRenderActive = isRenderActive,
                     rawPositionMs = rawPositionMs,
                     rawPositionProvider = rawPositionProvider,
                     durationMs = durationMs,
@@ -501,7 +506,19 @@ internal fun LandscapePlayerPage(
                 val estimatedHalfItemDp = ((effectiveLyricFontSize + 18f) * 0.5f).dp
                 val dynamicVerticalPadDp = ((containerHeightDp * 0.5f) - estimatedHalfItemDp).coerceAtLeast(88.dp)
 
-                if (lyricData.lines.isEmpty()) {
+                val timeline = remember(lyricData, durationMs) {
+                    lyricData.buildTimeline(songDurationMs = durationMs)
+                }
+                val activeTimelineIndex = rememberActiveTimelineIndex(
+                    timeline = timeline,
+                    currentLyricIndex = currentLyricIndex,
+                    currentPositionMs = currentPositionMs,
+                    isPlaying = isPlaying,
+                    isRenderActive = isRenderActive,
+                    positionProvider = lyricPositionProvider
+                )
+
+                if (timeline.isEmpty) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -528,16 +545,16 @@ internal fun LandscapePlayerPage(
                         }
                     }
 
-                    LaunchedEffect(song.id, lyricData.lines.size) {
-                        if (lyricData.lines.isNotEmpty()) {
-                            val initIdx = currentLyricIndex.coerceIn(0, lyricData.lines.lastIndex)
+                    LaunchedEffect(song.id, timeline.items.size) {
+                        if (timeline.items.isNotEmpty()) {
+                            val initIdx = activeTimelineIndex.coerceIn(0, timeline.items.lastIndex)
                             listState.scrollToItem(index = initIdx, scrollOffset = 0)
                         }
                     }
 
-                    LaunchedEffect(currentLyricIndex, isUserScrubbing, lyricData.lines.size) {
-                        if (!isUserScrubbing && lyricData.lines.isNotEmpty()) {
-                            val targetIdx = currentLyricIndex.coerceIn(0, lyricData.lines.lastIndex)
+                    LaunchedEffect(activeTimelineIndex, isUserScrubbing, timeline.items.size) {
+                        if (!isUserScrubbing && timeline.items.isNotEmpty()) {
+                            val targetIdx = activeTimelineIndex.coerceIn(0, timeline.items.lastIndex)
                             val layoutInfo = listState.layoutInfo
                             val viewportStart = layoutInfo.viewportStartOffset
                             val viewportEnd = layoutInfo.viewportEndOffset
@@ -585,17 +602,17 @@ internal fun LandscapePlayerPage(
                         }
                     }
 
-                    val scrubLineIndex by remember(lyricData.lines) {
+                    val scrubTimelineIndex by remember(timeline.items) {
                         derivedStateOf {
                             val layoutInfo = listState.layoutInfo
                             val visibleItems = layoutInfo.visibleItemsInfo
                             if (visibleItems.isEmpty()) {
-                                currentLyricIndex.coerceIn(0, (lyricData.lines.size - 1).coerceAtLeast(0))
+                                activeTimelineIndex.coerceIn(0, (timeline.items.size - 1).coerceAtLeast(0))
                             } else {
                                 val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
                                 visibleItems.minByOrNull { item ->
                                     abs((item.offset + item.size / 2) - viewportCenter)
-                                }?.index?.coerceIn(0, (lyricData.lines.size - 1).coerceAtLeast(0)) ?: 0
+                                }?.index?.coerceIn(0, (timeline.items.size - 1).coerceAtLeast(0)) ?: 0
                             }
                         }
                     }
@@ -603,6 +620,12 @@ internal fun LandscapePlayerPage(
                     val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     val alignLayout = remember(lyricAlignment, isTabletLandscape) {
                         resolveLandscapeLyricAlignmentLayout(lyricAlignment, isTabletLandscape)
+                    }
+                    val seekToTimelineItem: (LyricTimelineItem) -> Unit = { item ->
+                        when (item) {
+                            is LyricTimelineItem.Vocal -> onSeekToLyricLine(item.lyricLineIndex)
+                            is LyricTimelineItem.Interlude -> onSeekTo(item.startTimeMs)
+                        }
                     }
 
                     LazyColumn(
@@ -643,13 +666,18 @@ internal fun LandscapePlayerPage(
                         horizontalAlignment = alignLayout.columnAlignment
                     ) {
                         itemsIndexed(
-                            items = lyricData.lines,
-                            key = { idx, item -> "land_${idx}_${item.startTimeMs}" },
-                            contentType = { _, _ -> "landscape_lyric_line" }
-                        ) { index, line ->
-                            val effectiveActiveIdx = currentLyricIndex.coerceAtLeast(0)
-                            val isCurrent = index == effectiveActiveIdx
-                            val isScrubTarget = isUserScrubbing && index == scrubLineIndex
+                            items = timeline.items,
+                            key = { _, item -> "land_${item.stableKey}" },
+                            contentType = { _, item ->
+                                when (item) {
+                                    is LyricTimelineItem.Vocal -> "landscape_lyric_line"
+                                    is LyricTimelineItem.Interlude -> "landscape_lyric_interlude"
+                                }
+                            }
+                        ) { index, item ->
+                            val effectiveActiveIdx = activeTimelineIndex.coerceAtLeast(0)
+                            val isCurrent = index == activeTimelineIndex
+                            val isScrubTarget = isUserScrubbing && index == scrubTimelineIndex
                             val distance = abs(index - effectiveActiveIdx)
 
                             val lineScaleState = animateFloatAsState(
@@ -715,116 +743,113 @@ internal fun LandscapePlayerPage(
                                         pressScale = 0.98f,
                                         onClick = {
                                             isUserScrubbing = false
-                                            onSeekToLyricLine(index)
+                                            seekToTimelineItem(item)
                                         }
                                     )
-                                    .padding(vertical = (lyricLineSpacing * 0.85f).dp, horizontal = 8.dp)
+                                    .padding(
+                                        vertical = if (item is LyricTimelineItem.Interlude) {
+                                            (lyricLineSpacing * 0.58f).coerceAtLeast(5f).dp
+                                        } else {
+                                            (lyricLineSpacing * 0.85f).dp
+                                        },
+                                        horizontal = 8.dp
+                                    )
                             ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = alignLayout.columnAlignment
-                                ) {
-                                    if (index == 0 && currentLyricIndex <= 0) {
-                                        LyricInterludeBreathingIndicator(
-                                            lyricData = lyricData,
-                                            lineIndex = -1,
-                                            initialPositionMs = currentPositionMs,
+                                when (item) {
+                                    is LyricTimelineItem.Interlude -> {
+                                        LyricTimelineInterludeRow(
+                                            interlude = item,
+                                            isCurrent = isCurrent,
                                             isPlaying = isPlaying,
+                                            isRenderActive = isRenderActive,
                                             lyricPositionProvider = lyricPositionProvider,
                                             lyricFontSize = effectiveLyricFontSize,
-                                            accentPrimary = activePrimaryColor,
-                                            accentSecondary = activeSecondaryColor,
-                                            horizontalAlignment = alignLayout.columnAlignment,
-                                            modifier = Modifier.padding(bottom = 8.dp)
-                                        )
-                                    }
-
-                                    val phoneticText = line.phonetic
-                                    if (showPhonetic && showPhoneticButton && !phoneticText.isNullOrBlank()) {
-                                        val phoneticFontSize = (effectiveLyricFontSize * lyricTranslationScale * 0.85f).coerceAtLeast(11.5f)
-                                        Text(
-                                            text = phoneticText,
-                                            textAlign = alignLayout.textAlign,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = when {
-                                                    isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
-                                                    fallbackBlurShadow != null -> Color.Transparent
-                                                    else -> Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f))
-                                                },
-                                                fontSize = phoneticFontSize.sp,
-                                                lineHeight = (phoneticFontSize * 1.38f).sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                shadow = if (isCurrent) null else fallbackBlurShadow
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(modifier = Modifier.height(3.dp))
-                                    }
-
-                                    if (isCurrent && line.hasWordTiming && lyricWordByWord) {
-                                        LandscapeActiveKaraokeWords(
-                                            line = line,
-                                            isPlaying = isPlaying,
-                                            lyricPositionProvider = lyricPositionProvider,
-                                            lyricFontSize = effectiveLyricFontSize,
+                                            distanceAlpha = distanceAlpha,
                                             activePrimaryColor = activePrimaryColor,
                                             activeSecondaryColor = activeSecondaryColor,
-                                            horizontalArrangement = alignLayout.flowArrangement
-                                        )
-                                    } else {
-                                        Text(
-                                            text = line.text,
-                                            textAlign = alignLayout.textAlign,
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = when {
-                                                    isCurrent -> activePrimaryColor
-                                                    fallbackBlurShadow != null -> Color.Transparent
-                                                    else -> Color.White.copy(alpha = distanceAlpha)
-                                                },
-                                                fontSize = effectiveLyricFontSize.sp,
-                                                lineHeight = (effectiveLyricFontSize + 8f).sp,
-                                                shadow = if (isCurrent) null else fallbackBlurShadow
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
+                                            horizontalAlignment = alignLayout.columnAlignment
                                         )
                                     }
+                                    is LyricTimelineItem.Vocal -> {
+                                        val line = item.line
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = alignLayout.columnAlignment
+                                        ) {
+                                            val phoneticText = line.phonetic
+                                            if (showPhonetic && showPhoneticButton && !phoneticText.isNullOrBlank()) {
+                                                val phoneticFontSize = (effectiveLyricFontSize * lyricTranslationScale * 0.85f).coerceAtLeast(11.5f)
+                                                Text(
+                                                    text = phoneticText,
+                                                    textAlign = alignLayout.textAlign,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        color = when {
+                                                            isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
+                                                            fallbackBlurShadow != null -> Color.Transparent
+                                                            else -> Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f))
+                                                        },
+                                                        fontSize = phoneticFontSize.sp,
+                                                        lineHeight = (phoneticFontSize * 1.38f).sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                            }
 
-                                    val trans = line.translation
-                                    if (showTranslation && showTranslationButton && !trans.isNullOrBlank()) {
-                                        val transFontSize = (effectiveLyricFontSize * lyricTranslationScale).coerceAtLeast(13f)
-                                        Spacer(modifier = Modifier.height(5.dp))
-                                        Text(
-                                            text = trans,
-                                            textAlign = alignLayout.textAlign,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = when {
-                                                    isCurrent -> activePrimaryColor.copy(alpha = 0.88f)
-                                                    fallbackBlurShadow != null -> Color.Transparent
-                                                    else -> Color.White.copy(alpha = (distanceAlpha * 0.78f).coerceIn(0.14f, 0.58f))
-                                                },
-                                                fontSize = transFontSize.sp,
-                                                lineHeight = (transFontSize * 1.42f).sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                shadow = if (isCurrent) null else fallbackBlurShadow
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
+                                            if (isCurrent && line.hasWordTiming && lyricWordByWord) {
+                                                LandscapeActiveKaraokeWords(
+                                                    line = line,
+                                                    isPlaying = isPlaying,
+                                                    isRenderActive = isRenderActive,
+                                                    lyricPositionProvider = lyricPositionProvider,
+                                                    lyricFontSize = effectiveLyricFontSize,
+                                                    activePrimaryColor = activePrimaryColor,
+                                                    activeSecondaryColor = activeSecondaryColor,
+                                                    horizontalArrangement = alignLayout.flowArrangement
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = line.text,
+                                                    textAlign = alignLayout.textAlign,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = when {
+                                                            isCurrent -> activePrimaryColor
+                                                            fallbackBlurShadow != null -> Color.Transparent
+                                                            else -> Color.White.copy(alpha = distanceAlpha)
+                                                        },
+                                                        fontSize = effectiveLyricFontSize.sp,
+                                                        lineHeight = (effectiveLyricFontSize + 8f).sp,
+                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
 
-                                    if (isCurrent) {
-                                        LyricInterludeBreathingIndicator(
-                                            lyricData = lyricData,
-                                            lineIndex = index,
-                                            initialPositionMs = currentPositionMs,
-                                            isPlaying = isPlaying,
-                                            lyricPositionProvider = lyricPositionProvider,
-                                            lyricFontSize = effectiveLyricFontSize,
-                                            accentPrimary = activePrimaryColor,
-                                            accentSecondary = activeSecondaryColor,
-                                            horizontalAlignment = alignLayout.columnAlignment,
-                                            modifier = Modifier.padding(top = 8.dp)
-                                        )
+                                            val trans = line.translation
+                                            if (showTranslation && showTranslationButton && !trans.isNullOrBlank()) {
+                                                val transFontSize = (effectiveLyricFontSize * lyricTranslationScale).coerceAtLeast(13f)
+                                                Spacer(modifier = Modifier.height(5.dp))
+                                                Text(
+                                                    text = trans,
+                                                    textAlign = alignLayout.textAlign,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        color = when {
+                                                            isCurrent -> activePrimaryColor.copy(alpha = 0.88f)
+                                                            fallbackBlurShadow != null -> Color.Transparent
+                                                            else -> Color.White.copy(alpha = (distanceAlpha * 0.78f).coerceIn(0.14f, 0.58f))
+                                                        },
+                                                        fontSize = transFontSize.sp,
+                                                        lineHeight = (transFontSize * 1.42f).sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -832,7 +857,7 @@ internal fun LandscapePlayerPage(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = isUserScrubbing && scrubLineIndex in lyricData.lines.indices,
+                        visible = isUserScrubbing && scrubTimelineIndex in timeline.items.indices,
                         enter = fadeIn(tween(150)),
                         exit = fadeOut(tween(150)),
                         modifier = Modifier
@@ -843,7 +868,8 @@ internal fun LandscapePlayerPage(
                                 end = alignLayout.listEndPaddingDp.dp
                             )
                     ) {
-                        val targetTimeMs = lyricData.lines.getOrNull(scrubLineIndex)?.startTimeMs ?: 0L
+                        val targetTimelineItem = timeline.items.getOrNull(scrubTimelineIndex)
+                        val targetTimeMs = targetTimelineItem?.startTimeMs ?: 0L
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -883,7 +909,9 @@ internal fun LandscapePlayerPage(
                                     modifier = Modifier
                                         .softCardClickable(shape = RoundedCornerShape(10.dp)) {
                                             isUserScrubbing = false
-                                            onSeekToLyricLine(scrubLineIndex)
+                                            if (targetTimelineItem != null) {
+                                                seekToTimelineItem(targetTimelineItem)
+                                            }
                                         }
                                 ) {
                                     Row(
@@ -1071,17 +1099,18 @@ internal fun LandscapePlayerPage(
 private fun LandscapeActiveKaraokeWords(
     line: LyricLine,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     lyricPositionProvider: () -> Long,
     lyricFontSize: Float,
     activePrimaryColor: Color,
     activeSecondaryColor: Color,
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     var sampledPosMs by remember(line) { mutableLongStateOf(lyricPositionProvider()) }
-    LaunchedEffect(line, isPlaying, isLifecycleStarted) {
+    LaunchedEffect(line, isPlaying, isScreenVisible, isRenderActive) {
         sampledPosMs = lyricPositionProvider()
-        if (isPlaying && isLifecycleStarted) {
+        if (isPlaying && isScreenVisible && isRenderActive) {
             while (isActive) {
                 withFrameMillis {
                     sampledPosMs = lyricPositionProvider()
@@ -1169,6 +1198,7 @@ private fun LandscapeActiveKaraokeWords(
 private fun LandscapeBottomControlDock(
     song: Song,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     rawPositionMs: Long,
     rawPositionProvider: () -> Long,
     durationMs: Long,
@@ -1222,14 +1252,14 @@ private fun LandscapeBottomControlDock(
         }
     }
 
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     var livePosMs by remember(song.id) { mutableLongStateOf(sampleLandscapePos()) }
 
-    LaunchedEffect(song.id, isPlaying, isLifecycleStarted, isInteractingWithBar, rawPositionMs) {
+    LaunchedEffect(song.id, isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar, rawPositionMs) {
         if (!isInteractingWithBar) {
             livePosMs = sampleLandscapePos()
         }
-        if (isPlaying && isLifecycleStarted && !isInteractingWithBar) {
+        if (isPlaying && isScreenVisible && isRenderActive && !isInteractingWithBar) {
             while (isActive) {
                 livePosMs = sampleLandscapePos()
                 kotlinx.coroutines.delay(66L)
@@ -1423,6 +1453,7 @@ private fun LandscapeBottomControlDock(
                         accentPrimary = accentPrimary,
                         accentSecondary = accentSecondary,
                         compact = false,
+                        animateEffect = isRenderActive,
                         onDragStart = {
                             isInteractingWithBar = true
                             dragFraction = it
@@ -1595,6 +1626,7 @@ private fun LandscapeBottomControlDock(
                         accentPrimary = accentPrimary,
                         accentSecondary = accentSecondary,
                         compact = true,
+                        animateEffect = isRenderActive,
                         onDragStart = {
                             isInteractingWithBar = true
                             dragFraction = it

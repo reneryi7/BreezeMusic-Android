@@ -249,6 +249,8 @@ internal fun CarCockpitStage(
                             CarOpticalDepthLyricStage(
                                 lyricData = playerState.currentLyric,
                                 currentLyricIndex = playerState.currentLyricIndex,
+                                currentPositionMs = playerState.currentPositionMs,
+                                durationMs = playerState.durationMs,
                                 isPlaying = playerState.isPlaying,
                                 showTranslation = playerState.showTranslation,
                                 showPhonetic = playerState.showPhonetic,
@@ -259,6 +261,7 @@ internal fun CarCockpitStage(
                                 enableDepthBlur = renderCaps.enableLyricDepthBlur,
                                 accentPrimary = accentPrimary,
                                 accentSecondary = accentSecondary,
+                                onSeekTo = onSeekTo,
                                 onSeekToLyricLine = onSeekToLyricLine,
                                 onToggleTranslation = onToggleTranslation,
                                 onTogglePhonetic = onTogglePhonetic
@@ -326,6 +329,8 @@ internal fun CarCockpitStage(
                     CarOpticalDepthLyricStage(
                         lyricData = playerState.currentLyric,
                         currentLyricIndex = playerState.currentLyricIndex,
+                        currentPositionMs = playerState.currentPositionMs,
+                        durationMs = playerState.durationMs,
                         isPlaying = playerState.isPlaying,
                         showTranslation = playerState.showTranslation,
                         showPhonetic = playerState.showPhonetic,
@@ -336,6 +341,7 @@ internal fun CarCockpitStage(
                         enableDepthBlur = renderCaps.enableLyricDepthBlur,
                         accentPrimary = accentPrimary,
                         accentSecondary = accentSecondary,
+                        onSeekTo = onSeekTo,
                         onSeekToLyricLine = onSeekToLyricLine,
                         onToggleTranslation = onToggleTranslation,
                         onTogglePhonetic = onTogglePhonetic
@@ -802,6 +808,8 @@ private fun CarIsolatedProgressBar(
 private fun CarOpticalDepthLyricStage(
     lyricData: LyricData,
     currentLyricIndex: Int,
+    currentPositionMs: Long,
+    durationMs: Long,
     isPlaying: Boolean,
     showTranslation: Boolean,
     showPhonetic: Boolean,
@@ -812,18 +820,32 @@ private fun CarOpticalDepthLyricStage(
     enableDepthBlur: Boolean,
     accentPrimary: Color,
     accentSecondary: Color,
+    onSeekTo: (Long) -> Unit,
     onSeekToLyricLine: (Int) -> Unit,
     onToggleTranslation: () -> Unit,
     onTogglePhonetic: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    val lines = lyricData.lines
+    val adjustedPosProvider = remember(smoothPositionProvider, lyricOffsetMs) {
+        { (smoothPositionProvider() + lyricOffsetMs).coerceAtLeast(0L) }
+    }
+    val timeline = remember(lyricData, durationMs) {
+        lyricData.buildTimeline(songDurationMs = durationMs)
+    }
+    val activeTimelineIndex = com.concept.music.ui.components.rememberActiveTimelineIndex(
+        timeline = timeline,
+        currentLyricIndex = currentLyricIndex,
+        currentPositionMs = (currentPositionMs + lyricOffsetMs).coerceAtLeast(0L),
+        isPlaying = isPlaying,
+        isRenderActive = true,
+        positionProvider = adjustedPosProvider
+    )
 
-    LaunchedEffect(currentLyricIndex, lines.size) {
-        if (currentLyricIndex in lines.indices) {
+    LaunchedEffect(activeTimelineIndex, timeline.items.size) {
+        if (activeTimelineIndex in timeline.items.indices) {
             runCatching {
                 listState.animateScrollToItem(
-                    index = (currentLyricIndex - 1).coerceAtLeast(0),
+                    index = (activeTimelineIndex - 1).coerceAtLeast(0),
                     scrollOffset = -40
                 )
             }
@@ -831,7 +853,7 @@ private fun CarOpticalDepthLyricStage(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (lines.isEmpty()) {
+        if (timeline.isEmpty) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "纯音乐或暂无歌词 · 静享座舱声场",
@@ -849,11 +871,11 @@ private fun CarOpticalDepthLyricStage(
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 itemsIndexed(
-                    items = lines,
-                    key = { idx, line -> "${idx}_${line.startTimeMs}" }
-                ) { idx, line ->
-                    val isActiveLine = idx == currentLyricIndex
-                    val distance = if (currentLyricIndex >= 0) abs(idx - currentLyricIndex) else 1
+                    items = timeline.items,
+                    key = { _, item -> "car_${item.stableKey}" }
+                ) { idx, item ->
+                    val isActiveLine = idx == activeTimelineIndex
+                    val distance = if (activeTimelineIndex >= 0) abs(idx - activeTimelineIndex) else 1
                     val lineAlpha = when {
                         isActiveLine -> 1f
                         distance == 1 -> 0.54f
@@ -878,48 +900,72 @@ private fun CarOpticalDepthLyricStage(
                             .softCardClickable(
                                 shape = RoundedCornerShape(14.dp),
                                 pressScale = 0.985f,
-                                onClick = { onSeekToLyricLine(idx) }
+                                onClick = {
+                                    when (item) {
+                                        is com.concept.music.data.model.LyricTimelineItem.Vocal -> onSeekToLyricLine(item.lyricLineIndex)
+                                        is com.concept.music.data.model.LyricTimelineItem.Interlude -> onSeekTo(item.startTimeMs)
+                                    }
+                                }
                             )
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        if (isActiveLine) {
-                            CarActiveKaraokeLineText(
-                                line = line,
-                                isPlaying = isPlaying,
-                                smoothPositionProvider = smoothPositionProvider,
-                                lyricOffsetMs = lyricOffsetMs,
-                                fontSizeSp = activeFontSp,
-                                accentPrimary = accentPrimary,
-                                accentSecondary = accentSecondary
-                            )
-                        } else {
-                            Text(
-                                text = line.text,
-                                fontSize = inactiveFontSp.sp,
-                                lineHeight = (inactiveFontSp * 1.35f).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White.copy(alpha = lineAlpha)
-                            )
-                        }
+                        when (item) {
+                            is com.concept.music.data.model.LyricTimelineItem.Interlude -> {
+                                com.concept.music.ui.components.LyricTimelineInterludeRow(
+                                    interlude = item,
+                                    isCurrent = isActiveLine,
+                                    isPlaying = isPlaying,
+                                    isRenderActive = true,
+                                    lyricPositionProvider = adjustedPosProvider,
+                                    lyricFontSize = activeFontSp * 0.85f,
+                                    distanceAlpha = lineAlpha,
+                                    activePrimaryColor = accentPrimary,
+                                    activeSecondaryColor = accentSecondary,
+                                    horizontalAlignment = Alignment.Start
+                                )
+                            }
+                            is com.concept.music.data.model.LyricTimelineItem.Vocal -> {
+                                val line = item.line
+                                if (isActiveLine) {
+                                    CarActiveKaraokeLineText(
+                                        line = line,
+                                        isPlaying = isPlaying,
+                                        smoothPositionProvider = smoothPositionProvider,
+                                        lyricOffsetMs = lyricOffsetMs,
+                                        fontSizeSp = activeFontSp,
+                                        accentPrimary = accentPrimary,
+                                        accentSecondary = accentSecondary
+                                    )
+                                } else {
+                                    Text(
+                                        text = line.text,
+                                        fontSize = inactiveFontSp.sp,
+                                        lineHeight = (inactiveFontSp * 1.35f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White.copy(alpha = lineAlpha)
+                                    )
+                                }
 
-                        if (showPhonetic && !line.phonetic.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = line.phonetic,
-                                fontSize = (if (isActiveLine) activeFontSp * 0.56f else inactiveFontSp * 0.70f).sp,
-                                fontWeight = FontWeight.Medium,
-                                color = accentSecondary.copy(alpha = if (isActiveLine) 0.85f else lineAlpha * 0.8f)
-                            )
-                        }
-                        if (showTranslation && !line.translation.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = line.translation,
-                                fontSize = (if (isActiveLine) activeFontSp * 0.62f else inactiveFontSp * 0.74f).sp,
-                                lineHeight = (if (isActiveLine) activeFontSp * 0.85f else inactiveFontSp * 0.95f).sp,
-                                fontWeight = if (isActiveLine) FontWeight.SemiBold else FontWeight.Normal,
-                                color = Color.White.copy(alpha = if (isActiveLine) 0.84f else lineAlpha * 0.85f)
-                            )
+                                if (showPhonetic && !line.phonetic.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = line.phonetic,
+                                        fontSize = (if (isActiveLine) activeFontSp * 0.56f else inactiveFontSp * 0.70f).sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = accentSecondary.copy(alpha = if (isActiveLine) 0.85f else lineAlpha * 0.8f)
+                                    )
+                                }
+                                if (showTranslation && !line.translation.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = line.translation,
+                                        fontSize = (if (isActiveLine) activeFontSp * 0.62f else inactiveFontSp * 0.74f).sp,
+                                        lineHeight = (if (isActiveLine) activeFontSp * 0.85f else inactiveFontSp * 0.95f).sp,
+                                        fontWeight = if (isActiveLine) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = Color.White.copy(alpha = if (isActiveLine) 0.84f else lineAlpha * 0.85f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

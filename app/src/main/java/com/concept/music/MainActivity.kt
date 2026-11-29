@@ -1524,6 +1524,16 @@ fun MainContent(
             }
         }
 
+        // 精准计算全屏播放页当前是否真正在屏幕前台无遮挡可见：
+        // 只要不在播放页（含退场动画期间）或被评论页/蝰蛇音效页/资源评论/下载/详情弹窗覆盖，立即向播放页下发 false 彻底挂起全部后台渲染。
+        val isNowPlayingVisibleOnScreen = showNowPlaying &&
+            currentSong != null &&
+            !showCommentsScreen &&
+            !showViperEffectOverlay &&
+            activeResourceCommentTarget == null &&
+            songToDownload == null &&
+            detailSheetSong == null
+
         // 沉浸式全屏 Edge-to-Edge 播放器（100% 满屏宽度零缩放 + 450ms/390ms 无过冲柔顺曲线，彻底杜绝进出抖动与四周白边）
         AnimatedVisibility(
             visible = showNowPlaying && currentSong != null,
@@ -1539,6 +1549,7 @@ fun MainContent(
             IsolatedNowPlayingHost(
                 musicPlayerViewModel = musicPlayerViewModel,
                 libraryViewModel = libraryViewModel,
+                isVisibleOnScreen = isNowPlayingVisibleOnScreen,
                 onDismiss = {
                     showNowPlaying = false
                     reopenNowPlayingAtBackStackId = null
@@ -2004,6 +2015,7 @@ private fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
 private fun IsolatedNowPlayingHost(
     musicPlayerViewModel: MusicPlayerViewModel,
     libraryViewModel: LibraryViewModel,
+    isVisibleOnScreen: Boolean = true,
     onDismiss: () -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onOpenComments: () -> Unit,
@@ -2023,6 +2035,7 @@ private fun IsolatedNowPlayingHost(
     NowPlayingSheet(
         song = currentSong,
         isPlaying = playerUiState.isPlaying,
+        isVisibleOnScreen = isVisibleOnScreen,
         currentPositionMs = playerUiState.currentPositionMs,
         durationMs = playerUiState.durationMs,
         positionProvider = positionProvider,

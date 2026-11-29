@@ -1,10 +1,16 @@
 package com.concept.music.ui.theme
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.PowerManager
+import android.view.View
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -295,6 +301,107 @@ fun rememberIsLifecycleStarted(): Boolean {
         onDispose { lifecycle.removeObserver(observer) }
     }
     return isStarted
+}
+
+/**
+ * 综合感知「Activity 前台 STARTED + 窗口可见性 VISIBLE + 屏幕亮屏交互 (PowerManager.isInteractive)」：
+ * 当切至后台、多任务遮挡、锁屏或熄屏瞬间立即返回 `false`，彻底阻断所有动态背景与逐字流光帧循环。
+ */
+@Composable
+fun rememberIsScreenActiveAndVisible(): Boolean {
+    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+
+    var isWindowVisible by androidx.compose.runtime.remember(view) {
+        androidx.compose.runtime.mutableStateOf(view.windowVisibility == View.VISIBLE)
+    }
+    var isScreenInteractive by androidx.compose.runtime.remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        androidx.compose.runtime.mutableStateOf(pm?.isInteractive != false)
+    }
+
+    DisposableEffect(view) {
+        isWindowVisible = view.windowVisibility == View.VISIBLE
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                isWindowVisible = v.windowVisibility == View.VISIBLE
+            }
+            override fun onViewDetachedFromWindow(v: View) {
+                isWindowVisible = false
+            }
+        }
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener {
+            isWindowVisible = view.windowVisibility == View.VISIBLE
+        }
+        view.addOnAttachStateChangeListener(attachListener)
+        runCatching { view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener) }
+        onDispose {
+            view.removeOnAttachStateChangeListener(attachListener)
+            runCatching {
+                if (view.viewTreeObserver.isAlive) {
+                    view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        isScreenInteractive = pm?.isInteractive != false
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> isScreenInteractive = true
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose {
+            runCatching { appCtx.unregisterReceiver(receiver) }
+        }
+    }
+
+    return isLifecycleStarted && isWindowVisible && isScreenInteractive
+}
+
+/**
+ * 实时感知系统「省电模式 (Power Save Mode)」，供动态背景自动从常态 60 FPS 降档至 24 FPS。
+ */
+@Composable
+fun rememberIsPowerSaveMode(): Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var powerSave by androidx.compose.runtime.remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        androidx.compose.runtime.mutableStateOf(pm?.isPowerSaveMode == true)
+    }
+    DisposableEffect(context) {
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        powerSave = pm?.isPowerSaveMode == true
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                powerSave = pm?.isPowerSaveMode == true
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching {
+            ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose {
+            runCatching { appCtx.unregisterReceiver(receiver) }
+        }
+    }
+    return powerSave
 }
 
 /**

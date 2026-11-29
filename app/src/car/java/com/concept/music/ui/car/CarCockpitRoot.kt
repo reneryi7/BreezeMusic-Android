@@ -221,7 +221,8 @@ fun CarCockpitRoot(
             .fillMaxSize()
             .background(Color(0xFF060A12))
     ) {
-        // 底层全屏连续动量流光背景（按 CarPerformanceProfile 自动节流 FPS / 省电静态化，夜间护眼时完全跳过）
+        // 底层全屏无限演化流光背景（按 CarPerformanceProfile 自动节流 FPS / 省电静态化，夜间护眼或全屏浮层遮挡时自动停渲）
+        val isCarBgRenderActive = !isNightEyeCareMode && !showQrLogin && !showMinimalSettings && !showCabinAcoustic
         if (!isNightEyeCareMode) {
             NowPlayingSelectableBackground(
                 coverUrl = activeCoverUrl,
@@ -235,7 +236,8 @@ fun CarCockpitRoot(
                 accentPrimary = accentPrimary,
                 accentSecondary = accentSecondary,
                 maxFps = renderCaps.backgroundMaxFps,
-                enableAnimatedEffect = renderCaps.enableAnimatedBackground
+                enableAnimatedEffect = renderCaps.enableAnimatedBackground,
+                renderActive = isCarBgRenderActive
             )
         }
 

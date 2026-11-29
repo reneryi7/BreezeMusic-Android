@@ -324,11 +324,14 @@ internal fun CometTailProgressBar(
     accentPrimary: Color = ConceptPrimary,
     accentSecondary: Color = ConceptCyanAccent,
     compact: Boolean = false,
+    animateEffect: Boolean = true,
     onDragStart: (Float) -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit = onDragEnd
 ) {
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
+    val shouldAnimateComet = isPlaying && animateEffect && isScreenVisible
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
@@ -356,7 +359,7 @@ internal fun CometTailProgressBar(
 
     val cometPulse: Float
     val stardustPhase: Float
-    if (isPlaying) {
+    if (shouldAnimateComet) {
         val infiniteTransition = rememberInfiniteTransition(label = "cometOpticalFlow")
         val animatedPulse by infiniteTransition.animateFloat(
             initialValue = 0.90f,

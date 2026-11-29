@@ -120,6 +120,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.LyricData
+import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongDetailInfo
 import com.concept.music.service.AudioEffectManager
@@ -210,6 +211,7 @@ internal fun RedesignedDedicatedLyricPage(
     lyricHighlightTheme: LyricHighlightTheme,
     dynamicCoverAccent: Color = ConceptPrimary,
     dynamicCoverSecondary: Color = ConceptCyanAccent,
+    isRenderActive: Boolean = true,
     onLineClick: (Int) -> Unit,
     onReturnToCover: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -230,6 +232,18 @@ internal fun RedesignedDedicatedLyricPage(
         Color(lyricHighlightTheme.secondaryHex)
     }
 
+    val timeline = remember(lyricData, durationMs) {
+        lyricData.buildTimeline(songDurationMs = durationMs)
+    }
+    val activeTimelineIndex = rememberActiveTimelineIndex(
+        timeline = timeline,
+        currentLyricIndex = currentLyricIndex,
+        currentPositionMs = currentPositionMs,
+        isPlaying = isPlaying,
+        isRenderActive = isRenderActive,
+        positionProvider = lyricPositionProvider
+    )
+
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -243,7 +257,7 @@ internal fun RedesignedDedicatedLyricPage(
                     onClick = onReturnToCover
                 )
         ) {
-            if (lyricData.lines.isEmpty()) {
+            if (timeline.isEmpty) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -274,12 +288,12 @@ internal fun RedesignedDedicatedLyricPage(
                     }
                 }
 
-                LaunchedEffect(currentLyricIndex, isUserScrubbing) {
-                    if (!isUserScrubbing && currentLyricIndex in lyricData.lines.indices) {
+                LaunchedEffect(activeTimelineIndex, isUserScrubbing, timeline.items.size) {
+                    if (!isUserScrubbing && activeTimelineIndex in timeline.items.indices) {
                         val layoutInfo = listState.layoutInfo
                         val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(360)
                         val goldenFocusOffset = -(viewportHeight * 0.28f).roundToInt()
-                        val targetItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentLyricIndex }
+                        val targetItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeTimelineIndex }
                         if (targetItem != null) {
                             val currentTargetCenter = targetItem.offset + (targetItem.size / 2)
                             val desiredCenter = -goldenFocusOffset
@@ -295,24 +309,24 @@ internal fun RedesignedDedicatedLyricPage(
                             }
                         } else {
                             listState.animateScrollToItem(
-                                index = currentLyricIndex,
+                                index = activeTimelineIndex,
                                 scrollOffset = goldenFocusOffset
                             )
                         }
                     }
                 }
 
-                val scrubLineIndex by remember(lyricData.lines) {
+                val scrubTimelineIndex by remember(timeline.items) {
                     derivedStateOf {
                         val layoutInfo = listState.layoutInfo
                         val visibleItems = layoutInfo.visibleItemsInfo
                         if (visibleItems.isEmpty()) {
-                            currentLyricIndex.coerceIn(0, (lyricData.lines.size - 1).coerceAtLeast(0))
+                            activeTimelineIndex.coerceIn(0, (timeline.items.size - 1).coerceAtLeast(0))
                         } else {
                             val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
                             visibleItems.minByOrNull { item ->
                                 abs((item.offset + item.size / 2) - viewportCenter)
-                            }?.index?.coerceIn(0, (lyricData.lines.size - 1).coerceAtLeast(0)) ?: 0
+                            }?.index?.coerceIn(0, (timeline.items.size - 1).coerceAtLeast(0)) ?: 0
                         }
                     }
                 }
@@ -349,6 +363,13 @@ internal fun RedesignedDedicatedLyricPage(
                     LyricAlignment.LEFT -> if (isLargeScreen) 28.dp else 50.dp
                 }
 
+                val seekToTimelineItem: (LyricTimelineItem) -> Unit = { item ->
+                    when (item) {
+                        is LyricTimelineItem.Vocal -> onLineClick(item.lyricLineIndex)
+                        is LyricTimelineItem.Interlude -> onSeekTo(item.startTimeMs)
+                    }
+                }
+
                 // 在平板端将歌词列表约束在中央原位置（widthIn(max = 560.dp)），使左右两侧空白区域完全暴露给外层 Box，点击左右空白即可返回封面页；
                 // 同时在列表内部点击非歌词文字空白处也支持返回封面页
                 LazyColumn(
@@ -365,13 +386,19 @@ internal fun RedesignedDedicatedLyricPage(
                     horizontalAlignment = horizontalAlignment
                 ) {
                     itemsIndexed(
-                        items = lyricData.lines,
-                        key = { idx, item -> "${idx}_${item.startTimeMs}" },
-                        contentType = { _, _ -> "lyric_line" }
-                    ) { index, line ->
-                        val isCurrent = index == currentLyricIndex
-                        val isScrubTarget = isUserScrubbing && index == scrubLineIndex
-                        val distance = abs(index - currentLyricIndex)
+                        items = timeline.items,
+                        key = { _, item -> item.stableKey },
+                        contentType = { _, item ->
+                            when (item) {
+                                is LyricTimelineItem.Vocal -> "lyric_line"
+                                is LyricTimelineItem.Interlude -> "lyric_interlude"
+                            }
+                        }
+                    ) { index, item ->
+                        val isCurrent = index == activeTimelineIndex
+                        val isScrubTarget = isUserScrubbing && index == scrubTimelineIndex
+                        val effectiveAnchorIdx = activeTimelineIndex.coerceAtLeast(0)
+                        val distance = abs(index - effectiveAnchorIdx)
 
                         // 零 Text Relayout 弹性缩放：统一基础排版字号，通过 GPU graphicsLayer 连续驱动缩放 (0.86f <-> 1.05f)
                         val lineScale by animateFloatAsState(
@@ -445,120 +472,117 @@ internal fun RedesignedDedicatedLyricPage(
                                     pressScale = 0.98f,
                                     onClick = {
                                         isUserScrubbing = false
-                                        onLineClick(index)
+                                        seekToTimelineItem(item)
                                     }
                                 )
-                                .padding(vertical = lyricLineSpacing.dp, horizontal = 8.dp)
+                                .padding(
+                                    vertical = if (item is LyricTimelineItem.Interlude) {
+                                        (lyricLineSpacing * 0.65f).coerceAtLeast(6f).dp
+                                    } else {
+                                        lyricLineSpacing.dp
+                                    },
+                                    horizontal = 8.dp
+                                )
                         ) {
-                            Column(
-                                horizontalAlignment = horizontalAlignment,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (index == 0 && currentLyricIndex <= 0) {
-                                    LyricInterludeBreathingIndicator(
-                                        lyricData = lyricData,
-                                        lineIndex = -1,
-                                        initialPositionMs = currentPositionMs,
+                            when (item) {
+                                is LyricTimelineItem.Interlude -> {
+                                    LyricTimelineInterludeRow(
+                                        interlude = item,
+                                        isCurrent = isCurrent,
                                         isPlaying = isPlaying,
+                                        isRenderActive = isRenderActive,
                                         lyricPositionProvider = lyricPositionProvider,
                                         lyricFontSize = effectiveLyricPageFontSize,
-                                        accentPrimary = activePrimaryColor,
-                                        accentSecondary = activeSecondaryColor,
-                                        horizontalAlignment = horizontalAlignment,
-                                        modifier = Modifier.padding(bottom = 10.dp)
-                                    )
-                                }
-
-                                val phoneticText = line.phonetic
-                                if (showPhonetic && showPhoneticButton && !phoneticText.isNullOrBlank()) {
-                                    val phoneticFontSize = (effectiveLyricPageFontSize * lyricTranslationScale * 0.86f).coerceAtLeast(11.5f)
-                                    Text(
-                                        text = phoneticText,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f)),
-                                            fontSize = phoneticFontSize.sp,
-                                            lineHeight = (phoneticFontSize * 1.38f).sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            textAlign = textAlign,
-                                            letterSpacing = 0.4.sp
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-
-                                if (isCurrent && line.hasWordTiming && lyricWordByWord) {
-                                    DedicatedActiveKaraokeWords(
-                                        words = line.words,
-                                        initialPositionMs = currentPositionMs,
-                                        isPlaying = isPlaying,
-                                        lyricPositionProvider = lyricPositionProvider,
-                                        lyricFontSize = effectiveLyricPageFontSize,
-                                        flowArrangement = flowArrangement,
+                                        distanceAlpha = distanceAlpha,
                                         activePrimaryColor = activePrimaryColor,
-                                        activeSecondaryColor = activeSecondaryColor
-                                    )
-                                } else {
-                                    val textColor = if (isCurrent) activePrimaryColor else Color.White.copy(alpha = distanceAlpha)
-                                    val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.SemiBold
-                                    val lineSize = effectiveLyricPageFontSize.sp
-
-                                    val fallbackBlurShadow = if (!supportsHardwareBlur && depthBlurVal >= 0.15f) {
-                                        Shadow(
-                                            color = Color.White.copy(alpha = (distanceAlpha * 0.85f).coerceIn(0f, 1f)),
-                                            offset = Offset.Zero,
-                                            blurRadius = (depthBlurVal * 3.0f).coerceAtLeast(1f)
-                                        )
-                                    } else null
-
-                                    Text(
-                                        text = line.text,
-                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                            fontWeight = textWeight,
-                                            color = if (fallbackBlurShadow != null) Color.Transparent else textColor,
-                                            fontSize = lineSize,
-                                            lineHeight = (effectiveLyricPageFontSize + 9f).sp,
-                                            textAlign = textAlign,
-                                            shadow = fallbackBlurShadow
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        activeSecondaryColor = activeSecondaryColor,
+                                        horizontalAlignment = horizontalAlignment
                                     )
                                 }
-
-                                val trans = line.translation
-                                if (showTranslation && showTranslationButton && !trans.isNullOrBlank()) {
-                                    val transFontSize = (effectiveLyricPageFontSize * lyricTranslationScale).coerceAtLeast(13f)
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = trans,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            color = when {
-                                                isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
-                                                isScrubTarget -> Color.White.copy(alpha = 0.78f)
-                                                else -> Color.White.copy(alpha = (distanceAlpha * 0.82f).coerceIn(0.14f, 0.62f))
-                                            },
-                                            fontSize = transFontSize.sp,
-                                            lineHeight = (transFontSize * 1.42f).sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            textAlign = textAlign
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-
-                                if (isCurrent) {
-                                    LyricInterludeBreathingIndicator(
-                                        lyricData = lyricData,
-                                        lineIndex = index,
-                                        initialPositionMs = currentPositionMs,
-                                        isPlaying = isPlaying,
-                                        lyricPositionProvider = lyricPositionProvider,
-                                        lyricFontSize = effectiveLyricPageFontSize,
-                                        accentPrimary = activePrimaryColor,
-                                        accentSecondary = activeSecondaryColor,
+                                is LyricTimelineItem.Vocal -> {
+                                    val line = item.line
+                                    Column(
                                         horizontalAlignment = horizontalAlignment,
-                                        modifier = Modifier.padding(top = 10.dp)
-                                    )
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        val phoneticText = line.phonetic
+                                        if (showPhonetic && showPhoneticButton && !phoneticText.isNullOrBlank()) {
+                                            val phoneticFontSize = (effectiveLyricPageFontSize * lyricTranslationScale * 0.86f).coerceAtLeast(11.5f)
+                                            Text(
+                                                text = phoneticText,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f)),
+                                                    fontSize = phoneticFontSize.sp,
+                                                    lineHeight = (phoneticFontSize * 1.38f).sp,
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    textAlign = textAlign,
+                                                    letterSpacing = 0.4.sp
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+
+                                        if (isCurrent && line.hasWordTiming && lyricWordByWord) {
+                                            DedicatedActiveKaraokeWords(
+                                                words = line.words,
+                                                initialPositionMs = currentPositionMs,
+                                                isPlaying = isPlaying,
+                                                isRenderActive = isRenderActive,
+                                                lyricPositionProvider = lyricPositionProvider,
+                                                lyricFontSize = effectiveLyricPageFontSize,
+                                                flowArrangement = flowArrangement,
+                                                activePrimaryColor = activePrimaryColor,
+                                                activeSecondaryColor = activeSecondaryColor
+                                            )
+                                        } else {
+                                            val textColor = if (isCurrent) activePrimaryColor else Color.White.copy(alpha = distanceAlpha)
+                                            val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.SemiBold
+                                            val lineSize = effectiveLyricPageFontSize.sp
+
+                                            val fallbackBlurShadow = if (!supportsHardwareBlur && depthBlurVal >= 0.15f) {
+                                                Shadow(
+                                                    color = Color.White.copy(alpha = (distanceAlpha * 0.85f).coerceIn(0f, 1f)),
+                                                    offset = Offset.Zero,
+                                                    blurRadius = (depthBlurVal * 3.0f).coerceAtLeast(1f)
+                                                )
+                                            } else null
+
+                                            Text(
+                                                text = line.text,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontWeight = textWeight,
+                                                    color = if (fallbackBlurShadow != null) Color.Transparent else textColor,
+                                                    fontSize = lineSize,
+                                                    lineHeight = (effectiveLyricPageFontSize + 9f).sp,
+                                                    textAlign = textAlign,
+                                                    shadow = fallbackBlurShadow
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        val trans = line.translation
+                                        if (showTranslation && showTranslationButton && !trans.isNullOrBlank()) {
+                                            val transFontSize = (effectiveLyricPageFontSize * lyricTranslationScale).coerceAtLeast(13f)
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = trans,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = when {
+                                                        isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
+                                                        isScrubTarget -> Color.White.copy(alpha = 0.78f)
+                                                        else -> Color.White.copy(alpha = (distanceAlpha * 0.82f).coerceIn(0.14f, 0.62f))
+                                                    },
+                                                    fontSize = transFontSize.sp,
+                                                    lineHeight = (transFontSize * 1.42f).sp,
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    textAlign = textAlign
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -567,7 +591,7 @@ internal fun RedesignedDedicatedLyricPage(
 
                 // 手动滑动歌词时的「双翼渐隐中空导引线 (Split-Wing Hollow Timeline)」
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = isUserScrubbing && scrubLineIndex in lyricData.lines.indices,
+                    visible = isUserScrubbing && scrubTimelineIndex in timeline.items.indices,
                     enter = fadeIn(tween(160)),
                     exit = fadeOut(tween(160)),
                     modifier = Modifier
@@ -575,7 +599,8 @@ internal fun RedesignedDedicatedLyricPage(
                         .then(if (isLargeScreen) Modifier.widthIn(max = 580.dp) else Modifier)
                         .fillMaxWidth()
                 ) {
-                    val targetTimeMs = lyricData.lines.getOrNull(scrubLineIndex)?.startTimeMs ?: 0L
+                    val targetTimelineItem = timeline.items.getOrNull(scrubTimelineIndex)
+                    val targetTimeMs = targetTimelineItem?.startTimeMs ?: 0L
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -632,7 +657,9 @@ internal fun RedesignedDedicatedLyricPage(
                                 modifier = Modifier
                                     .softCardClickable(shape = RoundedCornerShape(11.dp)) {
                                         isUserScrubbing = false
-                                        onLineClick(scrubLineIndex)
+                                        if (targetTimelineItem != null) {
+                                            seekToTimelineItem(targetTimelineItem)
+                                        }
                                     }
                             ) {
                                 Row(
@@ -782,6 +809,7 @@ internal fun RedesignedDedicatedLyricPage(
                         positionProvider = rawPositionProvider,
                         durationMs = durationMs,
                         isPlaying = isPlaying,
+                        isRenderActive = isRenderActive,
                         accentColor = activePrimaryColor,
                         onTogglePlay = onTogglePlay,
                         onSeekTo = onSeekTo
@@ -870,19 +898,20 @@ private fun DedicatedActiveKaraokeWords(
     words: List<com.concept.music.data.model.LyricWord>,
     initialPositionMs: Long,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     lyricPositionProvider: () -> Long,
     lyricFontSize: Float,
     flowArrangement: Arrangement.Horizontal,
     activePrimaryColor: Color,
     activeSecondaryColor: Color
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     var sampledPosMs by remember { mutableLongStateOf(lyricPositionProvider()) }
     LaunchedEffect(initialPositionMs) {
         sampledPosMs = lyricPositionProvider()
     }
-    LaunchedEffect(isPlaying, isLifecycleStarted, lyricPositionProvider) {
-        if (isPlaying && isLifecycleStarted) {
+    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, lyricPositionProvider) {
+        if (isPlaying && isScreenVisible && isRenderActive) {
             while (isActive) {
                 withFrameMillis {
                     sampledPosMs = lyricPositionProvider()
@@ -1030,10 +1059,7 @@ internal fun LyricInterludeBreathingIndicator(
 }
 
 /**
- * 与 KRC 歌词同源渲染的「无框悬浮三点流光呼吸组件 (LyricFloatingBreathingDots)」：
- * - 无任何背景框与文字标签，直接悬浮在播放背景上；
- * - 每个圆点采用与 `DedicatedActiveKaraokeWords` 完全一致的 `SpanStyle(Brush.horizontalGradient)` 逐点扫光染色、
- *   `Shadow` 柔光辉光以及 `graphicsLayer` 正弦呼吸上浮与弹性缩放。
+ * 兼容封装：底层全面升级为 C1 连续零跳变矢量三点流光组件 [SeamlessInterludeDots]。
  */
 @Composable
 internal fun LyricFloatingBreathingDots(
@@ -1041,94 +1067,21 @@ internal fun LyricFloatingBreathingDots(
     isPlaying: Boolean = true,
     dotFontSizeSp: Float = 16f,
     activePrimaryColor: Color,
-    activeSecondaryColor: Color
+    activeSecondaryColor: Color,
+    isRenderActive: Boolean = true
 ) {
-    val breathPhase: Float
-    if (isPlaying) {
-        val infiniteTransition = rememberInfiniteTransition(label = "lyricFloatingDotsBreath")
-        val animatedPhase by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1280, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "lyricFloatingDotsWavePhase"
-        )
-        breathPhase = animatedPhase
-    } else {
-        breathPhase = 0f
-    }
-
-    val dimColor = Color.White.copy(alpha = 0.40f)
-    val spacingDp = (dotFontSizeSp * 0.42f).coerceIn(6f, 11f).dp
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacingDp)
-    ) {
-        for (i in 0 until 3) {
-            val dotProgress = ((progress * 3f) - i).coerceIn(0f, 1f)
-            val isLighting = dotProgress in 0.01f..0.99f
-            val isLit = dotProgress >= 1f
-
-            val annotatedDot = buildAnnotatedString {
-                if (dotProgress <= 0f) {
-                    withStyle(SpanStyle(color = dimColor)) {
-                        append("●")
-                    }
-                } else if (isLit) {
-                    withStyle(SpanStyle(color = activePrimaryColor)) {
-                        append("●")
-                    }
-                } else {
-                    val leftStop = (dotProgress - 0.18f).coerceAtLeast(0f)
-                    val rightStop = (dotProgress + 0.18f).coerceAtMost(1f)
-                    withStyle(
-                        SpanStyle(
-                            brush = Brush.horizontalGradient(
-                                0.0f to activePrimaryColor,
-                                leftStop to activeSecondaryColor,
-                                rightStop to dimColor,
-                                1.0f to dimColor
-                            )
-                        )
-                    ) {
-                        append("●")
-                    }
-                }
-            }
-
-            // 正弦呼吸相位 + 点亮瞬间的弹性波峰，与 KRC 歌词单字上浮缩放完全同构
-            val phaseSin = sin(breathPhase - i * 0.92f)
-            val breathWave = (phaseSin + 1f) * 0.5f
-            val activeArc = if (isLighting) sin(dotProgress * PI.toFloat()) else 0f
-            val glowStrength = (activeArc * 0.75f + dotProgress * (0.35f + 0.55f * breathWave)).coerceIn(0f, 1f)
-
-            Text(
-                text = annotatedDot,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = dotFontSizeSp.sp,
-                    lineHeight = (dotFontSizeSp + 4f).sp,
-                    shadow = if (glowStrength > 0.04f) {
-                        Shadow(
-                            color = activePrimaryColor.copy(alpha = (0.82f * glowStrength).coerceIn(0f, 1f)),
-                            offset = Offset.Zero,
-                            blurRadius = (18f * glowStrength + 5f).coerceAtLeast(1f)
-                        )
-                    } else null
-                ),
-                modifier = Modifier.graphicsLayer {
-                    val floatWave = (0.35f + 0.65f * dotProgress) * phaseSin
-                    translationY = -3.2f * activeArc - 2.2f * floatWave
-                    val s = 0.90f + 0.14f * dotProgress + 0.10f * activeArc + 0.06f * breathWave * dotProgress
-                    scaleX = s
-                    scaleY = s
-                }
-            )
-        }
-    }
+    val dotDiameterDp = (dotFontSizeSp * 0.56f).coerceIn(7.5f, 13.5f).dp
+    val dotSpacingDp = (dotFontSizeSp * 0.50f).coerceIn(7f, 12f).dp
+    SeamlessInterludeDots(
+        progressProvider = { progress.coerceIn(0f, 1f) },
+        isActiveLine = true,
+        isPlaying = isPlaying,
+        isRenderActive = isRenderActive,
+        dotDiameterDp = dotDiameterDp,
+        dotSpacingDp = dotSpacingDp,
+        activePrimaryColor = activePrimaryColor,
+        activeSecondaryColor = activeSecondaryColor
+    )
 }
 
 /**
@@ -1217,6 +1170,7 @@ private fun LyricPageMinimalBottomBar(
     positionProvider: () -> Long = { currentPositionMs },
     durationMs: Long,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     accentColor: Color,
     onTogglePlay: () -> Unit,
     onSeekTo: (Long) -> Unit
@@ -1251,9 +1205,9 @@ private fun LyricPageMinimalBottomBar(
             sampledPositionMs = sampleWithSeekHold()
         }
     }
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-    LaunchedEffect(isPlaying, isLifecycleStarted, isDragging, positionProvider) {
-        if (isPlaying && isLifecycleStarted && !isDragging) {
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
+    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, isDragging, positionProvider) {
+        if (isPlaying && isScreenVisible && isRenderActive && !isDragging) {
             while (isActive) {
                 sampledPositionMs = sampleWithSeekHold()
                 kotlinx.coroutines.delay(66L)
