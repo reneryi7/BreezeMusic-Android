@@ -49,6 +49,58 @@ object BreezeWidgetActions {
  */
 object BreezeWidgetManager {
     private const val STATE_PREFS_NAME = "breeze_widget_playback_snapshot_v2"
+    private const val WIDGET_IDS_CACHE_TTL_NS = 30_000_000_000L
+
+    private data class CachedProviderWidgetIds(
+        val allIds: Set<Int>,
+        val hasNonSquareIds: Boolean,
+        val fetchedNanoTime: Long
+    )
+
+    @Volatile
+    private var cachedProviderWidgetIds: CachedProviderWidgetIds? = null
+
+    fun invalidateWidgetIdsCache() {
+        cachedProviderWidgetIds = null
+    }
+
+    private fun obtainProviderWidgetIds(context: Context, forceRefresh: Boolean = false): CachedProviderWidgetIds {
+        val nowNs = System.nanoTime()
+        if (!forceRefresh) {
+            cachedProviderWidgetIds?.let { cached ->
+                if (nowNs - cached.fetchedNanoTime in 0L..WIDGET_IDS_CACHE_TTL_NS) {
+                    return cached
+                }
+            }
+        }
+        return runCatching {
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx)
+            var nonSquare = false
+            val all = buildSet {
+                providerSpecs.forEach { (sizeClass, cls) ->
+                    val ids = manager.getAppWidgetIds(ComponentName(appCtx, cls))
+                    if (ids != null && ids.isNotEmpty()) {
+                        ids.forEach { add(it) }
+                        if (sizeClass != BreezeWidgetSizeClass.SQUARE_2X2) {
+                            nonSquare = true
+                        }
+                    }
+                }
+            }
+            CachedProviderWidgetIds(
+                allIds = all,
+                hasNonSquareIds = nonSquare,
+                fetchedNanoTime = nowNs
+            ).also { cachedProviderWidgetIds = it }
+        }.getOrElse {
+            CachedProviderWidgetIds(
+                allIds = emptySet(),
+                hasNonSquareIds = false,
+                fetchedNanoTime = nowNs
+            )
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -118,35 +170,23 @@ object BreezeWidgetManager {
     }
 
     fun snapshotActiveWidgetIds(context: Context): Set<Int> {
-        return runCatching {
-            val appCtx = context.applicationContext
-            val manager = AppWidgetManager.getInstance(appCtx)
-            buildSet {
-                providerSpecs.forEach { (_, cls) ->
-                    manager.getAppWidgetIds(ComponentName(appCtx, cls))?.forEach { add(it) }
-                }
-            }
-        }.getOrDefault(emptySet())
+        return obtainProviderWidgetIds(context, forceRefresh = true).allIds
     }
 
-    fun countActiveWidgets(context: Context): Int = snapshotActiveWidgetIds(context).size
+    fun countActiveWidgets(context: Context): Int = obtainProviderWidgetIds(context, forceRefresh = false).allIds.size
 
-    fun hasAnyActiveWidgets(context: Context): Boolean = countActiveWidgets(context) > 0
+    fun hasAnyActiveWidgets(context: Context): Boolean =
+        obtainProviderWidgetIds(context, forceRefresh = false).allIds.isNotEmpty()
 
     /**
-     * 判断当前桌面是否存在需要实时歌词同步的小组件（4×4 / 4×2 / 4×1 且配置已开启歌词显示）
+     * 判断当前桌面是否存在需要实时歌词同步的小组件（4×4 / 4×2 / 4×1 且配置已开启歌词显示）：
+     * 基于内存活跃组件 ID 缓存判定，消除播放期高频同步跨进程 Binder IPC。
      */
     fun hasActiveLyricWidget(context: Context): Boolean {
         val appCtx = context.applicationContext
         BreezeWidgetPrefs.init(appCtx)
         if (!BreezeWidgetPrefs.config.value.showLyric) return false
-        return runCatching {
-            val manager = AppWidgetManager.getInstance(appCtx)
-            providerSpecs.any { (sizeClass, cls) ->
-                sizeClass != BreezeWidgetSizeClass.SQUARE_2X2 &&
-                    (manager.getAppWidgetIds(ComponentName(appCtx, cls))?.isNotEmpty() == true)
-            }
-        }.getOrDefault(false)
+        return obtainProviderWidgetIds(appCtx, forceRefresh = false).hasNonSquareIds
     }
 
     fun isPinAppWidgetSupported(context: Context): Boolean {
@@ -194,6 +234,7 @@ object BreezeWidgetManager {
         sizeClass: BreezeWidgetSizeClass,
         pinnedWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     ) {
+        invalidateWidgetIdsCache()
         emitWidgetPinnedOnce(sizeClass)
         val appCtx = context.applicationContext
         if (pinnedWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
@@ -214,6 +255,7 @@ object BreezeWidgetManager {
      * 立即通知工坊页面添加成功（兼容 successCallback = null 极简通道以及不回调 PendingIntent 的华为/荣耀/小米 ROM）。
      */
     internal fun onProviderWidgetsUpdated(context: Context, sizeClass: BreezeWidgetSizeClass) {
+        invalidateWidgetIdsCache()
         val shouldCheck = synchronized(pinConfirmLock) {
             (pendingPinBaselineIds != null || pendingPinBaselineCount >= 0) &&
                 (SystemClock.elapsedRealtime() - pendingPinTimestampMs) <= 60_000L
@@ -403,11 +445,11 @@ object BreezeWidgetManager {
             (next.prevLyric != prev.prevLyric || next.currentLyric != prev.currentLyric || next.nextLyric != prev.nextLyric)
 
         cachedSnapshot = next
-        persistSnapshot(appCtx, next)
-
         if (onlyLyricsChanged) {
+            // 句间歌词高频滚动仅更新内存快照并执行轻量局部推送，免除每 2~3 秒全量重写 SharedPreferences XML 的磁盘 IO
             pushPartialLyricTransition(appCtx, next)
         } else {
+            persistSnapshot(appCtx, next)
             scheduleRefreshAll(appCtx, debounceMs = 60L)
         }
     }

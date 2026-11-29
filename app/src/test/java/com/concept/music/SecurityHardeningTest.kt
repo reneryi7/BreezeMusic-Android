@@ -591,18 +591,18 @@ class SecurityHardeningTest {
     @Test
     fun `build script manifest backup rules and verification CSP enforce strict security posture without hardcoded secrets`() {
         val root = locateRepoRoot()
-        val gradleText = File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        val gradleText = File(root, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
         val hardcodedPasswordAssignment = Regex("""(?:storePassword|keyPassword)\s*=\s*"[^"]*"""")
         assertFalse(
             "build.gradle.kts 严禁出现任何字符串字面量形式的签名口令赋值",
             hardcodedPasswordAssignment.containsMatchIn(gradleText)
         )
 
-        val gitignoreText = File(root, ".gitignore").readText(Charsets.UTF_8)
+        val gitignoreText = File(root, ".gitignore").readModuleSourceText(Charsets.UTF_8)
         assertFalse(".gitignore 严禁豁免提交 *.jks 私钥文件", gitignoreText.contains("!app/keystore/*.jks"))
         assertTrue(".gitignore 应忽略 keystore.properties", gitignoreText.contains("keystore.properties"))
 
-        val netSecXml = File(root, "app/src/main/res/xml/network_security_config.xml").readText(Charsets.UTF_8)
+        val netSecXml = File(root, "app/src/main/res/xml/network_security_config.xml").readModuleSourceText(Charsets.UTF_8)
         for (mustProtectDomain in listOf(
             "gateway.kugou.com",
             "user.kugou.com",
@@ -619,18 +619,18 @@ class SecurityHardeningTest {
         }
 
         // Android 12+ (targetSdk=34) D2D / 云备份防提取规则校验
-        val manifestXml = File(root, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val manifestXml = File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(manifestXml.contains("""android:allowBackup="false""""))
         assertTrue(manifestXml.contains("""android:dataExtractionRules="@xml/data_extraction_rules""""))
         assertTrue(manifestXml.contains("""android:fullBackupContent="@xml/backup_rules""""))
 
-        val extractionXml = File(root, "app/src/main/res/xml/data_extraction_rules.xml").readText(Charsets.UTF_8)
+        val extractionXml = File(root, "app/src/main/res/xml/data_extraction_rules.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(extractionXml.contains("<cloud-backup>"))
         assertTrue(extractionXml.contains("<device-transfer>"))
         assertTrue(extractionXml.contains("""<exclude domain="sharedpref" path="." />"""))
 
         // WebView 腾讯滑块验证 CSP 与 Referrer-Policy 合规校验
-        val verificationHtml = File(root, "app/src/main/assets/verification/index.html").readText(Charsets.UTF_8)
+        val verificationHtml = File(root, "app/src/main/assets/verification/index.html").readModuleSourceText(Charsets.UTF_8)
         assertTrue(verificationHtml.contains("""name="referrer" content="strict-origin-when-cross-origin""""))
         assertTrue(verificationHtml.contains("form-action 'none'"))
         assertTrue(verificationHtml.contains("worker-src 'self' blob:"))
@@ -998,23 +998,23 @@ class SecurityHardeningTest {
 
         // 3. 源码级静态合规断言：确认 AES-256 显式密钥长度、加密 IPC 令牌、FLAG_SECURE + filterTouchesWhenObscured 与无冗余依赖
         val root = locateRepoRoot()
-        val sessionStoreText = File(root, "app/src/main/java/com/concept/music/data/kugou/SessionStore.kt").readText(Charsets.UTF_8)
+        val sessionStoreText = File(root, "app/src/main/java/com/concept/music/data/kugou/SessionStore.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("SessionStore 应显式设置 256-bit AES 密钥长度", sessionStoreText.contains(".setKeySize(AES_KEY_SIZE_BITS)") && sessionStoreText.contains("AES_KEY_SIZE_BITS = 256"))
         assertTrue("SessionStore 应显式开启随机化加密", sessionStoreText.contains(".setRandomizedEncryptionRequired(true)"))
         assertFalse("SessionStore 严禁在单条解密异常时调用 secrets.edit().clear()", sessionStoreText.contains("secrets.edit().clear()"))
 
-        val guardsText = File(root, "app/src/main/java/com/concept/music/util/SecurityGuards.kt").readText(Charsets.UTF_8)
+        val guardsText = File(root, "app/src/main/java/com/concept/music/util/SecurityGuards.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("SecurityGuards IPC 令牌应使用 AndroidKeyStore AES-256-GCM 加密存储", guardsText.contains("IPC_KEYSTORE_ALIAS") && guardsText.contains(".setKeySize(256)"))
         assertFalse("SecurityGuards 严禁再将明文 IPC 令牌写入 KEY_INTERNAL_IPC_TOKEN", guardsText.contains("putString(KEY_INTERNAL_IPC_TOKEN,"))
         assertTrue("SecurityGuards 应提供 FLAG_SECURE 与 filterTouchesWhenObscured 窗口防护", guardsText.contains("WindowManager.LayoutParams.FLAG_SECURE") && guardsText.contains("filterTouchesWhenObscured = true"))
 
-        val accountScreensText = File(root, "app/src/main/java/com/concept/music/ui/account/AccountScreens.kt").readText(Charsets.UTF_8)
+        val accountScreensText = File(root, "app/src/main/java/com/concept/music/ui/account/AccountScreens.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("LoginScreen 应接入引用计数式安全窗口防护", accountScreensText.contains("SecurityGuards.acquireSensitiveWindowProtection(") && accountScreensText.contains("SecurityGuards.releaseSensitiveWindowProtection("))
 
-        val verificationDialogText = File(root, "app/src/main/java/com/concept/music/ui/account/VerificationDialog.kt").readText(Charsets.UTF_8)
+        val verificationDialogText = File(root, "app/src/main/java/com/concept/music/ui/account/VerificationDialog.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("VerificationDialog 应同时为宿主窗口与独立 Dialog 窗口接入安全窗口防护", verificationDialogText.contains("DialogWindowProvider") && verificationDialogText.contains("SecurityGuards.acquireSensitiveWindowProtection("))
 
-        val gradleText = File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        val gradleText = File(root, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
         assertFalse("app/build.gradle.kts 不应再包含未使用的 logging-interceptor 依赖", gradleText.contains("logging-interceptor"))
     }
 

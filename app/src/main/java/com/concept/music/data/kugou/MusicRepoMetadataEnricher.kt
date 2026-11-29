@@ -1,0 +1,720 @@
+package com.concept.music.data.kugou
+
+import com.concept.music.data.model.AlbumItem
+import com.concept.music.data.model.ArtistItem
+import com.concept.music.data.model.AudioQuality
+import com.concept.music.data.model.ComplexSearchResult
+import com.concept.music.data.model.FmChannel
+import com.concept.music.data.model.FollowedArtist
+import com.concept.music.data.model.Playlist
+import com.concept.music.data.model.PlaylistItem
+import com.concept.music.data.model.PurchasedAlbumItem
+import com.concept.music.data.model.PurchasedSongItem
+import com.concept.music.data.model.RankItem
+import com.concept.music.data.model.SearchIntent
+import com.concept.music.data.model.SearchResult
+import com.concept.music.data.model.Song
+import com.concept.music.data.model.stripKnownAudioFileExtension
+import com.concept.music.data.model.KugouCommentEmojiParser
+import com.concept.music.data.model.SongComment
+import com.concept.music.data.model.SongDetailInfo
+import com.concept.music.data.model.UserGradeInfo
+import com.concept.music.data.model.NewSongPeriodGroup
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
+
+
+/**
+ * 对齐 MakcRe/KuGouMusicApi module/privilege_lite.js:
+ * 批量调用 /v2/get_res_privilege/lite (x-router: media.store.kugou.com)
+ * 补全专辑或已购曲目中缺失的音质标签 (level 2=128, 4=320, 5=flac/SQ, 6=Hi-Res)
+ */
+
+internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List<Song>): List<Song> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (songs.isEmpty()) return@withContext songs
+
+    val session = accounts.context()?.session
+    // 严格对齐 MakcRe/KuGouMusicApi module/privilege_lite.js UPSTREAM_QUALITIES：
+    // 上游一次请求完整音质列表才能拿到 128 的 ogg (level=1) 与全部 relate_goods 条目
+    val upstreamQualitiesArr = JsonArray().apply {
+        listOf("128", "320", "flac", "high", "viper_atmos", "viper_tape", "viper_clear", "super", "multitrack").forEach { add(it) }
+    }
+
+    val enrichedByHash = ConcurrentHashMap<String, JsonObject>()
+    val hashToSongMap = HashMap<String, Song>()
+    songs.forEach { s ->
+        listOf(s.hash128, s.hash320, s.hashFlac, s.hashHiRes, s.hash)
+            .map { it.trim().lowercase() }
+            .filter { isValidHash(it) }
+            .forEach { h ->
+                hashToSongMap.putIfAbsent(h, s)
+                privilegeLiteObjCache[h]?.let { cachedObj ->
+                    enrichedByHash[h] = cachedObj
+                }
+            }
+    }
+
+    // 收集所有尚未命中内存缓存的待查 hash，按每批最多 80 个 hash 并发分片请求 /v2/get_res_privilege/lite
+    val allQueryHashes = songs.flatMap { s ->
+        val baseHash = s.hash128.ifBlank { s.hash320.ifBlank { s.hashFlac.ifBlank { s.hash } } }.trim().lowercase()
+        listOf(baseHash, s.hashHiRes.trim().lowercase(), s.hashFlac.trim().lowercase(), s.hash.trim().lowercase())
+    }.filter { isValidHash(it) && !enrichedByHash.containsKey(it) }.distinct()
+
+    if (allQueryHashes.isNotEmpty()) {
+        coroutineScope {
+            allQueryHashes.chunked(80).map { hashChunk ->
+                async {
+                    val resourceArr = JsonArray()
+                    for (h in hashChunk) {
+                        val owner = hashToSongMap[h]
+                        resourceArr.add(JsonObject().apply {
+                            addProperty("type", "audio")
+                            addProperty("page_id", 1)
+                            addProperty("id", 0)
+                            addProperty("area_code", 1)
+                            addProperty("album_audio_id", owner?.albumAudioId ?: 0L)
+                            addProperty("album_id", owner?.albumId?.toLongOrNull() ?: 0L)
+                            addProperty("hash", h)
+                            add("qualities", upstreamQualitiesArr)
+                        })
+                    }
+                    if (resourceArr.size() == 0) return@async
+
+                    val d = device()
+                    val body = JsonObject().apply {
+                        addProperty("appid", KugouSigner.APP_ID)
+                        addProperty("clientver", KugouSigner.CLIENT_VERSION)
+                        addProperty("mid", d.mid)
+                        addProperty("clienttime", System.currentTimeMillis() / 1000)
+                        addProperty("support_verify", 1)
+                        addProperty("area_code", 1)
+                        addProperty("behavior", "play")
+                        addProperty("need_hash_offset", 1)
+                        addProperty("relate", 1)
+                        add("qualities", upstreamQualitiesArr)
+                        add("qualities", upstreamQualitiesArr)
+                        add("resource", resourceArr)
+                        add("resources", resourceArr)
+                    }
+
+                    runCatching {
+                        val resp = transport.callAdvanced(
+                            path = "/v2/get_res_privilege/lite",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf("x-router" to "media.store.kugou.com"),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val dataArr = resp.body.arr("data") ?: resp.data.arr("data") ?: resp.data.arr("resource")
+                        val items = dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+                        if (privilegeLiteObjCache.size > 2500) {
+                            privilegeLiteObjCache.clear()
+                        }
+                        items.forEachIndexed { idx, item ->
+                            val h = (item.text("hash") ?: "").lowercase()
+                            if (h.isNotBlank()) {
+                                enrichedByHash[h] = item
+                                privilegeLiteObjCache[h] = item
+                            }
+                            hashChunk.getOrNull(idx)?.let { reqHash ->
+                                if (reqHash.isNotBlank()) {
+                                    enrichedByHash[reqHash] = item
+                                    privilegeLiteObjCache[reqHash] = item
+                                }
+                            }
+                            item.objects("relate_goods").forEach { rg ->
+                                val rgH = (rg.text("hash") ?: "").lowercase()
+                                if (rgH.isNotBlank()) {
+                                    enrichedByHash[rgH] = item
+                                    privilegeLiteObjCache[rgH] = item
+                                }
+                            }
+                        }
+                    }
+                }
+            }.forEach { it.await() }
+        }
+    }
+
+    if (enrichedByHash.isEmpty()) return@withContext enrichSongsAlbumNamesBatch(songs)
+
+    val privMappedSongs = songs.map { s ->
+        val matchedPrivObjs = listOf(s.hash128, s.hash320, s.hashFlac, s.hashHiRes, s.hash)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .mapNotNull { enrichedByHash[it] }
+            .distinct()
+        val privObj = matchedPrivObjs.firstOrNull() ?: return@map s
+        val relateGoods = matchedPrivObjs
+            .flatMap { it.objects("relate_goods") }
+            .distinctBy { (it.text("hash") ?: "").lowercase() to (it.number("level") ?: -1) }
+        val transParam = privObj.obj("trans_param")
+
+        // 对齐 privilege_lite.js oggOf(quality, resource):
+        // 概念版 128 优先取 trans_param.ogg_128_hash / ogg_128_filesize (level=1)，320 支持 trans_param.ogg_320_hash / ogg_320_filesize
+        val ogg128Hash = transParam?.text("ogg_128_hash")?.takeIf { isValidHash(it) }.orEmpty()
+        val ogg128Size = (transParam?.number("ogg_128_filesize") ?: 0).toLong()
+        val ogg320Hash = transParam?.text("ogg_320_hash")?.takeIf { isValidHash(it) }.orEmpty()
+        val ogg320Size = (transParam?.number("ogg_320_filesize") ?: 0).toLong()
+
+        var stdHash = ogg128Hash.ifBlank { s.hash128 }
+        var mp3StdHash = s.mp3Hash128.takeIf { isValidHash(it) }.orEmpty()
+        var mp3StdSize = s.fileSize128
+        var hqHash = s.hash320.ifBlank { ogg320Hash }
+        var sqHash = s.hashFlac
+        var resHash = s.hashHiRes
+        var resSize = if (s.isHiRes && s.fileSizeByte > 0L) s.fileSizeByte else 0L
+        var sqSize = if (!s.isHiRes && s.isLossless && s.fileSizeByte > 0L) s.fileSizeByte else s.fileSizeFlac
+        var hqSize = if (ogg320Size > 0L) ogg320Size else s.fileSize320
+        var stdSize = if (ogg128Size > 0L) ogg128Size else s.fileSize128
+        var resKbps = if (s.isHiRes && s.bitrateKbps > 0) s.bitrateKbps else 0
+        var sqKbps = if (!s.isHiRes && s.isLossless && s.bitrateKbps > 0) s.bitrateKbps else 0
+        var hqKbps = if (hqSize > 0L) 320 else 0
+        var stdKbps = if (stdSize > 0L) 128 else 0
+        var effectiveDurMs = s.durationMs
+        val specsMap = mutableMapOf<AudioQuality, SongStreamSpec>()
+        var hasLevel1OggStd = ogg128Hash.isNotBlank() && ogg128Size > 0L
+        if (hasLevel1OggStd) {
+            specsMap[AudioQuality.STANDARD] = SongStreamSpec(ogg128Hash, ogg128Size, 128, "ogg")
+        }
+        if (ogg320Hash.isNotBlank() && ogg320Size > 0L) {
+            specsMap[AudioQuality.HIGH] = SongStreamSpec(ogg320Hash, ogg320Size, 320, "ogg")
+        }
+
+        // 第一遍扫描：提取准确的 sqSize (level=5, quality=flac) 和 durationMs
+        for (rg in relateGoods) {
+            val rgInfo = rg.obj("info")
+            val isPublished = (rg.number("publish") ?: 1) != 0 && (rg.number("is_publish") ?: 1) != 0
+            if (!isPublished) continue
+            val durRaw = (rg.number("duration") ?: rgInfo?.number("duration") ?: rgInfo?.number("timelength") ?: 0).toLong()
+            if (effectiveDurMs <= 0L && durRaw > 0L) {
+                effectiveDurMs = if (durRaw in 1 until 10000) durRaw * 1000L else durRaw
+            }
+            val level = rg.number("level") ?: rgInfo?.number("level") ?: -1
+            val qStr = (rg.text("quality") ?: rg.text("type") ?: rgInfo?.text("quality") ?: "").lowercase()
+            val sz = (rg.text("size")?.toLongOrNull() ?: rg.text("filesize")?.toLongOrNull()
+                ?: rg.text("file_size")?.toLongOrNull() ?: rgInfo?.text("filesize")?.toLongOrNull()
+                ?: rgInfo?.text("size")?.toLongOrNull() ?: 0L)
+            if ((level == 5 || qStr == "flac" || qStr == "sq" || qStr == "lossless") && sz > sqSize) {
+                sqSize = sz
+            }
+        }
+
+        // 第二遍扫描：严格对齐 MakcRe/KuGouMusicApi module/privilege_lite.js:
+        // QUALITY_LEVEL = { 128: [1, 2], 320: [4], flac: [5], high: [6], super: [7] }
+        // QUALITY_VIP_TYPE = { viper_tape: 'suvip', viper_clear: 'suvip', viper_atmos: 'suvip' } (正统酷狗超级VIP专属，概念版VIP不可播)
+        for (rg in relateGoods) {
+            val rgInfo = rg.obj("info")
+            val rgHash = (rg.text("hash") ?: rgInfo?.text("hash"))?.takeIf { isValidHash(it) } ?: continue
+            val isPublished = (rg.number("publish") ?: 1) != 0 && (rg.number("is_publish") ?: 1) != 0
+            if (!isPublished) continue
+            val level = rg.number("level") ?: rgInfo?.number("level") ?: -1
+            val qStr = (rg.text("quality") ?: rg.text("type") ?: rgInfo?.text("quality") ?: "").lowercase()
+            val extStr = (rg.text("extname") ?: rgInfo?.text("extname") ?: rg.text("name") ?: "").lowercase()
+            val sz = (rg.text("size")?.toLongOrNull() ?: rg.text("filesize")?.toLongOrNull()
+                ?: rg.text("file_size")?.toLongOrNull() ?: rgInfo?.text("filesize")?.toLongOrNull()
+                ?: rgInfo?.text("size")?.toLongOrNull() ?: 0L)
+            val brRaw = (rg.number("bitrate") ?: rg.number("bitRate")
+                ?: rgInfo?.number("bitrate") ?: rgInfo?.number("bitRate") ?: 0).toLong()
+            val reportedKbps = if (brRaw > 50000L) (brRaw / 1000L).toInt() else brRaw.toInt()
+            val sizeDerivedKbps = if (effectiveDurMs >= 30_000L && sz > 0L) {
+                ((sz * 8L) / effectiveDurMs).toInt()
+            } else 0
+            val bestTierKbps = when {
+                reportedKbps in 64..6500 && reportedKbps !in listOf(999, 2000) -> reportedKbps
+                sizeDerivedKbps in 64..6500 -> sizeDerivedKbps
+                reportedKbps > 0 -> reportedKbps
+                else -> 0
+            }
+
+            when {
+                // 严格剔除正统版《酷狗音乐》专属 suvip 合成音效 (viper_tape / viper_clear / viper_atmos / super / multitrack / level=7)
+                level == 7 || qStr == "super" || qStr.startsWith("viper") || qStr == "multitrack" ||
+                    extStr.contains("蝰蛇") || extStr.contains("全景") ||
+                    (level == 0 && qStr !in listOf("128", "320", "flac", "high", "sq", "hires", "hi-res", "res")) -> {
+                    // Ignore formal KuGou suvip-only Viper / DSD / multitrack streams
+                }
+                // 对齐 privilege_lite.js: level == 6 && quality == "high" 为官方概念版 Hi-Res (涵盖 24bit/48kHz ~850-1150kbps 与 24bit/96kHz/192kHz)
+                level == 6 || qStr == "hires" || qStr == "hi-res" || qStr == "res" || (qStr == "high" && (level == 6 || level == 0)) -> {
+                    // 仅排除与 16-bit SQ 文件体积完全相同/近似克隆的伪造条目（真实 24-bit 音源体积显著大于 16-bit SQ，或带明确高码率标识）
+                    val isDistinctFromSq = sqSize <= 0L || sz <= 0L ||
+                        sz >= (sqSize * 1.08).toLong() ||
+                        reportedKbps >= 1100
+                    val isTrueHiRes = (sz <= 0L || sz >= 7_500_000L) &&
+                        (sqSize <= 0L || sz <= 0L || sz > sqSize) &&
+                        isDistinctFromSq
+                    if (isTrueHiRes) {
+                        resHash = rgHash
+                        if (sz > resSize) resSize = sz
+                        val hiResKbps = bestTierKbps.takeIf { it >= 400 } ?: sizeDerivedKbps.takeIf { it >= 400 } ?: 2304
+                        if (hiResKbps > resKbps) resKbps = hiResKbps
+                        specsMap[AudioQuality.HI_RES] = SongStreamSpec(
+                            hash = rgHash,
+                            sizeBytes = sz,
+                            bitrateKbps = hiResKbps,
+                            extName = extStr.takeIf { it in listOf("flac", "wav", "ape") } ?: "flac"
+                        )
+                    } else if (sz >= 4_000_000L) {
+                        if (sqHash.isBlank()) sqHash = rgHash
+                        if (sz > sqSize) sqSize = sz
+                        if (bestTierKbps > sqKbps) sqKbps = bestTierKbps
+                        if (AudioQuality.LOSSLESS !in specsMap) {
+                            specsMap[AudioQuality.LOSSLESS] = SongStreamSpec(rgHash, sz, bestTierKbps.takeIf { it > 0 } ?: 920, "flac")
+                        }
+                    }
+                }
+                // 对齐 privilege_lite.js: level == 5 && quality == "flac" 为官方 SQ 无损
+                level == 5 || qStr == "flac" || qStr == "sq" || qStr == "lossless" -> {
+                    if (sz <= 0L || sz >= 3_500_000L) {
+                        sqHash = rgHash
+                        if (sz > sqSize) sqSize = sz
+                        val flacKbps = bestTierKbps.takeIf { it in 350..1850 } ?: sizeDerivedKbps.takeIf { it in 350..1850 } ?: 920
+                        if (flacKbps > sqKbps) sqKbps = flacKbps
+                        specsMap[AudioQuality.LOSSLESS] = SongStreamSpec(
+                            hash = rgHash,
+                            sizeBytes = sz,
+                            bitrateKbps = flacKbps,
+                            extName = extStr.takeIf { it in listOf("flac", "ape", "wav") } ?: "flac"
+                        )
+                    }
+                }
+                // 对齐 privilege_lite.js: level == 4 && quality == "320" 为 HQ 高品 (若已有 ogg_320_hash 则保留 ogg 或记录真实 320 规格)
+                level == 4 || qStr == "320" || qStr == "hq" || (qStr == "high" && level != 6 && level != 0) -> {
+                    val useOgg320 = ogg320Hash.isNotBlank() && ogg320Size > 0L
+                    hqHash = if (useOgg320) ogg320Hash else rgHash
+                    hqSize = if (useOgg320) ogg320Size else if (sz > 0L) sz else hqSize
+                    hqKbps = reportedKbps.takeIf { it in 220..400 } ?: 320
+                    specsMap[AudioQuality.HIGH] = SongStreamSpec(
+                        hash = hqHash,
+                        sizeBytes = hqSize,
+                        bitrateKbps = hqKbps,
+                        extName = if (useOgg320) "ogg" else (extStr.takeIf { it in listOf("mp3", "ogg", "m4a", "aac") } ?: "mp3")
+                    )
+                }
+                // 对齐 privilege_lite.js: 128 优先 level=1 / ogg_128_hash（概念版播放的 ogg 版本），其次 level=2（mp3 版本）
+                level == 1 || level == 2 || qStr == "128" -> {
+                    if (level == 2 || (qStr == "128" && level != 1 && extStr != "ogg")) {
+                        if (mp3StdHash.isBlank() || level == 2) {
+                            mp3StdHash = rgHash
+                        }
+                        if (sz > 0L) {
+                            mp3StdSize = sz
+                        }
+                    }
+                    if (level == 1 || !hasLevel1OggStd) {
+                        if (level == 1) hasLevel1OggStd = true
+                        val useOgg128 = ogg128Hash.isNotBlank() && ogg128Size > 0L
+                        stdHash = if (useOgg128) ogg128Hash else rgHash
+                        stdSize = if (useOgg128) ogg128Size else if (sz > 0L) sz else stdSize
+                        stdKbps = reportedKbps.takeIf { it in 64..200 } ?: 128
+                        specsMap[AudioQuality.STANDARD] = SongStreamSpec(
+                            hash = stdHash,
+                            sizeBytes = stdSize,
+                            bitrateKbps = stdKbps,
+                            extName = if (level == 1 || useOgg128) (extStr.takeIf { it.isNotBlank() } ?: "ogg") else (extStr.takeIf { it.isNotBlank() } ?: "mp3")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (resHash.isNotBlank()) {
+            val sameAsLower = resHash.equals(sqHash, ignoreCase = true) ||
+                resHash.equals(hqHash, ignoreCase = true) ||
+                resHash.equals(stdHash, ignoreCase = true)
+            val notLargerThanSq = resSize > 0L && sqSize > 0L && resSize <= sqSize
+            if (sameAsLower || notLargerThanSq) {
+                if (sqHash.isBlank() && !resHash.equals(hqHash, ignoreCase = true) && !resHash.equals(stdHash, ignoreCase = true)) {
+                    sqHash = resHash
+                }
+                resHash = ""
+                specsMap.remove(AudioQuality.HI_RES)
+            }
+        }
+
+        val hasHiRes = resHash.isNotBlank() && (resSize <= 0L || resSize >= 7_500_000L)
+        val hasFlac = sqHash.isNotBlank() && (relateGoods.isEmpty() || sqSize <= 0L || sqSize >= 3_500_000L)
+        val has320 = hqHash.isNotBlank() || hqSize > 0L || s.quality == "320"
+
+        val qualities = buildList {
+            add(AudioQuality.STANDARD)
+            if (has320 || hasFlac || hasHiRes) add(AudioQuality.HIGH)
+            if (hasFlac || hasHiRes) add(AudioQuality.LOSSLESS)
+            if (hasHiRes) add(AudioQuality.HI_RES)
+        }
+        val primaryHash = when {
+            hasHiRes -> resHash
+            hasFlac && sqHash.isNotBlank() -> sqHash
+            has320 && hqHash.isNotBlank() -> hqHash
+            stdHash.isNotBlank() -> stdHash
+            else -> s.hash
+        }
+        val bestSize = when {
+            hasHiRes && resSize > 0L -> resSize
+            hasFlac && sqSize > 0L -> sqSize
+            has320 && hqSize > 0L -> hqSize
+            stdSize > 0L -> stdSize
+            else -> s.fileSizeByte
+        }
+        val bestKbps = when {
+            hasHiRes && resKbps > 0 -> resKbps
+            hasFlac && sqKbps > 0 -> sqKbps
+            has320 -> hqKbps.takeIf { it > 0 } ?: 320
+            stdKbps > 0 -> stdKbps
+            effectiveDurMs >= 15_000L && bestSize > 0L -> ((bestSize * 8L) / effectiveDurMs).toInt()
+            else -> s.bitrateKbps
+        }
+
+        val topPriv = privObj.number("privilege") ?: privObj.number("Privilege") ?: -1
+        val topPayType = privObj.number("pay_type") ?: privObj.number("PayType") ?: -1
+        val topFailProcess = privObj.number("fail_process") ?: privObj.number("FailProcess") ?: -1
+        val stdGoodsPriv = relateGoods.firstOrNull { (it.number("level") ?: 0) in 1..2 }?.number("privilege") ?: -1
+        val anyTierVip = relateGoods.any { rg ->
+            val rgInfo = rg.obj("info")
+            val lvl = rg.number("level") ?: rgInfo?.number("level") ?: -1
+            val q = (rg.text("quality") ?: rg.text("type") ?: rgInfo?.text("quality") ?: "").lowercase()
+            val isCoreTier = lvl in 1..6 || q in listOf("128", "320", "flac", "high", "sq", "hires", "hi-res", "res")
+            val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
+            val pt = rg.number("pay_type") ?: rgInfo?.number("pay_type") ?: -1
+            val fp = rg.number("fail_process") ?: rgInfo?.number("fail_process") ?: -1
+            isCoreTier && (p == 10 || pt == 3 || fp == 4)
+        }
+        val isVipPriv = when {
+            s.isVip -> true
+            topPriv == 10 || topPayType == 3 || topFailProcess == 4 || stdGoodsPriv == 10 || anyTierVip -> true
+            transParam?.number("pay_block_tpl") == 1 -> true
+            topPriv in listOf(0, 8) && topPayType == 0 && !anyTierVip -> false
+            else -> s.isVip
+        }
+        // 对齐 privilege_lite.js: const freeListen = isLite && quality === '128' && neesuvip
+        val isLiteFreeListen = !isVipPriv || stdGoodsPriv == 0 || transParam?.number("free_for_vip") == 1
+        val privCover = imageUrl(
+            privObj.text("sizable_cover") ?: privObj.text("album_img") ?: privObj.text("union_cover")
+                ?: transParam?.text("union_cover")
+                ?: privObj.obj("album_info")?.text("sizable_cover")
+        )
+        val privAlbumId = (privObj.text("album_id") ?: privObj.text("albumid") ?: privObj.text("AlbumID")
+            ?: privObj.obj("album_info")?.text("album_id") ?: privObj.obj("album_info")?.text("id")
+            ?: relateGoods.firstNotNullOfOrNull { rg ->
+                (rg.text("album_id") ?: rg.text("albumid") ?: rg.obj("info")?.text("album_id"))?.takeIf { it.isNotBlank() && it != "0" }
+            } ?: "")
+            .takeIf { it != "0" }.orEmpty()
+        val resolvedAid = s.albumId.ifBlank { privAlbumId }.trim()
+        val privAlbumName = cleanResolvedAlbumName(
+            privObj.text("album_name") ?: privObj.text("albumname") ?: privObj.text("AlbumName")
+                ?: privObj.obj("album_info")?.text("album_name") ?: privObj.obj("album_info")?.text("albumname")
+                ?: privObj.obj("album_info")?.text("name")
+                ?: privObj.text("remark") ?: privObj.text("Remark")
+                ?: relateGoods.firstNotNullOfOrNull { rg ->
+                    cleanResolvedAlbumName(
+                        rg.text("album_name") ?: rg.text("albumname") ?: rg.text("remark")
+                            ?: rg.obj("info")?.text("album_name") ?: rg.obj("info")?.text("albumname")
+                            ?: rg.obj("info")?.text("remark")
+                    ).takeIf { it.isNotBlank() }
+                }
+                ?: if (resolvedAid.isNotBlank()) albumNameCache[resolvedAid] else null
+        )
+        if (resolvedAid.isNotBlank() && privAlbumName.isNotBlank()) {
+            albumNameCache[resolvedAid] = privAlbumName
+        }
+        val privPubDate = normalizePublishDate(
+            privObj.text("publish_date") ?: privObj.text("publish_time") ?: privObj.text("publishtime")
+                ?: privObj.obj("album_info")?.text("publish_date")
+                ?: transParam?.text("publish_date")
+        )
+
+        val mergedAlbumName = cleanResolvedAlbumName(s.album).ifBlank { privAlbumName }
+        cacheSongTechMeta(
+            keys = listOf(s.id, primaryHash, stdHash, hqHash, sqHash, resHash),
+            meta = SongTechMeta(
+                specs = specsMap,
+                albumName = mergedAlbumName,
+                publishDate = privPubDate.ifBlank { s.publishDate },
+                durationMs = effectiveDurMs
+            )
+        )
+
+        val resolvedAlbumAudioId = s.albumAudioId.takeIf { it > 0L && it != s.audioId }
+            ?: privObj.number("album_audio_id")?.toLong()?.takeIf { it > 0L }
+            ?: s.albumAudioId
+
+        s.copy(
+            hash = primaryHash,
+            hash128 = stdHash,
+            mp3Hash128 = mp3StdHash.ifBlank { s.mp3Hash128.ifBlank { stdHash } },
+            hash320 = hqHash,
+            hashFlac = sqHash,
+            hashHiRes = if (hasHiRes) resHash else "",
+            fileSize128 = if (mp3StdSize > 0L) mp3StdSize else if (stdSize > 0L) stdSize else s.fileSize128,
+            fileSize320 = if (hqSize > 0L) hqSize else s.fileSize320,
+            fileSizeFlac = if (sqSize > 0L) sqSize else s.fileSizeFlac,
+            album = mergedAlbumName,
+            albumId = resolvedAid,
+            albumAudioId = resolvedAlbumAudioId,
+            mixSongId = if (resolvedAlbumAudioId > 0L) resolvedAlbumAudioId.toString() else s.mixSongId,
+            coverUrl = s.coverUrl.ifBlank { privCover },
+            durationMs = effectiveDurMs,
+            isHiRes = hasHiRes,
+            isLossless = hasFlac || hasHiRes,
+            isVip = isVipPriv,
+            isFreePrivilege = isLiteFreeListen,
+            quality = if (hasHiRes) "high" else if (hasFlac) "flac" else if (has320) "320" else "128",
+            availableQualities = qualities,
+            bitrateKbps = bestKbps,
+            fileSizeByte = bestSize,
+            publishDate = s.publishDate.ifBlank { privPubDate }
+        )
+    }
+    return@withContext enrichSongsAlbumNamesBatch(privMappedSongs)
+}
+
+/**
+ * 对齐 MakcRe/KuGouMusicApi module/album.js (/kmr/v2/albums) 与 module/krm_audio.js (/kmr/v2/audio):
+ * 针对拥有有效 albumId 或 albumAudioId 但列表接口未返回 album_name 的歌曲（如日推、随心听、部分歌单），
+ * 批量补全真实专辑名称与 albumId，彻底解决点击更多菜单时显示“查看专辑：未知专辑”但点击又能进专辑页的问题。
+ */
+
+internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: List<Song>): List<Song> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (songs.isEmpty()) return@withContext songs
+
+    // 第一阶段：收集所有有 albumId 但缺少 album 名称且尚未命中缓存的 albumId，批量请求 /kmr/v2/albums
+    val missingAlbumIds = songs
+        .filter { cleanResolvedAlbumName(it.album).isBlank() && it.albumId.isNotBlank() && it.albumId != "0" }
+        .map { it.albumId.trim() }
+        .distinct()
+        .filterNot { albumNameCache.containsKey(it) }
+
+    if (missingAlbumIds.isNotEmpty()) {
+        val session = accounts.context()?.session
+        coroutineScope {
+            missingAlbumIds.chunked(45).map { chunk ->
+                async {
+                    runCatching {
+                        val itemArr = JsonArray().apply {
+                            chunk.forEach { aid ->
+                                add(JsonObject().apply {
+                                    val numId = aid.toLongOrNull()
+                                    if (numId != null) addProperty("album_id", numId)
+                                    else addProperty("album_id", aid)
+                                })
+                            }
+                        }
+                        val body = JsonObject().apply {
+                            add("data", itemArr)
+                            addProperty("is_buy", 0)
+                            addProperty("fields", "album_id,album_name,publish_date,sizable_cover,author_name,publish_company,language")
+                        }
+                        val resp = transport.callAdvanced(
+                            path = "/kmr/v2/albums",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf(
+                                "x-router" to "openapi.kugou.com",
+                                "kg-tid" to "255"
+                            ),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
+                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
+                            val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
+                            val aName = cleanResolvedAlbumName(obj.text("album_name") ?: obj.text("albumname") ?: obj.text("name"))
+                            val pub = normalizePublishDate(
+                                obj.text("publish_date") ?: obj.text("publishtime") ?: obj.text("publish_time")
+                            )
+                            val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
+                            val lang = (obj.text("language") ?: "").trim()
+                            if (aid.isNotBlank() && aid != "0") {
+                                if (aName.isNotBlank()) albumNameCache[aid] = aName
+                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
+                                if (comp.isNotBlank()) albumCompanyCache[aid] = comp
+                                if (lang.isNotBlank()) albumLanguageCache[aid] = lang
+                            }
+                        }
+                    }
+                }
+            }.forEach { it.await() }
+        }
+    }
+
+    val afterAlbumIdPass = songs.map { s ->
+        val aid = s.albumId.trim()
+        val curAlb = cleanResolvedAlbumName(s.album)
+        val resolvedAlb = curAlb.ifBlank { if (aid.isNotBlank()) albumNameCache[aid].orEmpty() else "" }
+        val resolvedPub = s.publishDate.ifBlank { if (aid.isNotBlank()) albumPublishDateCache[aid].orEmpty() else "" }
+        if (resolvedAlb != s.album || resolvedPub != s.publishDate) {
+            if (resolvedAlb.isNotBlank()) {
+                cacheSongTechMeta(
+                    keys = listOf(s.id, s.hash, s.hash128, s.hash320, s.hashFlac, s.hashHiRes),
+                    meta = SongTechMeta(albumName = resolvedAlb, publishDate = resolvedPub)
+                )
+            }
+            s.copy(album = resolvedAlb, publishDate = resolvedPub)
+        } else s
+    }
+
+    // 第二阶段：对仍缺少专辑名称但有有效 albumAudioId / audioId 的歌曲，通过 /kmr/v2/audio 批量查询 base,album_info
+    val missingAudioEntityIds = afterAlbumIdPass
+        .filter { cleanResolvedAlbumName(it.album).isBlank() && (it.albumAudioId > 0L || it.audioId > 0L) }
+        .map { if (it.albumAudioId > 0L) it.albumAudioId else it.audioId }
+        .distinct()
+        .filterNot { albumNameCache.containsKey("aaid_$it") }
+
+    if (missingAudioEntityIds.isNotEmpty()) {
+        val session = accounts.context()?.session
+        coroutineScope {
+            missingAudioEntityIds.chunked(40).map { chunk ->
+                async {
+                    runCatching {
+                        val dataArr = JsonArray().apply {
+                            chunk.forEach { entityId ->
+                                add(JsonObject().apply { addProperty("entity_id", entityId) })
+                            }
+                        }
+                        val body = JsonObject().apply {
+                            add("data", dataArr)
+                            addProperty("fields", "base,album_info")
+                        }
+                        val resp = transport.callAdvanced(
+                            path = "/kmr/v2/audio",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf(
+                                "x-router" to "openapi.kugou.com",
+                                "kg-tid" to "36"
+                            ),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
+                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { item ->
+                            val baseObj = item.obj("base") ?: item
+                            val albObj = item.obj("album_info")
+                            val aaid = baseObj.number("album_audio_id")?.toLong()
+                                ?: item.number("album_audio_id")?.toLong()
+                                ?: item.number("entity_id")?.toLong()
+                                ?: baseObj.number("audio_id")?.toLong() ?: 0L
+                            val aid = (albObj?.text("album_id") ?: baseObj.text("album_id") ?: item.text("album_id") ?: "")
+                                .trim().takeIf { it != "0" }.orEmpty()
+                            val aName = cleanResolvedAlbumName(
+                                albObj?.text("album_name") ?: albObj?.text("albumname") ?: albObj?.text("name")
+                                    ?: baseObj.text("album_name") ?: baseObj.text("albumname")
+                                    ?: item.text("album_name") ?: item.text("remark")
+                            )
+                            val pub = normalizePublishDate(
+                                baseObj.text("publish_date") ?: baseObj.text("publish_time")
+                                    ?: albObj?.text("publish_date") ?: item.text("publish_date")
+                            )
+                            if (aaid > 0L) {
+                                if (aName.isNotBlank()) albumNameCache["aaid_$aaid"] = aName
+                                if (aid.isNotBlank()) albumNameCache["aaid_id_$aaid"] = aid
+                                if (pub.isNotBlank()) albumPublishDateCache["aaid_$aaid"] = pub
+                            }
+                            if (aid.isNotBlank() && aName.isNotBlank()) {
+                                albumNameCache[aid] = aName
+                            }
+                        }
+                    }
+                }
+            }.forEach { it.await() }
+        }
+    }
+
+    return@withContext afterAlbumIdPass.map { s ->
+        val entityId = if (s.albumAudioId > 0L) s.albumAudioId else s.audioId
+        val resolvedAid = s.albumId.ifBlank {
+            if (entityId > 0L) albumNameCache["aaid_id_$entityId"].orEmpty() else ""
+        }.trim()
+        val curAlb = cleanResolvedAlbumName(s.album)
+        val resolvedAlb = curAlb.ifBlank {
+            (if (resolvedAid.isNotBlank()) albumNameCache[resolvedAid] else null)
+                ?: (if (entityId > 0L) albumNameCache["aaid_$entityId"] else null)
+                ?: ""
+        }
+        val resolvedPub = s.publishDate.ifBlank {
+            (if (resolvedAid.isNotBlank()) albumPublishDateCache[resolvedAid] else null)
+                ?: (if (entityId > 0L) albumPublishDateCache["aaid_$entityId"] else null)
+                ?: ""
+        }
+        if (resolvedAlb != s.album || resolvedAid != s.albumId || resolvedPub != s.publishDate) {
+            if (resolvedAlb.isNotBlank()) {
+                cacheSongTechMeta(
+                    keys = listOf(s.id, s.hash, s.hash128, s.hash320, s.hashFlac, s.hashHiRes),
+                    meta = SongTechMeta(albumName = resolvedAlb, publishDate = resolvedPub)
+                )
+            }
+            s.copy(album = resolvedAlb, albumId = resolvedAid, publishDate = resolvedPub)
+        } else s
+    }
+}
+
+/**
+ * 针对单曲实时解析真实专辑名与 albumId（用于点击列表更多菜单 SongActionBottomSheet 或播放页更多弹窗时兜底补全）：
+ * 优先命中内存缓存 -> /kmr/v2/albums -> /kmr/v2/audio -> /api/v3/album/info
+ * 若歌曲确实无关联专辑，则返回空字符串 "" 与空 albumId ""。
+ */
+
+internal suspend fun MusicApiRepository.resolveSongAlbumMetaImpl(song: Song): Pair<String, String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val cachedName = peekCachedAlbumName(song)
+    val initialAid = song.albumId.trim().takeIf { it != "0" }.orEmpty()
+    if (cachedName.isNotBlank() && initialAid.isNotBlank()) {
+        return@withContext cachedName to initialAid
+    }
+
+    val batchEnriched = runCatching { enrichSongsAlbumNamesBatch(listOf(song)).firstOrNull() }.getOrNull() ?: song
+    var resolvedName = cleanResolvedAlbumName(batchEnriched.album)
+    var resolvedAid = batchEnriched.albumId.trim().takeIf { it != "0" }.orEmpty()
+
+    if (resolvedName.isBlank() && resolvedAid.isNotBlank()) {
+        val detail = runCatching { albumDetail(resolvedAid) }.getOrNull()
+        val detailName = cleanResolvedAlbumName(detail?.name)
+        if (detailName.isNotBlank()) {
+            resolvedName = detailName
+            albumNameCache[resolvedAid] = detailName
+        }
+    }
+
+    if (resolvedName.isBlank() && (song.hash.isNotBlank() || song.albumAudioId > 0L || song.audioId > 0L)) {
+        val privEnriched = runCatching { enrichSongsPrivilegeLite(listOf(batchEnriched)).firstOrNull() }.getOrNull()
+        if (privEnriched != null) {
+            if (resolvedName.isBlank()) resolvedName = cleanResolvedAlbumName(privEnriched.album)
+            if (resolvedAid.isBlank()) resolvedAid = privEnriched.albumId.trim().takeIf { it != "0" }.orEmpty()
+        }
+    }
+
+    if (resolvedName.isBlank() && resolvedAid.isNotBlank()) {
+        val detail = runCatching { albumDetail(resolvedAid) }.getOrNull()
+        val detailName = cleanResolvedAlbumName(detail?.name)
+        if (detailName.isNotBlank()) {
+            resolvedName = detailName
+            albumNameCache[resolvedAid] = detailName
+        }
+    }
+
+    if (resolvedName.isNotBlank()) {
+        if (resolvedAid.isNotBlank()) albumNameCache[resolvedAid] = resolvedName
+        val entityId = if (song.albumAudioId > 0L) song.albumAudioId else song.audioId
+        if (entityId > 0L) albumNameCache["aaid_$entityId"] = resolvedName
+        cacheSongTechMeta(
+            keys = listOf(song.id, song.hash, song.hash128, song.hash320, song.hashFlac, song.hashHiRes),
+            meta = SongTechMeta(albumName = resolvedName)
+        )
+    }
+    resolvedName to resolvedAid
+}

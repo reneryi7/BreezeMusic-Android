@@ -1,0 +1,326 @@
+package com.concept.music.service
+
+import com.concept.music.data.model.LyricLine
+import com.concept.music.data.model.LyricWord
+import com.concept.music.ui.viewmodel.LyricHighlightTheme
+
+enum class DesktopLyricColorScheme(
+    val label: String,
+    val playedStartHex: Long,
+    val playedEndHex: Long,
+    val unplayedHex: Long,
+    val strokeHex: Long = 0xFF060A12
+) {
+    DYNAMIC_COVER("封面随动", 0xFF3898FF, 0xFF00E5FF, 0xFFF1F5F9),
+    ICE_BLUE("概念冰蓝", 0xFF3898FF, 0xFF00E5FF, 0xFFF1F5F9),
+    PURE_SNOW("流光皓白", 0xFFFFFFFF, 0xFFB8DCFF, 0xFFCBD5E1),
+    VIP_GOLD("鎏金岁华", 0xFFFFC857, 0xFFFF9F1C, 0xFFFFF8E7),
+    SAKURA_NEON("霓虹樱粉", 0xFFFF6B9D, 0xFFFF8E53, 0xFFFFF0F5),
+    AURORA_MINT("极光薄荷", 0xFF2CE5B5, 0xFF3898FF, 0xFFECFEFF);
+
+    fun toHighlightTheme(): LyricHighlightTheme = when (this) {
+        DYNAMIC_COVER -> LyricHighlightTheme.DYNAMIC_COVER
+        ICE_BLUE -> LyricHighlightTheme.ICE_BLUE
+        PURE_SNOW -> LyricHighlightTheme.PURE_WHITE
+        VIP_GOLD -> LyricHighlightTheme.VIP_GOLD
+        SAKURA_NEON -> LyricHighlightTheme.SAKURA_PINK
+        AURORA_MINT -> LyricHighlightTheme.AURORA_MINT
+    }
+
+    companion object {
+        val SAKURA_PINK: DesktopLyricColorScheme get() = SAKURA_NEON
+        val PURE_WHITE: DesktopLyricColorScheme get() = PURE_SNOW
+        val CYBER_VIOLET: DesktopLyricColorScheme get() = DYNAMIC_COVER
+        val EMERALD_GREEN: DesktopLyricColorScheme get() = AURORA_MINT
+
+        fun fromHighlightTheme(theme: LyricHighlightTheme): DesktopLyricColorScheme = when (theme) {
+            LyricHighlightTheme.DYNAMIC_COVER -> DYNAMIC_COVER
+            LyricHighlightTheme.ICE_BLUE -> ICE_BLUE
+            LyricHighlightTheme.PURE_WHITE -> PURE_SNOW
+            LyricHighlightTheme.VIP_GOLD -> VIP_GOLD
+            LyricHighlightTheme.SAKURA_PINK -> SAKURA_NEON
+            LyricHighlightTheme.AURORA_MINT -> AURORA_MINT
+        }
+
+        fun fromPersistedName(name: String?): DesktopLyricColorScheme {
+            if (name.isNullOrBlank()) return ICE_BLUE
+            return when (name) {
+                "CYBER_VIOLET", "DYNAMIC_COVER" -> DYNAMIC_COVER
+                "SAKURA_PINK", "SAKURA_NEON" -> SAKURA_NEON
+                "PURE_WHITE", "PURE_SNOW" -> PURE_SNOW
+                "EMERALD_GREEN", "AURORA_MINT" -> AURORA_MINT
+                else -> runCatching { valueOf(name) }.getOrDefault(ICE_BLUE)
+            }
+        }
+    }
+}
+
+enum class DesktopLyricLineMode(val label: String) {
+    DUAL_BILINGUAL("双行双语"),
+    DUAL_ALTERNATING("KTV双行交替"),
+    SINGLE_COMPACT("单行极简")
+}
+
+data class SystemLyricState(
+    val floatingCapsuleEnabled: Boolean = false, // 桌面歌词总开关
+    val floatingCapsuleLocked: Boolean = false,  // 桌面歌词防误触锁定（支持穿透）
+    val systemOverlayActive: Boolean = false,    // 是否已挂载系统级跨应用桌面歌词悬浮窗
+    val desktopColorScheme: DesktopLyricColorScheme = DesktopLyricColorScheme.ICE_BLUE,
+    val desktopLineMode: DesktopLyricLineMode = DesktopLyricLineMode.DUAL_BILINGUAL,
+    val desktopFontSize: Float = 20f,
+    val desktopWidthFraction: Float = 1.0f,      // 横向自适应占满全屏宽度
+    val desktopBgAlpha: Float = 0.68f,
+    val desktopAlignment: Int = 0,               // 0: 居中, 1: 居左
+    val desktopShowTranslation: Boolean = true,
+    val savedOffsetX: Float = 0f,
+    val savedOffsetY: Float = 140f,
+    val dynamicCoverPrimaryHex: Long = 0xFF3898FF,
+    val dynamicCoverSecondaryHex: Long = 0xFF00E5FF
+) {
+    /**
+     * 当前生效的歌词主高亮渐变起点色：
+     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内歌词完全一致的封面智能取色结果。
+     */
+    val effectivePlayedStartHex: Long
+        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
+            dynamicCoverPrimaryHex
+        } else {
+            desktopColorScheme.playedStartHex
+        }
+
+    /**
+     * 当前生效的歌词主高亮渐变终点色：
+     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内歌词完全一致的封面次级取色结果。
+     */
+    val effectivePlayedEndHex: Long
+        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
+            dynamicCoverSecondaryHex
+        } else {
+            desktopColorScheme.playedEndHex
+        }
+
+    fun swatchStartHex(scheme: DesktopLyricColorScheme): Long =
+        if (scheme == DesktopLyricColorScheme.DYNAMIC_COVER) dynamicCoverPrimaryHex else scheme.playedStartHex
+
+    fun swatchEndHex(scheme: DesktopLyricColorScheme): Long =
+        if (scheme == DesktopLyricColorScheme.DYNAMIC_COVER) dynamicCoverSecondaryHex else scheme.playedEndHex
+}
+
+/**
+ * 桌面歌词单行渲染描述：
+ * - `verticalCenterFraction`: 该行中心在固定三行高度容器 `[0f, 1f]` 中的垂直归一化坐标：
+ *   - 当两行足够显示时（短歌词）：采用「插空居中」排布（`0.28f` 与 `0.72f`），两行之间留出呼吸空间且整体严格居中；
+ *   - 当遇到长歌词折为三行时：自然分布于 `0.18f`、`0.50f`、`0.82f`，容器总高度保持三行空间恒定不变。
+ */
+internal data class DesktopLyricRenderRow(
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+    val lineStartTimeMs: Long = 0L,
+    val lineDurationMs: Long = 0L,
+    val isActiveKaraoke: Boolean = false,
+    val isSecondaryRow: Boolean = false,
+    val verticalCenterFraction: Float = 0.50f
+) {
+    val isPrimary: Boolean
+        get() = !isSecondaryRow
+
+    // 渲染期按字号缓存逐词测量宽度与截断文本，消除 60fps onDraw 每帧重复 JNI Paint.measureText 调用
+    @Transient internal var cachedMeasuredFontSizePx: Float = -1f
+    @Transient internal var cachedTotalWordsWidthPx: Float = 0f
+    @Transient internal var cachedWordWidthsPx: FloatArray? = null
+    @Transient internal var cachedEllipsizedFontPx: Float = -1f
+    @Transient internal var cachedEllipsizedMaxW: Float = -1f
+    @Transient internal var cachedEllipsizedText: String = ""
+    @Transient internal var cachedEllipsizedTextW: Float = 0f
+
+    val joinedWordsText: String = if (words.isNotEmpty()) {
+        words.joinToString("") { it.text }
+    } else {
+        text
+    }
+}
+
+internal data class DesktopLyricLayoutPlan(
+    val rows: List<DesktopLyricRenderRow>,
+    val isThreeLineLayout: Boolean,
+    val fixedThreeLineHeightPx: Float
+)
+
+/**
+ * 估算文本视觉字符宽度（中文字符计 1.0，英文/数字/空格计 0.56），用于判定单行是否装得下
+ */
+internal fun estimateVisualCharUnits(text: String): Float {
+    if (text.isEmpty()) return 0f
+    var units = 0f
+    for (ch in text) {
+        units += if (ch.code <= 0x7F) 0.56f else 1.0f
+    }
+    return units
+}
+
+/**
+ * 将超长主歌词（连同逐字时间戳 `words`）在自然语义边界处拆分为上下两行，
+ * 保证长歌词折为两行后仍然具备完整的逐字卡拉 OK 流光与弹性跃动动效。
+ */
+internal fun splitLongLyricLineIntoTwoRows(
+    line: LyricLine,
+    maxVisualUnitsPerLine: Float
+): Pair<LyricLine, LyricLine> {
+    val fullText = line.text.trim()
+    if (line.words.size >= 2) {
+        val totalUnits = line.words.sumOf { estimateVisualCharUnits(it.text).toDouble() }.toFloat().coerceAtLeast(1f)
+        val targetFirstRowUnits = (totalUnits * 0.52f).coerceAtMost(maxVisualUnitsPerLine)
+        var acc = 0f
+        var splitIdx = 1
+        for (i in line.words.indices) {
+            acc += estimateVisualCharUnits(line.words[i].text)
+            if (acc >= targetFirstRowUnits && i < line.words.lastIndex) {
+                splitIdx = i + 1
+                break
+            }
+        }
+        splitIdx = splitIdx.coerceIn(1, line.words.lastIndex)
+        val firstWords = line.words.subList(0, splitIdx)
+        val secondWords = line.words.subList(splitIdx, line.words.size)
+        val firstText = firstWords.joinToString("") { it.text }.trim()
+        val secondText = secondWords.joinToString("") { it.text }.trim()
+        val firstStart = firstWords.firstOrNull()?.startTimeMs ?: line.startTimeMs
+        val firstEnd = firstWords.lastOrNull()?.let { it.startTimeMs + it.durationMs } ?: (line.startTimeMs + line.durationMs / 2)
+        val secondStart = secondWords.firstOrNull()?.startTimeMs ?: firstEnd
+        val secondEnd = secondWords.lastOrNull()?.let { it.startTimeMs + it.durationMs } ?: (line.startTimeMs + line.durationMs)
+        return LyricLine(
+            startTimeMs = firstStart,
+            durationMs = (firstEnd - firstStart).coerceAtLeast(1L),
+            text = firstText,
+            words = firstWords
+        ) to LyricLine(
+            startTimeMs = secondStart,
+            durationMs = (secondEnd - secondStart).coerceAtLeast(1L),
+            text = secondText,
+            words = secondWords
+        )
+    }
+
+    // 无逐字时间戳时按空格或标点或中点拆分
+    val mid = (fullText.length / 2).coerceAtLeast(1)
+    var breakPos = -1
+    val punctuation = charArrayOf(' ', ',', '，', '。', '！', '？', '；', '、', '~', '-')
+    for (offset in 0..8) {
+        val right = (mid + offset).coerceAtMost(fullText.lastIndex - 1)
+        val left = (mid - offset).coerceAtLeast(1)
+        if (fullText[right] in punctuation) {
+            breakPos = right + 1
+            break
+        }
+        if (fullText[left] in punctuation) {
+            breakPos = left + 1
+            break
+        }
+    }
+    if (breakPos <= 0 || breakPos >= fullText.length) {
+        breakPos = mid
+    }
+    val part1 = fullText.substring(0, breakPos).trim()
+    val part2 = fullText.substring(breakPos).trim()
+    val halfDur = (line.durationMs / 2L).coerceAtLeast(1L)
+    return LyricLine(
+        startTimeMs = line.startTimeMs,
+        durationMs = halfDur,
+        text = part1
+    ) to LyricLine(
+        startTimeMs = line.startTimeMs + halfDur,
+        durationMs = (line.durationMs - halfDur).coerceAtLeast(1L),
+        text = part2
+    )
+}
+
+/**
+ * 核心桌面歌词三行恒定空间与「两行插空居中 / 长句自然三行」布局规划器：
+ * 1. 容器高度 `fixedThreeLineHeightPx` 始终保持 3 行高度不变；
+ * 2. 当主歌词较短（单行可容纳）时，仅渲染 2 行（主歌词 + 译文/下一句），垂直中心坐标设为 `0.28f` 与 `0.72f`，
+ *    实现「插空显示、整体居中」（均值 `(0.28 + 0.72)/2 = 0.50`）；
+ * 3. 当主歌词较长超出单行容量时，主歌词自然折为第 1、2 行，译文/下一句置于第 3 行，垂直中心坐标设为 `0.18f`、`0.50f`、`0.82f`。
+ */
+internal fun resolveDesktopLyricLayoutPlan(
+    currentLine: LyricLine?,
+    nextLine: LyricLine?,
+    fallbackTitle: String = "微风音乐",
+    showTranslation: Boolean = true,
+    maxVisualUnitsPerLine: Float = 16f,
+    singleRowSlotHeightPx: Float = 36f,
+    song: Any? = null,
+    fontSizeSp: Float = 19f,
+    lineMode: DesktopLyricLineMode = DesktopLyricLineMode.DUAL_BILINGUAL,
+    maxCharsPerSingleRow: Float = maxVisualUnitsPerLine
+): DesktopLyricLayoutPlan {
+    val fixedThreeLineHeight = (singleRowSlotHeightPx * 3f).coerceAtLeast(1f)
+    val primaryText = currentLine?.text?.trim()?.takeIf { it.isNotBlank() } ?: fallbackTitle
+    val secondaryText = when {
+        showTranslation && !currentLine?.translation.isNullOrBlank() -> currentLine?.translation?.trim().orEmpty()
+        !nextLine?.text.isNullOrBlank() -> nextLine?.text?.trim().orEmpty()
+        else -> "♪  •  •  •"
+    }
+
+    val safeMaxUnits = maxVisualUnitsPerLine.coerceAtLeast(10f)
+    val primaryUnits = estimateVisualCharUnits(primaryText)
+    val isPrimaryLong = currentLine != null && primaryUnits > safeMaxUnits
+
+    return if (isPrimaryLong && currentLine != null) {
+        val (row1Line, row2Line) = splitLongLyricLineIntoTwoRows(currentLine, safeMaxUnits)
+        DesktopLyricLayoutPlan(
+            rows = listOf(
+                DesktopLyricRenderRow(
+                    text = row1Line.text,
+                    words = row1Line.words,
+                    lineStartTimeMs = row1Line.startTimeMs,
+                    lineDurationMs = row1Line.durationMs,
+                    isActiveKaraoke = true,
+                    isSecondaryRow = false,
+                    verticalCenterFraction = 0.18f
+                ),
+                DesktopLyricRenderRow(
+                    text = row2Line.text,
+                    words = row2Line.words,
+                    lineStartTimeMs = row2Line.startTimeMs,
+                    lineDurationMs = row2Line.durationMs,
+                    isActiveKaraoke = true,
+                    isSecondaryRow = false,
+                    verticalCenterFraction = 0.50f
+                ),
+                DesktopLyricRenderRow(
+                    text = secondaryText,
+                    words = emptyList(),
+                    isActiveKaraoke = false,
+                    isSecondaryRow = true,
+                    verticalCenterFraction = 0.82f
+                )
+            ),
+            isThreeLineLayout = true,
+            fixedThreeLineHeightPx = fixedThreeLineHeight
+        )
+    } else {
+        // 短歌词两行插空显示，整体垂直居中 (0.28f & 0.72f，中心点 0.50f)
+        DesktopLyricLayoutPlan(
+            rows = listOf(
+                DesktopLyricRenderRow(
+                    text = primaryText,
+                    words = currentLine?.words.orEmpty(),
+                    lineStartTimeMs = currentLine?.startTimeMs ?: 0L,
+                    lineDurationMs = currentLine?.durationMs ?: 0L,
+                    isActiveKaraoke = currentLine != null,
+                    isSecondaryRow = false,
+                    verticalCenterFraction = 0.28f
+                ),
+                DesktopLyricRenderRow(
+                    text = secondaryText,
+                    words = emptyList(),
+                    isActiveKaraoke = false,
+                    isSecondaryRow = true,
+                    verticalCenterFraction = 0.72f
+                )
+            ),
+            isThreeLineLayout = false,
+            fixedThreeLineHeightPx = fixedThreeLineHeight
+        )
+    }
+}

@@ -54,11 +54,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val albumSessionCache: MutableMap<String, Pair<AlbumItem?, List<Song>>> = java.util.Collections.synchronizedMap(
-    object : LinkedHashMap<String, Pair<AlbumItem?, List<Song>>>(20, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<AlbumItem?, List<Song>>>?): Boolean = size > 20
-    }
-)
+private val albumSessionCache = com.concept.music.util.BoundedLruCache<String, Pair<AlbumItem?, List<Song>>>(30)
 
 @Composable
 fun AlbumDetailScreen(

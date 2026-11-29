@@ -24,28 +24,47 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
+private val SAFE_HISTORY_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_.-]")
+
 /**
- * 判断两首 Song 是否代表同一首歌曲（跨音质档位、跨接口来源去重）
+ * 判断两首 Song 是否代表同一首歌曲（跨音质档位、跨接口来源去重，零临时集合分配实现）
  */
 fun isSameMusicTrack(a: Song, b: Song): Boolean {
     if (a.id.isNotBlank() && b.id.isNotBlank() && a.id.equals(b.id, ignoreCase = true)) return true
     if (a.audioId > 0L && b.audioId > 0L && a.audioId == b.audioId) return true
     if (a.albumAudioId > 0L && b.albumAudioId > 0L && a.albumAudioId == b.albumAudioId) return true
-    val aHashes = listOf(a.hash, a.hash128, a.hash320, a.hashFlac, a.hashHiRes)
-        .map { it.trim().lowercase() }
-        .filter { it.length == 32 }
-    val bHashes = listOf(b.hash, b.hash128, b.hash320, b.hashFlac, b.hashHiRes)
-        .map { it.trim().lowercase() }
-        .filter { it.length == 32 }
-    if (aHashes.isNotEmpty() && bHashes.isNotEmpty() && aHashes.any { it in bHashes }) return true
-    val normTitleA = a.title.trim().lowercase()
-    val normTitleB = b.title.trim().lowercase()
-    val normArtistA = a.artist.trim().lowercase()
-    val normArtistB = b.artist.trim().lowercase()
-    if (normTitleA.isNotBlank() && normTitleA == normTitleB && normArtistA.isNotBlank() && normArtistA == normArtistB) {
-        val normAlbumA = a.album.trim().lowercase()
-        val normAlbumB = b.album.trim().lowercase()
-        if (normAlbumA.isBlank() || normAlbumB.isBlank() || normAlbumA == normAlbumB) return true
+
+    fun matchesAny32(targetRaw: String, s: Song): Boolean {
+        val target = targetRaw.trim()
+        if (target.length != 32) return false
+        return (s.hash.trim().length == 32 && target.equals(s.hash.trim(), ignoreCase = true)) ||
+            (s.hash128.trim().length == 32 && target.equals(s.hash128.trim(), ignoreCase = true)) ||
+            (s.hash320.trim().length == 32 && target.equals(s.hash320.trim(), ignoreCase = true)) ||
+            (s.hashFlac.trim().length == 32 && target.equals(s.hashFlac.trim(), ignoreCase = true)) ||
+            (s.hashHiRes.trim().length == 32 && target.equals(s.hashHiRes.trim(), ignoreCase = true))
+    }
+
+    if (matchesAny32(a.hash, b) ||
+        matchesAny32(a.hash128, b) ||
+        matchesAny32(a.hash320, b) ||
+        matchesAny32(a.hashFlac, b) ||
+        matchesAny32(a.hashHiRes, b)
+    ) {
+        return true
+    }
+
+    val normTitleA = a.title.trim()
+    val normTitleB = b.title.trim()
+    val normArtistA = a.artist.trim()
+    val normArtistB = b.artist.trim()
+    if (normTitleA.isNotEmpty() && normTitleA.equals(normTitleB, ignoreCase = true) &&
+        normArtistA.isNotEmpty() && normArtistA.equals(normArtistB, ignoreCase = true)
+    ) {
+        val normAlbumA = a.album.trim()
+        val normAlbumB = b.album.trim()
+        if (normAlbumA.isEmpty() || normAlbumB.isEmpty() || normAlbumA.equals(normAlbumB, ignoreCase = true)) {
+            return true
+        }
     }
     return false
 }
@@ -100,21 +119,10 @@ fun mergeTrackHigherQuality(preferredOrderSong: Song, otherSong: Song): Song {
 }
 
 /**
- * 对歌曲列表按同一首歌曲进行去重并合并最高音质标识
+ * 对歌曲列表按同一首歌曲进行 O(N) 快速去重并合并最高音质标识
  */
-fun deduplicateAndMergeSongs(songs: List<Song>): List<Song> {
-    if (songs.size <= 1) return songs
-    val result = mutableListOf<Song>()
-    for (candidate in songs) {
-        val existingIdx = result.indexOfFirst { isSameMusicTrack(it, candidate) }
-        if (existingIdx >= 0) {
-            result[existingIdx] = mergeTrackHigherQuality(result[existingIdx], candidate)
-        } else {
-            result.add(candidate)
-        }
-    }
-    return result
-}
+fun deduplicateAndMergeSongs(songs: List<Song>): List<Song> =
+    SongIdentityIndex.deduplicateAndMergeFast(songs)
 
 open class PlaybackHistoryRepository(private val context: Context?) {
     private val prefs: SharedPreferences? by lazy {
@@ -143,7 +151,7 @@ open class PlaybackHistoryRepository(private val context: Context?) {
 
     private fun historyFileFor(key: String): File? {
         val dir = historyDir ?: return null
-        val safeName = key.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val safeName = key.replace(SAFE_HISTORY_FILE_KEY_REGEX, "_")
         return File(dir, "$safeName.json")
     }
 
@@ -284,7 +292,7 @@ class DiscoverLocalCache(context: Context? = null) {
 
     private fun playlistFileFor(key: String): File? {
         val dir = playlistCacheDir ?: return null
-        val safeName = key.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val safeName = key.replace(SAFE_HISTORY_FILE_KEY_REGEX, "_")
         return File(dir, "$safeName.json")
     }
 

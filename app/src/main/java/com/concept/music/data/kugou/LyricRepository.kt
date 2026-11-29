@@ -3,15 +3,23 @@ package com.concept.music.data.kugou
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class LyricRepository(
     private val transport: KugouTransport,
     private val device: () -> DeviceIdentity = { DeviceIdentity("00000000-0000-0000-0000-000000000000", "0", "Android") }
 ) {
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLyrics = ConcurrentHashMap<String, Deferred<LyricData>>()
 
     private val cache = object : LinkedHashMap<String, LyricData>(50, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricData>?): Boolean {
@@ -71,8 +79,21 @@ class LyricRepository(
             synchronized(cache) {
                 cache[cacheKey]?.takeIf { it.lines.isNotEmpty() }?.let { return it }
             }
+            val deferred = inFlightLyrics.computeIfAbsent(cacheKey) {
+                repoScope.async {
+                    try {
+                        loadLyricInternal(song, cacheKey)
+                    } finally {
+                        inFlightLyrics.remove(cacheKey)
+                    }
+                }
+            }
+            return deferred.await()
         }
+        return loadLyricInternal(song, cacheKey)
+    }
 
+    private suspend fun loadLyricInternal(song: Song, cacheKey: String): LyricData {
         return withContext(Dispatchers.IO) {
             // 本地歌曲 5 级歌词管线：
             // 1. 单曲手动绑定独立歌词 -> 2. 同目录同名 .lrc/.krc -> 3. 已导入独立歌词目录 -> 4. 音频内嵌歌词 -> 5. (可选) 有网自动匹配酷狗 KRC 逐字歌词

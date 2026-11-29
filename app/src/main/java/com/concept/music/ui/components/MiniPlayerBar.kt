@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -72,28 +73,34 @@ fun MiniPlayerBar(
     onBarClick: () -> Unit,
     onQueueClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isVisibleOnScreen: Boolean = true,
     positionProvider: () -> Long = { currentPositionMs }
 ) {
     if (currentSong == null) return
 
     val isDark = LocalIsDarkTheme.current
-    val capsuleShape = RoundedCornerShape(29.dp)
-    val mainCapsuleBrush = if (isDark) {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xF2162236),
-                Color(0xF2131C2D),
-                Color(0xF2172338)
+    val capsuleShape = remember { RoundedCornerShape(29.dp) }
+    val mainCapsuleBrush = remember(isDark) {
+        if (isDark) {
+            Brush.horizontalGradient(
+                listOf(
+                    Color(0xF2162236),
+                    Color(0xF2131C2D),
+                    Color(0xF2172338)
+                )
             )
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xFAFFFFFF),
-                Color(0xF8F4F9FF),
-                Color(0xFAFFFFFF)
+        } else {
+            Brush.horizontalGradient(
+                listOf(
+                    Color(0xFAFFFFFF),
+                    Color(0xF8F4F9FF),
+                    Color(0xFAFFFFFF)
+                )
             )
-        )
+        }
+    }
+    val vinylRimBrush = remember {
+        Brush.radialGradient(listOf(Color(0xFF2B3242), Color(0xFF121620)))
     }
 
     val primaryTextColor = MaterialTheme.colorScheme.onSurface
@@ -101,13 +108,13 @@ fun MiniPlayerBar(
     val goldColor = if (isDark) VipGold else Color(0xFFC47F00)
 
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    val effectiveMiniPlaying = isPlaying && isLifecycleStarted
+    val effectiveMiniPlaying = isPlaying && isLifecycleStarted && isVisibleOnScreen
     val scope = rememberCoroutineScope()
     val rotationAnim = remember { Animatable(0f) }
     var wasMiniVinylPlaying by remember { mutableStateOf(effectiveMiniPlaying) }
     val dragOffsetX = remember { Animatable(0f) }
 
-    LaunchedEffect(effectiveMiniPlaying) {
+    LaunchedEffect(effectiveMiniPlaying, isPlaying) {
         if (effectiveMiniPlaying) {
             wasMiniVinylPlaying = true
             while (isActive) {
@@ -116,12 +123,14 @@ fun MiniPlayerBar(
                     animationSpec = tween(durationMillis = 16000, easing = LinearEasing)
                 )
             }
-        } else if (wasMiniVinylPlaying && !isPlaying) {
+        } else if (wasMiniVinylPlaying && !isPlaying && isVisibleOnScreen) {
             wasMiniVinylPlaying = false
             rotationAnim.animateTo(
                 targetValue = rotationAnim.value + 14f,
                 animationSpec = tween(durationMillis = 420, easing = ConceptMotion.EmphasizedDecelerate)
             )
+        } else if (!isPlaying) {
+            wasMiniVinylPlaying = false
         }
     }
 
@@ -230,14 +239,15 @@ fun MiniPlayerBar(
                             .size(42.dp)
                             .shadow(4.dp, CircleShape, spotColor = ConceptPrimary.copy(alpha = 0.30f))
                             .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Color(0xFF2B3242), Color(0xFF121620))
-                                )
-                            )
+                            .background(vinylRimBrush)
                             .padding(3.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        val miniCoverModel = rememberOptimizedAsyncImageModel(
+                            rawUrl = currentSong.coverUrl,
+                            sizePx = 132,
+                            targetCdnSize = "150"
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -249,9 +259,9 @@ fun MiniPlayerBar(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (currentSong.coverUrl.isNotEmpty()) {
+                            if (miniCoverModel != null) {
                                 AsyncImage(
-                                    model = currentSong.coverUrl,
+                                    model = miniCoverModel,
                                     contentDescription = currentSong.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -353,6 +363,7 @@ fun MiniPlayerBar(
                     MiniPlayerPlayProgressButton(
                         isPlaying = isPlaying,
                         isDark = isDark,
+                        isVisibleOnScreen = isVisibleOnScreen,
                         initialPositionMs = currentPositionMs,
                         durationMs = durationMs,
                         positionProvider = positionProvider,
@@ -394,6 +405,7 @@ fun MiniPlayerBar(
 private fun MiniPlayerPlayProgressButton(
     isPlaying: Boolean,
     isDark: Boolean,
+    isVisibleOnScreen: Boolean,
     initialPositionMs: Long,
     durationMs: Long,
     positionProvider: () -> Long,
@@ -404,13 +416,13 @@ private fun MiniPlayerPlayProgressButton(
     LaunchedEffect(initialPositionMs) {
         sampledPositionMs = positionProvider()
     }
-    LaunchedEffect(isPlaying, isLifecycleStarted, positionProvider) {
-        if (isPlaying && isLifecycleStarted) {
+    LaunchedEffect(isPlaying, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
+        if (isPlaying && isLifecycleStarted && isVisibleOnScreen) {
             while (isActive) {
                 sampledPositionMs = positionProvider()
                 kotlinx.coroutines.delay(200L)
             }
-        } else {
+        } else if (isVisibleOnScreen) {
             sampledPositionMs = positionProvider()
         }
     }
@@ -423,6 +435,9 @@ private fun MiniPlayerPlayProgressButton(
         animationSpec = ConceptMotion.expressiveSpring(),
         label = "miniPlayPauseMorph"
     )
+    val playButtonBgBrush = remember {
+        Brush.linearGradient(listOf(ConceptPrimary, ConceptCyanAccent.copy(alpha = 0.9f)))
+    }
 
     Box(
         modifier = Modifier
@@ -434,34 +449,40 @@ private fun MiniPlayerPlayProgressButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeW = 2.2.dp.toPx()
-            drawCircle(
-                color = ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.16f),
-                style = Stroke(width = strokeW)
-            )
-            if (progressFraction > 0.005f) {
-                drawArc(
-                    brush = Brush.sweepGradient(
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val strokeW = 2.2.dp.toPx()
+                    val trackColor = ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.16f)
+                    val trackStroke = Stroke(width = strokeW)
+                    val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    val sweepBrush = Brush.sweepGradient(
                         listOf(ConceptPrimary, ConceptCyanAccent, ConceptPrimary)
-                    ),
-                    startAngle = -90f,
-                    sweepAngle = 360f * progressFraction,
-                    useCenter = false,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                )
-            }
-        }
+                    )
+                    onDrawBehind {
+                        drawCircle(
+                            color = trackColor,
+                            style = trackStroke
+                        )
+                        if (progressFraction > 0.005f) {
+                            drawArc(
+                                brush = sweepBrush,
+                                startAngle = -90f,
+                                sweepAngle = 360f * progressFraction,
+                                useCenter = false,
+                                style = arcStroke
+                            )
+                        }
+                    }
+                }
+        )
 
         Box(
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(ConceptPrimary, ConceptCyanAccent.copy(alpha = 0.9f))
-                    )
-                ),
+                .background(playButtonBgBrush),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.size(15.dp)) {

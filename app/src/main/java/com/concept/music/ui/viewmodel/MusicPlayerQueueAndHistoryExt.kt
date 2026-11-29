@@ -1,0 +1,1208 @@
+package com.concept.music.ui.viewmodel
+
+import android.app.Application
+import android.content.ComponentName
+import android.os.SystemClock
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.concept.music.data.kugou.KugouCsccReporter
+import com.concept.music.data.kugou.deleteComment
+import com.concept.music.data.model.AudioQuality
+import com.concept.music.data.model.CommentTargetType
+import com.concept.music.data.model.LyricData
+import com.concept.music.data.model.Song
+import com.concept.music.data.model.SongComment
+import com.concept.music.data.model.SongDetailInfo
+import com.concept.music.data.vip.ListeningGradeManager
+import com.concept.music.data.vip.VipManager
+import com.concept.music.service.AmbientSoundManager
+import com.concept.music.service.AudioCacheManager
+import com.concept.music.service.ConceptMusicWidgetUpdater
+import com.concept.music.service.ListenStatsCoordinator
+import com.concept.music.service.PlaybackCoordinator
+import com.concept.music.service.AudioFocusMode
+import com.concept.music.service.HeadsetClickSensitivity
+import com.concept.music.service.PlaybackService
+import com.concept.music.service.SystemLyricBridge
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.random.Random
+
+import androidx.lifecycle.viewModelScope
+
+internal fun MusicPlayerViewModel.accumulateActiveSlice(nowElapsed: Long = safeElapsedRealtime()) {
+    if (lastAccumulateTickMs > 0L && nowElapsed > lastAccumulateTickMs) {
+        accumulatedPlayedMs += (nowElapsed - lastAccumulateTickMs)
+        lastAccumulateTickMs = nowElapsed
+    }
+}
+
+internal fun MusicPlayerViewModel.flushGradePlaybackSeconds(nowElapsed: Long = safeElapsedRealtime(), songOverride: Song? = null) {
+    val targetSong = songOverride ?: activePlayingSong ?: mutableState.value.currentSong ?: return
+    val effectiveMs = currentEffectivePlayedMs(nowElapsed)
+    if (effectiveMs < 10_000L) return
+    val totalEligibleSec = effectiveMs / 1000L
+    val deltaSec = totalEligibleSec - currentSegmentRecordedGradeSec
+    if (deltaSec >= 1L) {
+        currentSegmentRecordedGradeSec = totalEligibleSec
+        lastRecordTimestamp = nowElapsed
+        ListeningGradeManager.recordPlaybackSeconds(deltaSec, targetSong)
+    }
+}
+
+internal fun MusicPlayerViewModel.currentEffectivePlayedMsImpl(nowElapsed: Long = safeElapsedRealtime()): Long {
+    val activeDelta = if (lastAccumulateTickMs > 0L && nowElapsed > lastAccumulateTickMs) {
+        nowElapsed - lastAccumulateTickMs
+    } else 0L
+    return (accumulatedPlayedMs + activeDelta).coerceAtLeast(0L)
+}
+
+internal fun MusicPlayerViewModel.startNewPlaybackSegment(song: Song, mediaIdValue: String?, recordHistory: Boolean) {
+    val nowElapsed = safeElapsedRealtime()
+    activePlayingSong = song
+    recordedMediaId = mediaIdValue
+    songPlaybackStartTimestamp = nowElapsed
+    accumulatedPlayedMs = 0L
+    currentSegmentRecordedGradeSec = 0L
+    lastAccumulateTickMs = nowElapsed
+    lastRecordTimestamp = nowElapsed
+    csccSegmentOpen = true
+
+    if (recordHistory) {
+        VipManager.history.add(currentUser, song)
+    }
+    if (!song.isLocalSong) {
+        KugouCsccReporter.onSongStart(song)
+    }
+    // 仅在实际开始新曲播放（非每 60s CSCC 检查点、且非云盘/本地音频文件）时按 15s 节流上报云端播放历史
+    if (recordHistory && !song.isCloudSong && !song.isLocalSong) {
+        val nowMs = System.currentTimeMillis()
+        if (song.id != lastCloudHandoffSongId || nowMs - lastCloudHandoffAtMs > 15_000L) {
+            lastCloudHandoffSongId = song.id
+            lastCloudHandoffAtMs = nowMs
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { VipManager.music.uploadPlayHistory(song) }
+            }
+        }
+    }
+    if (recordHistory) {
+        AudioCacheManager.refreshCacheSize(getApplication())
+    }
+}
+
+internal fun MusicPlayerViewModel.appendPersonalFmQueueSongsImpl(moreSongs: List<Song>) {
+    if (moreSongs.isEmpty()) return
+    val state = mutableState.value
+    if (!state.isPersonalFmQueue) return
+    val existingKeys = state.playlistQueue.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
+    val fresh = moreSongs.filter { it.hash.ifBlank { it.id }.lowercase() !in existingKeys }
+    if (fresh.isEmpty()) return
+    val mergedQueue = state.playlistQueue + fresh
+    val (updatedRecent, activeId) = syncActiveQueueInRecent(
+        queue = mergedQueue,
+        currentIndex = state.currentIndex,
+        currentActiveId = state.activeQueueId,
+        existingRecent = state.recentQueues
+    )
+    mutableState.value = state.copy(
+        playlistQueue = mergedQueue,
+        recentQueues = updatedRecent,
+        activeQueueId = activeId
+    )
+    persistPlaybackStateAsync()
+    prefetchNextSong(mergedQueue, state.currentIndex)
+}
+
+internal fun MusicPlayerViewModel.maybeTriggerPersonalFmInfiniteRefill(queue: List<Song>, currentIndex: Int, isPersonalFm: Boolean) {
+    if (!isPersonalFm || queue.isEmpty()) return
+    val remaining = (queue.size - 1 - currentIndex).coerceAtLeast(0)
+    val now = System.currentTimeMillis()
+    if (remaining <= 3 && now - lastPersonalFmRefillRequestAtMs >= 5_000L) {
+        lastPersonalFmRefillRequestAtMs = now
+        onPersonalFmQueueNeedsRefill?.invoke(queue)
+    }
+}
+
+internal fun MusicPlayerViewModel.settleCurrentPlaybackSegmentImpl(
+    state: String = "完整播放",
+    clearActiveSong: Boolean = true,
+    notifySongCompleted: Boolean = false,
+    isRepeat: Boolean = false
+): Long {
+    val nowElapsed = safeElapsedRealtime()
+    accumulateActiveSlice(nowElapsed)
+    val targetSong = activePlayingSong ?: mutableState.value.currentSong
+    val isFromPersonalFm = mutableState.value.isPersonalFmQueue
+    if (targetSong != null) {
+        flushGradePlaybackSeconds(nowElapsed, targetSong)
+    }
+    val playedMs = accumulatedPlayedMs.coerceAtLeast(0L)
+    if (targetSong != null && playedMs >= 1_000L && (clearActiveSong || notifySongCompleted || isRepeat)) {
+        val isManualSkip = state == "切换下一首" && !notifySongCompleted && !isRepeat
+        runCatching {
+            com.concept.music.data.recommendation.PersonalFmFeedbackBridge.onTrackSettled(
+                song = targetSong,
+                playedMs = playedMs,
+                durationMs = targetSong.durationMs.takeIf { it > 0L } ?: mutableState.value.durationMs,
+                isFromPersonalFm = isFromPersonalFm,
+                isNaturalComplete = notifySongCompleted,
+                isRepeat = isRepeat,
+                isManualSkip = isManualSkip
+            )
+        }
+    }
+    if (targetSong != null && !targetSong.isLocalSong && csccSegmentOpen && playedMs >= 10_000L) {
+        KugouCsccReporter.onSongEnd(targetSong, playedMs, state = state)
+        accumulatedPlayedMs = 0L
+        currentSegmentRecordedGradeSec = 0L
+        songPlaybackStartTimestamp = 0L
+        csccSegmentOpen = false
+    } else if (clearActiveSong) {
+        accumulatedPlayedMs = 0L
+        currentSegmentRecordedGradeSec = 0L
+        songPlaybackStartTimestamp = 0L
+        csccSegmentOpen = false
+    }
+    lastAccumulateTickMs = 0L
+    lastRecordTimestamp = 0L
+    if (notifySongCompleted && targetSong != null) {
+        ListeningGradeManager.onSongCompleted(targetSong)
+    }
+    if (clearActiveSong) {
+        activePlayingSong = null
+        recordedMediaId = null
+    }
+    return playedMs
+}
+
+internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: String, reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+    val currentSong = mutableState.value.currentSong
+    if (currentSong != null && currentSong.id == transitionedMediaId) {
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+            settleCurrentPlaybackSegment(
+                state = "完整播放",
+                clearActiveSong = false,
+                notifySongCompleted = true,
+                isRepeat = true
+            )
+            // 单曲循环下也严格响应「定时结束播完当前歌曲即停」（包含 Service 先行消费的防竞态确认）
+            val shouldStopForSleep = (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) ||
+                PlaybackService.consumeViewModelTrackEndStopAck()
+            if (shouldStopForSleep) {
+                activePlayer?.pause()
+                activePlayer?.volume = 1f
+                PlaybackService.consumePendingTrackEndStop()
+                mutableState.value = mutableState.value.copy(
+                    isPlaying = false,
+                    sleepPendingStopAtTrackEnd = false
+                )
+                updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+                return
+            }
+            if (activePlayer?.isPlaying == true || mutableState.value.isPlaying) {
+                startNewPlaybackSegment(currentSong, transitionedMediaId, recordHistory = false)
+            }
+            lastClimaxSkipSongId = ""
+            pendingSeekPositionMs = -1L
+            mutableState.update { it.copy(climaxUnlockedForCurrentSong = false) }
+            if (mutableState.value.climaxModeEnabled) {
+                val startPos = currentSong.effectiveClimaxStartMs
+                activePlayer?.seekTo(startPos)
+                triggerClimaxSmoothFadeIn()
+            }
+        }
+        return
+    }
+
+    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+        settleCurrentPlaybackSegment(
+            state = "完整播放",
+            clearActiveSong = true,
+            notifySongCompleted = true
+        )
+        val shouldStopForSleep = (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) ||
+            PlaybackService.consumeViewModelTrackEndStopAck()
+        if (shouldStopForSleep) {
+            activePlayer?.pause()
+            activePlayer?.volume = 1f
+            PlaybackService.consumePendingTrackEndStop()
+            mutableState.value = mutableState.value.copy(
+                isPlaying = false,
+                sleepPendingStopAtTrackEnd = false
+            )
+            updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+            return
+        }
+    }
+
+    val transitionedSong = songsByMediaId[transitionedMediaId]
+        ?: mutableState.value.playlistQueue.find { it.id == transitionedMediaId }
+        ?: return
+
+    resolveJob?.cancel()
+    prefetchJob?.cancel()
+
+    val q = mutableState.value.playlistQueue
+    val newIdx = q.indexOfFirst { it.id == transitionedSong.id }.takeIf { it >= 0 } ?: mutableState.value.currentIndex
+    nextShuffleIndex = -1
+    lastClimaxSkipSongId = ""
+    pendingSeekPositionMs = -1L
+
+    val playQuality = transitionedSong.actualPlayQuality ?: transitionedSong.highestQuality
+    val resolvedSong = transitionedSong.copy(
+        actualPlayQuality = playQuality,
+        availableQualities = transitionedSong.effectiveQualities
+    )
+    val updatedQueue = q.map { if (it.id == resolvedSong.id) resolvedSong else it }
+    val transQualityLabel = when (playQuality) {
+        AudioQuality.HI_RES -> "Hi-Res" + (if (transitionedSong.bitrateKbps > 0) " ${transitionedSong.bitrateKbps}k" else "")
+        AudioQuality.LOSSLESS -> "SQ 无损" + (if (transitionedSong.bitrateKbps > 0) " ${transitionedSong.bitrateKbps}k" else "")
+        AudioQuality.HIGH -> "高品 320K"
+        AudioQuality.STANDARD -> "标准 128K"
+    }
+
+    val startPos = if (mutableState.value.climaxModeEnabled) resolvedSong.effectiveClimaxStartMs else 0L
+    if (mutableState.value.climaxModeEnabled) {
+        activePlayer?.seekTo(startPos)
+        triggerClimaxSmoothFadeIn()
+    } else {
+        activePlayer?.volume = 1f
+    }
+
+    val updatedRecent = syncActiveQueueInRecent(updatedQueue, newIdx, mutableState.value.activeQueueId, mutableState.value.recentQueues)
+    commentsJob?.cancel()
+    updatePositionSnapshot(
+        positionMs = startPos,
+        durationMs = resolvedSong.durationMs,
+        bufferedPositionMs = 0L,
+        isPlaying = mutableState.value.isPlaying
+    )
+    mutableState.value = mutableState.value.copy(
+        currentSong = resolvedSong,
+        playlistQueue = updatedQueue,
+        currentQualityLabel = transQualityLabel,
+        currentIndex = newIdx,
+        recentQueues = updatedRecent.first,
+        activeQueueId = updatedRecent.second,
+        currentPositionMs = startPos,
+        durationMs = resolvedSong.durationMs,
+        climaxUnlockedForCurrentSong = false,
+        songDetail = VipManager.music.songDetail(resolvedSong),
+        commentTargetSong = null,
+        comments = emptyList(),
+        commentCount = 0,
+        commentsPage = 1,
+        commentsHasMore = true
+    )
+
+    persistPlaybackStateAsync()
+    loadLyric(resolvedSong)
+    loadComments(isRefresh = true)
+    prefetchNextSong(updatedQueue, newIdx)
+    maybeTriggerPersonalFmInfiniteRefill(updatedQueue, newIdx, mutableState.value.isPersonalFmQueue)
+}
+
+internal fun MusicPlayerViewModel.buildQueueTitle(songs: List<Song>): String {
+    if (songs.isEmpty()) return "空队列"
+    val first = songs.first().title.take(10)
+    return if (songs.size == 1) {
+        "单曲 · $first"
+    } else {
+        "$first 等 ${songs.size} 首"
+    }
+}
+
+internal fun MusicPlayerViewModel.isSameQueueLineage(a: List<Song>, b: List<Song>): Boolean {
+    if (a.isEmpty() || b.isEmpty()) return false
+    if (a.size == b.size && a.first().id == b.first().id && a.last().id == b.last().id) return true
+    val setA = a.take(30).map { it.id }.toSet()
+    val setB = b.take(30).map { it.id }.toSet()
+    val overlap = setA.intersect(setB).size
+    val minSize = minOf(setA.size, setB.size)
+    return minSize >= 3 && overlap * 10 >= minSize * 7
+}
+
+internal fun MusicPlayerViewModel.syncActiveQueueInRecent(
+    queue: List<Song>,
+    currentIndex: Int,
+    currentActiveId: String,
+    existingRecent: List<SavedPlayQueue>
+): Pair<List<SavedPlayQueue>, String> {
+    if (queue.isEmpty()) return existingRecent to currentActiveId
+    val cleanSongs = queue.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
+    val now = System.currentTimeMillis()
+    val matchedExisting = existingRecent.find { it.id == currentActiveId && isSameQueueLineage(it.songs, cleanSongs) }
+        ?: existingRecent.find { isSameQueueLineage(it.songs, cleanSongs) }
+
+    val targetId = matchedExisting?.id ?: "q_$now"
+    val updatedEntry = SavedPlayQueue(
+        id = targetId,
+        title = buildQueueTitle(cleanSongs),
+        songs = cleanSongs,
+        currentIndex = currentIndex.coerceIn(0, (cleanSongs.size - 1).coerceAtLeast(0)),
+        updatedAtMs = now
+    )
+    val newList = buildList {
+        add(updatedEntry)
+        existingRecent.forEach { item ->
+            if (item.id != targetId && !isSameQueueLineage(item.songs, cleanSongs)) {
+                add(item)
+            }
+        }
+    }.take(5)
+    return newList to targetId
+}
+
+internal fun MusicPlayerViewModel.switchToRecentQueueImpl(queueId: String) {
+    val state = mutableState.value
+    val target = state.recentQueues.find { it.id == queueId } ?: return
+    if (target.songs.isEmpty()) return
+    val safeIdx = target.currentIndex.coerceIn(0, target.songs.lastIndex)
+    val song = target.songs[safeIdx]
+    mutableState.value = state.copy(activeQueueId = target.id)
+    playSong(song, target.songs)
+}
+
+internal fun MusicPlayerViewModel.deleteRecentQueueImpl(queueId: String) {
+    val state = mutableState.value
+    val remaining = state.recentQueues.filterNot { it.id == queueId }
+    if (queueId == state.activeQueueId) {
+        val nextQueue = remaining.firstOrNull()
+        if (nextQueue != null && nextQueue.songs.isNotEmpty()) {
+            val idx = nextQueue.currentIndex.coerceIn(0, nextQueue.songs.lastIndex)
+            mutableState.value = state.copy(
+                recentQueues = remaining,
+                activeQueueId = nextQueue.id
+            )
+            playSong(nextQueue.songs[idx], nextQueue.songs)
+        } else {
+            mutableState.value = state.copy(
+                recentQueues = emptyList(),
+                activeQueueId = ""
+            )
+            clearQueue()
+        }
+    } else {
+        mutableState.value = state.copy(recentQueues = remaining)
+        persistPlaybackStateAsync()
+    }
+}
+
+internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
+    val savedCover = runCatching {
+        val raw = prefs.getString("cover_style", CoverStyle.VINYL.name) ?: CoverStyle.VINYL.name
+        if (raw == "SQUARE") CoverStyle.SQUARE else CoverStyle.VINYL
+    }.getOrDefault(CoverStyle.VINYL)
+    val savedBgStyle = runCatching {
+        val rawBg = prefs.getString("player_bg_style", PlayerBackgroundStyle.COVER_BLUR.name)
+            ?: PlayerBackgroundStyle.COVER_BLUR.name
+        PlayerBackgroundStyle.valueOf(rawBg)
+    }.getOrDefault(PlayerBackgroundStyle.COVER_BLUR)
+    val savedDynamicAccent = prefs.getBoolean("dynamic_cover_accent_enabled", true)
+    val savedTransScale = prefs.getFloat("lyric_translation_scale", 0.84f).coerceIn(0.65f, 0.95f)
+    val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
+    val savedPitch = prefs.getFloat("playback_pitch", 1.0f).coerceIn(0.5f, 2.0f)
+    val savedLinkPitch = prefs.getBoolean("link_pitch_to_speed", false)
+    SystemLyricBridge.playbackSpeedSnapshot = savedSpeed
+    val savedSmoothFade = prefs.getBoolean("smooth_play_pause_fade", true)
+    val savedPlayMode = runCatching {
+        PlayMode.valueOf(prefs.getString("play_mode", PlayMode.REPEAT_ALL.name) ?: PlayMode.REPEAT_ALL.name)
+    }.getOrDefault(PlayMode.REPEAT_ALL)
+    val savedQuality = runCatching {
+        AudioQuality.valueOf(prefs.getString("preferred_quality_v2", AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name)
+    }.getOrDefault(AudioQuality.HIGH)
+    val savedShowTrans = prefs.getBoolean("show_translation_v3", false)
+    val savedShowPhonetic = prefs.getBoolean("show_phonetic_v3", false)
+    val savedFontSize = prefs.getFloat("lyric_font_size_v3", 24f).coerceIn(18f, 34f)
+    val savedMotionPerm = prefs.getBoolean("motion_orientation_sensor_enabled", true)
+    val savedAlign = runCatching {
+        LyricAlignment.valueOf(prefs.getString("lyric_alignment_v2", LyricAlignment.LEFT.name) ?: LyricAlignment.LEFT.name)
+    }.getOrDefault(LyricAlignment.LEFT)
+    val savedWordByWord = prefs.getBoolean("lyric_word_by_word", true)
+    val savedBlurEnabled = prefs.getBoolean("lyric_blur_enabled", true)
+    val savedBlurIntensity = prefs.getFloat("lyric_blur_intensity", 1.0f).coerceIn(0.3f, 2.0f)
+    val savedLineSpacing = prefs.getFloat("lyric_line_spacing", 14f).coerceIn(6f, 26f)
+    val savedLyricOffset = prefs.getLong("lyric_offset_ms", 0L)
+        .coerceIn(MANUAL_LYRIC_OFFSET_MIN_MS, MANUAL_LYRIC_OFFSET_MAX_MS)
+    val savedHighlightTheme = runCatching {
+        LyricHighlightTheme.valueOf(
+            prefs.getString("lyric_highlight_theme", LyricHighlightTheme.ICE_BLUE.name)
+                ?: LyricHighlightTheme.ICE_BLUE.name
+        )
+    }.getOrDefault(LyricHighlightTheme.ICE_BLUE)
+    val savedBgDim = prefs.getFloat("lyric_bg_dim", 0.72f).coerceIn(0.35f, 0.92f)
+    val savedKeepScreenOn = prefs.getBoolean("lyric_keep_screen_on", true)
+
+    val savedSleepStopAfterSong = prefs.getBoolean("sleep_stop_after_song_pref", false)
+
+    val savedClimaxMode = prefs.getBoolean("climax_mode_enabled", false)
+    val savedCrossfade = prefs.getInt("crossfade_seconds", 2).coerceIn(0, 8)
+    val savedVolNorm = prefs.getBoolean("volume_normalization", true)
+    com.concept.music.service.AudioEffectManager.setVolumeNormalizationEnabled(savedVolNorm)
+    val savedWifiOnly = prefs.getBoolean("wifi_only_lossless", false)
+    val savedPauseHeadset = prefs.getBoolean("pause_on_headset_disconnect", true)
+    val savedAllowPlayWithOthers = prefs.getBoolean("allow_play_with_other_apps", false)
+    val rawFocusMode = prefs.getString("audio_focus_mode", null)
+    val savedAudioFocusMode = if (rawFocusMode != null) {
+        runCatching { AudioFocusMode.valueOf(rawFocusMode) }.getOrDefault(
+            if (savedAllowPlayWithOthers) AudioFocusMode.MIX else AudioFocusMode.EXCLUSIVE
+        )
+    } else {
+        if (savedAllowPlayWithOthers) AudioFocusMode.MIX else AudioFocusMode.EXCLUSIVE
+    }
+    val effectiveAllowMix = savedAudioFocusMode != AudioFocusMode.EXCLUSIVE
+    val savedWiredHeadsetControl = prefs.getBoolean("wired_headset_control_enabled", true)
+    val savedSwapHeadsetButtons = prefs.getBoolean("swap_headset_double_triple_click", false)
+    val savedSensitivity = runCatching {
+        HeadsetClickSensitivity.valueOf(
+            prefs.getString("headset_click_sensitivity", HeadsetClickSensitivity.STANDARD.name)
+                ?: HeadsetClickSensitivity.STANDARD.name
+        )
+    }.getOrDefault(HeadsetClickSensitivity.STANDARD)
+    val savedAutoPlayHeadset = prefs.getBoolean("auto_play_on_headset_connect", false)
+    val savedAutoPlayWired = prefs.getBoolean("auto_play_on_wired_connect", true)
+    val savedAutoPlayBt = prefs.getBoolean("auto_play_on_bluetooth_connect", true)
+    val savedBtLyricOffsetEnabled = prefs.getBoolean("bluetooth_lyric_offset_enabled", false)
+    val savedBtLyricOffsetMs = prefs.getLong("bluetooth_lyric_offset_ms", -200L)
+        .coerceIn(BLUETOOTH_LYRIC_OFFSET_MIN_MS, BLUETOOTH_LYRIC_OFFSET_MAX_MS)
+    val savedKeepPlayingTaskRemoved = prefs.getBoolean("keep_playing_on_task_removed", true)
+
+    PlaybackService.updateAudioFocusMode(savedAudioFocusMode)
+    PlaybackService.updateWiredHeadsetControlEnabled(savedWiredHeadsetControl)
+    PlaybackService.updateSwapHeadsetDoubleTripleClick(savedSwapHeadsetButtons)
+    PlaybackService.updateHeadsetClickSensitivity(savedSensitivity)
+    PlaybackService.updateHeadsetAutoPlayConfig(
+        enabled = savedAutoPlayHeadset,
+        wiredEnabled = savedAutoPlayWired,
+        bluetoothEnabled = savedAutoPlayBt
+    )
+    PlaybackService.updateKeepPlayingOnTaskRemoved(savedKeepPlayingTaskRemoved)
+    val savedAutoPlay = prefs.getBoolean("auto_play_on_startup", com.concept.music.BuildConfig.IS_CAR_FLAVOR)
+
+    val userScopeKey = currentUser ?: "guest"
+    val savedActiveQueueId = prefs.getString("saved_active_queue_id", "").orEmpty()
+
+    // 1. 主线程立即应用轻量级标量配置（0 JSON 反序列化开销，确保首帧立即完成渲染）
+    updatePositionSnapshot(
+        positionMs = 0L,
+        durationMs = 0L,
+        bufferedPositionMs = 0L,
+        isPlaying = false
+    )
+    mutableState.value = mutableState.value.copy(
+        coverStyle = savedCover,
+        playerBackgroundStyle = savedBgStyle,
+        dynamicCoverAccentEnabled = savedDynamicAccent,
+        lyricTranslationScale = savedTransScale,
+        smoothPlayPauseFade = savedSmoothFade,
+        playbackSpeed = savedSpeed,
+        playbackPitch = savedPitch,
+        linkPitchToSpeed = savedLinkPitch,
+        playMode = savedPlayMode,
+        preferredQuality = savedQuality,
+        currentQualityLabel = savedQuality.label,
+        showTranslation = savedShowTrans,
+        showPhonetic = savedShowPhonetic,
+        lyricFontSize = savedFontSize,
+        motionOrientationPermissionEnabled = savedMotionPerm,
+        lyricAlignment = savedAlign,
+        lyricWordByWord = savedWordByWord,
+        lyricBlurEnabled = savedBlurEnabled,
+        lyricBlurIntensity = savedBlurIntensity,
+        lyricLineSpacing = savedLineSpacing,
+        lyricOffsetMs = savedLyricOffset,
+        lyricHighlightTheme = savedHighlightTheme,
+        lyricBackgroundDim = savedBgDim,
+        lyricKeepScreenOn = savedKeepScreenOn,
+        sleepStopAfterCurrentSong = savedSleepStopAfterSong,
+        climaxModeEnabled = savedClimaxMode,
+        crossfadeSeconds = savedCrossfade,
+        volumeNormalization = savedVolNorm,
+        wifiOnlyLossless = savedWifiOnly,
+        pauseOnHeadsetDisconnect = savedPauseHeadset,
+        allowPlayWithOtherApps = effectiveAllowMix,
+        audioFocusMode = savedAudioFocusMode,
+        wiredHeadsetControlEnabled = savedWiredHeadsetControl,
+        swapHeadsetDoubleTripleClick = savedSwapHeadsetButtons,
+        headsetClickSensitivity = savedSensitivity,
+        autoPlayOnHeadsetConnect = savedAutoPlayHeadset,
+        autoPlayOnWiredConnect = savedAutoPlayWired,
+        autoPlayOnBluetoothConnect = savedAutoPlayBt,
+        bluetoothLyricOffsetEnabled = savedBtLyricOffsetEnabled,
+        bluetoothLyricOffsetMs = savedBtLyricOffsetMs,
+        isBluetoothAudioConnected = PlaybackService.isBluetoothAudioOutputConnected,
+        keepPlayingOnTaskRemoved = savedKeepPlayingTaskRemoved,
+        autoPlayOnStartup = savedAutoPlay,
+        activeQueueId = savedActiveQueueId
+    )
+    SystemLyricBridge.syncFromAppSettings(
+        highlightTheme = savedHighlightTheme,
+        inAppLyricFontSize = savedFontSize,
+        showTranslation = savedShowTrans,
+        playMode = savedPlayMode
+    )
+    syncEffectiveLyricOffsetToBridge()
+
+    // 2. 将大型播放队列与最近队列的 JSON 反序列化、歌曲清洗及桌面小组件跨进程 IPC 下沉至 IO 线程池异步执行
+    val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
+        ?: if (currentUser == null) prefs.getString("saved_queue_json", null) else null
+    val recentQueuesJson = prefs.getString("saved_recent_queues_json_$userScopeKey", null)
+        ?: if (currentUser == null) prefs.getString("saved_recent_queues_json", null) else null
+    val hasQueueJson = !queueJson.isNullOrBlank() && queueJson.trimStart().startsWith("[") && queueJson.trim() != "[]"
+    val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
+    if (!hasQueueJson && !hasRecentJson) return
+
+    val restoreTargetUser = currentUser
+    val rawSavedIndex = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
+    val savedPosMs = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
+
+    viewModelScope.launch(Dispatchers.IO) {
+        fun sanitizePersistedSong(rawSong: Song): Song {
+            val s = rawSong.sanitizeFromJson()
+            // 云盘曲目与本地曲目保持原始音频规格，豁免伪 Hi-Res 清洗
+            if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
+            val realHiRes = s.hashHiRes.isNotBlank() &&
+                !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
+                !s.hashHiRes.equals(s.hash128, ignoreCase = true)
+            if (realHiRes) return s
+            val flacFallback = s.hashFlac.ifBlank { s.hashHiRes }
+            val cleanedQualities = s.effectiveQualities.filter { it != AudioQuality.HI_RES }.let { q ->
+                if (flacFallback.isNotBlank() && AudioQuality.LOSSLESS !in q) q + AudioQuality.LOSSLESS else q
+            }.ifEmpty { listOf(AudioQuality.STANDARD) }
+            return s.copy(
+                hashHiRes = "",
+                hashFlac = flacFallback,
+                isHiRes = false,
+                isLossless = flacFallback.isNotBlank() || (s.isLossless && !s.isHiRes),
+                availableQualities = cleanedQualities
+            )
+        }
+
+        val restoredQueue: List<Song> = if (hasQueueJson) {
+            runCatching {
+                val type = object : TypeToken<List<Song>>() {}.type
+                gson.fromJson<List<Song>>(queueJson, type) ?: emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
+            runCatching {
+                val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
+                gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val sanitizedQueue = restoredQueue.map { sanitizePersistedSong(it) }
+        val savedIndex = rawSavedIndex.coerceIn(0, (sanitizedQueue.size - 1).coerceAtLeast(0))
+        val restoredSong = sanitizedQueue.getOrNull(savedIndex)
+        val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+            queue = sanitizedQueue,
+            currentIndex = savedIndex,
+            currentActiveId = savedActiveQueueId,
+            existingRecent = restoredRecentQueues.take(5).map { rq ->
+                rq.copy(
+                    id = (rq.id as String?) ?: "",
+                    title = (rq.title as String?) ?: "",
+                    songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
+                )
+            }
+        )
+
+        // 若在后台恢复完成前用户已手动点歌或切换账号，则放弃覆盖当前活跃播放态
+        if (currentUser != restoreTargetUser || mutableState.value.currentSong != null || mutableState.value.playlistQueue.isNotEmpty()) {
+            return@launch
+        }
+
+        val effectiveRestoredQuality = if (restoredSong != null) {
+            restoredSong.actualPlayQuality?.takeIf { it in restoredSong.effectiveQualities }
+                ?: if (savedQuality in restoredSong.effectiveQualities) savedQuality else restoredSong.highestQuality
+        } else savedQuality
+        val initialPos = if (restoredSong != null) savedPosMs else 0L
+        val initialDur = restoredSong?.durationMs ?: 0L
+        val detail = restoredSong?.let { VipManager.music.songDetail(it) }
+
+        updatePositionSnapshot(
+            positionMs = initialPos,
+            durationMs = initialDur,
+            bufferedPositionMs = 0L,
+            isPlaying = false
+        )
+        mutableState.update { cur ->
+            if (cur.currentSong != null || cur.playlistQueue.isNotEmpty()) cur
+            else cur.copy(
+                currentQualityLabel = if (restoredSong?.isLocalSong == true) {
+                    formatLocalQualityCapsule(restoredSong)
+                } else {
+                    effectiveRestoredQuality.label
+                },
+                playlistQueue = sanitizedQueue,
+                currentIndex = savedIndex,
+                recentQueues = syncedRecent,
+                activeQueueId = activeQueueId,
+                currentSong = restoredSong,
+                currentPositionMs = initialPos,
+                durationMs = initialDur,
+                songDetail = detail
+            )
+        }
+
+        if (restoredSong != null) {
+            loadLyric(restoredSong)
+            if (playerOverride == null && !restoredSong.isLocalSong) {
+                val warmList = buildList {
+                    add(restoredSong)
+                    val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
+                    sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
+                }
+                runCatching { VipManager.music.prewarmSongsPlayback(warmList, savedQuality, maxCount = 2) }
+            }
+            pushWidgetSongSnapshot(
+                song = restoredSong,
+                queue = sanitizedQueue,
+                currentIndex = savedIndex,
+                isPlaying = false,
+                positionMs = initialPos,
+                durationMs = initialDur,
+                clearLyrics = false
+            )
+            if (!hasTriggeredStartupAutoPlay && savedAutoPlay) {
+                withContext(Dispatchers.Main) {
+                    val player = activePlayer
+                    if (!hasTriggeredStartupAutoPlay && player != null && !player.isPlaying) {
+                        hasTriggeredStartupAutoPlay = true
+                        playSong(restoredSong, sanitizedQueue, seekToPositionMs = initialPos)
+                    }
+                }
+            }
+            if (!restoredSong.isLocalSong) {
+                // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
+                delay(450L)
+                loadComments(isRefresh = true)
+            }
+        }
+    }
+}
+
+internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
+    val snapshot = mutableState.value
+    val userScopeKey = currentUser ?: "guest"
+    val latestPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snapshot.currentPositionMs
+    PlaybackCoordinator.syncQueueSnapshot(snapshot.playlistQueue, snapshot.currentIndex, snapshot.playMode.name)
+    PlaybackCoordinator.persistAsync(prefs) {
+        val queueJson = if (snapshot.playlistQueue === lastSerializedQueueRef && lastSerializedQueueJson.isNotBlank()) {
+            lastSerializedQueueJson
+        } else {
+            val cleanQueue = snapshot.playlistQueue.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
+            gson.toJson(cleanQueue).also {
+                lastSerializedQueueRef = snapshot.playlistQueue
+                lastSerializedQueueJson = it
+            }
+        }
+        // queueJson cached above
+        val recentJson = gson.toJson(
+            snapshot.recentQueues.take(5).map { rq ->
+                rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") })
+            }
+        )
+        putString("cover_style", snapshot.coverStyle.name)
+        putString("player_bg_style", snapshot.playerBackgroundStyle.name)
+        putBoolean("dynamic_cover_accent_enabled", snapshot.dynamicCoverAccentEnabled)
+        putFloat("lyric_translation_scale", snapshot.lyricTranslationScale)
+        putBoolean("smooth_play_pause_fade", snapshot.smoothPlayPauseFade)
+        putFloat("playback_speed", snapshot.playbackSpeed)
+        putFloat("playback_pitch", snapshot.playbackPitch)
+        putBoolean("link_pitch_to_speed", snapshot.linkPitchToSpeed)
+        putString("play_mode", snapshot.playMode.name)
+        putString("preferred_quality_v2", snapshot.preferredQuality.name)
+        putBoolean("show_translation_v3", snapshot.showTranslation)
+        putBoolean("show_phonetic_v3", snapshot.showPhonetic)
+        putFloat("lyric_font_size_v3", snapshot.lyricFontSize)
+        putBoolean("motion_orientation_sensor_enabled", snapshot.motionOrientationPermissionEnabled)
+        putString("lyric_alignment_v2", snapshot.lyricAlignment.name)
+        putBoolean("lyric_word_by_word", snapshot.lyricWordByWord)
+        putBoolean("lyric_blur_enabled", snapshot.lyricBlurEnabled)
+        putFloat("lyric_blur_intensity", snapshot.lyricBlurIntensity)
+        putFloat("lyric_line_spacing", snapshot.lyricLineSpacing)
+        putLong("lyric_offset_ms", snapshot.lyricOffsetMs)
+        putString("lyric_highlight_theme", snapshot.lyricHighlightTheme.name)
+        putFloat("lyric_bg_dim", snapshot.lyricBackgroundDim)
+        putBoolean("lyric_keep_screen_on", snapshot.lyricKeepScreenOn)
+        putBoolean("sleep_stop_after_song_pref", snapshot.sleepStopAfterCurrentSong)
+        putBoolean("climax_mode_enabled", snapshot.climaxModeEnabled)
+        putInt("crossfade_seconds", snapshot.crossfadeSeconds)
+        putBoolean("volume_normalization", snapshot.volumeNormalization)
+        putBoolean("wifi_only_lossless", snapshot.wifiOnlyLossless)
+        putBoolean("pause_on_headset_disconnect", snapshot.pauseOnHeadsetDisconnect)
+        putBoolean("allow_play_with_other_apps", snapshot.allowPlayWithOtherApps)
+        putString("audio_focus_mode", snapshot.audioFocusMode.name)
+        putBoolean("wired_headset_control_enabled", snapshot.wiredHeadsetControlEnabled)
+        putBoolean("swap_headset_double_triple_click", snapshot.swapHeadsetDoubleTripleClick)
+        putString("headset_click_sensitivity", snapshot.headsetClickSensitivity.name)
+        putBoolean("auto_play_on_headset_connect", snapshot.autoPlayOnHeadsetConnect)
+        putBoolean("auto_play_on_wired_connect", snapshot.autoPlayOnWiredConnect)
+        putBoolean("auto_play_on_bluetooth_connect", snapshot.autoPlayOnBluetoothConnect)
+        putBoolean("bluetooth_lyric_offset_enabled", snapshot.bluetoothLyricOffsetEnabled)
+        putLong("bluetooth_lyric_offset_ms", snapshot.bluetoothLyricOffsetMs)
+        putBoolean("keep_playing_on_task_removed", snapshot.keepPlayingOnTaskRemoved)
+        putBoolean("auto_play_on_startup", snapshot.autoPlayOnStartup)
+        putString("saved_queue_json_$userScopeKey", queueJson)
+        putString("saved_recent_queues_json_$userScopeKey", recentJson)
+        putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
+        putLong("saved_position_ms_$userScopeKey", latestPos)
+        if (userScopeKey == "guest") {
+            putString("saved_queue_json", queueJson)
+            putString("saved_recent_queues_json", recentJson)
+        } else {
+            remove("saved_queue_json")
+            remove("saved_recent_queues_json")
+        }
+        putString("saved_active_queue_id", snapshot.activeQueueId)
+        putInt("saved_current_index", snapshot.currentIndex)
+        putLong("saved_position_ms", latestPos)
+    }
+}
+
+internal fun MusicPlayerViewModel.persistPositionOnlyAsync() {
+    val snapshot = mutableState.value
+    val userScopeKey = currentUser ?: "guest"
+    val latestPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snapshot.currentPositionMs
+    prefs.edit()
+        .putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
+        .putLong("saved_position_ms_$userScopeKey", latestPos)
+        .putInt("saved_current_index", snapshot.currentIndex)
+        .putLong("saved_position_ms", latestPos)
+        .apply()
+}
+
+/**
+ * 在保留当前播放队列的前提下立即播放指定歌曲（若不在队列中则插入到当前歌曲之后并立即播放，不清空原有队列）
+ */
+internal fun MusicPlayerViewModel.playSongInCurrentQueueImpl(song: Song) {
+    val state = mutableState.value
+    val currentQueue = state.playlistQueue
+    if (currentQueue.isEmpty()) {
+        playSong(song, listOf(song), isPersonalFm = state.isPersonalFmQueue)
+        return
+    }
+    val existingIdx = currentQueue.indexOfFirst { it.id == song.id }
+    if (existingIdx != -1) {
+        playSong(song, currentQueue, isPersonalFm = state.isPersonalFmQueue)
+    } else {
+        val mutableQueue = currentQueue.toMutableList()
+        val insertIdx = (state.currentIndex + 1).coerceIn(0, mutableQueue.size)
+        mutableQueue.add(insertIdx, song)
+        playSong(song, mutableQueue, isPersonalFm = state.isPersonalFmQueue)
+    }
+}
+
+internal fun MusicPlayerViewModel.playNextImpl(song: Song) {
+    val state = mutableState.value
+    if (state.currentSong == null || state.playlistQueue.isEmpty()) {
+        playSong(song, listOf(song))
+        return
+    }
+    val queue = state.playlistQueue.toMutableList()
+    val existingIndex = queue.indexOfFirst { it.id == song.id }
+    if (existingIndex != -1) {
+        queue.removeAt(existingIndex)
+    }
+    val newCurrentIndex = if (existingIndex != -1 && existingIndex < state.currentIndex) {
+        (state.currentIndex - 1).coerceAtLeast(0)
+    } else {
+        state.currentIndex
+    }
+    val insertIndex = (newCurrentIndex + 1).coerceAtMost(queue.size)
+    queue.add(insertIndex, song)
+    val (updatedRecent, activeId) = syncActiveQueueInRecent(queue, newCurrentIndex, state.activeQueueId, state.recentQueues)
+    mutableState.value = state.copy(
+        playlistQueue = queue,
+        currentIndex = newCurrentIndex,
+        recentQueues = updatedRecent,
+        activeQueueId = activeId
+    )
+    persistPlaybackStateAsync()
+
+    activePlayer?.let { player ->
+        while (player.mediaItemCount > player.currentMediaItemIndex + 1) {
+            player.removeMediaItem(player.mediaItemCount - 1)
+        }
+    }
+    prefetchNextSong(queue, newCurrentIndex)
+}
+
+internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
+    val state = mutableState.value
+    val queue = state.playlistQueue.toMutableList()
+    val index = queue.indexOfFirst { it.id == song.id }
+    if (index == -1) return
+    queue.removeAt(index)
+
+    if (queue.isEmpty()) {
+        clearQueue()
+        return
+    }
+
+    if (index == state.currentIndex) {
+        val newIndex = index.coerceAtMost(queue.size - 1)
+        playSong(queue[newIndex], queue, isPersonalFm = state.isPersonalFmQueue)
+    } else {
+        val newCurrentIndex = if (index < state.currentIndex) {
+            (state.currentIndex - 1).coerceAtLeast(0)
+        } else {
+            state.currentIndex
+        }
+        val (updatedRecent, activeId) = syncActiveQueueInRecent(queue, newCurrentIndex, state.activeQueueId, state.recentQueues)
+        mutableState.value = state.copy(
+            playlistQueue = queue,
+            currentIndex = newCurrentIndex,
+            recentQueues = updatedRecent,
+            activeQueueId = activeId
+        )
+        persistPlaybackStateAsync()
+        activePlayer?.let { player ->
+            while (player.mediaItemCount > player.currentMediaItemIndex + 1) {
+                player.removeMediaItem(player.mediaItemCount - 1)
+            }
+        }
+        prefetchNextSong(queue, newCurrentIndex)
+    }
+}
+
+internal fun MusicPlayerViewModel.clearQueueImpl() {
+    settleCurrentPlaybackSegment(
+        state = "手动停止",
+        clearActiveSong = true,
+        notifySongCompleted = false
+    )
+    activePlayer?.stop()
+    activePlayer?.clearMediaItems()
+    songsByMediaId.clear()
+    if (playerOverride == null) {
+        PlaybackService.cancelServiceSleepTimer()
+    }
+    val st = mutableState.value
+    val remainingRecent = st.recentQueues.filterNot { it.id == st.activeQueueId }
+    mutablePositionFlow.value = PlaybackPositionSnapshot(playbackSpeed = st.playbackSpeed)
+    mutableState.value = PlayerUiState(
+        coverStyle = st.coverStyle,
+        playerBackgroundStyle = st.playerBackgroundStyle,
+        dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled,
+        lyricTranslationScale = st.lyricTranslationScale,
+        smoothPlayPauseFade = st.smoothPlayPauseFade,
+        playbackSpeed = st.playbackSpeed,
+        playbackPitch = st.playbackPitch,
+        linkPitchToSpeed = st.linkPitchToSpeed,
+        playMode = st.playMode,
+        preferredQuality = st.preferredQuality,
+        currentQualityLabel = st.preferredQuality.label,
+        showTranslation = st.showTranslation,
+        showPhonetic = st.showPhonetic,
+        lyricFontSize = st.lyricFontSize,
+        motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled,
+        lyricAlignment = st.lyricAlignment,
+        lyricWordByWord = st.lyricWordByWord,
+        lyricBlurEnabled = st.lyricBlurEnabled,
+        lyricBlurIntensity = st.lyricBlurIntensity,
+        lyricLineSpacing = st.lyricLineSpacing,
+        lyricOffsetMs = st.lyricOffsetMs,
+        lyricHighlightTheme = st.lyricHighlightTheme,
+        lyricBackgroundDim = st.lyricBackgroundDim,
+        lyricKeepScreenOn = st.lyricKeepScreenOn,
+        sleepStopAfterCurrentSong = st.sleepStopAfterCurrentSong,
+        climaxModeEnabled = st.climaxModeEnabled,
+        crossfadeSeconds = st.crossfadeSeconds,
+        volumeNormalization = st.volumeNormalization,
+        wifiOnlyLossless = st.wifiOnlyLossless,
+        pauseOnHeadsetDisconnect = st.pauseOnHeadsetDisconnect,
+        allowPlayWithOtherApps = st.allowPlayWithOtherApps,
+        audioFocusMode = st.audioFocusMode,
+        wiredHeadsetControlEnabled = st.wiredHeadsetControlEnabled,
+        swapHeadsetDoubleTripleClick = st.swapHeadsetDoubleTripleClick,
+        headsetClickSensitivity = st.headsetClickSensitivity,
+        autoPlayOnHeadsetConnect = st.autoPlayOnHeadsetConnect,
+        autoPlayOnWiredConnect = st.autoPlayOnWiredConnect,
+        autoPlayOnBluetoothConnect = st.autoPlayOnBluetoothConnect,
+        bluetoothLyricOffsetEnabled = st.bluetoothLyricOffsetEnabled,
+        bluetoothLyricOffsetMs = st.bluetoothLyricOffsetMs,
+        isBluetoothAudioConnected = st.isBluetoothAudioConnected,
+        keepPlayingOnTaskRemoved = st.keepPlayingOnTaskRemoved,
+        autoPlayOnStartup = st.autoPlayOnStartup,
+        recentQueues = remainingRecent,
+        activeQueueId = ""
+    )
+    lastWidgetSongId = ""
+    ConceptMusicWidgetUpdater.updateFromSong(
+        context = getApplication(),
+        song = null,
+        isPlaying = false,
+        clearLyrics = true
+    )
+    persistPlaybackStateAsync()
+}
+
+internal fun MusicPlayerViewModel.reorderQueueByMoodImpl(mode: String): String {
+    val state = mutableState.value
+    val currentQueue = state.playlistQueue
+    if (currentQueue.size <= 2) return "队列曲目较少，无需重排"
+
+    val currentSong = state.currentSong
+    val remaining = currentQueue.filter { it.id != currentSong?.id }
+
+    fun songEnergyScore(song: Song): Float {
+        val durSec = (song.durationMs / 1000f).coerceAtLeast(60f)
+        val climaxSpan = (song.effectiveClimaxEndMs - song.effectiveClimaxStartMs).coerceAtLeast(15_000L) / 1000f
+        val density = (climaxSpan / durSec).coerceIn(0.08f, 0.45f)
+        val fastBonus = if (durSec < 210f) 0.18f else if (durSec > 270f) -0.12f else 0f
+        val hashVariance = ((song.hash.hashCode() and 0xFF) / 255f) * 0.15f
+        return (density + fastBonus + hashVariance).coerceIn(0f, 1f)
+    }
+
+    val reorderedRemaining = when (mode) {
+        "sleep" -> remaining.sortedByDescending { songEnergyScore(it) }
+        "commute" -> remaining.sortedBy { songEnergyScore(it) }
+        else -> {
+            remaining.sortedWith(
+                compareBy<Song> { (songEnergyScore(it) * 10).toInt() }
+                    .thenBy { it.artist }
+            )
+        }
+    }
+
+    val newQueue = if (currentSong != null) {
+        listOf(currentSong) + reorderedRemaining
+    } else {
+        reorderedRemaining
+    }
+    val (updatedRecent, activeId) = syncActiveQueueInRecent(newQueue, 0, state.activeQueueId, state.recentQueues)
+    mutableState.value = state.copy(
+        playlistQueue = newQueue,
+        currentIndex = 0,
+        recentQueues = updatedRecent,
+        activeQueueId = activeId
+    )
+    persistPlaybackStateAsync()
+    clearPrefetchedPlayerItems()
+    prefetchNextSong(newQueue, 0)
+
+    return when (mode) {
+        "sleep" -> "已开启「睡前渐缓」重排"
+        "commute" -> "已开启「通勤渐燃」重排"
+        else -> "已开启「声学漫游」重排"
+    }
+}
+
+internal fun MusicPlayerViewModel.moveQueueItemImpl(fromIndex: Int, toIndex: Int) {
+    val state = mutableState.value
+    val queue = state.playlistQueue.toMutableList()
+    if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
+    val currentSongId = state.currentSong?.id
+    val item = queue.removeAt(fromIndex)
+    queue.add(toIndex, item)
+    val newCurrentIndex = if (currentSongId != null) {
+        queue.indexOfFirst { it.id == currentSongId }.coerceAtLeast(0)
+    } else state.currentIndex
+    mutableState.value = state.copy(
+        playlistQueue = queue,
+        currentIndex = newCurrentIndex
+    )
+    clearPrefetchedPlayerItems()
+    queueReorderCommitJob?.cancel()
+    queueReorderCommitJob = viewModelScope.launch {
+        delay(220L)
+        val latest = mutableState.value
+        val (updatedRecent, activeId) = syncActiveQueueInRecent(
+            latest.playlistQueue,
+            latest.currentIndex,
+            latest.activeQueueId,
+            latest.recentQueues
+        )
+        mutableState.value = latest.copy(
+            recentQueues = updatedRecent,
+            activeQueueId = activeId
+        )
+        persistPlaybackStateAsync()
+        clearPrefetchedPlayerItems()
+        prefetchNextSong(latest.playlistQueue, latest.currentIndex)
+    }
+}
+
+internal fun MusicPlayerViewModel.clearPrefetchedPlayerItemsImpl() {
+    prefetchedNextQueueIndex = -1
+    prefetchedNextSongKey = ""
+    activePlayer?.let { player ->
+        while (player.mediaItemCount > player.currentMediaItemIndex + 1) {
+            player.removeMediaItem(player.mediaItemCount - 1)
+        }
+    }
+}
+
+internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentIndex: Int) {
+    prefetchJob?.cancel()
+    if (queue.isEmpty()) return
+    if (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) return
+    val nextIndex = getNextIndex(queue, currentIndex)
+    if (nextIndex in queue.indices && nextIndex != currentIndex) {
+        val nextSong = queue[nextIndex]
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
+                val useAccompany = mutableState.value.accompanyModeEnabled
+                val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
+                    prefQuality
+                } else nextSong.highestQuality
+                val nextResult = VipManager.music.resolvePlayback(
+                    nextSong,
+                    nextQuality,
+                    useAccompaniment = useAccompany
+                )
+                VipManager.lyric.getLyric(nextSong)
+
+                withContext(Dispatchers.Main) {
+                    val player = activePlayer ?: return@withContext
+                    val stNow = mutableState.value
+                    if (nextResult.url.isNotBlank() &&
+                        stNow.playMode != PlayMode.REPEAT_ONE &&
+                        !(stNow.sleepPendingStopAtTrackEnd && stNow.sleepTimerRemainingSec <= 0L)
+                    ) {
+                        val nextMediaId = mediaId(nextSong)
+                        val resolvedQuality = nextResult.actualQuality
+                        val isTrulyHiRes = resolvedQuality == AudioQuality.HI_RES ||
+                            (nextSong.isLocalSong && nextSong.isHiRes) ||
+                            (nextSong.isCloudSong && nextSong.isHiRes) ||
+                            (nextSong.isHiRes && nextSong.hashHiRes.isNotBlank() && !nextSong.hashHiRes.equals(nextSong.hash320, ignoreCase = true))
+                        val resolvedNextSong = nextSong.copy(
+                            playUrl = nextResult.url,
+                            actualPlayQuality = resolvedQuality,
+                            isLossless = nextSong.isLossless || resolvedQuality >= AudioQuality.LOSSLESS,
+                            isHiRes = isTrulyHiRes,
+                            bitrateKbps = nextResult.bitrateKbps,
+                            fileSizeByte = nextResult.fileSizeByte,
+                            climaxStartMs = nextResult.climaxStartMs.takeIf { it > 0L } ?: nextSong.climaxStartMs,
+                            climaxEndMs = nextResult.climaxEndMs.takeIf { it > 0L } ?: nextSong.climaxEndMs
+                        )
+                        songsByMediaId[nextMediaId] = resolvedNextSong
+                        val nextCacheKey = AudioCacheManager.buildCacheKey(
+                            hash = nextResult.resolvedHash.ifBlank { resolvedNextSong.hash },
+                            qualityApiValue = resolvedQuality.apiValue,
+                            isFreePart = nextResult.isFreePart
+                        )
+                        val nextItem = MediaItem.Builder()
+                            .setMediaId(nextMediaId)
+                            .setUri(nextResult.url)
+                            .setCustomCacheKey(nextCacheKey)
+                            .setMediaMetadata(
+                                MediaMetadata.Builder()
+                                    .setTitle(nextSong.title)
+                                    .setArtist(nextSong.artist)
+                                    .setAlbumTitle(nextSong.album)
+                                    .setArtworkUri(nextSong.coverUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+                                    .build()
+                            ).build()
+
+                        while (player.currentMediaItemIndex > 6) {
+                            player.removeMediaItem(0)
+                        }
+                        while (player.mediaItemCount > player.currentMediaItemIndex + 1) {
+                            player.removeMediaItem(player.mediaItemCount - 1)
+                        }
+                        prefetchedNextQueueIndex = nextIndex
+                        prefetchedNextSongKey = "${nextSong.id}_${nextSong.hash}"
+                        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                            ListenStatsCoordinator.registerSong(resolvedNextSong)
+                        }
+                        player.addMediaItem(nextItem)
+                        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
+                            playerOverride == null &&
+                            !resolvedNextSong.isLocalSong
+                        ) {
+                            // 车机地库/隧道弱网防断流：当前曲目播放 12 秒后静默将下一首预缓存入 SimpleCache
+                            val precacheUrl = nextResult.url
+                            val precacheKey = nextCacheKey
+                            val precacheLimit = if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
+                            viewModelScope.launch(Dispatchers.IO) {
+                                delay(12_000L)
+                                if (mutableState.value.isPlaying) {
+                                    AudioCacheManager.precacheAudioStream(
+                                        context = getApplication(),
+                                        url = precacheUrl,
+                                        cacheKey = precacheKey,
+                                        maxBytes = precacheLimit
+                                    )
+                                }
+                            }
+                        }
+                        if (playerOverride == null && !useAccompany) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                val warmCandidates = buildList {
+                                    val secondIdx = getNextIndex(queue, nextIndex)
+                                    if (secondIdx in queue.indices && secondIdx != currentIndex && secondIdx != nextIndex) {
+                                        add(queue[secondIdx])
+                                    }
+                                    val prevIdx = if (currentIndex - 1 < 0) queue.size - 1 else currentIndex - 1
+                                    if (prevIdx in queue.indices && prevIdx != currentIndex && prevIdx != nextIndex) {
+                                        add(queue[prevIdx])
+                                    }
+                                }
+                                if (warmCandidates.isNotEmpty()) {
+                                    runCatching { VipManager.music.prewarmSongsPlayback(warmCandidates, prefQuality, maxCount = 2) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun MusicPlayerViewModel.pushWidgetSongSnapshot(
+    song: Song,
+    queue: List<Song>,
+    currentIndex: Int,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    clearLyrics: Boolean
+) {
+    val next1 = if (queue.size > 1 && currentIndex in queue.indices) {
+        queue[(currentIndex + 1) % queue.size].takeIf { it.id != song.id }
+    } else null
+    val next2 = if (queue.size > 2 && currentIndex in queue.indices) {
+        queue[(currentIndex + 2) % queue.size].takeIf { it.id != song.id && it.id != next1?.id }
+    } else null
+    val uid = runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+    val cachedLiked = runCatching { VipManager.discoverCache.getLikedSongs(uid) }.getOrDefault(emptyList())
+    val isLikedNow = if (cachedLiked.isNotEmpty()) {
+        cachedLiked.any { com.concept.music.data.repository.isSameMusicTrack(it, song) }
+    } else {
+        song.isFavorite
+    }
+    ConceptMusicWidgetUpdater.updateFromSong(
+        context = getApplication(),
+        song = song,
+        nextSong1 = next1,
+        nextSong2 = next2,
+        isPlaying = isPlaying,
+        isFavorite = isLikedNow,
+        playMode = mutableState.value.playMode,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        clearLyrics = clearLyrics
+    )
+}

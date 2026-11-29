@@ -206,6 +206,11 @@ fun SongActionBottomSheet(
                             .padding(bottom = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val sheetSongCoverModel = rememberOptimizedAsyncImageModel(
+                            rawUrl = song.coverUrl,
+                            sizePx = 162,
+                            targetCdnSize = "240"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(54.dp)
@@ -213,9 +218,9 @@ fun SongActionBottomSheet(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (song.coverUrl.isNotEmpty()) {
+                            if (sheetSongCoverModel != null) {
                                 AsyncImage(
-                                    model = song.coverUrl,
+                                    model = sheetSongCoverModel,
                                     contentDescription = song.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

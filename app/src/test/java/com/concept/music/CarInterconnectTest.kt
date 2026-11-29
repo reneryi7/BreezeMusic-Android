@@ -646,7 +646,7 @@ class CarInterconnectTest {
         )
         val proguardFile = proguardCandidates.firstOrNull { it.exists() }
         assertNotNull("应能定位到 app/proguard-rules.pro", proguardFile)
-        val content = proguardFile!!.readText(Charsets.UTF_8)
+        val content = proguardFile!!.readModuleSourceText(Charsets.UTF_8)
         listOf(
             "com.concept.music.service.PreCarEverydaySnapshot",
             "com.concept.music.service.CarBluetoothDeviceRecord",
@@ -905,7 +905,7 @@ class CarInterconnectTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
-        val carSettingsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt").readText(Charsets.UTF_8)
+        val carSettingsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("车机滑块不应再硬编码收窄为 -1000f..600f", carSettingsCode.contains("valueRange = -1000f..600f"))
         assertTrue("车机互联设置页应支持手动精确输入弹窗", carSettingsCode.contains("LyricOffsetCustomInputDialog"))
         val delayBtnIdx = carSettingsCode.indexOf("label = \"延后 50ms\"")

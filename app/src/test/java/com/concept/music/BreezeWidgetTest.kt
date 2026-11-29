@@ -147,7 +147,7 @@ class BreezeWidgetTest {
     @Test
     fun `Manifest registers all four widget providers securely and legacy branding is removed`() {
         val root = resolveProjectRoot()
-        val manifest = File(root, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val manifest = File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue("必须保留 ConceptMusicWidgetProvider 保障旧版本小组件原地兼容升级", manifest.contains("""android:name=".service.ConceptMusicWidgetProvider""""))
         assertTrue(manifest.contains("""android:name=".widget.BreezeCompactWidgetProvider""""))
         assertTrue(manifest.contains("""android:name=".widget.BreezeSquareWidgetProvider""""))
@@ -159,7 +159,7 @@ class BreezeWidgetTest {
         assertFalse(manifest.contains(BreezeWidgetActions.ACTION_CYCLE_PLAY_MODE))
 
         // 验证旧版硬编码品牌文案与 SVIP 黄色徽标已彻底清除
-        val layout4x2 = File(root, "app/src/main/res/layout/widget_concept_music.xml").readText(Charsets.UTF_8)
+        val layout4x2 = File(root, "app/src/main/res/layout/widget_concept_music.xml").readModuleSourceText(Charsets.UTF_8)
         assertFalse(layout4x2.contains("ConceptMusic 酷狗概念版"))
         assertFalse(layout4x2.contains("SVIP 已守护"))
         assertFalse(layout4x2.contains("android:drawable/ic_media_play"))
@@ -203,7 +203,7 @@ class BreezeWidgetTest {
     @Test
     fun `all widget layouts remove linear progress bars and button frames with plump rounded design`() {
         val root = resolveProjectRoot()
-        val stageXml = File(root, "app/src/main/res/layout/widget_breeze_stage.xml").readText(Charsets.UTF_8)
+        val stageXml = File(root, "app/src/main/res/layout/widget_breeze_stage.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(stageXml.contains("widget_song_album"))
         assertTrue(stageXml.contains("widget_lyric_flipper"))
         assertTrue(stageXml.contains("widget_lyric_roll_in"))
@@ -223,12 +223,12 @@ class BreezeWidgetTest {
             "app/src/car/res/layout/widget_concept_music.xml"
         )
         allLayouts.forEach { path ->
-            val xml = File(root, path).readText(Charsets.UTF_8)
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
             assertFalse("$path 不得残留条形进度条", xml.contains("widget_progress_image"))
             assertFalse("$path 不得残留进度行", xml.contains("widget_progress_row"))
             assertFalse("$path 不得残留时间轴", xml.contains("widget_time_current"))
         }
-        val squareXml = File(root, "app/src/main/res/layout/widget_breeze_square.xml").readText(Charsets.UTF_8)
+        val squareXml = File(root, "app/src/main/res/layout/widget_breeze_square.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue("2×2 方卡应提供无框纯红心收藏按钮", squareXml.contains("widget_btn_favorite"))
 
         // 收藏/上一首/下一首/模式预览矢量图标均采用纯粹无框图标（去除圆形底衬）
@@ -238,19 +238,19 @@ class BreezeWidgetTest {
             "app/src/main/res/drawable/ic_widget_next_preview.xml",
             "app/src/main/res/drawable/ic_widget_mode_preview.xml"
         ).forEach { path ->
-            val xml = File(root, path).readText(Charsets.UTF_8)
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
             assertFalse("$path 不得包含圆形按钮框底衬", xml.contains("M18,18m-16,0"))
         }
 
-        val rendererCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRenderer.kt").readText(Charsets.UTF_8)
+        val rendererCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRenderer.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("离屏渲染引擎不得残留旧版条形进度条绘制函数", rendererCode.contains("fun renderProgressBar("))
         assertFalse("辅助控钮不得绘制圆形按钮框", rendererCode.contains("withSubtleCircleBg"))
 
         assertTrue(File(root, "app/src/main/res/anim/widget_lyric_roll_in.xml").exists())
         assertTrue(File(root, "app/src/main/res/anim/widget_lyric_roll_out.xml").exists())
 
-        val cardBgXml = File(root, "app/src/main/res/drawable/bg_widget_concept.xml").readText(Charsets.UTF_8)
-        val capsuleBgXml = File(root, "app/src/main/res/drawable/bg_widget_capsule_preview.xml").readText(Charsets.UTF_8)
+        val cardBgXml = File(root, "app/src/main/res/drawable/bg_widget_concept.xml").readModuleSourceText(Charsets.UTF_8)
+        val capsuleBgXml = File(root, "app/src/main/res/drawable/bg_widget_capsule_preview.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue("4x2/2x2/4x4 预览圆角应升级为圆润饱满 26dp", cardBgXml.contains("""android:radius="26dp""""))
         assertTrue("4x1 预览圆角应升级为饱满胶囊 28dp", capsuleBgXml.contains("""android:radius="28dp""""))
 
@@ -262,7 +262,7 @@ class BreezeWidgetTest {
             Triple("app/src/main/res/xml/breeze_widget_stage_info.xml", "preview_widget_4x4", "widget_preview_4x4")
         )
         providerChecks.forEach { (infoPath, previewImg, previewLayout) ->
-            val xml = File(root, infoPath).readText(Charsets.UTF_8)
+            val xml = File(root, infoPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$infoPath 必须声明 android:previewImage", xml.contains("""android:previewImage="@drawable/$previewImg""""))
             assertTrue("$infoPath 必须声明轻量 android:previewLayout", xml.contains("""android:previewLayout="@layout/$previewLayout""""))
             assertTrue("缺少静态预览 WebP 资源 $previewImg", File(root, "app/src/main/res/drawable-nodpi/$previewImg.webp").exists())
@@ -296,11 +296,11 @@ class BreezeWidgetTest {
         assertTrue("ColorOS 指引应提示检查「锁定桌面布局」", colorOsGuidance.permissionTip.contains("锁定桌面布局"))
 
         val root = resolveProjectRoot()
-        val manifest = File(root, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val manifest = File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue("MainActivity 应声明 singleTask 防止后台点组件返回直退桌面", manifest.contains("""android:launchMode="singleTask""""))
         assertTrue("Manifest 应声明 INSTALL_SHORTCUT 权限以便国产桌面展示并放行桌面快捷方式开关", manifest.contains("com.android.launcher.permission.INSTALL_SHORTCUT"))
 
-        val pinAdapterCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetPinAdapter.kt").readText(Charsets.UTF_8)
+        val pinAdapterCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetPinAdapter.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("回调 PendingIntent 应使用显式 Component + FLAG_MUTABLE 保留 EXTRA_APPWIDGET_ID", pinAdapterCode.contains("PendingIntent.FLAG_MUTABLE"))
         assertTrue("回调 PendingIntent 必须显式绑定 packageName 与 256-bit 签名防 Android 14+ 隐式拦截", pinAdapterCode.contains("setPackage(appCtx.packageName)") && pinAdapterCode.contains("SecurityGuards.signInternalIntent"))
         assertTrue("ColorOS 权限跳转应使用实测类名 com.oplusos.securitypermission.permission.PermissionGroupsActivity", pinAdapterCode.contains("com.oplusos.securitypermission.permission.PermissionGroupsActivity"))
@@ -320,25 +320,25 @@ class BreezeWidgetTest {
             BreezeWidgetPinAdapter.parseColorOsShortcutSettingValue(null, "com.concept.music")
         )
 
-        val widgetManagerCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetManager.kt").readText(Charsets.UTF_8)
+        val widgetManagerCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetManager.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("一键添加默认应传 previewRemoteViews = null 避免 ColorOS 桌面因 Binder 载荷过载丢弃弹窗", widgetManagerCode.contains("previewRemoteViews = null"))
         assertFalse("一键添加不应向 EXTRA_APPWIDGET_PREVIEW 传入含多张大 Bitmap 的动态预览", widgetManagerCode.contains("buildPinPreview("))
         assertTrue("应基于活跃 Widget ID 集合差值而非单靠总数判定落地", widgetManagerCode.contains("snapshotActiveWidgetIds"))
 
-        val studioCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsWidgetStudioSection.kt").readText(Charsets.UTF_8)
+        val studioCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsWidgetStudioSection.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("小组件工坊应联合 LocalWindowInfo 焦点信号避免误判系统半透明弹窗", studioCode.contains("LocalWindowInfo"))
         assertFalse("不得在超时等待中自动并发二次 requestPinAppWidget 避免抢焦或双次闪烁", studioCode.contains("canAutoEscalateMinimal"))
 
-        val builderCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRemoteViewsBuilder.kt").readText(Charsets.UTF_8)
+        val builderCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRemoteViewsBuilder.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("singleTask 下点击小组件跳转不应附带 Intent.FLAG_ACTIVITY_CLEAR_TOP", builderCode.contains("Intent.FLAG_ACTIVITY_CLEAR_TOP"))
         assertTrue("应绑定 android.R.id.background 以启用 Android 12+ Morph 展开动画", builderCode.contains("android.R.id.background"))
         assertTrue("Android 12+ 渲染应启用系统硬件 Outline 裁切防双圆角", builderCode.contains("clipToSystemOutline = useSystemOutlineClip"))
 
-        val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
+        val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("MainActivity 应在根级提升播放页 BackHandler 并托管内部返回拦截", mainActivityCode.contains("useHoistedBackHandler = true"))
         assertTrue("MainActivity 应支持桌面长按编辑小组件直达工坊", mainActivityCode.contains("openWidgetStudioRequestFlow"))
 
-        val settingsScreenCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        val settingsScreenCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("桌面小组件应作为独立 SettingsCategory.WIDGETS 分类", settingsScreenCode.contains("SettingsCategory.WIDGETS"))
         assertTrue("桌面长按编辑小组件应直达独立 WIDGETS 分类", settingsScreenCode.contains("activeCategoryName = SettingsCategory.WIDGETS.name"))
         assertFalse("外观页不应再依赖硬编码滚动下标跳转小组件", settingsScreenCode.contains("scrollToWidgetStudioTick"))
@@ -348,7 +348,7 @@ class BreezeWidgetTest {
     fun `Android 12+ system rounded corners, maxResize bounds, and reconfigurable widget editor are configured`() {
         val root = resolveProjectRoot()
 
-        val dimensV31 = File(root, "app/src/main/res/values-v31/dimens.xml").readText(Charsets.UTF_8)
+        val dimensV31 = File(root, "app/src/main/res/values-v31/dimens.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(dimensV31.contains("@android:dimen/system_app_widget_background_radius"))
         assertTrue(dimensV31.contains("@android:dimen/system_app_widget_inner_radius"))
 
@@ -360,7 +360,7 @@ class BreezeWidgetTest {
             "app/src/car/res/layout/widget_concept_music.xml"
         )
         layoutPaths.forEach { path ->
-            val xml = File(root, path).readText(Charsets.UTF_8)
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$path 根布局必须声明 @android:id/background", xml.contains("""android:id="@android:id/background""""))
             assertTrue("$path 根布局必须开启 hardware clipToOutline", xml.contains("""android:clipToOutline="true""""))
         }
@@ -372,7 +372,7 @@ class BreezeWidgetTest {
             "app/src/main/res/xml/breeze_widget_stage_info.xml"
         )
         infoPaths.forEach { path ->
-            val xml = File(root, path).readText(Charsets.UTF_8)
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$path 必须声明 maxResizeWidth", xml.contains("android:maxResizeWidth="))
             assertTrue("$path 必须声明 maxResizeHeight", xml.contains("android:maxResizeHeight="))
             assertTrue("$path 必须声明 reconfigurable|configuration_optional", xml.contains("""android:widgetFeatures="reconfigurable|configuration_optional""""))
@@ -382,7 +382,7 @@ class BreezeWidgetTest {
             assertFalse(xml.contains("vivo_widget"))
         }
 
-        val manifest = File(root, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val manifest = File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(manifest.contains("""android:name=".widget.BreezeWidgetConfigureActivity""""))
         assertTrue(manifest.contains("android.appwidget.action.APPWIDGET_CONFIGURE"))
         assertFalse("独立开源 APK 不得盲目声明 miuiWidget", manifest.contains("miuiWidget"))
@@ -395,7 +395,7 @@ class BreezeWidgetTest {
             "app/src/main/res/layout/widget_preview_2x2.xml",
             "app/src/main/res/layout/widget_preview_4x4.xml"
         ).forEach { path ->
-            val xml = File(root, path).readText(Charsets.UTF_8)
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$path 预览根布局应声明 @android:id/background", xml.contains("""android:id="@android:id/background""""))
             assertTrue("$path 预览根布局应开启 clipToOutline", xml.contains("""android:clipToOutline="true""""))
         }
@@ -403,7 +403,7 @@ class BreezeWidgetTest {
         // 验证 Binder IPC 背景分辨率红线与 OPTION_APPWIDGET_SIZES 精确尺寸解析
         assertTrue(BreezeWidgetRemoteViewsBuilder.DEFAULT_SYSTEM_OUTLINE_MAX_BG_EDGE_PX in 160..220)
         assertTrue(BreezeWidgetRemoteViewsBuilder.DEFAULT_LEGACY_MAX_BG_EDGE_PX in 260..340)
-        val builderCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRemoteViewsBuilder.kt").readText(Charsets.UTF_8)
+        val builderCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRemoteViewsBuilder.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("应优先读取 API 31+ OPTION_APPWIDGET_SIZES 精确网格尺寸", builderCode.contains("OPTION_APPWIDGET_SIZES"))
 
         // 验证 FOLLOW_SYSTEM 主题跟随系统深浅色而非锁死 App 主题

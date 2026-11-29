@@ -65,6 +65,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
+            if (!com.concept.music.service.PlaybackService.isAppPlaybackActive) {
+                runCatching { VipManager.music.trimNonEssentialRuntimeCaches() }
+            }
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
@@ -90,13 +93,27 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             maxRequestsPerHost = if (isCar) 4 else 10
         }
 
-        // 复用全局共享连接池，减少 TLS 握手与 Socket 创建开销；
-        // 对酷狗静态图片 CDN (如 webimg.bssdl.kugou.com 等无多级通配符证书的子域) 提供 HTTPS -> HTTP 降级容错
-        val okHttpClient = NetworkClientProvider.baseClient.newBuilder()
+        // 预构建绑定专属 imageDispatcher 的无重定向安全图片传输客户端：
+        // 既避免瀑布流图片加载争抢核心 API/切歌连接槽位，又消除每次图片请求克隆构建 OkHttpClient 的对象开销
+        val safeImageTransportClient = NetworkClientProvider.baseClient.newBuilder()
             .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
             .dispatcher(imageDispatcher)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val hopUrl = chain.request().url.toString()
+                if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(hopUrl)) {
+                    throw java.io.IOException("已拦截指向非公网或不安全地址的图片重定向跳转")
+                }
+                chain.proceed(chain.request())
+            }
+            .build()
+
+        // 复用全局共享连接池，减少 TLS 握手与 Socket 创建开销；
+        // 对酷狗静态图片 CDN (如 webimg.bssdl.kugou.com 等无多级通配符证书的子域) 提供 HTTPS -> HTTP 降级容错
+        val okHttpClient = safeImageTransportClient.newBuilder()
             .addInterceptor { chain ->
                 if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
                         com.concept.music.service.AppPermissionType.NETWORK_ACCESS
@@ -114,7 +131,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 )
                 try {
                     com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                        baseClient = NetworkClientProvider.baseClient,
+                        baseClient = safeImageTransportClient,
                         initialUrl = initialUrl,
                         headers = headers
                     )
@@ -135,7 +152,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                     if (url.isHttps && isPublicImageCdn) {
                         val fallbackUrl = url.newBuilder().scheme("http").build().toString()
                         com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                            baseClient = NetworkClientProvider.baseClient,
+                            baseClient = safeImageTransportClient,
                             initialUrl = fallbackUrl,
                             headers = headers
                         )
@@ -143,13 +160,6 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                         throw sslEx
                     }
                 }
-            }
-            .addNetworkInterceptor { chain ->
-                val hopUrl = chain.request().url.toString()
-                if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(hopUrl)) {
-                    throw java.io.IOException("已拦截指向非公网或不安全地址的图片重定向跳转")
-                }
-                chain.proceed(chain.request())
             }
             .build()
 

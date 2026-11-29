@@ -486,6 +486,10 @@ private class AmbientShaderPool {
         private set
     var starCoreColors: IntArray = IntArray(5)
         private set
+    var rhythmHaloShader: RadialGradient? = null
+        private set
+    var deepOledShader: RadialGradient? = null
+        private set
 
     fun ensurePalette(
         meshPrimary: Color,
@@ -550,6 +554,8 @@ private class AmbientShaderPool {
         for (i in 0 until 5) {
             starCoreColors[i] = starColors[i].toArgb()
         }
+        rhythmHaloShader = unitRadial(accentPrimary.copy(alpha = 0.42f), accentSecondary.copy(alpha = 0.24f))
+        deepOledShader = unitRadial(accentPrimary.copy(alpha = 0.18f))
     }
 
     fun drawTransformedOrb(
@@ -621,15 +627,15 @@ internal fun NowPlayingSelectableBackground(
     val latestStyle by rememberUpdatedState(backgroundStyle)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
 
-    // 车机与手机按需开关 DSP 频谱遥测：仅在播放页真正可见且处于「律动光晕」模式时开启采样，离页/遮挡/切后台立即旁路
+    // 三端统一按需门控 DSP 频谱遥测：仅在播放页真正可见且处于「律动光晕」模式时通过引用计数激活采样，离页/遮挡/息屏/切后台立即旁路
     DisposableEffect(effectiveRenderActive, backgroundStyle) {
         val wantTelemetry = effectiveRenderActive && backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO
-        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-            com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled = wantTelemetry
+        if (wantTelemetry) {
+            com.concept.music.service.AudioRhythmTelemetry.acquireConsumer()
         }
         onDispose {
-            if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled = false
+            if (wantTelemetry) {
+                com.concept.music.service.AudioRhythmTelemetry.releaseConsumer()
             }
         }
     }
@@ -840,6 +846,16 @@ internal fun NowPlayingSelectableBackground(
                         val pulse = simulation.computeRhythmPulse()
                         val m = simulation.playMomentum
 
+                        shaderPool.ensurePalette(
+                            meshPrimary = meshColorPrimary,
+                            meshSecondary = meshColorSecondary,
+                            meshTertiary = meshColorTertiary,
+                            accentPrimary = accentPrimary,
+                            accentSecondary = accentSecondary,
+                            accentTertiary = accentTertiary
+                        )
+                        val haloShader = shaderPool.rhythmHaloShader
+
                         for (ring in 3 downTo 1) {
                             val ringEnergy = when (ring) {
                                 3 -> simulation.liveBassEnergy * 0.55f + simulation.liveBeatImpulse * 0.35f
@@ -850,19 +866,22 @@ internal fun NowPlayingSelectableBackground(
                             val dynamicPulse = pulse * (1f - m) + activeScale * m
                             val r = baseR * (1f + ring * 0.24f) * dynamicPulse
                             val alphaBoost = 1f + ringEnergy * 0.55f * m
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        accentPrimary.copy(alpha = ((0.22f * alphaBoost) / ring).coerceAtMost(0.42f)),
-                                        accentSecondary.copy(alpha = ((0.12f * alphaBoost) / ring).coerceAtMost(0.26f)),
-                                        Color.Transparent
-                                    ),
-                                    center = center,
-                                    radius = r
-                                ),
-                                center = center,
-                                radius = r
-                            )
+                            val targetRingAlpha = ((0.22f * alphaBoost) / ring).coerceAtMost(0.42f)
+                            if (haloShader != null) {
+                                drawIntoCanvas { canvas ->
+                                    shaderPool.drawTransformedOrb(
+                                        nativeCanvas = canvas.nativeCanvas,
+                                        shader = haloShader,
+                                        cx = center.x,
+                                        cy = center.y,
+                                        baseRadius = r,
+                                        scaleX = 1f,
+                                        scaleY = 1f,
+                                        rotationDeg = 0f,
+                                        alphaScale = (targetRingAlpha / 0.42f).coerceIn(0f, 1f)
+                                    )
+                                }
+                            }
                             drawCircle(
                                 color = accentPrimary.copy(alpha = ((0.15f * alphaBoost) / ring).coerceAtMost(0.32f)),
                                 center = center,
@@ -975,18 +994,31 @@ internal fun NowPlayingSelectableBackground(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRect(color = Color(0xFF04060A))
                         val dimFactor = (1.35f - dimAlpha).coerceIn(0.25f, 1.0f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentPrimary.copy(alpha = (if (showLyricView) 0.14f else 0.18f) * dimFactor),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.38f),
-                                radius = size.width * 0.62f
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.38f),
-                            radius = size.width * 0.62f
+                        shaderPool.ensurePalette(
+                            meshPrimary = meshColorPrimary,
+                            meshSecondary = meshColorSecondary,
+                            meshTertiary = meshColorTertiary,
+                            accentPrimary = accentPrimary,
+                            accentSecondary = accentSecondary,
+                            accentTertiary = accentTertiary
                         )
+                        val oledShader = shaderPool.deepOledShader
+                        if (oledShader != null && size.width > 2f && size.height > 2f) {
+                            val alphaRatio = ((if (showLyricView) 0.14f else 0.18f) * dimFactor / 0.18f).coerceIn(0f, 1f)
+                            drawIntoCanvas { canvas ->
+                                shaderPool.drawTransformedOrb(
+                                    nativeCanvas = canvas.nativeCanvas,
+                                    shader = oledShader,
+                                    cx = size.width * 0.5f,
+                                    cy = size.height * 0.38f,
+                                    baseRadius = size.width * 0.62f,
+                                    scaleX = 1f,
+                                    scaleY = 1f,
+                                    rotationDeg = 0f,
+                                    alphaScale = alphaRatio
+                                )
+                            }
+                        }
                     }
                 }
             }

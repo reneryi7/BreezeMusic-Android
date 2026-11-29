@@ -1,0 +1,856 @@
+package com.concept.music.ui.navigation
+
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.concept.music.MainActivity
+import com.concept.music.data.kugou.AuthState
+import com.concept.music.data.model.CommentTargetType
+import com.concept.music.data.model.Playlist
+import com.concept.music.data.model.Song
+import com.concept.music.data.share.ResolvedSharedMusicTarget
+import com.concept.music.data.vip.VipManager
+import com.concept.music.service.SystemLyricBridge
+import com.concept.music.ui.account.AccountsScreen
+import com.concept.music.ui.account.LoginScreen
+import com.concept.music.ui.account.VerificationDialog
+import com.concept.music.ui.comment.CommentsScreen
+import com.concept.music.ui.comment.ResourceCommentsScreen
+import com.concept.music.ui.components.AddToPlaylistDialog
+import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.FloatingLyricOverlay
+import com.concept.music.ui.components.MiniPlayerBar
+import com.concept.music.ui.components.NowPlayingSheet
+import com.concept.music.ui.components.QueueBottomSheet
+import com.concept.music.ui.components.SongActionBottomSheet
+import com.concept.music.ui.components.SongDetailSheet
+import com.concept.music.ui.components.VipCenterScreen
+import com.concept.music.ui.components.ViperSoundEffectScreen
+import com.concept.music.ui.components.parseSongArtistNames
+import com.concept.music.ui.home.DailyRecommendScreen
+import com.concept.music.ui.home.HomeScreen
+import com.concept.music.ui.home.NewSongExpressScreen
+import com.concept.music.ui.home.RadioScreen
+import com.concept.music.ui.home.RankDetailScreen
+import com.concept.music.ui.library.AlbumDetailScreen
+import com.concept.music.ui.library.ArtistDetailScreen
+import com.concept.music.ui.library.LibraryScreen
+import com.concept.music.ui.library.ListenRankScreen
+import com.concept.music.ui.library.LocalAndCloudMusicScreen
+import com.concept.music.ui.library.PlaylistDetailScreen
+import com.concept.music.ui.library.PlaylistOrderSortSheet
+import com.concept.music.ui.search.SearchScreen
+import com.concept.music.ui.settings.SettingsScreen
+import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.applyDirectionalMotionBlur
+import com.concept.music.ui.viewmodel.HomeViewModel
+import com.concept.music.ui.viewmodel.LibraryViewModel
+import com.concept.music.ui.viewmodel.MusicPlayerViewModel
+import com.concept.music.ui.viewmodel.SearchViewModel
+
+@Composable
+internal fun BoxScope.MainGlobalOverlaysHost(
+    overlayState: MainOverlayStateHolder,
+    navController: NavHostController,
+    musicPlayerViewModel: MusicPlayerViewModel,
+    libraryViewModel: LibraryViewModel,
+    currentSong: Song?,
+    navigateToSingleArtist: (String, String?) -> Unit,
+    navigateToSongArtist: (Song) -> Unit,
+    navigateToSongAlbum: (Song) -> Unit,
+    onLaunchManualLyricPicker: (Song) -> Unit
+) {
+    val context = LocalContext.current
+    var showNowPlaying by overlayState.showNowPlayingState
+    var nowPlayingInnerBackInterceptor by overlayState.nowPlayingInnerBackInterceptorState
+    var showGlobalQueueSheet by overlayState.showGlobalQueueSheetState
+    var showCommentsScreen by overlayState.showCommentsScreenState
+    var activeResourceCommentTarget by overlayState.activeResourceCommentTargetState
+    var showViperEffectOverlay by overlayState.showViperEffectOverlayState
+    var reopenNowPlayingAtBackStackId by overlayState.reopenNowPlayingAtBackStackIdState
+    var reopenNowPlayingOnSameRouteBack by overlayState.reopenNowPlayingOnSameRouteBackState
+    var actionSheetSong by overlayState.actionSheetSongState
+    var actionSheetRemoveCallback by overlayState.actionSheetRemoveCallbackState
+    var songToAddToPlaylist by overlayState.songToAddToPlaylistState
+    var showCreatePlaylistFromGlobal by overlayState.showCreatePlaylistFromGlobalState
+    var detailSheetSong by overlayState.detailSheetSongState
+    var songToDownload by overlayState.songToDownloadState
+    var songToShare by overlayState.songToShareState
+    var playlistToShare by overlayState.playlistToShareState
+    var detectedSharedTarget by overlayState.detectedSharedTargetState
+    var multiArtistPickerSong by overlayState.multiArtistPickerSongState
+    var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
+    var isGlobalSheetDismissing by overlayState.isGlobalSheetDismissingState
+
+        // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉
+        if (showGlobalQueueSheet && !showNowPlaying) {
+            val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+            QueueBottomSheet(
+                queue = playerUiState.playlistQueue,
+                currentIndex = playerUiState.currentIndex,
+                recentQueues = playerUiState.recentQueues,
+                activeQueueId = playerUiState.activeQueueId,
+                playMode = playerUiState.playMode,
+                climaxModeEnabled = playerUiState.climaxModeEnabled,
+                onToggleClimaxMode = { musicPlayerViewModel.toggleClimaxMode() },
+                onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
+                onSwitchRecentQueue = { musicPlayerViewModel.switchToRecentQueue(it) },
+                onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
+                onDismiss = { showGlobalQueueSheet = false },
+                onSongClick = { song ->
+                    musicPlayerViewModel.playSong(song, playerUiState.playlistQueue)
+                    showGlobalQueueSheet = false
+                },
+                onRemoveSong = { musicPlayerViewModel.removeFromQueue(it) },
+                onClear = { musicPlayerViewModel.clearQueue() },
+                onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
+                onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) }
+            )
+        }
+
+        // 常驻根层级播放页返回拦截器（脱离 AnimatedVisibility 生命周期）：
+        // 彻底修复后台点击小组件经 onNewIntent 打开播放页后，ColorOS / Android 14+ 预测性返回漏截直接退回桌面的问题，
+        // 确保按返回键先逐级收起内部面板，再平滑收起播放页停留在微风音乐主界面内。
+        androidx.activity.compose.BackHandler(
+            enabled = showNowPlaying &&
+                currentSong != null &&
+                !showCommentsScreen &&
+                !showViperEffectOverlay &&
+                activeResourceCommentTarget == null &&
+                actionSheetSong == null &&
+                songToAddToPlaylist == null &&
+                !showCreatePlaylistFromGlobal &&
+                detailSheetSong == null &&
+                songToDownload == null &&
+                songToShare == null &&
+                playlistToShare == null &&
+                detectedSharedTarget == null &&
+                multiArtistPickerSong == null
+        ) {
+            val consumedByInner = nowPlayingInnerBackInterceptor?.invoke() == true
+            if (!consumedByInner) {
+                showNowPlaying = false
+                reopenNowPlayingAtBackStackId = null
+                reopenNowPlayingOnSameRouteBack = false
+            }
+        }
+
+        // 精准计算全屏播放页当前是否真正在屏幕前台无遮挡可见：
+        // 只要不在播放页（含退场动画期间）或被评论页/蝰蛇音效页/资源评论/下载/详情弹窗覆盖，立即向播放页下发 false 彻底挂起全部后台渲染。
+        val isNowPlayingVisibleOnScreen = showNowPlaying &&
+            currentSong != null &&
+            !showCommentsScreen &&
+            !showViperEffectOverlay &&
+            activeResourceCommentTarget == null &&
+            songToDownload == null &&
+            detailSheetSong == null
+
+        LaunchedEffect(isNowPlayingVisibleOnScreen) {
+            musicPlayerViewModel.setPlayerSheetExpanded(isNowPlayingVisibleOnScreen)
+        }
+        DisposableEffect(musicPlayerViewModel) {
+            onDispose {
+                musicPlayerViewModel.setPlayerSheetExpanded(false)
+            }
+        }
+
+        // 沉浸式全屏 Edge-to-Edge 播放器（100% 满屏宽度零缩放 + 450ms/390ms 无过冲柔顺曲线，彻底杜绝进出抖动与四周白边）
+        AnimatedVisibility(
+            visible = showNowPlaying && currentSong != null,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = 450, easing = ConceptMotion.GentleSpatialEnterEasing)
+            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(durationMillis = 390, easing = ConceptMotion.GentleSpatialExitEasing)
+            ) + fadeOut(tween(durationMillis = 320, easing = ConceptMotion.GentleSpatialExitEasing))
+        ) {
+            IsolatedNowPlayingHost(
+                musicPlayerViewModel = musicPlayerViewModel,
+                libraryViewModel = libraryViewModel,
+                isVisibleOnScreen = isNowPlayingVisibleOnScreen,
+                onDismiss = {
+                    showNowPlaying = false
+                    reopenNowPlayingAtBackStackId = null
+                    reopenNowPlayingOnSameRouteBack = false
+                },
+                onAddToPlaylist = { songToAddToPlaylist = it },
+                onOpenComments = {
+                    musicPlayerViewModel.openCommentsForSong(currentSong)
+                    showCommentsScreen = true
+                },
+                onOpenViperEffectPage = {
+                    showViperEffectOverlay = true
+                },
+                onOpenArtist = navigateToSongArtist,
+                onOpenSingleArtist = navigateToSingleArtist,
+                onOpenAlbum = navigateToSongAlbum,
+                onRegisterInnerBackHandler = { interceptor ->
+                    nowPlayingInnerBackInterceptor = interceptor
+                }
+            )
+        }
+
+        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（440ms/380ms 满屏柔顺侧滑，无缩放露白）
+        AnimatedVisibility(
+            visible = showViperEffectOverlay,
+            enter = slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
+            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
+            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+        ) {
+            ViperSoundEffectScreen(
+                onBack = { showViperEffectOverlay = false }
+            )
+        }
+
+        // 独立全屏评论浮层（440ms/380ms 满屏柔顺滑入滑出，无缩放露白）
+        AnimatedVisibility(
+            visible = showCommentsScreen,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
+            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
+            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+        ) {
+            val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+            val accountSnapshot by VipManager.accounts.state.collectAsState()
+            val userAvatar = accountSnapshot.profile?.avatarUrl ?: ""
+            CommentsScreen(
+                song = playerUiState.commentTargetSong ?: playerUiState.currentSong,
+                comments = playerUiState.comments,
+                totalCount = playerUiState.commentCount,
+                loading = playerUiState.commentsLoading,
+                currentType = playerUiState.commentType,
+                hasMore = playerUiState.commentsHasMore,
+                currentUserAvatar = userAvatar,
+                currentUserId = accountSnapshot.currentId.orEmpty(),
+                onBack = {
+                    showCommentsScreen = false
+                    musicPlayerViewModel.closeCommentsForTargetSong()
+                },
+                onTabSelected = { musicPlayerViewModel.setCommentType(it) },
+                onLoadMore = { musicPlayerViewModel.loadComments(isRefresh = false) },
+                onRefresh = { musicPlayerViewModel.loadComments(isRefresh = true) },
+                onLoadReplies = { musicPlayerViewModel.loadCommentReplies(it) },
+                onSyncReplyCount = { cid, cnt, replies ->
+                    musicPlayerViewModel.syncCommentReplyCount(cid, cnt, replies)
+                },
+                onPostComment = { content, replyId, replyUser, onResult ->
+                    musicPlayerViewModel.postComment(content, replyId, replyUser, onResult)
+                },
+                onLikeComment = { musicPlayerViewModel.likeComment(it) },
+                onDeleteComment = { commentId, tid, onResult ->
+                    musicPlayerViewModel.deleteSongComment(commentId, tid, onResult)
+                }
+            )
+        }
+
+        // 独立歌单 / 专辑评论浮层
+        AnimatedVisibility(
+            visible = activeResourceCommentTarget != null,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
+            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
+            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+        ) {
+            val target = activeResourceCommentTarget
+            if (target != null) {
+                ResourceCommentsScreen(
+                    targetType = target.targetType,
+                    resourceId = target.resourceId,
+                    resourceTitle = target.title,
+                    resourceSubtitle = target.subtitle,
+                    resourceCoverUrl = target.coverUrl,
+                    onBack = { activeResourceCommentTarget = null }
+                )
+            }
+        }
+
+        if (actionSheetSong != null) {
+            val targetSong = actionSheetSong!!
+            val likedSongs by libraryViewModel.likedSongs.collectAsState()
+            val isTargetLiked = libraryViewModel.isSongLiked(targetSong, likedSongs)
+            SongActionBottomSheet(
+                song = targetSong,
+                isFavorite = isTargetLiked,
+                onDismiss = {
+                    actionSheetSong = null
+                    actionSheetRemoveCallback = null
+                },
+                onPlayNow = {
+                    musicPlayerViewModel.playSongInCurrentQueue(targetSong)
+                },
+                onPlayNext = {
+                    musicPlayerViewModel.playNext(targetSong)
+                    Toast.makeText(context, "已加入下一首播放：${targetSong.title}", Toast.LENGTH_SHORT).show()
+                },
+                onToggleFavorite = {
+                    libraryViewModel.toggleFavorite(targetSong) { _, _, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onAddToPlaylist = {
+                    songToAddToPlaylist = targetSong
+                },
+                onShareSong = {
+                    songToShare = targetSong
+                },
+                onDownloadSong = {
+                    songToDownload = targetSong
+                },
+                onOpenComments = {
+                    musicPlayerViewModel.openCommentsForSong(targetSong)
+                    showCommentsScreen = true
+                },
+                onOpenArtist = if (targetSong.artist.isNotBlank()) {
+                    { navigateToSongArtist(targetSong) }
+                } else null,
+                onOpenAlbum = { navigateToSongAlbum(targetSong) },
+                onOpenSongDetail = {
+                    detailSheetSong = targetSong
+                },
+                onRemoveFromCurrentPlaylist = actionSheetRemoveCallback,
+                onBindLocalLyric = if (targetSong.isLocalSong) {
+                    { onLaunchManualLyricPicker(targetSong) }
+                } else null,
+                onRemoveLocalSong = if (targetSong.isLocalSong) {
+                    {
+                        libraryViewModel.removeLocalTrack(targetSong.id) { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else null
+            )
+        }
+
+        val sortIsCreated = globalPlaylistSortIsCreatedByMe
+        if (sortIsCreated != null) {
+            val playlists by libraryViewModel.playlists.collectAsState()
+            val sortableList = remember(playlists, sortIsCreated) {
+                if (sortIsCreated) playlists.filter { it.isCreatedByMe && !it.isLiked && !it.isPureLocalPlaylist }
+                else playlists.filter { !it.isCreatedByMe && !it.isLiked }
+            }
+            if (sortableList.size >= 2) {
+                PlaylistOrderSortSheet(
+                    title = if (sortIsCreated) "调整自建歌单云端顺序" else "调整收藏歌单云端顺序",
+                    playlists = sortableList,
+                    onSaveOrder = { ordered, onDone ->
+                        libraryViewModel.reorderUserPlaylists(sortIsCreated, ordered) { ok, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            onDone(ok)
+                        }
+                    },
+                    onDismissStart = { isGlobalSheetDismissing = true },
+                    onDismiss = {
+                        globalPlaylistSortIsCreatedByMe = null
+                        isGlobalSheetDismissing = false
+                    }
+                )
+            } else {
+                LaunchedEffect(sortIsCreated) {
+                    globalPlaylistSortIsCreatedByMe = null
+                    isGlobalSheetDismissing = false
+                }
+            }
+        }
+
+        if (songToAddToPlaylist != null) {
+            val targetSong = songToAddToPlaylist!!
+            val playlists by libraryViewModel.playlists.collectAsState()
+            AddToPlaylistDialog(
+                song = targetSong,
+                playlists = playlists,
+                headerSubtitleOverride = if (targetSong.isLocalSong) {
+                    "本地歌曲仅保存在本机，不会同步到云端"
+                } else null,
+                createPlaylistHint = if (targetSong.isLocalSong) {
+                    "将创建纯本地歌单，不同步云端"
+                } else null,
+                onSelectPlaylist = { targetPl ->
+                    songToAddToPlaylist = null
+                    libraryViewModel.addSongToPlaylist(targetPl, targetSong) { _, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onCreateNewPlaylist = {
+                    showCreatePlaylistFromGlobal = true
+                },
+                onDismiss = { songToAddToPlaylist = null }
+            )
+        }
+
+        if (showCreatePlaylistFromGlobal) {
+            val pendingSong = songToAddToPlaylist
+            val createLocalOnly = pendingSong?.isLocalSong == true
+            CreatePlaylistDialog(
+                title = if (createLocalOnly) "新建本地歌单" else "新建歌单",
+                subtitle = if (createLocalOnly) {
+                    "纯本地歌单仅保存在本机，不会同步云端，并会立即加入当前本地歌曲"
+                } else {
+                    "输入歌单名称，创建专属音乐集"
+                },
+                onDismiss = { showCreatePlaylistFromGlobal = false },
+                onConfirmWithCallback = { name, onComplete ->
+                    if (createLocalOnly) {
+                        libraryViewModel.createLocalOnlyPlaylist(
+                            name = name,
+                            initialSongs = listOfNotNull(pendingSong),
+                            onCreatedPlaylist = { createdPl ->
+                                if (createdPl != null) {
+                                    songToAddToPlaylist = null
+                                }
+                            },
+                            onResult = { success, msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                onComplete(success)
+                            }
+                        )
+                    } else {
+                        libraryViewModel.createPlaylist(
+                            name = name,
+                            onCreatedPlaylist = { createdPl ->
+                                if (createdPl != null && pendingSong != null) {
+                                    songToAddToPlaylist = null
+                                    libraryViewModel.addSongToPlaylist(createdPl, pendingSong) { _, addMsg ->
+                                        Toast.makeText(context, addMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onResult = { success, msg ->
+                                if (!success || pendingSong == null) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                                onComplete(success)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+
+        if (detailSheetSong != null) {
+            val detail = remember(detailSheetSong) {
+                VipManager.music.songDetail(detailSheetSong!!)
+            }
+            SongDetailSheet(
+                detail = detail,
+                onDismiss = { detailSheetSong = null }
+            )
+        }
+
+        if (songToDownload != null) {
+            com.concept.music.ui.components.SongDownloadDialog(
+                song = songToDownload!!,
+                onDismiss = { songToDownload = null },
+                onOpenDownloadSettings = {
+                    songToDownload = null
+                    showNowPlaying = false
+                    navController.navigate("settings") { launchSingleTop = true }
+                }
+            )
+        }
+
+        if (songToShare != null) {
+            val shareTarget = songToShare!!
+            com.concept.music.ui.components.ShareMusicBottomSheet(
+                song = shareTarget,
+                onDismiss = { songToShare = null }
+            )
+        }
+
+        if (playlistToShare != null) {
+            val sharePlaylistTarget = playlistToShare!!
+            com.concept.music.ui.components.ShareMusicBottomSheet(
+                playlist = sharePlaylistTarget,
+                onDismiss = { playlistToShare = null }
+            )
+        }
+
+        if (detectedSharedTarget != null) {
+            val target = detectedSharedTarget!!
+            com.concept.music.ui.components.DetectedShareLinkDialog(
+                target = target,
+                onDismiss = { detectedSharedTarget = null },
+                onPlaySongNow = { sharedSong ->
+                    musicPlayerViewModel.playSongInCurrentQueue(sharedSong)
+                    showNowPlaying = true
+                },
+                onPlaySongNext = { sharedSong ->
+                    musicPlayerViewModel.playNext(sharedSong)
+                    Toast.makeText(context, "已加入下一首播放：${sharedSong.title}", Toast.LENGTH_SHORT).show()
+                },
+                onOpenPlaylist = { playlistId, _, fallbackSongs ->
+                    if (playlistId.isNotBlank() && !playlistId.startsWith("shared_playlist_")) {
+                        showNowPlaying = false
+                        navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
+                    } else if (fallbackSongs.isNotEmpty()) {
+                        musicPlayerViewModel.playSong(fallbackSongs.first(), fallbackSongs)
+                        showNowPlaying = true
+                    }
+                }
+            )
+        }
+
+        if (multiArtistPickerSong != null) {
+            val pickerSong = multiArtistPickerSong!!
+            val artistNames = remember(pickerSong.artist) {
+                com.concept.music.ui.components.parseSongArtistNames(pickerSong.artist)
+            }
+            com.concept.music.ui.components.ArtistSelectionFloatingDialog(
+                song = pickerSong,
+                artistNames = artistNames,
+                isPlayerStyle = false,
+                onSelectArtist = { chosenName, resolvedId ->
+                    multiArtistPickerSong = null
+                    navigateToSingleArtist(chosenName, resolvedId)
+                },
+                onDismiss = { multiArtistPickerSong = null }
+            )
+        }
+
+        // 独立隔离状态订阅的「桌面歌词」宿主
+        IsolatedDesktopLyricHost(
+            viewModel = musicPlayerViewModel,
+            visible = !showViperEffectOverlay,
+            onOpenPlayer = { showNowPlaying = true }
+        )
+
+        // 独立隔离状态订阅的手机端「首次车载蓝牙连接询问卡」宿主（平板版自动静默旁路）
+        com.concept.music.ui.components.IsolatedCarBluetoothPromptHost(
+            visible = !showViperEffectOverlay,
+            onDecisionApplied = { musicPlayerViewModel.notifyCarLyricOffsetChanged() }
+        )
+
+        // 独立隔离状态订阅的桌面小组件红心状态同步叶子组件（避免在 MainContent 根层订阅 likedSongs）
+        IsolatedWidgetFavoriteSyncHost(
+            musicPlayerViewModel = musicPlayerViewModel,
+            libraryViewModel = libraryViewModel
+        )
+    }
+
+
+@Immutable
+private data class MiniBarUiSlice(
+    val currentSong: Song?,
+    val isPlaying: Boolean,
+    val durationMs: Long,
+    val pausedPositionMs: Long
+)
+
+@Composable
+internal fun IsolatedWidgetFavoriteSyncHost(
+    musicPlayerViewModel: MusicPlayerViewModel,
+    libraryViewModel: LibraryViewModel
+) {
+    val context = LocalContext.current
+    val currentSongFlow = remember(musicPlayerViewModel) {
+        musicPlayerViewModel.uiState
+            .map { it.currentSong }
+            .distinctUntilChanged()
+    }
+    val currentSong by currentSongFlow.collectAsState(initial = musicPlayerViewModel.uiState.value.currentSong)
+    val likedSongs by libraryViewModel.likedSongs.collectAsState()
+    val isLiked = remember(currentSong?.id, likedSongs) {
+        libraryViewModel.isSongLiked(currentSong, likedSongs)
+    }
+    LaunchedEffect(currentSong?.id, isLiked) {
+        if (currentSong != null) {
+            com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
+                context = context.applicationContext,
+                isFavorite = isLiked
+            )
+        }
+    }
+}
+
+@Composable
+internal fun IsolatedMiniPlayerBarHost(
+    viewModel: MusicPlayerViewModel,
+    isVisibleOnScreen: Boolean = true,
+    onBarClick: () -> Unit,
+    onQueueClick: () -> Unit
+) {
+    val sliceFlow = remember(viewModel) {
+        viewModel.uiState
+            .map { st ->
+                MiniBarUiSlice(
+                    currentSong = st.currentSong,
+                    isPlaying = st.isPlaying,
+                    durationMs = st.durationMs,
+                    pausedPositionMs = if (st.isPlaying) 0L else st.currentPositionMs
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialState = viewModel.uiState.value
+    val slice by sliceFlow.collectAsState(
+        initial = MiniBarUiSlice(
+            currentSong = initialState.currentSong,
+            isPlaying = initialState.isPlaying,
+            durationMs = initialState.durationMs,
+            pausedPositionMs = if (initialState.isPlaying) 0L else initialState.currentPositionMs
+        )
+    )
+    val positionProvider = remember(viewModel) { { viewModel.currentSmoothPositionMs() } }
+    MiniPlayerBar(
+        currentSong = slice.currentSong,
+        isPlaying = slice.isPlaying,
+        currentPositionMs = slice.pausedPositionMs,
+        durationMs = slice.durationMs,
+        isVisibleOnScreen = isVisibleOnScreen,
+        positionProvider = positionProvider,
+        onTogglePlay = { viewModel.togglePlayPause() },
+        onNextClick = { viewModel.skipToNext() },
+        onPreviousClick = { viewModel.skipToPrevious() },
+        onBarClick = onBarClick,
+        onQueueClick = onQueueClick
+    )
+}
+
+@Composable
+internal fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
+    val context = LocalContext.current
+    val dailySongsForPrewarm by homeViewModel.dailyRecommendSongs.collectAsState()
+    val fmSongsForPrewarm by homeViewModel.personalFmSongs.collectAsState()
+    val newSongsForPrewarm by homeViewModel.currentNewSongs.collectAsState()
+    LaunchedEffect(dailySongsForPrewarm.firstOrNull()?.coverUrl, fmSongsForPrewarm.firstOrNull()?.coverUrl, newSongsForPrewarm.size) {
+        withContext(Dispatchers.IO) {
+            val urlsToPrewarm = buildList {
+                dailySongsForPrewarm.take(3).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+                fmSongsForPrewarm.take(3).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+                newSongsForPrewarm.take(6).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+            }.distinct()
+            if (urlsToPrewarm.isEmpty()) return@withContext
+            val imageLoader = coil.Coil.imageLoader(context)
+            urlsToPrewarm.forEach { url ->
+                val thumb150 = com.concept.music.ui.components.normalizeKugouThumbUrl(url, "150")
+                if (thumb150.isNotEmpty()) {
+                    runCatching {
+                        imageLoader.enqueue(
+                            coil.request.ImageRequest.Builder(context)
+                                .data(thumb150)
+                                .size(144, 144)
+                                .precision(coil.size.Precision.INEXACT)
+                                .memoryCacheKey("${thumb150}_s144")
+                                .diskCacheKey(thumb150)
+                                .allowHardware(false)
+                                .crossfade(false)
+                                .build()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IsolatedNowPlayingHost(
+    musicPlayerViewModel: MusicPlayerViewModel,
+    libraryViewModel: LibraryViewModel,
+    isVisibleOnScreen: Boolean = true,
+    onDismiss: () -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onOpenComments: () -> Unit,
+    onOpenViperEffectPage: () -> Unit,
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenSingleArtist: ((artistName: String, resolvedArtistId: String?) -> Unit)? = null,
+    onOpenAlbum: (Song) -> Unit = {},
+    onRegisterInnerBackHandler: (((() -> Boolean))?) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+    val currentSong = playerUiState.currentSong ?: return
+    val likedSongs by libraryViewModel.likedSongs.collectAsState()
+    val isCurrentSongLiked = libraryViewModel.isSongLiked(currentSong, likedSongs)
+    val positionProvider = remember(musicPlayerViewModel) { { musicPlayerViewModel.currentSmoothPositionMs() } }
+
+    NowPlayingSheet(
+        song = currentSong,
+        isPlaying = playerUiState.isPlaying,
+        isVisibleOnScreen = isVisibleOnScreen,
+        currentPositionMs = playerUiState.currentPositionMs,
+        durationMs = playerUiState.durationMs,
+        positionProvider = positionProvider,
+        playMode = playerUiState.playMode,
+        currentQualityLabel = playerUiState.currentQualityLabel,
+        lyricData = playerUiState.currentLyric,
+        currentLyricIndex = playerUiState.currentLyricIndex,
+        queue = playerUiState.playlistQueue,
+        currentIndex = playerUiState.currentIndex,
+        recentQueues = playerUiState.recentQueues,
+        activeQueueId = playerUiState.activeQueueId,
+        onSwitchRecentQueue = { musicPlayerViewModel.switchToRecentQueue(it) },
+        onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
+        coverStyle = playerUiState.coverStyle,
+        playerBackgroundStyle = playerUiState.playerBackgroundStyle,
+        dynamicCoverAccentEnabled = playerUiState.dynamicCoverAccentEnabled,
+        onSelectCoverStyle = { musicPlayerViewModel.setCoverStyle(it) },
+        onSelectPlayerBackgroundStyle = { musicPlayerViewModel.setPlayerBackgroundStyle(it) },
+        onSetDynamicCoverAccentEnabled = { musicPlayerViewModel.setDynamicCoverAccentEnabled(it) },
+        showTranslation = playerUiState.showTranslation,
+        showPhonetic = playerUiState.showPhonetic,
+        onToggleTranslation = { musicPlayerViewModel.toggleTranslation() },
+        onTogglePhonetic = { musicPlayerViewModel.togglePhonetic() },
+        lyricFontSize = playerUiState.lyricFontSize,
+        lyricTranslationScale = playerUiState.lyricTranslationScale,
+        lyricAlignment = playerUiState.lyricAlignment,
+        lyricWordByWord = playerUiState.lyricWordByWord,
+        lyricBlurEnabled = playerUiState.lyricBlurEnabled,
+        lyricBlurIntensity = playerUiState.lyricBlurIntensity,
+        lyricLineSpacing = playerUiState.lyricLineSpacing,
+        lyricOffsetMs = playerUiState.effectiveLyricOffsetMs,
+        manualLyricOffsetMs = playerUiState.lyricOffsetMs,
+        bluetoothLyricOffsetMs = playerUiState.effectiveLyricOffsetMs - playerUiState.lyricOffsetMs,
+        isCarLyricCompensationActive = playerUiState.isCarModeActive,
+        lyricHighlightTheme = playerUiState.lyricHighlightTheme,
+        lyricBackgroundDim = playerUiState.lyricBackgroundDim,
+        lyricKeepScreenOn = playerUiState.lyricKeepScreenOn,
+        commentCount = playerUiState.commentCount,
+        playbackSpeed = playerUiState.playbackSpeed,
+        playbackPitch = playerUiState.playbackPitch,
+        linkPitchToSpeed = playerUiState.linkPitchToSpeed,
+        sleepTimerRemainingSec = playerUiState.sleepTimerRemainingSec,
+        sleepStopAfterCurrentSong = playerUiState.sleepStopAfterCurrentSong,
+        sleepPendingStopAtTrackEnd = playerUiState.sleepPendingStopAtTrackEnd,
+        climaxModeEnabled = playerUiState.climaxModeEnabled,
+        climaxUnlockedForCurrentSong = playerUiState.climaxUnlockedForCurrentSong,
+        accompanyModeEnabled = playerUiState.accompanyModeEnabled,
+        isFavorite = isCurrentSongLiked,
+        onToggleFavorite = {
+            libraryViewModel.toggleFavorite(currentSong) { _, _, msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onAddToPlaylist = {
+            onAddToPlaylist(currentSong)
+        },
+        onSetLyricFontSize = { musicPlayerViewModel.setLyricFontSize(it) },
+        onSetLyricTranslationScale = { musicPlayerViewModel.setLyricTranslationScale(it) },
+        onSetLyricAlignment = { musicPlayerViewModel.setLyricAlignment(it) },
+        onSetLyricWordByWord = { musicPlayerViewModel.setLyricWordByWord(it) },
+        onSetLyricBlurEnabled = { musicPlayerViewModel.setLyricBlurEnabled(it) },
+        onSetLyricBlurIntensity = { musicPlayerViewModel.setLyricBlurIntensity(it) },
+        onSetLyricLineSpacing = { musicPlayerViewModel.setLyricLineSpacing(it) },
+        onSetLyricOffsetMs = { musicPlayerViewModel.setLyricOffsetMs(it) },
+        onSetLyricHighlightTheme = { musicPlayerViewModel.setLyricHighlightTheme(it) },
+        onSetLyricBackgroundDim = { musicPlayerViewModel.setLyricBackgroundDim(it) },
+        onSetLyricKeepScreenOn = { musicPlayerViewModel.setLyricKeepScreenOn(it) },
+        onOpenComments = onOpenComments,
+        onOpenViperEffectPage = onOpenViperEffectPage,
+        onSetPlaybackSpeed = { musicPlayerViewModel.setPlaybackSpeed(it) },
+        onSetPlaybackPitch = { musicPlayerViewModel.setPlaybackPitch(it) },
+        onSetLinkPitchToSpeed = { musicPlayerViewModel.setLinkPitchToSpeed(it) },
+        onResetSpeedAndPitch = { musicPlayerViewModel.resetSpeedAndPitch() },
+        onSetSleepTimer = { mins, stopAfter -> musicPlayerViewModel.setSleepTimer(mins, stopAfter) },
+        onSetSleepStopAfterCurrentSongPref = { musicPlayerViewModel.setSleepStopAfterCurrentSongPreference(it) },
+        onCancelSleepTimer = { musicPlayerViewModel.cancelSleepTimer() },
+        onToggleClimaxMode = { musicPlayerViewModel.toggleClimaxMode() },
+        onUnlockFullTrack = { musicPlayerViewModel.unlockFullTrackForCurrentSong() },
+        onToggleAccompanyMode = { musicPlayerViewModel.toggleAccompanyMode() },
+        onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
+        onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) },
+        songDetail = playerUiState.songDetail,
+        onDismiss = onDismiss,
+        onTogglePlay = { musicPlayerViewModel.togglePlayPause() },
+        onPrevious = { musicPlayerViewModel.skipToPrevious() },
+        onNext = { musicPlayerViewModel.skipToNext() },
+        onSeekTo = { musicPlayerViewModel.seekTo(it) },
+        onSeekToLyricLine = { musicPlayerViewModel.seekToLyricLine(it) },
+        onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
+        onSelectQuality = { musicPlayerViewModel.setPreferredQuality(it) },
+        onPlayQueueSong = { musicPlayerViewModel.playSong(it, playerUiState.playlistQueue) },
+        onRemoveFromQueue = { musicPlayerViewModel.removeFromQueue(it) },
+        onClearQueue = { musicPlayerViewModel.clearQueue() },
+        onOpenArtist = { selectedSong -> onOpenArtist(selectedSong) },
+        onOpenSingleArtist = onOpenSingleArtist,
+        onOpenAlbum = { selectedSong -> onOpenAlbum(selectedSong) },
+        onSyncCarLyricOffset = { musicPlayerViewModel.notifyCarLyricOffsetChanged() },
+        useHoistedBackHandler = true,
+        onRegisterInnerBackHandler = onRegisterInnerBackHandler,
+        motionOrientationPermissionEnabled = playerUiState.motionOrientationPermissionEnabled
+    )
+}
+
+@Composable
+private fun IsolatedDesktopLyricHost(
+    viewModel: MusicPlayerViewModel,
+    visible: Boolean,
+    onOpenPlayer: () -> Unit
+) {
+    if (!visible) return
+    val bridgeState by SystemLyricBridge.state.collectAsState()
+    // 当桌面歌词总开关关闭或已由系统级跨应用悬浮窗接管时，跳过应用内悬浮歌词树与高频状态订阅
+    if (!bridgeState.floatingCapsuleEnabled || bridgeState.systemOverlayActive) return
+    val playerUiState by viewModel.uiState.collectAsState()
+    val lyricOffsetMs = playerUiState.effectiveLyricOffsetMs
+    val positionProvider = remember(viewModel, lyricOffsetMs) {
+        { (viewModel.currentSmoothPositionMs() + lyricOffsetMs).coerceAtLeast(0L) }
+    }
+    val adjustedPos = (playerUiState.currentPositionMs + lyricOffsetMs).coerceAtLeast(0L)
+    FloatingLyricOverlay(
+        song = playerUiState.currentSong,
+        lyricData = playerUiState.currentLyric,
+        currentLyricIndex = playerUiState.currentLyricIndex,
+        currentPositionMs = adjustedPos,
+        positionProvider = positionProvider,
+        isPlaying = playerUiState.isPlaying,
+        playMode = playerUiState.playMode,
+        onTogglePlay = { viewModel.togglePlayPause() },
+        onPrevious = { viewModel.skipToPrevious() },
+        onNext = { viewModel.skipToNext() },
+        onCyclePlayMode = { viewModel.cyclePlayMode() },
+        onClickCapsule = onOpenPlayer
+    )
+}

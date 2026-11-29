@@ -852,28 +852,28 @@ class ExtendedFeaturesAndAuditRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
-        val songActionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongActionBottomSheet.kt").readText(Charsets.UTF_8)
+        val songActionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongActionBottomSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("全局歌曲更多菜单绝不能包含屏蔽歌曲或屏蔽歌手入口", songActionCode.contains("屏蔽此曲") || songActionCode.contains("屏蔽歌手"))
         assertFalse("全局歌曲更多菜单不再包含更多版本入口", songActionCode.contains("更多版本"))
 
-        val npDialogsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingDialogs.kt").readText(Charsets.UTF_8)
+        val npDialogsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingDialogs.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("全屏播放页更多面板绝不能包含屏蔽歌曲或更多版本入口", npDialogsCode.contains("屏蔽此曲") || npDialogsCode.contains("更多版本"))
 
-        val plDetailCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readText(Charsets.UTF_8)
+        val plDetailCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("最近播放/歌单详情页已彻底剥离听歌排行", plDetailCode.contains("ListenRankSectionBody"))
         assertTrue("自建歌单详情页支持页内拖拽排序并展示取消与完成按钮", plDetailCode.contains("isInlineReorderMode") && plDetailCode.contains("InlineDraggableSongRow"))
         assertFalse("自建歌单页内排序已删除中间重复横条", plDetailCode.contains("InlineReorderToolbarBanner"))
         assertFalse("歌单详情顶栏已全面使用 Checklist 图标而非文字多选", plDetailCode.contains("\"多选\""))
 
-        val homeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        val homeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("每日推荐已删除重复横条入口", homeCode.contains("DailyFullWeekHistoryStrip"))
         assertFalse("全应用不再在播放全部按钮内拼接数量", homeCode.contains("播放全部 ("))
 
-        val cloudCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt").readText(Charsets.UTF_8)
+        val cloudCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("云盘页已移除音质分类筛选按钮", cloudCode.contains("CloudQualityFilter"))
         assertFalse("云盘页播放全部按钮不显示数量", cloudCode.contains("播放全部 ("))
 
-        val libCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readText(Charsets.UTF_8)
+        val libCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("我的页已彻底删除歌手官方动态功能", libCode.contains("followedArtistNewReleases") || libCode.contains("官方动态"))
 
         assertFalse("跨设备继续播放组件已按计划暂缓移除", java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/CrossDeviceContinueCard.kt").exists())
@@ -1394,7 +1394,7 @@ class ExtendedFeaturesAndAuditRegressionTest {
             java.io.File("app/src/main/java/com/concept/music/ui/home/HomeScreen.kt")
         ).firstOrNull { it.exists() }
         assertNotNull("应能定位 HomeScreen.kt", homeScreenFile)
-        val src = homeScreenFile!!.readText()
+        val src = homeScreenFile!!.readModuleSourceText()
         val selectorIdx = src.indexOf("private fun DailyHistoryDateSelectorButton")
         assertTrue("HomeScreen 应包含 DailyHistoryDateSelectorButton", selectorIdx > 0)
         val selectorBody = src.substring(selectorIdx, (selectorIdx + 7500).coerceAtMost(src.length))

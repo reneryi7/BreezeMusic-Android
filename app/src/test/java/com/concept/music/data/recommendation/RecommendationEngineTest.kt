@@ -1,5 +1,6 @@
 package com.concept.music.data.recommendation
 
+import com.concept.music.readModuleSourceText
 import com.concept.music.data.kugou.LocalBlacklistFilter
 import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.Song
@@ -315,12 +316,12 @@ class RecommendationEngineTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
-        val homeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        val homeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("HomeScreen 应包含迁移自 Windows 的黑胶封套组件 FmSleeveVinylStage", homeCode.contains("private fun FmSleeveVinylStage"))
         assertTrue("HomeScreen 应包含样式 C 极简三模式微点切换器", homeCode.contains("private fun PersonalFmModeMinimalPill"))
         assertFalse("猜你喜欢三模式切换按钮不得再包含 Sync 循环图标", homeCode.contains("Icons.Rounded.Sync"))
 
-        val prefScreenCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt").readText(Charsets.UTF_8)
+        val prefScreenCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("推荐偏好页严禁使用带边框的 FilterChip", prefScreenCode.contains("FilterChip("))
         assertFalse("推荐偏好页严禁使用 OutlinedButton", prefScreenCode.contains("OutlinedButton("))
         assertFalse("推荐偏好页严禁使用 .border(", prefScreenCode.contains(".border("))
@@ -434,9 +435,9 @@ class RecommendationEngineTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val homeVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readText(Charsets.UTF_8)
+        val homeVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("HomeViewModel 不应对每日推荐执行客户端硬屏蔽删歌", homeVmCode.contains("filterDailyRecommendHardBlocked"))
-        val musicRepoCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepository.kt").readText(Charsets.UTF_8)
+        val musicRepoCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepository.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("MusicRepository.dailyRecommend 应具备 platform=ios 备选通道", musicRepoCode.contains("\"platform\" to \"ios\""))
         assertTrue("MusicRepository.dailyRecommend 应具备 everyday_style_recommend 容灾通道", musicRepoCode.contains("/everydayrec.service/everyday_style_recommend"))
     }

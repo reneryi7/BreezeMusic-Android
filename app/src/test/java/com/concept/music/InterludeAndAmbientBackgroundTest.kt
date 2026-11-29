@@ -266,24 +266,24 @@ class InterludeAndAmbientBackgroundTest {
         val root = File(".").canonicalFile.let { dir ->
             if (File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
+        val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("MainActivity 应计算 isNowPlayingVisibleOnScreen 屏蔽被全屏浮层遮挡时的播放页渲染", mainActivityCode.contains("isNowPlayingVisibleOnScreen"))
         assertTrue("MainActivity 应向 NowPlayingSheet 透传 isVisibleOnScreen", mainActivityCode.contains("isVisibleOnScreen = isNowPlayingVisibleOnScreen"))
         assertTrue("MainActivity 应在窗口获得焦点时复核高刷模式", mainActivityCode.contains("override fun onWindowFocusChanged"))
         assertTrue("MainActivity 应在 Android 15+ 显式声明高刷新率投票", mainActivityCode.contains("setRequestedFrameRate"))
 
-        val interludeDotsCode = File(root, "app/src/main/java/com/concept/music/ui/components/LyricInterludeDots.kt").readText(Charsets.UTF_8)
+        val interludeDotsCode = File(root, "app/src/main/java/com/concept/music/ui/components/LyricInterludeDots.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("间奏三点不应硬限 60 FPS 拖累全窗口 120Hz 满帧", interludeDotsCode.contains("14_500_000L"))
 
-        val npSheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npSheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应综合外部可见性、息屏状态与内部弹窗计算 isPlayerRenderActive", npSheetCode.contains("isPlayerRenderActive"))
         assertTrue("NowPlayingSheet 封面页应采用持久化时间轴 buildTimeline 渲染方案 A", npSheetCode.contains("lyricData.buildTimeline("))
         assertFalse("NowPlayingSheet 不应再保留旧版 % twoPi 周期重置背景代码", npSheetCode.contains("val normPhase = phase / (2f * PI.toFloat())"))
 
-        val canvasCtrlCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingCanvasControls.kt").readText(Charsets.UTF_8)
+        val canvasCtrlCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingCanvasControls.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("CometTailProgressBar 应受 animateEffect 与屏幕可见态门控", canvasCtrlCode.contains("val shouldAnimateComet = isPlaying && animateEffect && isScreenVisible"))
 
-        val carRootCode = File(root, "app/src/car/java/com/concept/music/ui/car/CarCockpitRoot.kt").readText(Charsets.UTF_8)
+        val carRootCode = File(root, "app/src/car/java/com/concept/music/ui/car/CarCockpitRoot.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("车机端 CarCockpitRoot 应向动态背景传递遮挡门控 renderActive", carRootCode.contains("renderActive = isCarBgRenderActive"))
     }
 }

@@ -333,7 +333,7 @@ class LocalMusicAndMarqueeRegressionTest {
         )
         val file = candidates.firstOrNull { it.exists() }
             ?: error("无法定位 NowPlayingSheet.kt 源码文件")
-        val content = file.readText(Charsets.UTF_8)
+        val content = file.readModuleSourceText(Charsets.UTF_8)
 
         assertTrue("应包含手机端退出横屏过渡状态保护", content.contains("isExitingLandscapeTransition"))
         assertTrue("标题 AnimatedContent 应配置 SizeTransform(clip = false)", content.contains("SizeTransform(clip = false)"))
@@ -362,7 +362,7 @@ class LocalMusicAndMarqueeRegressionTest {
         )
         val file = candidates.firstOrNull { it.exists() }
             ?: error("无法定位源码文件: $relativePath")
-        return file.readText(Charsets.UTF_8)
+        return file.readModuleSourceText(Charsets.UTF_8)
     }
 
     @Test

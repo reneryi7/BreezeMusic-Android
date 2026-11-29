@@ -98,8 +98,21 @@ object AudioCacheManager {
     private const val SWR_CACHE_DIR_NAME = "swr_playlists"
     private const val PREFS_NAME = "concept_player_prefs"
     private const val KEY_AUDIO_CACHE_LIMIT = "audio_cache_limit"
+    private val CACHE_KEY_SLICE_SUFFIX_REGEX = Regex("_s\\d+(\\.[a-zA-Z0-9]+)$")
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    // 复用单例无重定向安全音频流客户端，消除每次打开/拖动进度条重复创建 OkHttpClient 与拦截器链的开销
+    private val streamHttpClient: okhttp3.OkHttpClient by lazy {
+        com.concept.music.data.kugou.NetworkClientProvider.baseClient.newBuilder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
+            .build()
+    }
 
     /**
      * 支持运行时热更新容量上限的 LRU 淘汰器：修改缓存上限后无需重启应用立即按新阈值淘汰。
@@ -292,14 +305,8 @@ object AudioCacheManager {
                 }
             }
 
-            val streamClient = com.concept.music.data.kugou.NetworkClientProvider.baseClient.newBuilder()
-                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
-
             val resp = com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                baseClient = streamClient,
+                baseClient = streamHttpClient,
                 initialUrl = targetUrl,
                 headers = headers
             )
@@ -452,7 +459,7 @@ object AudioCacheManager {
                 } else {
                     val path = uri.path.orEmpty()
                     val fileName = path.substringAfterLast('/')
-                        .replace(Regex("_s\\d+(\\.[a-zA-Z0-9]+)$"), "$1")
+                        .replace(CACHE_KEY_SLICE_SUFFIX_REGEX, "$1")
                         .trim()
                     if (fileName.isNotBlank() && fileName != "priv_url" && fileName != "url" && fileName != "v2") {
                         "kg_audio_$fileName"

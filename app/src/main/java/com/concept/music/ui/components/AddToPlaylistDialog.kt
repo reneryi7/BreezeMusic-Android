@@ -138,6 +138,11 @@ fun AddToPlaylistDialog(
                         modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val headerSongCoverModel = rememberOptimizedAsyncImageModel(
+                            rawUrl = song.coverUrl,
+                            sizePx = 128,
+                            targetCdnSize = "150"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
@@ -145,9 +150,9 @@ fun AddToPlaylistDialog(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (song.coverUrl.isNotEmpty()) {
+                            if (headerSongCoverModel != null) {
                                 AsyncImage(
-                                    model = song.coverUrl,
+                                    model = headerSongCoverModel,
                                     contentDescription = song.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

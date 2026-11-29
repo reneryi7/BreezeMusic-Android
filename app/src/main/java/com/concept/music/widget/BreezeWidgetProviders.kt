@@ -21,6 +21,16 @@ abstract class BaseBreezeWidgetProvider(
         BreezeWidgetManager.onProviderWidgetsUpdated(context, sizeClass)
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        BreezeWidgetManager.invalidateWidgetIdsCache()
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        BreezeWidgetManager.invalidateWidgetIdsCache()
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,

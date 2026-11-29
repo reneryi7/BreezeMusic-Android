@@ -1,0 +1,636 @@
+package com.concept.music.data.kugou
+
+import com.concept.music.data.model.ArtistListenRankItem
+import com.concept.music.data.model.AudioQuality
+import com.concept.music.data.model.BlacklistEntry
+import com.concept.music.data.model.CloudDiskSummary
+import com.concept.music.data.model.CloudSongItem
+import com.concept.music.data.model.CommentTargetType
+import com.concept.music.data.model.DailyHistoryEntry
+import com.concept.music.data.model.ListenRankItem
+import com.concept.music.data.model.LoginDeviceItem
+import com.concept.music.data.model.Playlist
+import com.concept.music.data.model.SearchResult
+import com.concept.music.data.model.Song
+import com.concept.music.data.model.SongComment
+import com.concept.music.data.model.UserListeningPreference
+import com.concept.music.data.model.stripKnownAudioFileExtension
+import com.concept.music.service.AppPermissionManager
+import com.concept.music.service.AppPermissionType
+import com.concept.music.util.SecurityGuards
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+
+internal fun decodeEncryptedJsonResponse(rawBytes: ByteArray, aesKey: String): JsonObject? {
+    if (rawBytes.isEmpty()) return null
+    val utf8Text = String(rawBytes, Charsets.UTF_8).trim()
+    // 先尝试按合法明文 JSONObject 解析（避免仅靠首字节 '{'/'[' 误判，消除 ~0.78% 原始 AES 密文首字节碰撞）
+    if (utf8Text.startsWith("{")) {
+        val directObj = runCatching {
+            val parsed = JsonParser.parseString(utf8Text)
+            if (parsed.isJsonObject) parsed.asJsonObject else null
+        }.getOrNull()
+        if (directObj != null) return directObj
+    }
+    val plain = runCatching { KugouSigner.playlistAesDecrypt(rawBytes, aesKey) }
+        .getOrElse {
+            runCatching { KugouSigner.playlistAesDecrypt(aesKey, utf8Text) }.getOrDefault(utf8Text)
+        }
+        .trim()
+    return runCatching {
+        val parsed = JsonParser.parseString(plain)
+        if (parsed.isJsonObject) parsed.asJsonObject else null
+    }.getOrNull()
+}
+
+/**
+ * 酷狗云歌单服务加密通用请求（严格对齐 MakcRe/KuGouMusicApi util/request.js createCloudRequest）
+ */
+internal suspend fun MusicApiRepository.callCloudListEncrypted(
+    path: String,
+    dataObj: JsonObject
+): JsonObject? = auth { ctx ->
+    val session = ctx.session
+    val d = device()
+    val clientTime = System.currentTimeMillis() / 1000
+    val payloadObj = dataObj.deepCopy()
+    val (aesKey, cipherBytes) = KugouSigner.playlistAesEncryptBytes(KugouSigner.gson.toJson(payloadObj))
+    val uidLong = session.userId.toLongOrNull() ?: 0L
+    val portraitJson = KugouSigner.gson.toJson(
+        mapOf(
+            "aes" to aesKey,
+            "uid" to uidLong,
+            "token" to session.token
+        )
+    )
+    val portrait = KugouSigner.rsaPkcs1(portraitJson, lite = true).uppercase(Locale.ROOT)
+    val key = KugouSigner.paramsKey(clientTime)
+    val query = linkedMapOf(
+        "appid" to KugouSigner.APP_ID.toString(),
+        "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+        "mid" to d.mid,
+        "clienttime" to clientTime.toString(),
+        "key" to key,
+        "dfid" to d.dfid.ifBlank { "-" },
+        "p" to portrait
+    )
+    val headers = mapOf(
+        "x-router" to "cloudlist.service.kugou.com",
+        "Content-Type" to "application/json;charset=utf-8"
+    )
+    val rawBytes = transport.requestBinaryBytes(
+        path = path,
+        session = session,
+        query = query,
+        rawBodyBytes = cipherBytes,
+        host = "https://gateway.kugou.com",
+        method = "POST",
+        headers = headers,
+        sign = false,
+        includeDefaultParams = false,
+        device = d
+    )
+    val parsed = decodeEncryptedJsonResponse(rawBytes, aesKey)
+    val errCode = parsed?.number("err_code") ?: parsed?.number("error_code") ?: parsed?.number("errcode")
+    if (errCode == 20010) {
+        throw ApiFailure(20010, parsed?.text("error_msg") ?: "登录已过期")
+    }
+    parsed
+}
+
+private fun normalizePlaylistEpochSec(raw: Long?): Long {
+    val v = raw ?: return 0L
+    return when {
+        v > 10_000_000_000L -> v / 1000L
+        v > 0L -> v
+        else -> 0L
+    }
+}
+
+/**
+ * 将酷狗私有云接口 /v4/get_list_all_file_v3 返回的曲目数组还原为酷狗官方云端默认顺序：
+ * 1. 已通过自定义排序写入云端序号（cloudSortOrder > 0）的曲目按 cloudSortOrder 升序排列；
+ * 2. 未自定义排序或自定义排序后新加入的曲目（cloudSortOrder == 0）排在顶部，并按添加时间 addTimeSec 降序（最新添加在前）；
+ * 3. 当 addTimeSec 相等或缺失时，依次按 fileId 降序与原始数组倒序，彻底纠正服务端按插入顺序升序返回的问题。
+ */
+internal fun sortCloudPlaylistTracksToOfficialOrder(tracks: List<Song>): List<Song> {
+    if (tracks.size <= 1) return tracks
+    return tracks.withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<Song>> { it.value.cloudSortOrder.coerceAtLeast(0L) }
+                .thenByDescending { it.value.addTimeSec }
+                .thenByDescending { it.value.fileId }
+                .thenByDescending { it.index }
+        )
+        .map { it.value }
+}
+
+/**
+ * 通过私有云歌单权威接口 /v4/get_list_all_file_v3 获取歌单实时 list_ver 与包含真实 fileid、addtime、sort 的完整歌曲列表：
+ * - 彻底解决公共 CDN /pubsongs 接口不返回 fileid 导致自定义排序为空、以及修改排序后 CDN 缓存延迟不刷新的问题；
+ * - 按官方云端排序规则（sort 升序 + 同组 addtime/fileId 降序）输出默认顺序。
+ */
+suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
+    listId: Long,
+    type: Int = 0,
+    sessionOverride: KugouSession? = null,
+    onProgress: ((List<Song>) -> Unit)? = null
+): Pair<Long, List<Song>> {
+    if (listId <= 0L) return 0L to emptyList()
+    val session = sessionOverride ?: accounts.context()?.session ?: return 0L to emptyList()
+    if (session.token.isBlank()) return 0L to emptyList()
+
+    val allSongs = mutableListOf<Song>()
+    val seenTrackKeys = HashSet<String>()
+    var resolvedListVer = 0L
+    val pageSize = 300
+    for (page in 1..40) {
+        val body = json(
+            "listid" to listId,
+            "userid" to session.userId,
+            "type" to type,
+            "page" to page,
+            "pagesize" to pageSize,
+            "area_code" to 1,
+            "allplatform" to 1,
+            "show_cover" to 1,
+            "token" to session.token
+        )
+        val resp = suspendRunCatching {
+            transport.callAdvanced(
+                path = "/v4/get_list_all_file_v3",
+                session = session,
+                method = "POST",
+                body = body,
+                headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
+                sign = true,
+                includeDefaultParams = true
+            )
+        }.getOrNull() ?: break
+        if (!resp.success) break
+
+        val dataObj = resp.data.obj("data") ?: resp.data
+        val ver = dataObj.longVal("list_ver")
+            ?: dataObj.longVal("ver")
+            ?: resp.data.longVal("list_ver")
+            ?: 0L
+        if (ver > resolvedListVer) resolvedListVer = ver
+        val expectedCount = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
+        val arr = dataObj.arr("info")
+            ?: dataObj.arr("list")
+            ?: dataObj.arr("lists")
+            ?: dataObj.arr("songs")
+            ?: resp.data.arr("info")
+            ?: resp.data.arr("list")
+            ?: break
+        if (arr.size() == 0) break
+
+        val rawPageSongs = mutableListOf<Song>()
+        val pageCloudMeta = ArrayList<Triple<Long, Long, Long>>(arr.size())
+        for (el in arr) {
+            if (!el.isJsonObject) continue
+            val obj = el.asJsonObject
+            val fid = obj.longVal("fileid") ?: obj.longVal("file_id") ?: 0L
+            val addSec = normalizePlaylistEpochSec(
+                obj.longVal("addtime") ?: obj.longVal("add_time") ?: obj.longVal("inlist_time") ?: obj.longVal("create_time")
+            )
+            val sortVal = (obj.longVal("sort") ?: obj.longVal("sort_id") ?: obj.longVal("order") ?: 0L).coerceAtLeast(0L)
+            val parsed = parseSong(obj).let { s ->
+                val cleanTitle = stripKnownAudioFileExtension(s.title)
+                s.copy(
+                    title = cleanTitle,
+                    fileId = if (fid > 0L) fid else s.fileId,
+                    addTimeSec = if (addSec > 0L) addSec else s.addTimeSec,
+                    cloudSortOrder = if (sortVal > 0L) sortVal else s.cloudSortOrder
+                )
+            }
+            if (parsed.title.isNotBlank() || parsed.hash.isNotBlank()) {
+                rawPageSongs.add(parsed)
+                pageCloudMeta.add(Triple(parsed.fileId, parsed.addTimeSec, parsed.cloudSortOrder))
+            }
+        }
+        if (rawPageSongs.isEmpty()) break
+        val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
+        var addedInPage = 0
+        enriched.forEachIndexed { idx, s ->
+            val meta = pageCloudMeta.getOrNull(idx)
+            val origFid = meta?.first ?: s.fileId
+            val origAddSec = meta?.second ?: s.addTimeSec
+            val origSort = meta?.third ?: s.cloudSortOrder
+            val restored = s.copy(
+                title = stripKnownAudioFileExtension(s.title),
+                fileId = if (origFid > 0L) origFid else s.fileId,
+                addTimeSec = if (origAddSec > 0L) origAddSec else s.addTimeSec,
+                cloudSortOrder = if (origSort > 0L) origSort else s.cloudSortOrder
+            )
+            val dedupeKey = if (origFid > 0L) "fid_$origFid" else restored.hash.ifBlank { restored.id }.lowercase(Locale.ROOT)
+            if (seenTrackKeys.add(dedupeKey)) {
+                allSongs.add(restored)
+                addedInPage++
+            }
+        }
+        if (addedInPage > 0) {
+            onProgress?.invoke(sortCloudPlaylistTracksToOfficialOrder(allSongs))
+        }
+        if (addedInPage == 0 || arr.size() < pageSize) break
+        if (expectedCount > 0 && allSongs.size >= expectedCount) break
+    }
+    return resolvedListVer to sortCloudPlaylistTracksToOfficialOrder(allSongs)
+}
+
+// =========================================================================
+// 搜索专属：同原唱、同歌曲、非 Live 多版本查询（供搜索结果展开更多版本使用）
+// =========================================================================
+
+suspend fun MusicApiRepository.updatePlaylistInfo(
+    playlist: Playlist,
+    newName: String? = null,
+    newIntro: String? = null,
+    newTags: String? = null,
+    newPic: String? = null,
+    includeName: Boolean = true
+): Boolean {
+    val listId = playlist.resolveEffectiveListId().takeIf { it > 0L } ?: return false
+    val cachedMeta = peekCollectedPlaylistMeta(playlist)
+    val effectiveTotalVer = playlist.totalVersion.takeIf { it > 0L } ?: cachedMeta?.totalVersion ?: 0L
+
+    fun buildPayload(ver: Long, includeEmptyTagsFallback: Boolean): JsonObject = JsonObject().apply {
+        addProperty("total_ver", ver)
+        addProperty("listid", listId)
+        addProperty("type", if (playlist.isCreatedByMe || playlist.isLiked) 0 else 1)
+        addProperty("sort", 0)
+        if (newTags != null) {
+            addProperty("tags", newTags)
+        } else if (includeEmptyTagsFallback) {
+            addProperty("tags", "")
+        }
+        addProperty("intro", newIntro ?: playlist.description)
+        val resolvedName = newName?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (includeName) playlist.title.trim().takeIf { it.isNotBlank() } else null
+        if (!resolvedName.isNullOrBlank()) {
+            addProperty("name", resolvedName)
+        }
+        if (!newPic.isNullOrBlank()) {
+            addProperty("pic", newPic.trim())
+        }
+    }
+
+    var resp = callCloudListEncrypted("/v1/modify_list", buildPayload(effectiveTotalVer, false))
+    var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    if (resp == null || resp.number("status") != 1 || errCode != 0) {
+        // 若 total_ver 过期或缺少默认 tags 字段，使用 total_ver=0 + tags 兜底重试一次
+        resp = callCloudListEncrypted("/v1/modify_list", buildPayload(0L, true))
+        errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    }
+    return resp != null && resp.number("status") == 1 && errCode == 0
+}
+
+private const val KUGOU_IMAGE_UPLOAD_SALT = "hewry678WEK23D"
+
+internal fun computeKugouImageUploadMd5(dateStr: String): String =
+    KugouSigner.md5("${dateStr.trim()}$KUGOU_IMAGE_UPLOAD_SALT")
+
+/**
+ * 直连酷狗官方自定义封面图床（对齐 MakcRe/KuGouMusicApi module/playlist_pic_upload.js）：
+ * - 不携带任何用户登录凭证，使用 NetworkClientProvider.baseClient（含公网 DNS 防重绑定）；
+ * - 优先尝试 HTTPS，遇到证书/连接异常时平滑回退官方 HTTP 图床通道；
+ * - 返回服务端分配的 FileName（用于组合 pic = "custom/<FileName>" 写入 /v1/modify_list）。
+ */
+suspend fun MusicApiRepository.uploadPlaylistCustomCover(
+    imageBytes: ByteArray,
+    extendName: String = ".jpg",
+    uploadEndpointOverride: String? = null
+): String? = withContext(Dispatchers.IO) {
+    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
+        throw IOException("已关闭「网络访问与网络状态检测」权限，无法上传封面至云端")
+    }
+    if (imageBytes.isEmpty() || imageBytes.size > SecurityGuards.MAX_COVER_IMAGE_BYTES || !SecurityGuards.isSafeImagePayload(imageBytes)) {
+        return@withContext null
+    }
+    val dateStr = ZonedDateTime.now(CHINA_ZONE).format(DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT))
+    val md5Token = computeKugouImageUploadMd5(dateStr)
+    val safeExt = if (extendName.startsWith(".")) extendName.lowercase(Locale.ROOT) else ".${extendName.lowercase(Locale.ROOT)}"
+    val candidateEndpoints = if (!uploadEndpointOverride.isNullOrBlank()) {
+        listOf(uploadEndpointOverride.trim())
+    } else {
+        listOf(
+            "https://imgphp.kugou.com/imageupload/stream.php",
+            "http://imgphp.kugou.com/imageupload/stream.php"
+        )
+    }
+
+    val uploadClient = NetworkClientProvider.baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .apply {
+            if (!uploadEndpointOverride.isNullOrBlank()) {
+                proxy(java.net.Proxy.NO_PROXY)
+            }
+        }
+        .build()
+
+    for (endpoint in candidateEndpoints) {
+        val uploadedName = suspendRunCatching {
+            val url = endpoint.toHttpUrl().newBuilder()
+                .addQueryParameter("type", "custom")
+                .addQueryParameter("extendName", safeExt)
+                .addQueryParameter("md5", md5Token)
+                .addQueryParameter("jsonResponse", "1")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi")
+                .post(imageBytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            uploadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@suspendRunCatching null
+                val rawBody = SecurityGuards.readBoundedUtf8(resp.body, SecurityGuards.MAX_API_RESPONSE_BYTES).trim()
+                if (rawBody.isEmpty()) return@suspendRunCatching null
+                val root = runCatching { JsonParser.parseString(rawBody) }.getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                    ?: return@suspendRunCatching null
+                val successEl = root.get("IsSuccess")
+                val isSuccess = when {
+                    successEl == null || successEl.isJsonNull -> false
+                    successEl.isJsonPrimitive && successEl.asJsonPrimitive.isBoolean -> successEl.asBoolean
+                    successEl.isJsonPrimitive -> successEl.asString == "1" || successEl.asString.equals("true", ignoreCase = true)
+                    else -> false
+                }
+                if (!isSuccess) return@suspendRunCatching null
+                val fnEl = root.get("FileName")
+                val resolvedName = when {
+                    fnEl == null || fnEl.isJsonNull -> ""
+                    fnEl.isJsonPrimitive -> fnEl.asString.trim()
+                    fnEl.isJsonArray && fnEl.asJsonArray.size() > 0 -> fnEl.asJsonArray[0].asString.trim()
+                    else -> ""
+                }
+                resolvedName.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+        if (!uploadedName.isNullOrBlank()) {
+            return@withContext uploadedName
+        }
+    }
+    null
+}
+
+/**
+ * 两步同步更新歌单自定义封面：先上传图床获取 FileName，再经云歌单加密接口 /v1/modify_list 写入 custom/<FileName>。
+ */
+suspend fun MusicApiRepository.updatePlaylistCoverOnCloud(
+    playlist: Playlist,
+    imageBytes: ByteArray,
+    uploadEndpointOverride: String? = null
+): Pair<Boolean, String?> {
+    val fileName = uploadPlaylistCustomCover(
+        imageBytes = imageBytes,
+        extendName = ".jpg",
+        uploadEndpointOverride = uploadEndpointOverride
+    ) ?: return false to null
+    val picPath = if (fileName.startsWith("custom/", ignoreCase = true)) fileName else "custom/$fileName"
+    val updated = updatePlaylistInfo(
+        playlist = playlist,
+        newPic = picPath,
+        includeName = !playlist.isLiked
+    )
+    return updated to fileName
+}
+
+/**
+ * 将酷狗歌曲封面 URL 或相对路径归一化为 `/v1/modify_list_pic` 要求的 `stdmusic/<FileName>` 相对路径：
+ * - 严格对齐 MakcRe/KuGouMusicApi `module/playlist_pic.js`；
+ * - 仅接受酷狗标准曲库封面 (`stdmusic/...` 或 `imge.kugou.com/stdmusic/...`)；
+ * - 显式拒绝本机 `file://` / `content://` 路径、歌手头像 (`singerimg`)、自定义图床 (`custom/`) 及异常路径。
+ */
+internal fun normalizeKugouStdMusicPicPath(rawCoverUrl: String?): String? {
+    val trimmed = rawCoverUrl?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val withoutQuery = trimmed.substringBefore('?').substringBefore('#').trim()
+    if (withoutQuery.isEmpty()) return null
+    val lower = withoutQuery.lowercase(Locale.ROOT)
+    if (lower.startsWith("file:") || lower.startsWith("content:") ||
+        lower.contains("singerimg") || lower.contains("/custom/") || lower.startsWith("custom/") ||
+        lower.contains("..")
+    ) {
+        return null
+    }
+    val isStdMusic = lower.startsWith("stdmusic/") ||
+        ((lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//")) &&
+            (lower.contains("kugou.com/") || lower.contains("kgimg.com/")) &&
+            lower.contains("/stdmusic/"))
+    if (!isStdMusic) return null
+    val fileName = withoutQuery.substringAfterLast('/').trim()
+    if (fileName.isEmpty() || !fileName.contains('.')) return null
+    val ext = fileName.substringAfterLast('.').lowercase(Locale.ROOT)
+    if (ext !in setOf("jpg", "jpeg", "png", "webp")) return null
+    return "stdmusic/$fileName"
+}
+
+/**
+ * 从待添加/当前歌单云端曲目列表中解析最适合作为「歌单默认封面」的标准曲库封面 URL：
+ * - 严禁处理本地歌曲（零云同步隔离）；
+ * - 优先零网络直接取前排已携带有效 `stdmusic` 封面的歌曲；
+ * - 若前排歌曲缺少封面 URL，再为最多 3 首候选曲目通过 `enrichSongsPrivilegeLite` 轻量补齐封面。
+ */
+suspend fun MusicApiRepository.resolveLatestCloudSongCoverForPlaylistSync(
+    songs: List<Song>
+): String? {
+    val cloudCandidates = songs.filterNot { it.isLocalSong }
+    if (cloudCandidates.isEmpty()) return null
+
+    for (song in cloudCandidates) {
+        if (normalizeKugouStdMusicPicPath(song.coverUrl) != null) {
+            return imageUrl(song.coverUrl)
+        }
+    }
+
+    val toEnrich = cloudCandidates
+        .filter { s ->
+            listOf(s.hash, s.hash128, s.hash320, s.hashFlac, s.hashHiRes).any { it.trim().length == 32 }
+        }
+        .take(3)
+    if (toEnrich.isEmpty()) return null
+
+    val enriched = suspendRunCatching { enrichSongsPrivilegeLite(toEnrich) }.getOrDefault(emptyList())
+    for (song in enriched) {
+        if (normalizeKugouStdMusicPicPath(song.coverUrl) != null) {
+            return imageUrl(song.coverUrl)
+        }
+    }
+    return null
+}
+
+/**
+ * 将最新歌曲的系统标准封面 (`stdmusic/<FileName>`) 同步为云端歌单封面：
+ * - 严格对齐 MakcRe/KuGouMusicApi `module/playlist_pic.js` (`/v1/modify_list_pic`)；
+ * - 纯本地歌单、非 `stdmusic` 封面或无效 `listId` 直接返回 false（严格维持零云同步隔离）；
+ * - 若因 `total_ver` 过期导致首次同步失败，自动回退 `total_ver=0` 并按需拉取最新云端 `total_ver` 重试。
+ */
+suspend fun MusicApiRepository.syncPlaylistSongCoverOnCloud(
+    playlist: Playlist,
+    songCoverUrl: String
+): Boolean {
+    if (playlist.isPureLocalPlaylist) return false
+    val listId = playlist.resolveEffectiveListId().takeIf { it > 0L } ?: return false
+    val picPath = normalizeKugouStdMusicPicPath(songCoverUrl) ?: return false
+    val playlistType = if (playlist.isCreatedByMe || playlist.isLiked) 0 else 1
+    val cachedMeta = peekCollectedPlaylistMeta(playlist)
+    val initialTotalVer = playlist.totalVersion.takeIf { it > 0L } ?: cachedMeta?.totalVersion ?: 0L
+
+    suspend fun attemptSync(totalVer: Long): Boolean {
+        val resourceArr = JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("listid", listId)
+                addProperty("type", playlistType)
+                addProperty("pic", picPath)
+            })
+        }
+        val payload = JsonObject().apply {
+            addProperty("total_ver", totalVer)
+            add("data", resourceArr)
+        }
+        val resp = callCloudListEncrypted("/v1/modify_list_pic", payload)
+        val errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+        return resp != null && resp.number("status") == 1 && errCode == 0
+    }
+
+    val triedVersions = HashSet<Long>(3)
+    if (triedVersions.add(initialTotalVer) && attemptSync(initialTotalVer)) {
+        return true
+    }
+    if (triedVersions.add(0L) && attemptSync(0L)) {
+        return true
+    }
+    val latestRemoteVer = suspendRunCatching {
+        userPlaylists().firstOrNull { it.resolveEffectiveListId() == listId }?.totalVersion ?: 0L
+    }.getOrDefault(0L)
+    if (latestRemoteVer > 0L && triedVersions.add(latestRemoteVer) && attemptSync(latestRemoteVer)) {
+        return true
+    }
+    return false
+}
+
+suspend fun MusicApiRepository.sortPlaylistTracks(
+    playlist: Playlist,
+    orderedSongs: List<Song>,
+    listVer: Long = 0L
+): Boolean {
+    val listId = playlist.resolveEffectiveListId().takeIf { it > 0L } ?: return false
+    val playlistType = if (playlist.isCreatedByMe || playlist.isLiked) 0 else 1
+
+    // 优先通过私有云 /v4/get_list_all_file_v3 获取权威 list_ver 与真实 fileid 映射
+    var effectiveListVer = listVer
+    val fallbackFileIdByHash = HashMap<String, Long>()
+    val fallbackFileIdByAudioId = HashMap<Long, Long>()
+    val fallbackFileIdByTitleArtist = HashMap<String, Long>()
+
+    if (effectiveListVer <= 0L || orderedSongs.any { it.fileId <= 0L }) {
+        val (remoteVer, remoteTracks) = suspendRunCatching {
+            fetchCloudPlaylistTracksWithVer(listId = listId, type = playlistType)
+        }.getOrDefault(0L to emptyList())
+        if (remoteVer > 0L) effectiveListVer = remoteVer
+        for (t in remoteTracks) {
+            if (t.fileId <= 0L) continue
+            t.allLowercaseHashes().forEach { h -> fallbackFileIdByHash.putIfAbsent(h, t.fileId) }
+            if (t.albumAudioId > 0L) fallbackFileIdByAudioId.putIfAbsent(t.albumAudioId, t.fileId)
+            if (t.audioId > 0L) fallbackFileIdByAudioId.putIfAbsent(t.audioId, t.fileId)
+            val normTa = "${normalizeSearchToken(t.title)}_${normalizeSearchToken(t.artist)}"
+            if (normTa.length > 2) fallbackFileIdByTitleArtist.putIfAbsent(normTa, t.fileId)
+        }
+    }
+
+    val resourceArr = JsonArray()
+    val usedFileIds = HashSet<Long>()
+    var sortIdx = 0
+    orderedSongs.forEach { song ->
+        val normTa = "${normalizeSearchToken(song.title)}_${normalizeSearchToken(song.artist)}"
+        val fid = song.fileId.takeIf { it > 0L }
+            ?: song.allLowercaseHashes().firstNotNullOfOrNull { fallbackFileIdByHash[it] }
+            ?: song.albumAudioId.takeIf { it > 0L }?.let { fallbackFileIdByAudioId[it] }
+            ?: song.audioId.takeIf { it > 0L }?.let { fallbackFileIdByAudioId[it] }
+            ?: fallbackFileIdByTitleArtist[normTa]
+            ?: 0L
+        if (fid > 0L && usedFileIds.add(fid)) {
+            sortIdx += 1
+            resourceArr.add(JsonObject().apply {
+                addProperty("fileid", fid)
+                addProperty("sort", sortIdx)
+            })
+        }
+    }
+    if (resourceArr.size() == 0) return false
+
+    fun buildSortPayload(ver: Long): JsonObject = JsonObject().apply {
+        addProperty("listid", listId)
+        addProperty("list_ver", ver)
+        addProperty("type", playlistType)
+        add("data", resourceArr)
+    }
+
+    var resp = callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(effectiveListVer))
+    var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    if ((resp == null || resp.number("status") != 1 || errCode != 0) && effectiveListVer > 0L) {
+        // 若云端返回版本冲突，使用 list_ver=0 强制覆盖重试一次
+        resp = callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(0L))
+        errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    }
+    return resp != null && resp.number("status") == 1 && errCode == 0
+}
+
+suspend fun MusicApiRepository.sortUserPlaylists(
+    orderedPlaylists: List<Playlist>,
+    isCreatedByMe: Boolean = true,
+    totalVer: Long = 0L
+): Boolean {
+    val type = if (isCreatedByMe) 0 else 1
+    val resourceArr = JsonArray()
+    var sortIdx = 0
+    orderedPlaylists.forEach { pl ->
+        val lid = pl.resolveEffectiveListId()
+        if (lid > 0L) {
+            sortIdx += 1
+            resourceArr.add(JsonObject().apply {
+                addProperty("listid", lid)
+                addProperty("type", type)
+                addProperty("sort", sortIdx)
+            })
+        }
+    }
+    if (resourceArr.size() == 0) return false
+    val effectiveVer = totalVer.takeIf { it > 0L } ?: orderedPlaylists.maxOfOrNull { it.totalVersion } ?: 0L
+    val dataObj = JsonObject().apply {
+        addProperty("total_ver", effectiveVer)
+        add("data", resourceArr)
+    }
+    val resp = callCloudListEncrypted("/v1/modify_list_sort", dataObj)
+    val errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    return resp != null && resp.number("status") == 1 && errCode == 0
+}
+
+// =========================================================================
+// 按歌词搜歌 & 概念版混合搜索融合引擎（对齐 MakcRe/KuGouMusicApi search.js type=lyric & search_mixed.js）
+// =========================================================================
