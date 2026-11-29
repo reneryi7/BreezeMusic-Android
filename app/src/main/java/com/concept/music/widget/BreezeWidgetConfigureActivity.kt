@@ -12,7 +12,7 @@ import com.concept.music.util.SecurityGuards
  * 标准 Android 桌面小组件重配入口（搭配 widgetFeatures="reconfigurable|configuration_optional"）：
  * - Android 12+ 首次添加小组件时零打扰直接落地桌面；
  * - 用户在 ColorOS / One UI / Pixel / HyperOS 桌面长按已放置的小组件点击「设置/编辑」时，
- *   自动回传 RESULT_OK 并直达微风音乐「设置 → 外观与播放样式 → 桌面小组件工坊」且预选对应尺寸。
+ *   自动回传 RESULT_OK 并直达微风音乐「设置 → 桌面小组件」且预选对应尺寸。
  */
 class BreezeWidgetConfigureActivity : Activity() {
 

@@ -132,9 +132,13 @@ internal object BreezeWidgetRemoteViewsBuilder {
         views.setTextViewText(R.id.widget_song_artist, displayArtist)
         views.setTextColor(R.id.widget_song_artist, palette.secondaryTextArgb)
 
-        // 4. 分尺寸填充专属元素与圆润饱满控钮
+        // 4. 分尺寸填充专属元素与纯粹无框圆润饱满控钮（彻底移除卡顿条形进度条与按钮外框）
         val showQuality = config.showQualityBadge && snapshot.qualityBadge.isNotBlank()
-        val showProgress = config.showProgressBar && snapshot.hasActiveSong
+        val favIcon = if (snapshot.isFavorite) {
+            BreezeWidgetControlIcon.FAVORITE_ON
+        } else {
+            BreezeWidgetControlIcon.FAVORITE_OFF
+        }
 
         when (sizeClass) {
             BreezeWidgetSizeClass.CAPSULE_4X1 -> {
@@ -151,25 +155,19 @@ internal object BreezeWidgetRemoteViewsBuilder {
                 bindQualityBadge(views, showQuality && hostWidthDp !in 1..220, snapshot.qualityBadge, palette)
 
                 val playBmp = BreezeWidgetRenderer.renderPlayButton(
-                    sizePx = 104,
+                    sizePx = 108,
                     isPlaying = snapshot.isPlaying,
-                    palette = palette,
-                    withProgressRing = config.showProgressBar,
-                    progressFraction = snapshot.progressFraction
+                    palette = palette
                 )
                 val prevBmp = BreezeWidgetRenderer.renderControlButton(
                     icon = BreezeWidgetControlIcon.PREV,
-                    sizePx = 80,
-                    palette = palette,
-                    withSubtleCircleBg = true,
-                    softBackgroundOnly = true
+                    sizePx = 88,
+                    palette = palette
                 )
                 val nextBmp = BreezeWidgetRenderer.renderControlButton(
                     icon = BreezeWidgetControlIcon.NEXT,
-                    sizePx = 80,
-                    palette = palette,
-                    withSubtleCircleBg = true,
-                    softBackgroundOnly = true
+                    sizePx = 88,
+                    palette = palette
                 )
                 views.setImageViewBitmap(R.id.widget_btn_play, playBmp)
                 views.setImageViewBitmap(R.id.widget_btn_prev, prevBmp)
@@ -182,13 +180,18 @@ internal object BreezeWidgetRemoteViewsBuilder {
 
             BreezeWidgetSizeClass.SQUARE_2X2 -> {
                 val playBmp = BreezeWidgetRenderer.renderPlayButton(
-                    sizePx = 112,
+                    sizePx = 114,
                     isPlaying = snapshot.isPlaying,
-                    palette = palette,
-                    withProgressRing = config.showProgressBar && snapshot.hasActiveSong,
-                    progressFraction = snapshot.progressFraction
+                    palette = palette
+                )
+                val favBmp = BreezeWidgetRenderer.renderControlButton(
+                    icon = favIcon,
+                    sizePx = 84,
+                    palette = palette
                 )
                 views.setImageViewBitmap(R.id.widget_btn_play, playBmp)
+                views.setImageViewBitmap(R.id.widget_btn_favorite, favBmp)
+                bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 20)
                 bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 21)
             }
 
@@ -203,35 +206,21 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     views.setTextColor(R.id.widget_lyric_line, palette.lyricActiveTextArgb)
                 }
 
-                val showProgressNow = showProgress && !compactHeight
-                views.setViewVisibility(R.id.widget_progress_image, if (showProgressNow) View.VISIBLE else View.GONE)
-                if (showProgressNow) {
-                    views.setImageViewBitmap(
-                        R.id.widget_progress_image,
-                        BreezeWidgetRenderer.renderProgressBar(360, 18, snapshot.progressFraction, palette)
-                    )
-                }
-
-                val favIcon = if (snapshot.isFavorite) {
-                    BreezeWidgetControlIcon.FAVORITE_ON
-                } else {
-                    BreezeWidgetControlIcon.FAVORITE_OFF
-                }
                 views.setImageViewBitmap(
                     R.id.widget_btn_favorite,
-                    BreezeWidgetRenderer.renderControlButton(favIcon, 86, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(favIcon, 92, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_prev,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 86, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 92, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_play,
-                    BreezeWidgetRenderer.renderPlayButton(114, snapshot.isPlaying, palette)
+                    BreezeWidgetRenderer.renderPlayButton(120, snapshot.isPlaying, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_next,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 86, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 92, palette)
                 )
 
                 bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 30)
@@ -252,55 +241,37 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     views.setTextColor(R.id.widget_song_album, palette.lyricDimTextArgb)
                 }
 
-                // 中央双槽 ViewFlipper 沉浸歌词舞台：全量刷新时静默同步当前双槽，避免进度刷新误触滚动动画
-                val compactStageHeight = hostHeightDp in 1..270
+                // 中央双槽 ViewFlipper 沉浸歌词舞台：全量刷新时静默同步当前双槽
+                val compactStageHeight = hostHeightDp in 1..255
                 val safeSlot = stageLyricSlotIndex and 1
                 bindStageLyricSlot(views, slot = 0, config = config, snapshot = snapshot, palette = palette, compactStageHeight = compactStageHeight)
                 bindStageLyricSlot(views, slot = 1, config = config, snapshot = snapshot, palette = palette, compactStageHeight = compactStageHeight)
                 views.setDisplayedChild(R.id.widget_lyric_flipper, safeSlot)
-
-                // 进度条 + 等宽数字时间轴
-                views.setViewVisibility(R.id.widget_progress_row, if (showProgress) View.VISIBLE else View.GONE)
-                if (showProgress) {
-                    views.setTextViewText(R.id.widget_time_current, formatWidgetDuration(snapshot.positionMs))
-                    views.setTextColor(R.id.widget_time_current, palette.lyricDimTextArgb)
-                    views.setImageViewBitmap(
-                        R.id.widget_progress_image,
-                        BreezeWidgetRenderer.renderProgressBar(380, 20, snapshot.progressFraction, palette)
-                    )
-                    views.setTextViewText(R.id.widget_time_total, formatWidgetDuration(snapshot.durationMs))
-                    views.setTextColor(R.id.widget_time_total, palette.lyricDimTextArgb)
-                }
 
                 val modeIcon = when (snapshot.playMode) {
                     PlayMode.REPEAT_ALL -> BreezeWidgetControlIcon.PLAY_MODE_LIST
                     PlayMode.REPEAT_ONE -> BreezeWidgetControlIcon.PLAY_MODE_SINGLE
                     PlayMode.SHUFFLE -> BreezeWidgetControlIcon.PLAY_MODE_SHUFFLE
                 }
-                val favIcon = if (snapshot.isFavorite) {
-                    BreezeWidgetControlIcon.FAVORITE_ON
-                } else {
-                    BreezeWidgetControlIcon.FAVORITE_OFF
-                }
                 views.setImageViewBitmap(
                     R.id.widget_btn_play_mode,
-                    BreezeWidgetRenderer.renderControlButton(modeIcon, 92, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(modeIcon, 96, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_prev,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 98, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 102, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_play,
-                    BreezeWidgetRenderer.renderPlayButton(128, snapshot.isPlaying, palette)
+                    BreezeWidgetRenderer.renderPlayButton(136, snapshot.isPlaying, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_next,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 98, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 102, palette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_favorite,
-                    BreezeWidgetRenderer.renderControlButton(favIcon, 92, palette, withSubtleCircleBg = true)
+                    BreezeWidgetRenderer.renderControlButton(favIcon, 96, palette)
                 )
 
                 bindBroadcastClick(context, views, R.id.widget_btn_play_mode, providerClass, BreezeWidgetActions.ACTION_CYCLE_PLAY_MODE, appWidgetId, 40)

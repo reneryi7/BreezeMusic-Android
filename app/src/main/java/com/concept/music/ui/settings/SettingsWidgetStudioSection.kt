@@ -68,7 +68,6 @@ import com.concept.music.widget.WidgetLoadedArtwork
 import com.concept.music.widget.WidgetPinAttemptResult
 import com.concept.music.widget.WidgetPinAttemptStatus
 import com.concept.music.widget.WidgetPinStrategy
-import com.concept.music.widget.formatWidgetDuration
 import com.concept.music.widget.resolveBreezeWidgetPalette
 import com.concept.music.widget.resolveWidgetBackgroundSpec
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +77,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * 设置页「外观与播放样式 → 桌面小组件工坊」：
+ * 设置页独立「桌面小组件」工坊：
  * - 实时复用 BreezeWidgetRenderer 离屏引擎呈现与手机/平板桌面 1:1 像素同源预览；
  * - 支持切换黑胶封套 / 流光封面 / 水彩叠层三风格、四尺寸形态、明暗壁纸模拟与透明度调节；
  * - 任意配置改动实时同步到桌面全部微风小组件，并支持一键固定到桌面。
@@ -573,14 +572,6 @@ internal fun SettingsWidgetStudioSection(
             subtitle = "在曲名旁呈现 Hi-Res / SQ / FLAC 精致胶囊标识",
             checked = config.showQualityBadge,
             onCheckedChange = { checked -> applyConfig { it.copy(showQualityBadge = checked) } },
-            thumbColor = ConceptPrimary
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        SettingToggleRow(
-            title = "显示播放进度条",
-            subtitle = "低功耗节流刷新（熄屏零唤醒），4×1 呈现迷你环形进度",
-            checked = config.showProgressBar,
-            onCheckedChange = { checked -> applyConfig { it.copy(showProgressBar = checked) } },
             thumbColor = ConceptPrimary
         )
 
@@ -1110,7 +1101,6 @@ private data class RenderedPreviewBitmaps(
     val nextBtn: Bitmap,
     val favBtn: Bitmap,
     val modeBtn: Bitmap,
-    val progress: Bitmap?,
     val badge: Bitmap?,
     val lyricAccentBar: Bitmap?
 )
@@ -1150,46 +1140,35 @@ private fun WidgetLivePreviewStage(
                 isPlaying = snapshot.isPlaying
             )
             val playSizePx = when (sizeClass) {
-                BreezeWidgetSizeClass.STAGE_4X4 -> 128
-                BreezeWidgetSizeClass.CARD_4X2 -> 114
-                BreezeWidgetSizeClass.SQUARE_2X2 -> 112
-                BreezeWidgetSizeClass.CAPSULE_4X1 -> 104
+                BreezeWidgetSizeClass.STAGE_4X4 -> 136
+                BreezeWidgetSizeClass.CARD_4X2 -> 120
+                BreezeWidgetSizeClass.SQUARE_2X2 -> 114
+                BreezeWidgetSizeClass.CAPSULE_4X1 -> 108
             }
             val playBtn = BreezeWidgetRenderer.renderPlayButton(
                 sizePx = playSizePx,
                 isPlaying = snapshot.isPlaying,
-                palette = palette,
-                withProgressRing = (sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1 || sizeClass == BreezeWidgetSizeClass.SQUARE_2X2) && config.showProgressBar,
-                progressFraction = snapshot.progressFraction
+                palette = palette
             )
-            val isCapsule = sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1
-            val auxSizePx = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) 98 else 86
+            val auxSizePx = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) 102 else 92
             val prevBtn = BreezeWidgetRenderer.renderControlButton(
                 icon = BreezeWidgetControlIcon.PREV,
                 sizePx = auxSizePx,
-                palette = palette,
-                withSubtleCircleBg = true,
-                softBackgroundOnly = isCapsule
+                palette = palette
             )
             val nextBtn = BreezeWidgetRenderer.renderControlButton(
                 icon = BreezeWidgetControlIcon.NEXT,
                 sizePx = auxSizePx,
-                palette = palette,
-                withSubtleCircleBg = true,
-                softBackgroundOnly = isCapsule
+                palette = palette
             )
             val favIcon = if (snapshot.isFavorite) BreezeWidgetControlIcon.FAVORITE_ON else BreezeWidgetControlIcon.FAVORITE_OFF
-            val favBtn = BreezeWidgetRenderer.renderControlButton(favIcon, 92, palette, withSubtleCircleBg = true)
+            val favBtn = BreezeWidgetRenderer.renderControlButton(favIcon, 92, palette)
             val modeIcon = when (snapshot.playMode) {
                 PlayMode.REPEAT_ALL -> BreezeWidgetControlIcon.PLAY_MODE_LIST
                 PlayMode.REPEAT_ONE -> BreezeWidgetControlIcon.PLAY_MODE_SINGLE
                 PlayMode.SHUFFLE -> BreezeWidgetControlIcon.PLAY_MODE_SHUFFLE
             }
-            val modeBtn = BreezeWidgetRenderer.renderControlButton(modeIcon, 92, palette, withSubtleCircleBg = true)
-            val progress = if (config.showProgressBar) {
-                val progH = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) 20 else 18
-                BreezeWidgetRenderer.renderProgressBar(380, progH, snapshot.progressFraction, palette)
-            } else null
+            val modeBtn = BreezeWidgetRenderer.renderControlButton(modeIcon, 96, palette)
             val badge = if (config.showQualityBadge && snapshot.qualityBadge.isNotBlank()) {
                 val badgeH = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) 34 else 32
                 BreezeWidgetRenderer.renderQualityBadge(snapshot.qualityBadge, palette, badgeH)
@@ -1197,7 +1176,7 @@ private fun WidgetLivePreviewStage(
             val lyricBar = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4 && config.showLyric) {
                 BreezeWidgetRenderer.renderLyricAccentBar(palette)
             } else null
-            RenderedPreviewBitmaps(bg, stage, playBtn, prevBtn, nextBtn, favBtn, modeBtn, progress, badge, lyricBar)
+            RenderedPreviewBitmaps(bg, stage, playBtn, prevBtn, nextBtn, favBtn, modeBtn, badge, lyricBar)
         }
     }
 
@@ -1214,7 +1193,7 @@ private fun WidgetLivePreviewStage(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(wallpaperBrush)
             .padding(horizontal = 14.dp, vertical = 18.dp),
         contentAlignment = Alignment.Center
@@ -1256,21 +1235,21 @@ private fun PreviewCapsuleCard(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp),
+                .padding(start = 11.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Image(
                 bitmap = bmps.stage.asImageBitmap(),
                 contentDescription = null,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = snapshot.title,
                         color = palette.primaryText,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1295,12 +1274,12 @@ private fun PreviewCapsuleCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(30.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(40.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(30.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(26.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(42.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(26.dp))
         }
     }
 }
@@ -1321,16 +1300,30 @@ private fun PreviewSquareCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp)
+                .padding(13.dp)
         ) {
-            Image(
-                bitmap = bmps.stage.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-            )
+            ) {
+                Image(
+                    bitmap = bmps.stage.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(end = 22.dp)
+                )
+                Image(
+                    bitmap = bmps.favBtn.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(26.dp)
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1340,7 +1333,7 @@ private fun PreviewSquareCard(
                     Text(
                         text = snapshot.title,
                         color = palette.primaryText,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1348,13 +1341,13 @@ private fun PreviewSquareCard(
                     Text(
                         text = snapshot.artist,
                         color = palette.secondaryText,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(42.dp))
+                Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(44.dp))
             }
         }
     }
@@ -1378,90 +1371,74 @@ private fun PreviewClassicCard(
             contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize()
         )
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 13.dp, vertical = 11.dp)
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Image(
+                bitmap = bmps.stage.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(width = 122.dp, height = 104.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalAlignment = Alignment.CenterVertically
+                    .weight(1f)
+                    .fillMaxHeight()
             ) {
-                Image(
-                    bitmap = bmps.stage.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(width = 112.dp, height = 88.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = snapshot.title,
-                            color = palette.primaryText,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        bmps.badge?.let { badgeBmp ->
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Image(
-                                bitmap = badgeBmp.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier.height(15.dp)
-                            )
-                        }
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = snapshot.artist,
-                        color = palette.secondaryText,
-                        fontSize = 11.5.sp,
+                        text = snapshot.title,
+                        color = palette.primaryText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    bmps.badge?.let { badgeBmp ->
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Image(
+                            bitmap = badgeBmp.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.height(16.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = snapshot.artist,
+                    color = palette.secondaryText,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (config.showLyric && snapshot.currentLyric.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = snapshot.currentLyric,
+                        color = palette.lyricActiveText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (config.showLyric && snapshot.currentLyric.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = snapshot.currentLyric,
-                            color = palette.lyricActiveText,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(7.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(bitmap = bmps.favBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(33.dp))
-                        Spacer(modifier = Modifier.weight(1f))
-                        Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(33.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(43.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(33.dp))
-                    }
                 }
-            }
-            bmps.progress?.let { progBmp ->
-                Spacer(modifier = Modifier.height(5.dp))
-                Image(
-                    bitmap = progBmp.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                )
+                Spacer(modifier = Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(bitmap = bmps.favBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(28.dp))
+                    Spacer(modifier = Modifier.weight(1f))
+                    Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(28.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(46.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(28.dp))
+                }
             }
         }
     }
@@ -1489,9 +1466,9 @@ private fun PreviewStageCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 15.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 15.dp)
         ) {
-            // 上排杂志级非对称 Hero：左侧大片黑胶/光晕/叠层舞台 + 右侧大字曲目与元信息
+            // 上排海报级非对称 Hero：左侧大片圆润舞台 + 右侧立体排版元信息
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1500,9 +1477,9 @@ private fun PreviewStageCard(
                     bitmap = bmps.stage.asImageBitmap(),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(width = 122.dp, height = 96.dp)
+                    modifier = Modifier.size(width = 130.dp, height = 106.dp)
                 )
-                Spacer(modifier = Modifier.width(11.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.Center
@@ -1510,8 +1487,8 @@ private fun PreviewStageCard(
                     Text(
                         text = snapshot.title,
                         color = palette.primaryText,
-                        fontSize = 16.5.sp,
-                        lineHeight = 19.sp,
+                        fontSize = 17.5.sp,
+                        lineHeight = 20.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -1520,14 +1497,14 @@ private fun PreviewStageCard(
                     Text(
                         text = snapshot.artist,
                         color = palette.secondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     val albumText = snapshot.album.trim()
                     val showAlbum = albumText.isNotBlank() && albumText != snapshot.title
                     if (bmps.badge != null || showAlbum) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(7.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             bmps.badge?.let { badgeBmp ->
                                 Image(
@@ -1541,7 +1518,7 @@ private fun PreviewStageCard(
                                 Text(
                                     text = albumText,
                                     color = palette.lyricDimText,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1551,7 +1528,7 @@ private fun PreviewStageCard(
                 }
             }
 
-            // 中央留白大字沉浸歌词舞台（左对齐 + 流光竖条焦点引导 + 同源平滑上推滚动过渡）
+            // 中央大呼吸空间沉浸滚词画廊（去进度条后视野彻底舒展）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1578,16 +1555,16 @@ private fun PreviewStageCard(
                                 Text(
                                     text = prevL,
                                     color = palette.lyricDimText,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 11.dp)
+                                    modifier = Modifier.padding(start = 13.dp)
                                 )
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
+                                    .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 bmps.lyricAccentBar?.let { barBmp ->
@@ -1596,16 +1573,16 @@ private fun PreviewStageCard(
                                         contentDescription = null,
                                         contentScale = ContentScale.FillBounds,
                                         modifier = Modifier
-                                            .width(3.5.dp)
-                                            .height(24.dp)
+                                            .width(4.5.dp)
+                                            .height(26.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(7.5.dp))
+                                    Spacer(modifier = Modifier.width(8.5.dp))
                                 }
                                 Text(
                                     text = curL,
                                     color = palette.lyricActiveText,
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 18.sp,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 19.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -1616,10 +1593,10 @@ private fun PreviewStageCard(
                                 Text(
                                     text = nextL,
                                     color = palette.lyricDimText,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 11.dp)
+                                    modifier = Modifier.padding(start = 13.dp)
                                 )
                             }
                         }
@@ -1627,56 +1604,20 @@ private fun PreviewStageCard(
                 }
             }
 
-            // 进度时间轴
-            bmps.progress?.let { progBmp ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatWidgetDuration(snapshot.positionMs),
-                        color = palette.lyricDimText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        )
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Image(
-                        bitmap = progBmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(9.dp)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = formatWidgetDuration(snapshot.durationMs),
-                        color = palette.lyricDimText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        )
-                    )
-                }
-                Spacer(modifier = Modifier.height(9.dp))
-            }
-
-            // 底部饱满立体五键播控台
+            // 底部纯粹无框圆润五键控台
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(bitmap = bmps.modeBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(34.dp))
+                Image(bitmap = bmps.modeBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(30.dp))
                 Spacer(modifier = Modifier.weight(1f))
-                Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(38.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(50.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(38.dp))
+                Image(bitmap = bmps.prevBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(34.dp))
+                Spacer(modifier = Modifier.width(14.dp))
+                Image(bitmap = bmps.playBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(54.dp))
+                Spacer(modifier = Modifier.width(14.dp))
+                Image(bitmap = bmps.nextBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(34.dp))
                 Spacer(modifier = Modifier.weight(1f))
-                Image(bitmap = bmps.favBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(34.dp))
+                Image(bitmap = bmps.favBtn.asImageBitmap(), contentDescription = null, modifier = Modifier.size(30.dp))
             }
         }
     }

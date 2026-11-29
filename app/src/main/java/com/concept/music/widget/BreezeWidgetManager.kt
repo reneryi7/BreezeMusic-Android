@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 
 object BreezeWidgetActions {
     const val ACTION_TOGGLE_PLAY = "com.concept.music.ACTION_WIDGET_TOGGLE_PLAY"
@@ -50,8 +49,6 @@ object BreezeWidgetActions {
  */
 object BreezeWidgetManager {
     private const val STATE_PREFS_NAME = "breeze_widget_playback_snapshot_v2"
-    private const val PROGRESS_PUSH_INTERVAL_MS = 12_000L
-    private const val PROGRESS_JUMP_THRESHOLD_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -60,12 +57,6 @@ object BreezeWidgetManager {
 
     @Volatile
     private var cachedSnapshot = BreezeWidgetPlaybackSnapshot()
-
-    @Volatile
-    private var lastProgressPushElapsedMs = 0L
-
-    @Volatile
-    private var lastProgressPushedPosMs = -1L
 
     @Volatile
     private var pendingRefreshWhileScreenOff = false
@@ -374,8 +365,6 @@ object BreezeWidgetManager {
         }
         if (next == prev) return
         cachedSnapshot = next
-        lastProgressPushedPosMs = next.positionMs
-        lastProgressPushElapsedMs = SystemClock.elapsedRealtime()
         persistSnapshot(appCtx, next)
         scheduleRefreshAll(appCtx, debounceMs = 40L)
     }
@@ -502,9 +491,8 @@ object BreezeWidgetManager {
     }
 
     /**
-     * 低功耗进度节流上报：
-     * - 桌面无小组件或手机熄屏时立即短路；
-     * - 仅在进度跳变 >= 5s 或距上次推送 >= 12s 时才触发轻量重绘。
+     * 仅同步内存播放位置快照，零定时 IPC 全卡重绘：
+     * 新版桌面小组件全面去除阶梯跳变进度条与外环，彻底避免播放期周期性整卡重刷与耗电。
      */
     fun updateProgressThrottled(
         context: Context,
@@ -523,19 +511,6 @@ object BreezeWidgetManager {
             durationMs = if (clampedDur > 0L) clampedDur else prev.durationMs,
             isPlaying = isPlaying
         )
-        if (!isScreenInteractive(appCtx)) {
-            pendingRefreshWhileScreenOff = true
-            return
-        }
-        val now = SystemClock.elapsedRealtime()
-        val elapsed = now - lastProgressPushElapsedMs
-        val deltaPos = if (lastProgressPushedPosMs >= 0L) abs(clampedPos - lastProgressPushedPosMs) else Long.MAX_VALUE
-        if (elapsed < PROGRESS_PUSH_INTERVAL_MS && deltaPos < PROGRESS_JUMP_THRESHOLD_MS) {
-            return
-        }
-        lastProgressPushElapsedMs = now
-        lastProgressPushedPosMs = clampedPos
-        scheduleRefreshAll(appCtx, debounceMs = 80L)
     }
 
     fun onAppThemeChanged(context: Context) {

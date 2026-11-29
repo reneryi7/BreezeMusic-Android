@@ -173,7 +173,7 @@ class BreezeWidgetTest {
     }
 
     @Test
-    fun `resolveWidgetBackgroundSpec keeps restrained corner radii and preserves host aspect ratio`() {
+    fun `resolveWidgetBackgroundSpec keeps plump modern rounded corners and preserves host aspect ratio`() {
         for (size in BreezeWidgetSizeClass.entries) {
             val spec = resolveWidgetBackgroundSpec(size)
             assertTrue("画布宽应合理 size=$size", spec.widthPx in 80..520)
@@ -181,11 +181,11 @@ class BreezeWidgetTest {
             val minEdge = minOf(spec.widthPx, spec.heightPx).toFloat()
             val ratio = spec.cornerRadiusPx / minEdge
             if (size == BreezeWidgetSizeClass.CAPSULE_4X1) {
-                assertEquals(16f, spec.cornerRadiusDp, 0.01f)
-                assertTrue("4x1 圆角不得回退为夸张半圆胶囊 ratio=$ratio", ratio <= 0.281f)
+                assertEquals(28f, spec.cornerRadiusDp, 0.01f)
+                assertTrue("4x1 应呈现饱满胶囊大圆角 ratio=$ratio", ratio in 0.35f..0.49f)
             } else {
-                assertTrue("卡片圆角应克制在 18dp..20dp 之间 dp=${spec.cornerRadiusDp}", spec.cornerRadiusDp in 18f..20f)
-                assertTrue("卡片圆角占比应克制 size=$size ratio=$ratio", ratio <= 0.161f)
+                assertTrue("卡片圆角应圆润饱满在 26dp..28dp 之间 dp=${spec.cornerRadiusDp}", spec.cornerRadiusDp in 26f..28f)
+                assertTrue("卡片圆角占比应合理饱满 size=$size ratio=$ratio", ratio in 0.08f..0.25f)
             }
         }
 
@@ -201,7 +201,7 @@ class BreezeWidgetTest {
     }
 
     @Test
-    fun `4x4 editorial stage layout and preview drawables match redesigned structure and restrained corners`() {
+    fun `all widget layouts remove linear progress bars and button frames with plump rounded design`() {
         val root = resolveProjectRoot()
         val stageXml = File(root, "app/src/main/res/layout/widget_breeze_stage.xml").readText(Charsets.UTF_8)
         assertTrue(stageXml.contains("widget_song_album"))
@@ -212,18 +212,47 @@ class BreezeWidgetTest {
         assertTrue(stageXml.contains("widget_lyric_accent_bar_1"))
         assertTrue(stageXml.contains("widget_lyric_line_0"))
         assertTrue(stageXml.contains("widget_lyric_line_1"))
-        assertTrue(stageXml.contains("widget_progress_row"))
-        assertTrue(stageXml.contains("widget_time_current"))
-        assertTrue(stageXml.contains("widget_time_total"))
         assertTrue(stageXml.contains("""android:maxLines="2""""))
+
+        // 全部规格均彻底移除卡顿条形进度条与时间轴，2×2 新增右上角纯粹无框红心
+        val allLayouts = listOf(
+            "app/src/main/res/layout/widget_concept_music.xml",
+            "app/src/main/res/layout/widget_breeze_compact.xml",
+            "app/src/main/res/layout/widget_breeze_square.xml",
+            "app/src/main/res/layout/widget_breeze_stage.xml",
+            "app/src/car/res/layout/widget_concept_music.xml"
+        )
+        allLayouts.forEach { path ->
+            val xml = File(root, path).readText(Charsets.UTF_8)
+            assertFalse("$path 不得残留条形进度条", xml.contains("widget_progress_image"))
+            assertFalse("$path 不得残留进度行", xml.contains("widget_progress_row"))
+            assertFalse("$path 不得残留时间轴", xml.contains("widget_time_current"))
+        }
+        val squareXml = File(root, "app/src/main/res/layout/widget_breeze_square.xml").readText(Charsets.UTF_8)
+        assertTrue("2×2 方卡应提供无框纯红心收藏按钮", squareXml.contains("widget_btn_favorite"))
+
+        // 收藏/上一首/下一首/模式预览矢量图标均采用纯粹无框图标（去除圆形底衬）
+        listOf(
+            "app/src/main/res/drawable/ic_widget_heart_preview.xml",
+            "app/src/main/res/drawable/ic_widget_prev_preview.xml",
+            "app/src/main/res/drawable/ic_widget_next_preview.xml",
+            "app/src/main/res/drawable/ic_widget_mode_preview.xml"
+        ).forEach { path ->
+            val xml = File(root, path).readText(Charsets.UTF_8)
+            assertFalse("$path 不得包含圆形按钮框底衬", xml.contains("M18,18m-16,0"))
+        }
+
+        val rendererCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRenderer.kt").readText(Charsets.UTF_8)
+        assertFalse("离屏渲染引擎不得残留旧版条形进度条绘制函数", rendererCode.contains("fun renderProgressBar("))
+        assertFalse("辅助控钮不得绘制圆形按钮框", rendererCode.contains("withSubtleCircleBg"))
 
         assertTrue(File(root, "app/src/main/res/anim/widget_lyric_roll_in.xml").exists())
         assertTrue(File(root, "app/src/main/res/anim/widget_lyric_roll_out.xml").exists())
 
         val cardBgXml = File(root, "app/src/main/res/drawable/bg_widget_concept.xml").readText(Charsets.UTF_8)
         val capsuleBgXml = File(root, "app/src/main/res/drawable/bg_widget_capsule_preview.xml").readText(Charsets.UTF_8)
-        assertTrue("4x2/2x2/4x4 预览圆角应收敛至 18dp", cardBgXml.contains("""android:radius="18dp""""))
-        assertTrue("4x1 预览圆角应收敛至 16dp", capsuleBgXml.contains("""android:radius="16dp""""))
+        assertTrue("4x2/2x2/4x4 预览圆角应升级为圆润饱满 26dp", cardBgXml.contains("""android:radius="26dp""""))
+        assertTrue("4x1 预览圆角应升级为饱满胶囊 28dp", capsuleBgXml.contains("""android:radius="28dp""""))
 
         // 验证四规格均同时声明静态 previewImage WebP 与零卡顿 previewLayout（兼容 ColorOS/MIUI/OriginOS 插件页）
         val providerChecks = listOf(
@@ -308,6 +337,11 @@ class BreezeWidgetTest {
         val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
         assertTrue("MainActivity 应在根级提升播放页 BackHandler 并托管内部返回拦截", mainActivityCode.contains("useHoistedBackHandler = true"))
         assertTrue("MainActivity 应支持桌面长按编辑小组件直达工坊", mainActivityCode.contains("openWidgetStudioRequestFlow"))
+
+        val settingsScreenCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("桌面小组件应作为独立 SettingsCategory.WIDGETS 分类", settingsScreenCode.contains("SettingsCategory.WIDGETS"))
+        assertTrue("桌面长按编辑小组件应直达独立 WIDGETS 分类", settingsScreenCode.contains("activeCategoryName = SettingsCategory.WIDGETS.name"))
+        assertFalse("外观页不应再依赖硬编码滚动下标跳转小组件", settingsScreenCode.contains("scrollToWidgetStudioTick"))
     }
 
     @Test

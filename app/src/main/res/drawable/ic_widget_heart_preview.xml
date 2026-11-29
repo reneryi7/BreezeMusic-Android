@@ -4,14 +4,12 @@
     android:height="36dp"
     android:viewportWidth="36"
     android:viewportHeight="36">
+    <!-- 纯粹无框圆润饱满红心轮廓 -->
     <path
-        android:fillColor="#26FFFFFF"
-        android:pathData="M18,18m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0" />
-    <path
-        android:fillColor="#1AFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeColor="#F2F6FC"
+        android:fillColor="#00000000"
+        android:strokeWidth="2.8"
+        android:strokeColor="#D2DDF0"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M18,25.4 C11.8,21.2 10.4,16.0 13.4,13.2 C15.2,11.6 17.0,12.7 18,14.3 C19.0,12.7 20.8,11.6 22.6,13.2 C25.6,16.0 24.2,21.2 18,25.4 Z" />
+        android:pathData="M18,27.8 C10.0,22.2 7.8,15.6 11.6,11.6 C14.0,9.1 16.7,10.5 18,12.7 C19.3,10.5 22.0,9.1 24.4,11.6 C28.2,15.6 26.0,22.2 18,27.8 Z" />
 </vector>

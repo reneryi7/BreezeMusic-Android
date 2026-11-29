@@ -196,7 +196,11 @@ enum class SettingsCategory(
 ) {
     APPEARANCE(
         title = "外观与播放样式",
-        subtitle = "深浅主题 · 唱片样式 · 桌面小组件"
+        subtitle = "深浅主题 · 唱片样式 · 播放背景"
+    ),
+    WIDGETS(
+        title = "桌面小组件",
+        subtitle = "四规格样式 · 实时预览 · 一键添加"
     ),
     AUDIO_QUALITY(
         title = "音质与音效",
@@ -856,11 +860,19 @@ fun SettingsScreen(
     var batteryWhitelisted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var systemPermissionRefreshTick by remember { mutableIntStateOf(0) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
+    LaunchedEffect(context) {
+        com.concept.music.widget.BreezeWidgetPrefs.init(context)
+    }
+    val widgetConfig by com.concept.music.widget.BreezeWidgetPrefs.config.collectAsState()
+    var activeWidgetCount by remember(context) {
+        mutableIntStateOf(com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 batteryWhitelisted = isIgnoringBatteryOptimizations(context)
+                activeWidgetCount = com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context)
                 systemPermissionRefreshTick += 1
             }
         }
@@ -875,16 +887,13 @@ fun SettingsScreen(
     var showChangelogSubPage by rememberSaveable { mutableStateOf(false) }
     var showDownloadHistorySubPage by rememberSaveable { mutableStateOf(false) }
     var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
-    var scrollToWidgetStudioTick by remember { mutableIntStateOf(0) }
-    val appearanceListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsState()
     LaunchedEffect(pendingWidgetStudioRequest) {
         val req = pendingWidgetStudioRequest ?: return@LaunchedEffect
         showChangelogSubPage = false
         showDownloadHistorySubPage = false
-        activeCategoryName = SettingsCategory.APPEARANCE.name
+        activeCategoryName = SettingsCategory.WIDGETS.name
         requestedWidgetStudioSizeName = req.second
-        scrollToWidgetStudioTick += 1
         com.concept.music.MainActivity.openWidgetStudioRequestFlow.value = null
     }
     val activeCategory = remember(activeCategoryName) {
@@ -996,6 +1005,21 @@ fun SettingsScreen(
                             statusText = "${themeMode.label} · ${coverStyle.label}",
                             selected = highlightedCat == SettingsCategory.APPEARANCE,
                             onClick = { selectCategoryAction(SettingsCategory.APPEARANCE) }
+                        )
+                    }
+                    item {
+                        val widgetStatusText = if (activeWidgetCount > 0) {
+                            "已添${activeWidgetCount}个 · ${widgetConfig.style.label}"
+                        } else {
+                            "${widgetConfig.style.label} · 4种规格"
+                        }
+                        SettingsMenuEntryCard(
+                            category = SettingsCategory.WIDGETS,
+                            icon = Icons.Rounded.Widgets,
+                            accentColor = ConceptPrimary,
+                            statusText = widgetStatusText,
+                            selected = highlightedCat == SettingsCategory.WIDGETS,
+                            onClick = { selectCategoryAction(SettingsCategory.WIDGETS) }
                         )
                     }
                     item {
@@ -1151,18 +1175,7 @@ fun SettingsScreen(
             }
 
             val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage ->
-                val detailListState = if (category == SettingsCategory.APPEARANCE) {
-                    appearanceListState
-                } else {
-                    androidx.compose.foundation.lazy.rememberLazyListState()
-                }
-                LaunchedEffect(category, scrollToWidgetStudioTick) {
-                    if (category == SettingsCategory.APPEARANCE && scrollToWidgetStudioTick > 0) {
-                        detailListState.animateScrollToItem(2)
-                    }
-                }
                 LazyColumn(
-                    state = detailListState,
                     modifier = detailMod,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
@@ -1304,13 +1317,6 @@ fun SettingsScreen(
                                 }
 
                                 item {
-                                    SettingsWidgetStudioSection(
-                                        viewModel = viewModel,
-                                        requestedSizeClassName = requestedWidgetStudioSizeName
-                                    )
-                                }
-
-                                item {
                                     SettingsSectionCard(
                                         title = "本地与云盘曲库偏好",
                                         icon = Icons.Rounded.LibraryMusic
@@ -1355,6 +1361,15 @@ fun SettingsScreen(
                                             }
                                         )
                                     }
+                                }
+                            }
+
+                            SettingsCategory.WIDGETS -> {
+                                item {
+                                    SettingsWidgetStudioSection(
+                                        viewModel = viewModel,
+                                        requestedSizeClassName = requestedWidgetStudioSizeName
+                                    )
                                 }
                             }
 

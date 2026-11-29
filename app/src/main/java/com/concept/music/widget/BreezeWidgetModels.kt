@@ -19,6 +19,7 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryLight
 import com.concept.music.ui.theme.ConceptRoseAccent
 import com.concept.music.ui.theme.ConceptVioletAccent
+import com.concept.music.ui.theme.ConceptVioletDark
 import com.concept.music.ui.theme.TextPrimaryDark
 import com.concept.music.ui.theme.TextPrimaryLight
 import com.concept.music.ui.theme.TextSecondaryDark
@@ -100,25 +101,25 @@ enum class BreezeWidgetSizeClass(
     CARD_4X2(
         label = "经典黑胶卡",
         gridSpec = "4×2",
-        subtitle = "封面舞台 · 歌名歌词 · 红心与完整播控",
+        subtitle = "饱满大圆角舞台 · 实时歌词 · 无框纯图标播控",
         previewAspectRatio = 2.08f
     ),
     CAPSULE_4X1(
         label = "灵动胶囊条",
         gridSpec = "4×1",
-        subtitle = "迷你播放条同源 · 精致圆角轻盈不占桌面",
+        subtitle = "饱满胶囊浮岛 · 轻盈纯粹无边框控台",
         previewAspectRatio = 4.35f
     ),
     SQUARE_2X2(
         label = "精致方卡",
         gridSpec = "2×2",
-        subtitle = "方形大舞台 + 饱满立体大播放钮",
+        subtitle = "高占比艺术封面 · 纯红心与圆润播放核心",
         previewAspectRatio = 1.0f
     ),
     STAGE_4X4(
         label = "沉浸唱片台",
         gridSpec = "4×4",
-        subtitle = "杂志级黑胶舞台 · 双行大字歌词 · 时间轴与五键控台",
+        subtitle = "海报级饱满唱片舞台 · 流畅滚词 · 纯净五键控台",
         previewAspectRatio = 0.98f
     )
 }
@@ -135,10 +136,10 @@ data class BreezeWidgetCanvasSpec(
 )
 
 /**
- * 统一解析四规格小组件的克制圆角幅度与等比离屏像素尺寸：
- * - 4×1：16dp（摆脱过度膨胀的全半圆胶囊，与桌面图标网格协调）
- * - 2×2 / 4×2：18dp（现代 Android 主流桌面圆角黄金区间）
- * - 4×4：20dp（大画幅克制圆角，舒展大气不显笨重）
+ * 统一解析四规格小组件的圆润饱满大圆角与等比离屏像素尺寸：
+ * - 4×1：28dp（全饱满胶囊浮岛，与 App 迷你播放条同源）
+ * - 2×2 / 4×2：26dp（圆润饱满现代卡片黄金圆角，与发现页核心卡片一脉相承）
+ * - 4×4：28dp（海报级舒展大圆角，视觉柔和丰盈）
  */
 fun resolveWidgetBackgroundSpec(
     sizeClass: BreezeWidgetSizeClass,
@@ -146,10 +147,10 @@ fun resolveWidgetBackgroundSpec(
     hostHeightDp: Int = 0
 ): BreezeWidgetCanvasSpec {
     val (defaultW, defaultH, targetCornerDp, maxEdgePx, minAspect, maxAspect) = when (sizeClass) {
-        BreezeWidgetSizeClass.CAPSULE_4X1 -> CanvasPreset(320f, 68f, 16f, 460, 2.6f, 6.2f)
-        BreezeWidgetSizeClass.SQUARE_2X2 -> CanvasPreset(160f, 160f, 18f, 300, 0.72f, 1.45f)
-        BreezeWidgetSizeClass.CARD_4X2 -> CanvasPreset(320f, 154f, 18f, 460, 1.45f, 3.1f)
-        BreezeWidgetSizeClass.STAGE_4X4 -> CanvasPreset(320f, 326f, 20f, 460, 0.72f, 1.45f)
+        BreezeWidgetSizeClass.CAPSULE_4X1 -> CanvasPreset(320f, 68f, 28f, 460, 2.6f, 6.2f)
+        BreezeWidgetSizeClass.SQUARE_2X2 -> CanvasPreset(164f, 164f, 26f, 320, 0.72f, 1.45f)
+        BreezeWidgetSizeClass.CARD_4X2 -> CanvasPreset(320f, 156f, 26f, 460, 1.45f, 3.1f)
+        BreezeWidgetSizeClass.STAGE_4X4 -> CanvasPreset(320f, 326f, 28f, 460, 0.72f, 1.45f)
     }
 
     val useHostSize = hostWidthDp >= 72 && hostHeightDp >= 40
@@ -162,9 +163,14 @@ fun resolveWidgetBackgroundSpec(
     val widthPx = (effectiveW * scale).toInt().coerceIn(80, 520)
     val heightPx = (effectiveH * scale).toInt().coerceIn(56, 520)
 
-    val maxCornerRatio = if (sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1) 0.28f else 0.16f
+    val maxCornerRatio = when (sizeClass) {
+        BreezeWidgetSizeClass.CAPSULE_4X1 -> 0.48f
+        BreezeWidgetSizeClass.SQUARE_2X2 -> 0.22f
+        BreezeWidgetSizeClass.CARD_4X2 -> 0.24f
+        BreezeWidgetSizeClass.STAGE_4X4 -> 0.16f
+    }
     val maxCornerPx = kotlin.math.min(widthPx, heightPx) * maxCornerRatio
-    val cornerPx = (targetCornerDp * scale).coerceIn(10f, maxCornerPx)
+    val cornerPx = (targetCornerDp * scale).coerceIn(14f, maxCornerPx)
 
     return BreezeWidgetCanvasSpec(
         widthPx = widthPx,
@@ -204,7 +210,7 @@ data class BreezeWidgetConfig(
     val backgroundAlpha: Float = 0.94f,
     val showLyric: Boolean = true,
     val showQualityBadge: Boolean = true,
-    val showProgressBar: Boolean = true
+    val showProgressBar: Boolean = false
 ) {
     val sanitizedBackgroundAlpha: Float
         get() = backgroundAlpha.coerceIn(MIN_BG_ALPHA, MAX_BG_ALPHA)
@@ -329,6 +335,7 @@ data class BreezeWidgetPalette(
     val playButtonEnd: Color,
     val playButtonIcon: Color,
     val controlIconTint: Color,
+    val controlSecondaryTint: Color,
     val controlButtonBg: Color,
     val badgeBg: Color,
     val badgeText: Color,
@@ -372,122 +379,153 @@ fun resolveBreezeWidgetPalette(
     val useCoverSeed = config.dynamicCoverColor && coverSeedColor != null
     val effectiveSeed = if (useCoverSeed) {
         coverSeedColor!!
-    } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK && !isDarkSurface) {
+    } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
         ConceptCoralAccent
     } else {
         ConceptPrimary
     }
     val effectiveSecondary = if (useCoverSeed && coverSecondaryColor != null) {
         coverSecondaryColor
+    } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
+        ConceptVioletAccent
     } else {
-        ConceptCyanAccent
+        ConceptVioletAccent
     }
     val effectiveTertiary = if (useCoverSeed && coverTertiaryColor != null) {
         coverTertiaryColor
     } else {
-        ConceptVioletAccent
+        ConceptCyanAccent
     }
 
-    val baseSurface = if (isDarkSurface) ConceptCardDark else Color(0xFFF7FAFF)
+    val baseSurface = if (isDarkSurface) Color(0xFF121724) else Color(0xFFFAFBFD)
     val roles = effectiveSeed.toCoverColorRoles(isDark = isDarkSurface, baseSurface = baseSurface)
     val secondaryPalette = effectiveSecondary.toTonalPalette()
 
     return if (isDarkSurface) {
         val cardBase = when (config.style) {
-            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF0E1524)
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(ConceptCardDark, roles.palette.tone20, if (useCoverSeed) 0.28f else 0.14f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> ConceptCardDark
+            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF0E1320)
+            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFF151929), roles.palette.tone(18), if (useCoverSeed) 0.34f else 0.18f)
+            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFF131826), roles.palette.tone(16), if (useCoverSeed) 0.24f else 0.08f)
         }
         val cardEnd = when (config.style) {
-            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF131D30)
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(ConceptElevatedCardDark, secondaryPalette.tone20, if (useCoverSeed) 0.22f else 0.10f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> Color(0xFF101829)
+            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF151D2F)
+            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFF1B2136), secondaryPalette.tone(16), if (useCoverSeed) 0.28f else 0.14f)
+            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFF1A2234), secondaryPalette.tone(14), if (useCoverSeed) 0.20f else 0.10f)
         }
-        val playStart = if (useCoverSeed) roles.palette.tone70 else ConceptPrimary
-        val playEnd = if (useCoverSeed) {
-            secondaryPalette.tone70.readableOnDarkSurface(0.38f)
-        } else {
-            ConceptCyanAccent
+        // 深色丝绒柔光主播放钮：动态封面取柔亮丝绸色配同色相深墨图标（Material 3 Expressive 质感）；
+        // 默认态采用微风标志性柔靛蓝/暖珊瑚丝绒渐变配纯白图标
+        val playStart = when {
+            useCoverSeed -> roles.palette.tone(76)
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF7B6B)
+            else -> Color(0xFF5A8BFF)
         }
-        val playIcon = if (playStart.toTonalPalette().tone(20) == Color.Black) Color(0xFF071321) else roles.onPrimary
-        val badgeTextColor = if (useCoverSeed) roles.palette.tone90 else Color(0xFF9CD0FF)
+        val playEnd = when {
+            useCoverSeed -> lerp(roles.palette.tone(66), secondaryPalette.tone(72), 0.34f)
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFEB5750)
+            else -> Color(0xFF3E6BE8)
+        }
+        val playIcon = if (useCoverSeed) roles.palette.tone(14) else Color.White
+        val lyricHighlight = when {
+            useCoverSeed -> roles.stageLyricPrimary
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFFB4A8)
+            else -> Color(0xFF9AC5FF)
+        }
+        val accentMain = when {
+            useCoverSeed -> roles.primary
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF9688)
+            else -> Color(0xFF7FB3FF)
+        }
+        val accentAlt = when {
+            useCoverSeed -> secondaryPalette.tone(78)
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFC4B5FD)
+            else -> Color(0xFF8BE2D9)
+        }
+        val badgeTextColor = if (useCoverSeed) roles.palette.tone90 else Color(0xFFB5D6FF)
 
         BreezeWidgetPalette(
             isDarkSurface = true,
             cardBase = cardBase,
             cardGradientEnd = cardEnd,
-            glowPrimary = if (useCoverSeed) roles.palette.tone50 else AbyssalBlueGlowPrimary,
-            glowSecondary = if (useCoverSeed) secondaryPalette.tone40 else AbyssalBlueGlowSecondary,
-            glowTertiary = effectiveTertiary,
-            hairlineHighlight = Color.White.copy(alpha = 0.11f),
-            primaryText = TextPrimaryDark,
-            secondaryText = Color(0xFFB7C5D9),
-            lyricActiveText = if (useCoverSeed) roles.stageLyricPrimary else Color(0xFF8CC8FF),
-            lyricDimText = TextSecondaryDark.copy(alpha = 0.80f),
-            accentPrimary = if (useCoverSeed) roles.primary else ConceptPrimary,
-            accentSecondary = if (useCoverSeed) secondaryPalette.tone80 else ConceptCyanAccent,
+            glowPrimary = if (useCoverSeed) roles.palette.tone50 else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) Color(0xFF7B3E4B) else Color(0xFF2B4D8C),
+            glowSecondary = if (useCoverSeed) secondaryPalette.tone40 else Color(0xFF342E6E),
+            glowTertiary = if (useCoverSeed) effectiveTertiary else Color(0xFF164A62),
+            hairlineHighlight = Color.White.copy(alpha = 0.09f),
+            primaryText = Color(0xFFF5F8FF),
+            secondaryText = Color(0xFFB6C3D8),
+            lyricActiveText = lyricHighlight,
+            lyricDimText = Color(0xFF98A7BF).copy(alpha = 0.72f),
+            accentPrimary = accentMain,
+            accentSecondary = accentAlt,
             playButtonStart = playStart,
             playButtonEnd = playEnd,
-            playButtonIcon = if (useCoverSeed) playIcon else Color.White,
-            controlIconTint = Color(0xFFEEF4FC),
-            controlButtonBg = Color.White.copy(alpha = 0.14f),
-            badgeBg = (if (useCoverSeed) roles.palette.tone30 else Color(0xFF19355E)).copy(alpha = 0.72f),
+            playButtonIcon = playIcon,
+            controlIconTint = Color(0xFFF4F7FE),
+            controlSecondaryTint = Color(0xFFD2DDF0),
+            controlButtonBg = Color.White.copy(alpha = 0.12f),
+            badgeBg = (if (useCoverSeed) roles.palette.tone30 else Color(0xFF21375E)).copy(alpha = 0.62f),
             badgeText = badgeTextColor,
-            favoriteActive = Color(0xFFFF6B8B),
-            progressTrack = Color.White.copy(alpha = 0.18f),
-            progressActiveStart = if (useCoverSeed) roles.primary else ConceptPrimary,
-            progressActiveEnd = if (useCoverSeed) secondaryPalette.tone80 else ConceptCyanAccent
+            favoriteActive = Color(0xFFFF5E84),
+            progressTrack = Color.White.copy(alpha = 0.14f),
+            progressActiveStart = accentMain,
+            progressActiveEnd = accentAlt
         )
     } else {
         val cardBase = when (config.style) {
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFFFFFFF), roles.palette.tone95, if (useCoverSeed) 0.55f else 0.42f)
-            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFF6FAFF), roles.palette.tone95, 0.48f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> Color(0xFFFBFCFF)
+            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFFFFFFF), roles.palette.tone95, if (useCoverSeed) 0.52f else 0.44f)
+            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFF8FBFF), roles.palette.tone95, 0.45f)
+            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFFFCFDFF), roles.palette.tone95, if (useCoverSeed) 0.30f else 0.12f)
         }
         val cardEnd = when (config.style) {
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFF4F8FF), secondaryPalette.tone95, if (useCoverSeed) 0.40f else 0.25f)
-            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFEDF5FF), secondaryPalette.tone95, 0.36f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> Color(0xFFF0F6FF)
+            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFF7F9FF), secondaryPalette.tone95, if (useCoverSeed) 0.42f else 0.30f)
+            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFF0F6FF), secondaryPalette.tone95, 0.36f)
+            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFFF2F6FE), secondaryPalette.tone95, if (useCoverSeed) 0.24f else 0.14f)
         }
-        val playStart = if (useCoverSeed) {
-            roles.primary
-        } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
-            ConceptCoralAccent
-        } else {
-            ConceptPrimaryLight
+        val playStart = when {
+            useCoverSeed -> roles.palette.tone(46)
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF725E)
+            else -> Color(0xFF3E7BFF)
         }
-        val playEnd = if (useCoverSeed) {
-            secondaryPalette.tone50
-        } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
-            Color(0xFFFF8868)
-        } else {
-            ConceptCyanAccent
+        val playEnd = when {
+            useCoverSeed -> lerp(roles.palette.tone(40), secondaryPalette.tone(46), 0.32f)
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFEB5447)
+            else -> Color(0xFF5D6BFF)
         }
-        val badgeBgColor = roles.primaryContainer.copy(alpha = 0.90f).compositeOver(cardBase)
+        val accentMain = when {
+            useCoverSeed -> roles.primary
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFD94A3D)
+            else -> ConceptPrimaryLight
+        }
+        val accentAlt = when {
+            useCoverSeed -> secondaryPalette.tone40
+            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> ConceptVioletDark
+            else -> Color(0xFF4F5EE8)
+        }
+        val badgeBgColor = roles.primaryContainer.copy(alpha = 0.86f).compositeOver(cardBase)
 
         BreezeWidgetPalette(
             isDarkSurface = false,
             cardBase = cardBase,
             cardGradientEnd = cardEnd,
-            glowPrimary = if (useCoverSeed) roles.palette.tone80 else WatercolorBlueWash,
+            glowPrimary = if (useCoverSeed) roles.palette.tone80 else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) WatercolorPeachAccent else WatercolorBlueWash,
             glowSecondary = if (useCoverSeed) secondaryPalette.tone80 else WatercolorLavenderAccent,
-            glowTertiary = if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) WatercolorPeachAccent else WatercolorCyanWash,
-            hairlineHighlight = Color.White.copy(alpha = 0.82f),
+            glowTertiary = if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) Color(0xFFFFD8C8) else WatercolorCyanWash,
+            hairlineHighlight = Color.White.copy(alpha = 0.90f),
             primaryText = TextPrimaryLight,
-            secondaryText = TextSecondaryLight,
-            lyricActiveText = if (useCoverSeed) roles.primary else ConceptPrimaryLight,
-            lyricDimText = TextSecondaryLight.copy(alpha = 0.72f),
-            accentPrimary = if (useCoverSeed) roles.primary else ConceptPrimaryLight,
-            accentSecondary = if (useCoverSeed) secondaryPalette.tone40 else Color(0xFF00796B),
+            secondaryText = Color(0xFF576A86),
+            lyricActiveText = accentMain,
+            lyricDimText = Color(0xFF667A96).copy(alpha = 0.68f),
+            accentPrimary = accentMain,
+            accentSecondary = accentAlt,
             playButtonStart = playStart,
             playButtonEnd = playEnd,
             playButtonIcon = Color.White,
-            controlIconTint = Color(0xFF1B2E48),
-            controlButtonBg = if (useCoverSeed) roles.palette.tone90.copy(alpha = 0.88f) else Color(0xFFFFFFFF),
+            controlIconTint = Color(0xFF17263D),
+            controlSecondaryTint = Color(0xFF4F6482),
+            controlButtonBg = if (useCoverSeed) roles.palette.tone90.copy(alpha = 0.85f) else Color(0xFFFFFFFF),
             badgeBg = badgeBgColor,
-            badgeText = if (useCoverSeed) roles.onPrimaryContainer else Color(0xFF0F4C97),
-            favoriteActive = ConceptRoseAccent,
-            progressTrack = Color(0xFF1A365D).copy(alpha = 0.13f),
+            badgeText = if (useCoverSeed) roles.onPrimaryContainer else Color(0xFF12468A),
+            favoriteActive = Color(0xFFFF4B75),
+            progressTrack = Color(0xFF1A365D).copy(alpha = 0.11f),
             progressActiveStart = playStart,
             progressActiveEnd = playEnd
         )
@@ -546,7 +584,7 @@ object BreezeWidgetPrefs {
                     .coerceIn(BreezeWidgetConfig.MIN_BG_ALPHA, BreezeWidgetConfig.MAX_BG_ALPHA),
                 showLyric = sp.getBoolean(KEY_SHOW_LYRIC, true),
                 showQualityBadge = sp.getBoolean(KEY_SHOW_QUALITY, true),
-                showProgressBar = sp.getBoolean(KEY_SHOW_PROGRESS, true)
+                showProgressBar = false
             )
         }
     }
