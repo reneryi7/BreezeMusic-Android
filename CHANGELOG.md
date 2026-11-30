@@ -10,6 +10,22 @@
 
 ---
 
+## [1.5.3] - 2026-11-30
+
+### 优化 (Changed)
+- **主页面「发现 ↔ 我的」升级为 120Hz GPU 同平面水平滑轨舞台**：
+  - 将「发现」与「我的」一级主页面切换从 `NavHost` 的多路由 `popUpTo / saveState / restoreState / launchSingleTop` 中彻底解耦，收归至单一主路由内的 `MainHomeTabsStage` 连续弹簧滑轨容器，滑行全程仅在 GPU `graphicsLayer` 阶段执行 100% 满屏宽水平位移（`dir * fullWidth`）、微景深缩放与方向性运动虚化，支持中途快速往返点击时的连续速度平滑反转。
+  - 通过提升至宿主层的 `SaveableStateHolder` 无损保留「发现」与「我的」各自列表滚动位置与状态，同步兼容手机竖屏、平板竖屏/分屏与平板横屏双栏平铺（`DUAL_PANE_HOME`），并保留在「我的」页按系统返回键滑回「发现」页的交互习惯与旧版进程状态恢复兜底。
+
+### 修复 (Fixed)
+- **根治底栏「发现 → 我的」偶发窗口向四周扩散填满屏幕的异常动画**：
+  - 解决 `navigation-compose:2.7.7` 下因弹簧尾波或 `onTransitionComplete` 临界帧竞态触发 `NavHost` 兜底分支隐式启用 `SizeTransform(clip = true)`（`b/550924680`）叠加默认 `Alignment.Center` 导致的「跳过左右滑动、在我的页里出现居中矩形窗口向四周扩散填满屏幕」的偶发缺陷，并同步为 `NavHost` 二级路由显式配置 `contentAlignment = Alignment.TopStart`。
+- **彻底隔离歌单身份命名空间，消除 `collection_3` 局部 ID 碰撞与串扰**：
+  - 在 `Playlist` 身份匹配与 `resolveEffectiveListId()` 中严格区分旧版全局 `collection_1`（`specialId`）与创建者局部 `collection_3`（`listId`），隔离 `collectedPlaylistMetaCache` 的 `globalCacheKeys()`、切账号自动清空缓存并修复 `fetchPlaylistSongsAll()` 遗漏透传 `specialIdHint` 的问题。
+  - 修正 `MusicRepoPlaylistApi` 与 `KugouShareLinkParser` 不再将 `collection_3` 的 `parts[3]` 误当作 CDN `specialid`，在搜索结果中解析真实 `suid` / `slid`，并防止外部歌单误撞当前账号自建歌单的自定义封面覆盖、本地曲目挂载与磁盘曲目缓存。
+
+---
+
 ## [1.5.2] - 2026-11-30
 
 ### 新增 (Added)
@@ -182,7 +198,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.4.2...v1.5.0

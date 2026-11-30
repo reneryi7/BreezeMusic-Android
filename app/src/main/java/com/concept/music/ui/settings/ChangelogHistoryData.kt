@@ -108,6 +108,41 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.5.3",
+        date = "2026-11-30",
+        tag = "正式版 · 歌单身份命名空间彻底隔离与底栏主页面 120Hz 水平滑轨重构",
+        summary = "针对日常使用中的两处隐蔽稳定性痛点推出专项修复：彻底隔离酷狗 collection_1 与 collection_3 歌单身份命名空间，消除外部/搜索歌单与当前账号自建歌单的局部 ID 碰撞、封面串扰及缓存污染；重构底栏「发现 ↔ 我的」同平面切换为单一主路由下的 120Hz GPU 水平滑轨舞台，彻底根治 navigation-compose 2.7.7 竞态下偶发出现的「居中窗口向四周扩散填满屏幕」异常动画",
+        highlights = listOf(
+            "歌单身份命名空间严格隔离：精确区分旧版全局 collection_1 (specialId) 与创建者局部 collection_3 (listId)，隔离全局元数据缓存键并在切账号时自动清理，杜绝外部歌单误撞当前用户自建歌单",
+            "搜索歌单、分享链接与用户资产防串扰：修正 collection_3 片段不再被误作 CDN specialid 并解析搜索结果真实 suid/slid，保护用户自定义封面覆盖、本地曲目挂载与磁盘曲目缓存不受外部歌单污染",
+            "根治底栏「发现 → 我的」偶发窗口扩散动画：将一级双 Tab 切换彻底从 NavHost 的 saveState/restoreState 竞态中解耦，升级为 120Hz GPU 同平面满屏水平滑轨（MainHomeTabsStage），支持中途平滑反转、独立滚动位置记忆与返回键滑回发现页",
+            "NavHost 二级转场对齐加固与三端回归测试覆盖：为 NavHost 显式指定 Alignment.TopStart 消除默认居中偏差，补齐歌单命名空间碰撞与主页面水平滑轨位移/生命周期三变体单元测试"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、歌单身份命名空间隔离与多源缓存防碰撞",
+                points = listOf(
+                    "在 Playlist 身份匹配与 resolveEffectiveListId() 中严格区分 collection_1 全局 specialId 与 collection_3 创建者局部 listId，彻底消除不同账号相同局部 listId 引发的误判合并",
+                    "重构 collectedPlaylistMetaCache 的 globalCacheKeys() 命名空间隔离策略，并在切换账号时自动清空缓存，修复 fetchPlaylistSongsAll() 遗漏透传 specialIdHint 的缺陷"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、搜索歌单解析、分享链接与用户资产保护",
+                points = listOf(
+                    "修正 MusicRepoPlaylistApi 与 KugouShareLinkParser 不再将 collection_3 的 parts[3] 误当成 CDN specialid，并在搜索歌单解析链路中提取真实 suid/slid 标识",
+                    "隔离外部/搜索歌单与当前用户自建歌单的自定义封面覆盖（PlaylistCoverOverrideRepository）、本地曲目挂载（LocalPlaylistRepository）与磁盘曲目缓存，防止误覆盖与串显示"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、主页面「发现 ↔ 我的」120Hz GPU 水平滑轨重构与转场修复",
+                points = listOf(
+                    "将「发现 ↔ 我的」同平面双 Tab 从 NavHost 2.7.7 的 popUpTo/saveState/restoreState 路由切换中彻底解耦，改为单一主路由内的 MainHomeTabsStage 120Hz GPU 水平滑轨舞台，彻底根治偶发命中兜底 SizeTransform(clip=true) 导致的「居中窗口向四周扩散填满屏幕」异常（b/550924680）",
+                    "完整保留 coplanarTabSpring 100% 满屏宽左右滑动与方向性运动虚化、中途快速往返连点平滑反转、SaveableStateHolder 独立滚动位置记忆、系统返回键由「我的」滑回「发现」、平板横屏双栏平铺（DUAL_PANE_HOME）及旧版进程状态恢复兜底，并显式为 NavHost 设置 contentAlignment = Alignment.TopStart"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.2",
         date = "2026-11-30",
         tag = "正式版 · 无缝间奏时间轴与 120Hz 无限动态背景、桌面小组件独立升级及全链路性能/架构优化",
