@@ -252,9 +252,13 @@ class LibraryViewModel(
         latestCloudPlaylists = cleanCloud
         _playlists.value = mergePlaylistsWithLocalStore(userId, cleanCloud)
         if (persistToCache && userId != null) {
-            VipManager.discoverCache.saveUserPlaylists(userId, cleanCloud)
+            val persistableCloud = cleanCloud.filter { it.isCreatedByMe || it.isFavorite }
+            VipManager.discoverCache.saveUserPlaylists(userId, persistableCloud)
         }
     }
+
+    fun peekCachedPlaylistMeta(playlistId: String): Playlist? =
+        VipManager.music.peekCollectedPlaylistMetaById(playlistId)
 
     internal fun refreshMergedPlaylistsFromLocalStore(userId: String? = accountState.value.currentId) {
         _playlists.value = mergePlaylistsWithLocalStore(userId, latestCloudPlaylists)
@@ -528,8 +532,14 @@ class LibraryViewModel(
                 return
             }
 
-            val knownTarget = _playlists.value.firstOrNull { it.matchesIdentifier(targetPlaylistId) }
-            val cachedCloudTracks = VipManager.discoverCache.getPlaylistSongs(targetPlaylistId)
+            val knownTarget = _playlists.value.firstOrNull {
+                (it.isCreatedByMe || it.isFavorite) && it.matchesIdentifier(targetPlaylistId)
+            }
+            val cachedCloudTracks = if (knownTarget != null) {
+                VipManager.discoverCache.getPlaylistSongs(targetPlaylistId)
+            } else {
+                emptyList()
+            }
             val initialMergedCached = if (knownTarget != null) {
                 VipManager.localPlaylists.mergeCloudAndAttachedLocalTracks(
                     userId = userId,
@@ -556,7 +566,9 @@ class LibraryViewModel(
                             }
                         } else emptyList()
                     }
-                    val selected = cloudLists.firstOrNull { it.matchesIdentifier(targetPlaylistId) }
+                    val selected = cloudLists.firstOrNull {
+                        (it.isCreatedByMe || it.isFavorite) && it.matchesIdentifier(targetPlaylistId)
+                    }
                     val effectiveInfoQueryId = selected?.listCreateGid?.takeIf { it.startsWith("collection_", ignoreCase = true) }
                         ?: selected?.specialId?.takeIf { it.isNotBlank() && it != "0" }
                         ?: targetPlaylistId
@@ -623,24 +635,34 @@ class LibraryViewModel(
                             )
                         }
                     } else {
+                        val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
                         val extPlaylist = extInfoDef.await()
+                        val resolvedSpecialHint = extPlaylist?.specialId?.ifBlank { cachedMetaHint?.specialId.orEmpty() }
+                            ?: cachedMetaHint?.specialId.orEmpty()
                         val trackList = runCatching {
                             VipManager.music.fetchPlaylistSongsAll(
                                 collectionId = extPlaylist?.globalCollectionId?.ifBlank { targetPlaylistId } ?: targetPlaylistId,
                                 onProgress = progressCallback,
-                                specialIdHint = extPlaylist?.specialId.orEmpty()
+                                specialIdHint = resolvedSpecialHint
                             )
                         }.getOrDefault(emptyList())
-                        val baseResolved = (extPlaylist ?: Playlist(
+                        val parsedTargetGid = Playlist.parseCollectionGid(targetPlaylistId)
+                        val baseResolved = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
                             id = targetPlaylistId,
                             title = "精选歌单",
                             isCreatedByMe = false,
                             globalCollectionId = targetPlaylistId
                         )).let { pl ->
                             pl.copy(
-                                coverUrl = pl.coverUrl.ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
-                                trackCount = if (trackList.isNotEmpty()) trackList.size else pl.trackCount,
-                                listCreateListid = pl.listCreateListid.ifBlank { targetPlaylistId }
+                                title = pl.title.ifBlank { cachedMetaHint?.title.orEmpty().ifBlank { "精选歌单" } },
+                                coverUrl = pl.coverUrl.ifBlank { cachedMetaHint?.coverUrl.orEmpty() }
+                                    .ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
+                                creatorName = pl.creatorName.ifBlank { cachedMetaHint?.creatorName.orEmpty() },
+                                description = pl.description.ifBlank { cachedMetaHint?.description.orEmpty() },
+                                specialId = pl.specialId.ifBlank { cachedMetaHint?.specialId.orEmpty() },
+                                trackCount = if (trackList.isNotEmpty()) trackList.size else if (pl.trackCount > 0) pl.trackCount else (cachedMetaHint?.trackCount ?: 0),
+                                listCreateUserid = pl.listCreateUserid.ifBlank { parsedTargetGid?.ownerUid.orEmpty() },
+                                listCreateListid = pl.listCreateListid.ifBlank { parsedTargetGid?.ownerListId.orEmpty() }
                             )
                         }
                         val matchedFavorite = latestCloudPlaylists.firstOrNull { it.isFavorite && it.isSamePlaylistAs(baseResolved) }
@@ -678,7 +700,7 @@ class LibraryViewModel(
                         }
                         publishCloudPlaylists(userId, updatedCloud, persistToCache = false)
                         _librarySongs.value = trackList
-                        if (trackList.isNotEmpty()) {
+                        if (matchedFavorite != null && trackList.isNotEmpty()) {
                             VipManager.discoverCache.savePlaylistSongs(targetPlaylistId, trackList, allowEmpty = false)
                         }
                     }
@@ -956,16 +978,20 @@ class LibraryViewModel(
                         val songsDef = async { runCatching { VipManager.music.fetchPlaylistSongsAll(targetPlaylistId) }.getOrDefault(emptyList()) }
                         val extPlaylist = infoDef.await()
                         val trackList = songsDef.await()
-                        val resolvedPl = (extPlaylist ?: Playlist(
+                        val parsedGuestGid = Playlist.parseCollectionGid(targetPlaylistId)
+                        val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
+                        val resolvedPl = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
                             id = targetPlaylistId,
                             title = "精选歌单",
                             isCreatedByMe = false,
                             globalCollectionId = targetPlaylistId
                         )).let { pl ->
                             pl.copy(
-                                coverUrl = pl.coverUrl.ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
+                                coverUrl = pl.coverUrl.ifBlank { cachedMetaHint?.coverUrl.orEmpty() }
+                                    .ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
                                 trackCount = if (trackList.isNotEmpty()) trackList.size else pl.trackCount,
-                                listCreateListid = pl.listCreateListid.ifBlank { targetPlaylistId }
+                                listCreateUserid = pl.listCreateUserid.ifBlank { parsedGuestGid?.ownerUid.orEmpty() },
+                                listCreateListid = pl.listCreateListid.ifBlank { parsedGuestGid?.ownerListId.orEmpty() }
                             )
                         }
                         val updatedCloud = (latestCloudPlaylists.filterNot {
@@ -999,8 +1025,18 @@ class LibraryViewModel(
                 val extInfoDef: Deferred<Playlist?>? = if (targetPlaylistId != null && !isPureLocalTarget) {
                     async<Playlist?> { runCatching { VipManager.music.playlistInfo(targetPlaylistId) }.getOrNull() }
                 } else null
+                val cachedSpecialHint = if (targetPlaylistId != null && !isPureLocalTarget) {
+                    VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)?.specialId.orEmpty()
+                } else ""
                 val extSongsDef: Deferred<List<Song>>? = if (targetPlaylistId != null && !isPureLocalTarget) {
-                    async<List<Song>> { runCatching { VipManager.music.fetchPlaylistSongsAll(targetPlaylistId) }.getOrDefault(emptyList()) }
+                    async<List<Song>> {
+                        runCatching {
+                            VipManager.music.fetchPlaylistSongsAll(
+                                collectionId = targetPlaylistId,
+                                specialIdHint = cachedSpecialHint
+                            )
+                        }.getOrDefault(emptyList())
+                    }
                 } else null
 
                 val lists = VipManager.music.userPlaylists()
@@ -1020,7 +1056,7 @@ class LibraryViewModel(
                     "我创建的歌单" -> null
                     "收藏的歌单" -> null
                     else -> targetPlaylistId?.let { id ->
-                        lists.firstOrNull { it.matchesIdentifier(id) }
+                        lists.firstOrNull { (it.isCreatedByMe || it.isFavorite) && it.matchesIdentifier(id) }
                     }
                 }
                 when (section) {
@@ -1063,18 +1099,26 @@ class LibraryViewModel(
                                 )
                             }
                         } else if (targetPlaylistId != null) {
+                            val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
                             val extPlaylist = extInfoDef?.await()
                             val trackList = extSongsDef?.await().orEmpty()
-                            val baseResolved = (extPlaylist ?: Playlist(
+                            val parsedTargetGid = Playlist.parseCollectionGid(targetPlaylistId)
+                            val baseResolved = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
                                 id = targetPlaylistId,
                                 title = "精选歌单",
                                 isCreatedByMe = false,
                                 globalCollectionId = targetPlaylistId
                             )).let { pl ->
                                 pl.copy(
-                                    coverUrl = pl.coverUrl.ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
+                                    title = pl.title.ifBlank { cachedMetaHint?.title.orEmpty().ifBlank { "精选歌单" } },
+                                    coverUrl = pl.coverUrl.ifBlank { cachedMetaHint?.coverUrl.orEmpty() }
+                                        .ifBlank { trackList.firstOrNull()?.coverUrl.orEmpty() },
+                                    creatorName = pl.creatorName.ifBlank { cachedMetaHint?.creatorName.orEmpty() },
+                                    description = pl.description.ifBlank { cachedMetaHint?.description.orEmpty() },
+                                    specialId = pl.specialId.ifBlank { cachedMetaHint?.specialId.orEmpty() },
                                     trackCount = if (trackList.isNotEmpty()) trackList.size else pl.trackCount,
-                                    listCreateListid = pl.listCreateListid.ifBlank { targetPlaylistId }
+                                    listCreateUserid = pl.listCreateUserid.ifBlank { parsedTargetGid?.ownerUid.orEmpty() },
+                                    listCreateListid = pl.listCreateListid.ifBlank { parsedTargetGid?.ownerListId.orEmpty() }
                                 )
                             }
                             val matchedFavorite = lists.firstOrNull { it.isFavorite && it.isSamePlaylistAs(baseResolved) }

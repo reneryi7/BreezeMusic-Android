@@ -366,7 +366,9 @@ fun PlaylistDetailScreen(
                         trackCount = if (chosen.trackCount > 0) chosen.trackCount else lastKnownPlaylist!!.trackCount
                     )
                 } else {
-                    chosen ?: lastKnownPlaylist?.copy(isFavorite = false)
+                    chosen
+                        ?: lastKnownPlaylist?.copy(isFavorite = false)
+                        ?: viewModel.peekCachedPlaylistMeta(playlistId)?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L)
                 }
             }
         }

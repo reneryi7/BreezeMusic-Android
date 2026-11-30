@@ -154,9 +154,12 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         if (isLiked) {
             result.add("${uid}_like")
         }
-        val effectiveListId = playlist?.resolveEffectiveListId() ?: 0L
-        if (effectiveListId > 0L) {
-            result.add("${uid}_lid_$effectiveListId")
+        val allowUserLocalListIdKey = playlist == null || playlist.isCreatedByMe || playlist.isLiked
+        if (allowUserLocalListIdKey) {
+            val effectiveListId = playlist?.resolveEffectiveListId() ?: 0L
+            if (effectiveListId > 0L) {
+                result.add("${uid}_lid_$effectiveListId")
+            }
         }
         playlist?.candidateIdentityKeys()?.forEach { key ->
             result.add("${uid}_id_${key.lowercase(Locale.ROOT)}")

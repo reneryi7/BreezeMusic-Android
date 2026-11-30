@@ -107,9 +107,11 @@ class MusicApiRepository(
     internal val commentResolvedResourceCache = com.concept.music.util.BoundedLruCache<String, Pair<String, String>>(400)
 
     fun cacheCollectedPlaylistMeta(playlist: Playlist) {
-        val prev = playlist.candidateIdentityKeys().asSequence()
+        val cacheKeys = playlist.globalCacheKeys()
+        if (cacheKeys.isEmpty()) return
+        val prev = cacheKeys.asSequence()
             .mapNotNull { collectedPlaylistMetaCache[it] }
-            .firstOrNull()
+            .firstOrNull { it.isSamePlaylistAs(playlist) }
         val merged = if (prev != null) {
             playlist.copy(
                 coverUrl = playlist.coverUrl.ifBlank { prev.coverUrl },
@@ -127,22 +129,44 @@ class MusicApiRepository(
         } else {
             playlist
         }
-        merged.candidateIdentityKeys().forEach { key ->
+        merged.globalCacheKeys().forEach { key ->
             collectedPlaylistMetaCache[key] = merged
-        }
-        val cleanTitle = merged.title.trim()
-        if (cleanTitle.isNotEmpty() && cleanTitle != "精选歌单" && cleanTitle != "未命名歌单") {
-            collectedPlaylistMetaCache["title:${cleanTitle.lowercase()}"] = merged
         }
     }
 
     fun peekCollectedPlaylistMeta(playlist: Playlist): Playlist? {
-        for (k in playlist.candidateIdentityKeys()) {
-            collectedPlaylistMetaCache[k]?.let { return it }
+        for (k in playlist.globalCacheKeys()) {
+            val candidate = collectedPlaylistMetaCache[k] ?: continue
+            if (candidate.isSamePlaylistAs(playlist)) {
+                return candidate
+            }
         }
-        val cleanTitle = playlist.title.trim()
-        if (cleanTitle.isNotEmpty() && cleanTitle != "精选歌单" && cleanTitle != "未命名歌单") {
-            collectedPlaylistMetaCache["title:${cleanTitle.lowercase()}"]?.let { return it }
+        return null
+    }
+
+    fun peekCollectedPlaylistMetaById(rawId: String?): Playlist? {
+        val clean = rawId?.trim().orEmpty()
+        if (clean.isEmpty() || clean == "0") return null
+        val lookupKeys = LinkedHashSet<String>()
+        val cleanLower = clean.lowercase(java.util.Locale.ROOT)
+        val parsed = Playlist.parseCollectionGid(clean)
+        if (parsed != null) {
+            lookupKeys.add(cleanLower)
+            lookupKeys.add(parsed.canonicalCore)
+            lookupKeys.add(parsed.ownerCompositeKey)
+            if (parsed.isLegacySpecialCollection) {
+                lookupKeys.add("sid:${parsed.ownerListId}")
+            }
+        } else if (Playlist.isPositiveNumericId(clean)) {
+            lookupKeys.add("sid:$clean")
+        } else {
+            lookupKeys.add(cleanLower)
+        }
+        for (k in lookupKeys) {
+            val candidate = collectedPlaylistMetaCache[k] ?: continue
+            if (candidate.matchesIdentifier(clean)) {
+                return candidate
+            }
         }
         return null
     }
@@ -360,6 +384,7 @@ class MusicApiRepository(
         locallyUnfollowedArtistIds.clear()
         userTasteSeedsCache.clear()
         seenPersonalFmHashes.clear()
+        collectedPlaylistMetaCache.clear()
         commentResolvedResourceCache.clear()
         LocalBlacklistFilter.clear()
     }
@@ -605,7 +630,7 @@ class MusicApiRepository(
     session: KugouSession? = accounts.context()?.session,
     onProgress: ((List<Song>) -> Unit)? = null,
     specialIdHint: String = ""
-): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress)
+): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint)
     suspend fun playlistInfo(playlistId: String): Playlist? = playlistInfoImpl(playlistId)
     suspend fun enrichSongsPrivilegeLite(songs: List<Song>): List<Song> = enrichSongsPrivilegeLiteImpl(songs)
     suspend fun enrichSongsAlbumNamesBatch(songs: List<Song>): List<Song> = enrichSongsAlbumNamesBatchImpl(songs)

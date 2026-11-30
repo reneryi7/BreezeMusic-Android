@@ -881,10 +881,18 @@ internal fun MusicApiRepository.parsePlaylistItems(root: JsonObject): List<Playl
     val array = listOf("lists", "info", "data", "special").asSequence()
         .mapNotNull { dataObj.arr(it) ?: root.arr(it) }.firstOrNull() ?: return emptyList()
     return array.filter { it.isJsonObject }.map { it.asJsonObject }.mapNotNull { o ->
-        val gid = o.text("global_collection_id") ?: o.text("gid") ?: ""
-        val specialId = o.text("specialid") ?: o.text("id") ?: ""
+        val gid = (o.text("global_collection_id") ?: o.text("gid") ?: "").trim()
+        val specialId = (o.text("specialid")?.takeIf { it != "0" } ?: o.text("id")?.takeIf { it != "0" } ?: "").trim()
         val id = gid.ifBlank { specialId }
         if (id.isBlank()) return@mapNotNull null
+        val parsedGid = Playlist.parseCollectionGid(gid)
+        val createUserId = (o.text("suid")?.takeIf { it != "0" }
+            ?: o.text("userid")?.takeIf { it != "0" }
+            ?: parsedGid?.ownerUid
+            ?: "").trim()
+        val createListId = (o.text("slid")?.takeIf { it != "0" }
+            ?: parsedGid?.ownerListId
+            ?: if (parsedGid == null) specialId else "").trim()
         val name = (o.text("specialname") ?: o.text("name") ?: "精选歌单")
             .replace("<em>", "").replace("</em>", "").trim()
         val coverRaw = o.text("img") ?: o.text("pic") ?: o.text("imgurl") ?: o.text("cover") ?: o.text("flexible_cover")
@@ -909,10 +917,10 @@ internal fun MusicApiRepository.parsePlaylistItems(root: JsonObject): List<Playl
                 creatorName = creator,
                 isCreatedByMe = false,
                 isFavorite = false,
-                globalCollectionId = gid.ifBlank { id },
-                listCreateUserid = o.text("suid") ?: o.text("userid") ?: "",
-                listCreateListid = specialId,
-                listCreateGid = gid.ifBlank { id },
+                globalCollectionId = gid,
+                listCreateUserid = createUserId,
+                listCreateListid = createListId,
+                listCreateGid = gid,
                 specialId = specialId
             )
         )

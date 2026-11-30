@@ -315,7 +315,7 @@ object KugouShareLinkParser {
         if (gcid.isNotBlank() || specialId.isNotBlank() || (isPlaylistPath && listId.isNotBlank())) {
             val resolvedSpecialId = specialId.ifBlank {
                 if (gcid.startsWith("collection_", ignoreCase = true)) {
-                    gcid.split("_").getOrNull(3)?.takeIf { it.all(Char::isDigit) }.orEmpty()
+                    Playlist.extractLegacySpecialIdFromGid(gcid).orEmpty()
                 } else {
                     listId.takeIf { it.all(Char::isDigit) && it != "2" && it != "0" }.orEmpty()
                 }
@@ -398,9 +398,9 @@ object KugouShareLinkParser {
 
         if (cmdStr in listOf("302", "103302", "314") || gcid.isNotBlank() || (specialId.isNotBlank() && specialId != "0")) {
             val cleanSpecialId = specialId.takeIf { it != "0" }
-                ?: listId.takeIf { it != "0" && it != "2" }
-                ?: if (gcid.startsWith("collection_", ignoreCase = true)) {
-                    gcid.split("_").getOrNull(3)?.takeIf { it.all(Char::isDigit) }.orEmpty()
+                ?: Playlist.extractLegacySpecialIdFromGid(gcid)
+                ?: if (!gcid.startsWith("collection_", ignoreCase = true)) {
+                    listId.takeIf { it != "0" && it != "2" }.orEmpty()
                 } else ""
             return ParsedKugouShareDescriptor.PlaylistDescriptor(
                 globalCollectionId = gcid,

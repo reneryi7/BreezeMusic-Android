@@ -825,12 +825,12 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
     }
 
     // 备用 2：提取真实 specialid（优先从缓存或 /v3/get_list_info 反查，切勿将 collection_3_uid_279_0 中的 279 误当成 specialid）走 CDN 歌单曲目接口 (/api/v3/special/song) 多页拉取
-    val numericSpecialId = specialIdHint.trim().takeIf { it.isNotBlank() && it != "0" && it.all(Char::isDigit) }
-        ?: collectionId.trim().takeIf { it.isNotBlank() && it != "0" && it.all(Char::isDigit) }
-        ?: collectedPlaylistMetaCache[collectionId.trim().lowercase()]?.specialId?.trim()?.takeIf { it.isNotBlank() && it != "0" && it.all(Char::isDigit) }
-        ?: collectedPlaylistMetaCache[effectiveGid.trim().lowercase()]?.specialId?.trim()?.takeIf { it.isNotBlank() && it != "0" && it.all(Char::isDigit) }
-        ?: runCatching { playlistInfo(effectiveGid)?.specialId?.trim() }.getOrNull()?.takeIf { it.isNotBlank() && it != "0" && it.all(Char::isDigit) }
-        ?: effectiveGid.split("_").getOrNull(3)?.takeIf { it.all { ch -> ch.isDigit() } }
+    val numericSpecialId = specialIdHint.trim().takeIf { Playlist.isPositiveNumericId(it) }
+        ?: collectionId.trim().takeIf { Playlist.isPositiveNumericId(it) }
+        ?: peekCollectedPlaylistMetaById(collectionId)?.specialId?.trim()?.takeIf { Playlist.isPositiveNumericId(it) }
+        ?: peekCollectedPlaylistMetaById(effectiveGid)?.specialId?.trim()?.takeIf { Playlist.isPositiveNumericId(it) }
+        ?: runCatching { playlistInfo(effectiveGid)?.specialId?.trim() }.getOrNull()?.takeIf { Playlist.isPositiveNumericId(it) }
+        ?: Playlist.extractLegacySpecialIdFromGid(effectiveGid)
     if (!numericSpecialId.isNullOrBlank()) {
         val cdnSongs = mutableListOf<Song>()
         val cdnSeen = mutableSetOf<String>()
@@ -949,10 +949,11 @@ internal suspend fun MusicApiRepository.playlistInfoImpl(playlistId: String): Pl
         }
     }
 
-    // 备用：CDN 歌单详情接口 (/api/v3/special/info)
-    val numericSpecialId = gatewayPlaylist?.specialId?.takeIf { it.isNotBlank() && it.all { ch -> ch.isDigit() } }
-        ?: playlistId.takeIf { it.all { ch -> ch.isDigit() } }
-        ?: playlistId.split("_").getOrNull(3)?.takeIf { it.all { ch -> ch.isDigit() } }
+    // 备用：CDN 歌单详情接口 (/api/v3/special/info) —— 仅在拥有可信全局 specialId 时调用，严禁把 collection_3_ 的局部 listid 误作 specialId
+    val numericSpecialId = gatewayPlaylist?.specialId?.trim()?.takeIf { Playlist.isPositiveNumericId(it) }
+        ?: playlistId.trim().takeIf { Playlist.isPositiveNumericId(it) }
+        ?: peekCollectedPlaylistMetaById(playlistId)?.specialId?.trim()?.takeIf { Playlist.isPositiveNumericId(it) }
+        ?: Playlist.extractLegacySpecialIdFromGid(playlistId)
     if (!numericSpecialId.isNullOrBlank()) {
         val cdnPlaylist = runCatching {
             val response = transport.callAdvanced(
@@ -975,7 +976,10 @@ internal suspend fun MusicApiRepository.playlistInfoImpl(playlistId: String): Pl
             val desc = infoObj.text("intro") ?: ""
             val playCnt = infoObj.text("playcount") ?: ""
             val createUid = infoObj.text("suid") ?: infoObj.text("userid") ?: infoObj.text("uid") ?: ""
-            val createListId = infoObj.text("slid")?.takeIf { it != "0" } ?: numericSpecialId
+            val parsedCdnGid = Playlist.parseCollectionGid(gid)
+            val createListId = infoObj.text("slid")?.takeIf { it != "0" }
+                ?: parsedCdnGid?.ownerListId
+                ?: if (parsedCdnGid == null) numericSpecialId else ""
             val creator = infoObj.text("nickname") ?: infoObj.text("username") ?: infoObj.text("user_name") ?: ""
             Playlist(
                 id = gid.ifBlank { playlistId },
@@ -989,32 +993,35 @@ internal suspend fun MusicApiRepository.playlistInfoImpl(playlistId: String): Pl
                 isFavorite = false,
                 isLiked = false,
                 globalCollectionId = gid.ifBlank { playlistId },
-                listCreateUserid = createUid,
+                listCreateUserid = createUid.ifBlank { parsedCdnGid?.ownerUid.orEmpty() },
                 listCreateListid = createListId,
                 listCreateGid = gid.ifBlank { playlistId },
                 specialId = numericSpecialId
             )
         }.getOrNull()
         if (cdnPlaylist != null) {
-            val mergedCdn = if (gatewayPlaylist != null) {
-                val effectiveGid = if (gatewayPlaylist.globalCollectionId.startsWith("collection_", ignoreCase = true)) {
-                    gatewayPlaylist.globalCollectionId
-                } else {
-                    cdnPlaylist.globalCollectionId.ifBlank { gatewayPlaylist.globalCollectionId }
-                }
-                gatewayPlaylist.copy(
-                    description = gatewayPlaylist.description.ifBlank { cdnPlaylist.description },
-                    coverUrl = gatewayPlaylist.coverUrl.ifBlank { cdnPlaylist.coverUrl },
-                    trackCount = if (gatewayPlaylist.trackCount > 0) gatewayPlaylist.trackCount else cdnPlaylist.trackCount,
-                    globalCollectionId = effectiveGid,
-                    listCreateGid = effectiveGid,
-                    listCreateUserid = gatewayPlaylist.listCreateUserid.ifBlank { cdnPlaylist.listCreateUserid },
-                    listCreateListid = gatewayPlaylist.listCreateListid.ifBlank { cdnPlaylist.listCreateListid },
-                    specialId = gatewayPlaylist.specialId.ifBlank { cdnPlaylist.specialId }
-                )
-            } else cdnPlaylist
-            cacheCollectedPlaylistMeta(mergedCdn)
-            return mergedCdn
+            val isCompatibleWithGateway = gatewayPlaylist == null || gatewayPlaylist.isSamePlaylistAs(cdnPlaylist)
+            if (isCompatibleWithGateway) {
+                val mergedCdn = if (gatewayPlaylist != null) {
+                    val effectiveGid = if (gatewayPlaylist.globalCollectionId.startsWith("collection_", ignoreCase = true)) {
+                        gatewayPlaylist.globalCollectionId
+                    } else {
+                        cdnPlaylist.globalCollectionId.ifBlank { gatewayPlaylist.globalCollectionId }
+                    }
+                    gatewayPlaylist.copy(
+                        description = gatewayPlaylist.description.ifBlank { cdnPlaylist.description },
+                        coverUrl = gatewayPlaylist.coverUrl.ifBlank { cdnPlaylist.coverUrl },
+                        trackCount = if (gatewayPlaylist.trackCount > 0) gatewayPlaylist.trackCount else cdnPlaylist.trackCount,
+                        globalCollectionId = effectiveGid,
+                        listCreateGid = effectiveGid,
+                        listCreateUserid = gatewayPlaylist.listCreateUserid.ifBlank { cdnPlaylist.listCreateUserid },
+                        listCreateListid = gatewayPlaylist.listCreateListid.ifBlank { cdnPlaylist.listCreateListid },
+                        specialId = gatewayPlaylist.specialId.ifBlank { cdnPlaylist.specialId }
+                    )
+                } else cdnPlaylist
+                cacheCollectedPlaylistMeta(mergedCdn)
+                return mergedCdn
+            }
         }
     }
 

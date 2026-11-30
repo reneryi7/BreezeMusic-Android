@@ -527,7 +527,14 @@ internal fun LibraryViewModel.reorderPlaylistSongsImpl(
                 _likedSongs.value = refreshedCloudTracks
                 VipManager.discoverCache.saveLikedSongs(uid, refreshedCloudTracks)
             } else {
-                resolvedPlaylist.candidateIdentityKeys().forEach { cacheKey ->
+                buildSet {
+                    if (resolvedPlaylist.id.isNotBlank()) add(resolvedPlaylist.id.trim())
+                    if (resolvedPlaylist.globalCollectionId.isNotBlank()) add(resolvedPlaylist.globalCollectionId.trim())
+                    if (resolvedPlaylist.listCreateGid.isNotBlank()) add(resolvedPlaylist.listCreateGid.trim())
+                    if (resolvedPlaylist.isCreatedByMe && resolvedPlaylist.listId > 0L) {
+                        add(resolvedPlaylist.listId.toString())
+                    }
+                }.forEach { cacheKey ->
                     VipManager.discoverCache.savePlaylistSongs(cacheKey, refreshedCloudTracks)
                 }
             }

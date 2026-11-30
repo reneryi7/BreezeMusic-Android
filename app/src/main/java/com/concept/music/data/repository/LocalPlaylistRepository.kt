@@ -85,6 +85,7 @@ class LocalPlaylistRepository(
 
         fun buildCloudPlaylistBindingKeys(userId: String?, playlist: Playlist): List<String> {
             if (playlist.isPureLocalPlaylist) return emptyList()
+            if (!playlist.isCreatedByMe && !playlist.isLiked) return emptyList()
             val uid = userId?.trim()?.takeIf { it.isNotEmpty() } ?: "guest"
             val result = LinkedHashSet<String>()
             val effectiveLid = playlist.resolveEffectiveListId()

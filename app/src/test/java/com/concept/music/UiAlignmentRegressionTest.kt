@@ -1970,27 +1970,60 @@ class UiAlignmentRegressionTest {
 
     @Test
     fun `六大核心体验与声学优化回归验证`() {
-        // 1. 验证歌单多源身份标识匹配 (specialId / global_collection_id / list_create_gid / 标题)
-        val searchedPl = Playlist(
-            id = "5201314",
-            title = "鹿晗生日快乐 | 以音符为箭矢，直达你心跳的靶心",
+        // 1. 验证歌单多源身份标识匹配 (collection_1 / collection_3 / specialId / listId 命名空间严格隔离)
+        val searchedLegacyPl = Playlist(
+            id = "215495",
+            title = "鹿晗，一鹿有你",
             coverUrl = "https://imge.kugou.com/stdmusic/400/2026/luhan.jpg",
-            trackCount = 26,
+            trackCount = 20,
             isCreatedByMe = false,
             isFavorite = false,
-            listCreateListid = "5201314"
+            specialId = "215495"
         )
-        val cloudCollectedPl = Playlist(
-            id = "collection_3_888999_5201314_0",
-            title = "鹿晗生日快乐 | 以音符为箭矢，直达你心跳的靶心",
+        val cloudLegacyCollectedPl = Playlist(
+            id = "collection_1_906538695_215495_0",
+            title = "鹿晗，一鹿有你",
             isCreatedByMe = false,
             isFavorite = true,
             listId = 990011L,
-            globalCollectionId = "collection_3_888999_5201314_0",
-            listCreateGid = "collection_3_888999_5201314_0"
+            globalCollectionId = "collection_1_906538695_215495_0",
+            listCreateGid = "collection_1_906538695_215495_0"
         )
-        assertTrue("云端 GID 歌单应能直接匹配数字 specialId", cloudCollectedPl.matchesIdentifier("5201314"))
-        assertTrue("搜索歌单与云端已收藏歌单应识别为同一歌单", searchedPl.isSamePlaylistAs(cloudCollectedPl))
+        assertTrue("老版 collection_1 GID 歌单应能直接匹配数字 specialId", cloudLegacyCollectedPl.matchesIdentifier("215495"))
+        assertTrue("老版搜索歌单与云端已收藏歌单应识别为同一歌单", searchedLegacyPl.isSamePlaylistAs(cloudLegacyCollectedPl))
+
+        val searchedModernPl = Playlist(
+            id = "collection_3_847040083_40_0",
+            title = "鹿晗 | 私藏歌单✨",
+            isCreatedByMe = false,
+            isFavorite = false,
+            globalCollectionId = "collection_3_847040083_40_0",
+            listCreateGid = "collection_3_847040083_40_0",
+            listCreateUserid = "847040083",
+            listCreateListid = "40",
+            specialId = "7947162"
+        )
+        val unrelatedCollectedSameLocalSlot = Playlist(
+            id = "collection_3_1512439560_1437_0",
+            title = "『高燃踩点』以凡人之力 比肩神明",
+            isCreatedByMe = false,
+            isFavorite = true,
+            listId = 40L,
+            globalCollectionId = "collection_3_1512439560_1437_0",
+            listCreateGid = "collection_3_1512439560_1437_0",
+            listCreateUserid = "1512439560",
+            listCreateListid = "1437",
+            specialId = "3733977"
+        )
+        assertTrue("携带显式 specialId 的 collection_3 歌单应能匹配其自身 specialId", searchedModernPl.matchesIdentifier("7947162"))
+        assertFalse(
+            "collection_3 第 4 段局部号 40 绝不可撞号命中当前账号 listId=40 的已收藏歌单",
+            unrelatedCollectedSameLocalSlot.matchesIdentifier("collection_3_847040083_40_0")
+        )
+        assertFalse(
+            "不同 collection_3 GID 的两个歌单绝不可因 listId 与 parts[3] 相同被误判为同一歌单",
+            searchedModernPl.isSamePlaylistAs(unrelatedCollectedSameLocalSlot)
+        )
 
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile

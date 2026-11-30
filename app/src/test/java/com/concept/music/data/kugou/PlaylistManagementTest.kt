@@ -700,4 +700,201 @@ class PlaylistManagementTest {
         assertEquals(1, imported)
         assertTrue("导入歌单后应自动触发 /v1/modify_list_pic 同步封面", modifyPicAttempts >= 3)
     }
+
+    @Test
+    fun playlistIdentityNamespacePreventsCollection3LocalSlotCollisionsAndMetaCacheCrossTalk() = runTest {
+        val requestedPaths = mutableListOf<String>()
+        val requestedQueries = mutableListOf<Map<String, String>>()
+
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse {
+                requestedPaths.add(path)
+                requestedQueries.add(query)
+                return when (path) {
+                    "/v1/search/special" -> ApiResponse(
+                        JsonParser.parseString(
+                            """
+                            {
+                              "status": 1,
+                              "data": {
+                                "lists": [
+                                  {
+                                    "specialname": "鹿晗 | 私藏歌单✨",
+                                    "nickname": "Im芦怡_777",
+                                    "specialid": 7947162,
+                                    "suid": "847040083",
+                                    "song_count": 56,
+                                    "gid": "collection_3_847040083_40_0",
+                                    "img": "http://c1.kgimg.com/custom/150/20240908/a.jpg"
+                                  },
+                                  {
+                                    "specialname": "鹿晗 | 纵使南风千万起  我的眼里只有你💫",
+                                    "nickname": "唯鹿",
+                                    "specialid": 3440852,
+                                    "suid": "899674662",
+                                    "song_count": 83,
+                                    "gid": "collection_3_899674662_40_0",
+                                    "img": "http://c1.kgimg.com/custom/150/20240908/b.jpg"
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent()
+                        ).asJsonObject
+                    )
+                    "/v3/get_list_info" -> ApiResponse(
+                        JsonParser.parseString(
+                            """
+                            {
+                              "status": 1,
+                              "data": [
+                                {
+                                  "name": "无专题号用户公开歌单",
+                                  "list_create_userid": 847040083,
+                                  "list_create_listid": 40,
+                                  "specialid": 0,
+                                  "count": 12,
+                                  "intro": "",
+                                  "global_collection_id": "collection_3_847040083_40_0",
+                                  "list_create_gid": "collection_3_847040083_40_0"
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        ).asJsonObject
+                    )
+                    "/api/v3/special/song" -> ApiResponse(
+                        JsonParser.parseString(
+                            """
+                            {
+                              "status": 1,
+                              "data": {
+                                "info": [
+                                  {
+                                    "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                    "filename": "鹿晗 - 勋章",
+                                    "duration": 213
+                                  }
+                                ]
+                              }
+                            }
+                            """.trimIndent()
+                        ).asJsonObject
+                    )
+                    else -> ApiResponse(JsonParser.parseString("""{"status":0,"data":{}}""").asJsonObject)
+                }
+            }
+        }
+
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 1. 复现视频场景：用户已收藏歌单在当前账号分配的 listId=40，搜索结果歌单的 collection_3 第 4 段也为 40
+        val collectedIronMan = Playlist(
+            id = "collection_3_1512439560_1437_0",
+            title = "『高燃踩点』以凡人之力 比肩神明",
+            creatorName = "云边有个小卖部",
+            trackCount = 26,
+            isCreatedByMe = false,
+            isFavorite = true,
+            listId = 40L,
+            globalCollectionId = "collection_3_1512439560_1437_0",
+            listCreateGid = "collection_3_1512439560_1437_0",
+            listCreateUserid = "1512439560",
+            listCreateListid = "1437",
+            specialId = "3733977"
+        )
+        repo.cacheCollectedPlaylistMeta(collectedIronMan)
+
+        val searchItems = repo.searchPlaylists("鹿晗", page = 1, pageSize = 10)
+        assertEquals(2, searchItems.size)
+        assertEquals("collection_3_847040083_40_0", searchItems[0].id)
+        assertEquals("collection_3_899674662_40_0", searchItems[1].id)
+
+        // 验证三者身份严格隔离、绝不跨号匹配
+        assertFalse(collectedIronMan.matchesIdentifier("collection_3_847040083_40_0"))
+        assertFalse(collectedIronMan.matchesIdentifier("collection_3_899674662_40_0"))
+        assertTrue(collectedIronMan.matchesIdentifier("collection_3_1512439560_1437_0"))
+        assertTrue(collectedIronMan.matchesIdentifier("collection_3_1512439560_1437"))
+        assertTrue(collectedIronMan.matchesIdentifier("3733977"))
+
+        // 验证内存元信息缓存中两个 parts[3]=40 的搜索歌单以及 listId=40 的已收藏歌单完全独立、互不串味
+        val cachedLu1 = repo.peekCollectedPlaylistMetaById("collection_3_847040083_40_0")
+        val cachedLu2 = repo.peekCollectedPlaylistMetaById("collection_3_899674662_40_0")
+        val cachedIron = repo.peekCollectedPlaylistMetaById("collection_3_1512439560_1437_0")
+        assertNotNull(cachedLu1)
+        assertNotNull(cachedLu2)
+        assertNotNull(cachedIron)
+        assertEquals("鹿晗 | 私藏歌单✨", cachedLu1?.title)
+        assertEquals("7947162", cachedLu1?.specialId)
+        assertEquals("40", cachedLu1?.listCreateListid)
+        assertEquals(0L, cachedLu1?.listId)
+        assertEquals("鹿晗 | 纵使南风千万起  我的眼里只有你💫", cachedLu2?.title)
+        assertEquals("3440852", cachedLu2?.specialId)
+        assertEquals("『高燃踩点』以凡人之力 比肩神明", cachedIron?.title)
+        assertEquals(40L, cachedIron?.listId)
+        assertFalse(cachedLu1!!.isSamePlaylistAs(cachedLu2))
+        assertFalse(cachedLu1.isSamePlaylistAs(collectedIronMan))
+
+        // 验证未收藏外部歌单的 resolveEffectiveListId 绝不把原作者局部号 40 冒充为当前用户的 listId
+        assertEquals(0L, cachedLu1.resolveEffectiveListId())
+        assertEquals(40L, collectedIronMan.resolveEffectiveListId())
+        val myOwnGidOnlyPl = Playlist(
+            id = "collection_3_10086_40_0",
+            title = "我自建的40号歌单",
+            isCreatedByMe = true,
+            listId = 0L,
+            globalCollectionId = "collection_3_10086_40_0"
+        )
+        assertEquals(40L, myOwnGidOnlyPl.resolveEffectiveListId())
+
+        // 验证封面覆盖键与本地曲目挂载键不会将当前用户的 40 号自建歌单误套用到外部歌单上
+        val coverRepo = com.concept.music.data.repository.PlaylistCoverOverrideRepository(context = null)
+        val ownKeys = coverRepo.buildStorageKeys("10086", myOwnGidOnlyPl, myOwnGidOnlyPl.id).toSet()
+        val extKeys = coverRepo.buildStorageKeys("10086", cachedLu1, cachedLu1.id).toSet()
+        assertTrue("自建歌单与外部撞号歌单的封面覆盖键不得有任何交集", ownKeys.intersect(extKeys).isEmpty())
+        assertTrue(
+            "外部非自建歌单绝不应绑定当前用户的本地挂载曲目键",
+            com.concept.music.data.repository.LocalPlaylistRepository.buildCloudPlaylistBindingKeys("10086", cachedLu1).isEmpty()
+        )
+
+        // 2. 清空缓存后，当 /v3/get_list_info 返回 specialid=0 且 intro 为空时，绝不能把 collection_3 的 parts[3]=40 错当 specialid 请求 CDN
+        repo.onAccountChanged()
+        requestedPaths.clear()
+        requestedQueries.clear()
+        val infoWithoutSpecial = repo.playlistInfo("collection_3_847040083_40_0")
+        assertNotNull(infoWithoutSpecial)
+        assertFalse(
+            "playlistInfo 绝不可将 collection_3 的局部号 40 误作 specialid 请求 /api/v3/special/info",
+            requestedPaths.contains("/api/v3/special/info")
+        )
+
+        // 3. 验证 fetchPlaylistSongsAll 门面正确透传 specialIdHint（且不传时绝不把 collection_3 的 40 当 specialid）
+        requestedPaths.clear()
+        requestedQueries.clear()
+        val tracksWithoutHint = repo.fetchPlaylistSongsAll("collection_3_847040083_40_0")
+        assertTrue("无有效 specialId 且主接口失败时不应误用 40 拉取 /api/v3/special/song", tracksWithoutHint.isEmpty())
+        assertFalse(requestedPaths.contains("/api/v3/special/song"))
+
+        val tracksWithHint = repo.fetchPlaylistSongsAll(
+            collectionId = "collection_3_847040083_40_0",
+            specialIdHint = "7947162"
+        )
+        assertEquals(1, tracksWithHint.size)
+        val cdnSongIdx = requestedPaths.indexOf("/api/v3/special/song")
+        assertTrue("传入有效 specialIdHint 后应透传至备用 /api/v3/special/song", cdnSongIdx >= 0)
+        assertEquals("7947162", requestedQueries[cdnSongIdx]["specialid"])
+    }
 }
