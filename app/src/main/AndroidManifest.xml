@@ -33,6 +33,9 @@
     <application
         android:name=".ConceptMusicApp"
         android:allowBackup="false"
+        android:hasFragileUserData="false"
+        android:rollbackDataPolicy="wipe"
+        android:appCategory="audio"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"

@@ -618,9 +618,12 @@ class SecurityHardeningTest {
             assertTrue("network_security_config.xml 必须包含受保护域名 $mustProtectDomain", netSecXml.contains(mustProtectDomain))
         }
 
-        // Android 12+ (targetSdk=34) D2D / 云备份防提取规则校验
+        // Android 12+ (targetSdk=34) D2D / 云备份防提取规则与彻底卸载无残留策略校验
         val manifestXml = File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue(manifestXml.contains("""android:allowBackup="false""""))
+        assertTrue(manifestXml.contains("""android:hasFragileUserData="false""""))
+        assertTrue(manifestXml.contains("""android:rollbackDataPolicy="wipe""""))
+        assertTrue(manifestXml.contains("""android:appCategory="audio""""))
         assertTrue(manifestXml.contains("""android:dataExtractionRules="@xml/data_extraction_rules""""))
         assertTrue(manifestXml.contains("""android:fullBackupContent="@xml/backup_rules""""))
 
