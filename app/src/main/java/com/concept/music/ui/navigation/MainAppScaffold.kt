@@ -24,8 +24,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +37,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.abs
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -92,6 +98,59 @@ internal fun mainTabIndex(route: String): Int = when (route) {
     else -> -1
 }
 
+internal data class MainTabLayerTransform(
+    val translationX: Float,
+    val scale: Float,
+    val alpha: Float,
+    val zIndex: Float
+)
+
+/**
+ * 计算「发现 (0) ↔ 我的 (1)」同平面 100% 满屏宽左右滑动的 GPU 图层变换参数：
+ * - 两页始终保持 100% 满屏尺寸，仅通过水平位移 (`dir * fullWidth`)、微景深缩放与柔和平滑淡入淡出完成切换；
+ * - 彻底绕开 navigation-compose 2.7.7 NavHost 兜底分支隐式开启 SizeTransform(clip=true) 导致的居中裁剪窗口扩散缺陷 (b/550924680)。
+ */
+internal fun computeMainTabLayerTransform(
+    tabIndex: Int,
+    progress: Float,
+    fullWidth: Float,
+    selectedTab: Int
+): MainTabLayerTransform {
+    val dir = tabIndex - progress
+    val dist = abs(dir).coerceIn(0f, 1f)
+    val scale = 1f - 0.035f * dist
+    val alpha = (1f - dist * dist).coerceIn(0f, 1f)
+    return MainTabLayerTransform(
+        translationX = dir * fullWidth,
+        scale = scale,
+        alpha = alpha,
+        zIndex = if (tabIndex == selectedTab) 1f else 0f
+    )
+}
+
+internal fun shouldRenderMainTab(
+    tabIndex: Int,
+    selectedTab: Int,
+    progress: Float,
+    isAnimating: Boolean
+): Boolean {
+    if (tabIndex == selectedTab) return true
+    return isAnimating || abs(progress - selectedTab.toFloat()) > 0.0005f
+}
+
+internal fun resolveEffectiveMainRoute(
+    navRoute: String,
+    selectedMainTab: Int,
+    navMode: com.concept.music.ui.theme.ConceptNavigationMode
+): String {
+    if (navRoute == Screen.Discover.route &&
+        navMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME
+    ) {
+        return if (selectedMainTab == 1) Screen.Library.route else Screen.Discover.route
+    }
+    return navRoute
+}
+
 internal data class ResourceCommentOverlayTarget(
     val targetType: CommentTargetType,
     val resourceId: String,
@@ -136,9 +195,18 @@ internal fun MainAppScaffold(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val navMode = adaptiveInfo.navigationMode
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Screen.Discover.route
+    var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
+    val tabSaveableStateHolder = rememberSaveableStateHolder()
+    val navRoute = navBackStackEntry?.destination?.route ?: Screen.Discover.route
+    val currentRoute = resolveEffectiveMainRoute(
+        navRoute = navRoute,
+        selectedMainTab = selectedMainTab,
+        navMode = navMode
+    )
 
     LaunchedEffect(currentRoute) {
         libraryViewModel.onLoginRoute(currentRoute == "login")
@@ -390,6 +458,21 @@ internal fun MainAppScaffold(
         }
     }
 
+    // 在主路由停留在「我的」页且无任何上层浮层时，按系统返回键平滑水平滑回「发现」页（与历史回退栈体验保持一致）
+    androidx.activity.compose.BackHandler(
+        enabled = navRoute == Screen.Discover.route &&
+            navMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME &&
+            selectedMainTab == 1 &&
+            !isMainSubSheetOpen &&
+            !showNowPlaying &&
+            !showCommentsScreen &&
+            !showViperEffectOverlay &&
+            !showGlobalQueueSheet &&
+            !reopenNowPlayingOnSameRouteBack
+    ) {
+        selectedMainTab = 0
+    }
+
     androidx.activity.compose.BackHandler(enabled = reopenNowPlayingOnSameRouteBack && !showNowPlaying) {
         reopenNowPlayingOnSameRouteBack = false
         showNowPlaying = true
@@ -502,20 +585,6 @@ internal fun MainAppScaffold(
         navController.navigate("login") { launchSingleTop = true }
     }
 
-    val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
-    val navMode = adaptiveInfo.navigationMode
-
-    // 当平板旋转至横屏双栏平铺模式（发现+我的同屏展示）且当前停留在独立 library 路由时，自动归并至主路由
-    LaunchedEffect(navMode, currentRoute) {
-        if (navMode == com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME && currentRoute == Screen.Library.route) {
-            navController.navigate(Screen.Discover.route) {
-                popUpTo(navController.graph.startDestinationId) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
-        }
-    }
-
     val isSubDetail = currentRoute.startsWith("playlist_detail") ||
         currentRoute.startsWith("album_detail") ||
         currentRoute.startsWith("artist_detail") ||
@@ -539,19 +608,91 @@ internal fun MainAppScaffold(
     val showBottomNavBar = navMode == com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR &&
         showFloatingMiniBar && !isSubDetail && !showNowPlaying && !showViperEffectOverlay
 
-    // 监测底部「发现 ↔ 我的」同平面主页面切换，驱动 120Hz 绘制期水平方向动态虚化 (RenderEffect Motion Blur)
-    val activeMainTab = mainTabIndex(currentRoute)
-    var lastObservedMainTab by remember { mutableIntStateOf(activeMainTab.coerceAtLeast(0)) }
-    val mainTabBlurPulse = remember { Animatable(0f) }
-    LaunchedEffect(activeMainTab) {
-        if (activeMainTab >= 0 && activeMainTab != lastObservedMainTab) {
-            lastObservedMainTab = activeMainTab
-            mainTabBlurPulse.snapTo(1f)
-            mainTabBlurPulse.animateTo(
-                targetValue = 0f,
-                animationSpec = ConceptMotion.coplanarTabSpring()
-            )
-        }
+    val baseHomeOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null
+
+    val renderDiscoverScreen: @Composable (isTabActive: Boolean, modifier: Modifier) -> Unit = { isTabActive, paneModifier ->
+        HomeScreen(
+            viewModel = homeViewModel,
+            onSongClick = { song, list ->
+                musicPlayerViewModel.playSong(song, list)
+            },
+            onPlayPersonalFm = { song, list ->
+                musicPlayerViewModel.playSong(song, list, isPersonalFm = true)
+            },
+            onSearchClick = {
+                searchViewModel.resetTabToDefault()
+                navController.navigate("search") { launchSingleTop = true }
+            },
+            onOpenDailyRecommend = {
+                navController.navigate("daily_recommend") { launchSingleTop = true }
+            },
+            onOpenNewSongExpress = {
+                navController.navigate("new_song_express") { launchSingleTop = true }
+            },
+            onOpenRank = { rankId ->
+                navController.navigate("rank_detail/$rankId") { launchSingleTop = true }
+            },
+            onOpenRadio = { channelId ->
+                val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
+                navController.navigate("radio_station/$target") { launchSingleTop = true }
+            },
+            currentSong = currentSong,
+            isPlaying = isPlaying,
+            onTogglePlayPause = { musicPlayerViewModel.togglePlayPause() },
+            onSongMoreClick = { song ->
+                actionSheetSong = song
+                actionSheetRemoveCallback = null
+            },
+            isOverlayOpen = baseHomeOverlayOpen || !isTabActive,
+            onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
+            modifier = paneModifier
+        )
+    }
+
+    val renderLibraryScreen: @Composable (isTabActive: Boolean, modifier: Modifier) -> Unit = { isTabActive, paneModifier ->
+        LibraryScreen(
+            viewModel = libraryViewModel,
+            onLogin = openLogin,
+            onAccounts = { navController.navigate("accounts") { launchSingleTop = true } },
+            onOpenPlaylist = { playlistId ->
+                navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
+            },
+            onOpenSearch = {
+                searchViewModel.resetTabToDefault()
+                navController.navigate("search") { launchSingleTop = true }
+            },
+            onOpenSettings = {
+                navController.navigate("settings") { launchSingleTop = true }
+            },
+            onOpenDownloadQueue = {
+                navController.navigate("download_queue") { launchSingleTop = true }
+            },
+            onOpenVipCenter = {
+                navController.navigate("vip_center") { launchSingleTop = true }
+            },
+            onOpenArtist = { artistId ->
+                navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
+            },
+            onOpenAlbum = { albumId ->
+                navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
+            },
+            onPlaySong = { song, list ->
+                musicPlayerViewModel.playSong(song, list)
+            },
+            onOpenCloudDisk = {
+                navController.navigate("cloud_disk") { launchSingleTop = true }
+            },
+            onOpenListenRank = {
+                navController.navigate("listen_rank") { launchSingleTop = true }
+            },
+            onOpenPlaylistSortSheet = { isCreated ->
+                isGlobalSheetDismissing = false
+                globalPlaylistSortIsCreatedByMe = isCreated
+            },
+            isOverlayOpen = baseHomeOverlayOpen || !isTabActive,
+            onSubSheetOpenChanged = { isLibrarySubSheetOpen = it },
+            modifier = paneModifier
+        )
     }
 
     // 根容器铺设主题背景色，且主界面保持 100% 满幅尺寸不内缩，彻底杜绝全屏浮层进出时四周露出窗口白边
@@ -572,179 +713,78 @@ internal fun MainAppScaffold(
                 NavHost(
                     navController = navController,
                     startDestination = Screen.Discover.route,
+                    contentAlignment = Alignment.TopStart,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize()
-                    .graphicsLayer {
-                        val pulse = mainTabBlurPulse.value.coerceIn(0f, 1f)
-                        val blurX = pulse * 16f * this.density
-                        applyDirectionalMotionBlur(blurX = blurX, blurY = blurX * 0.08f)
-                    },
+                        .fillMaxSize(),
                 enterTransition = {
-                    val initial = initialState.destination.route.orEmpty()
-                    val target = targetState.destination.route.orEmpty()
-                    val initTab = mainTabIndex(initial)
-                    val tgtTab = mainTabIndex(target)
-                    if (initTab >= 0 && tgtTab >= 0) {
-                        // 一级底部 Tab 切换（发现 ↔ 我的）：与底栏胶囊同向的 100% 同平面左右弹性滑动 + 方向虚化
-                        val dir = if (tgtTab >= initTab) 1 else -1
-                        slideInHorizontally(
-                            initialOffsetX = { fullWidth -> dir * fullWidth },
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + scaleIn(
-                            initialScale = 0.965f,
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + fadeIn(
-                            animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    } else {
-                        // 独立二级页面卡片推入：采用带适度弹性的 spatialPageSpring 平滑推入 + 微妙景深缩放
-                        slideInHorizontally(
-                            initialOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + scaleIn(
-                            initialScale = 0.968f,
-                            transformOrigin = TransformOrigin(0.85f, 0.5f),
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + fadeIn(
-                            animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    }
+                    // 独立二级页面卡片推入：采用带适度弹性的 spatialPageSpring 平滑推入 + 微妙景深缩放
+                    slideInHorizontally(
+                        initialOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + scaleIn(
+                        initialScale = 0.968f,
+                        transformOrigin = TransformOrigin(0.85f, 0.5f),
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
+                    )
                 },
                 exitTransition = {
-                    val initial = initialState.destination.route.orEmpty()
-                    val target = targetState.destination.route.orEmpty()
-                    val initTab = mainTabIndex(initial)
-                    val tgtTab = mainTabIndex(target)
-                    if (initTab >= 0 && tgtTab >= 0) {
-                        // 一级底部 Tab 切换：旧主页面在同一水平面同步向反方向滑出
-                        val dir = if (tgtTab >= initTab) 1 else -1
-                        slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> -dir * fullWidth },
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + scaleOut(
-                            targetScale = 0.965f,
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + fadeOut(
-                            animationSpec = tween(durationMillis = 220, easing = ConceptMotion.EmphasizedAccelerate)
-                        )
-                    } else {
-                        // 独立二级页面推入时：底层旧页面同步执行弹性视差左移 (-12% 屏宽) 与微缩景深
-                        slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + scaleOut(
-                            targetScale = 0.975f,
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + fadeOut(
-                            animationSpec = tween(durationMillis = 260, easing = ConceptMotion.EmphasizedAccelerate)
-                        )
-                    }
+                    // 独立二级页面推入时：底层旧页面同步执行弹性视差左移 (-12% 屏宽) 与微缩景深
+                    slideOutHorizontally(
+                        targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + scaleOut(
+                        targetScale = 0.975f,
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 260, easing = ConceptMotion.EmphasizedAccelerate)
+                    )
                 },
                 popEnterTransition = {
-                    val initial = initialState.destination.route.orEmpty()
-                    val target = targetState.destination.route.orEmpty()
-                    val initTab = mainTabIndex(initial)
-                    val tgtTab = mainTabIndex(target)
-                    if (initTab >= 0 && tgtTab >= 0) {
-                        val dir = if (tgtTab >= initTab) 1 else -1
-                        slideInHorizontally(
-                            initialOffsetX = { fullWidth -> dir * fullWidth },
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + scaleIn(
-                            initialScale = 0.965f,
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + fadeIn(
-                            animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    } else {
-                        // 独立二级页面返回时：底层页面从 -12% 视差位置以弹性弹簧丝滑复原
-                        slideInHorizontally(
-                            initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + scaleIn(
-                            initialScale = 0.975f,
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + fadeIn(
-                            animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    }
+                    // 独立二级页面返回时：底层页面从 -12% 视差位置以弹性弹簧丝滑复原
+                    slideInHorizontally(
+                        initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + scaleIn(
+                        initialScale = 0.975f,
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
+                    )
                 },
                 popExitTransition = {
-                    val initial = initialState.destination.route.orEmpty()
-                    val target = targetState.destination.route.orEmpty()
-                    val initTab = mainTabIndex(initial)
-                    val tgtTab = mainTabIndex(target)
-                    if (initTab >= 0 && tgtTab >= 0) {
-                        val dir = if (tgtTab >= initTab) 1 else -1
-                        slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> -dir * fullWidth },
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + scaleOut(
-                            targetScale = 0.965f,
-                            animationSpec = ConceptMotion.coplanarTabSpring()
-                        ) + fadeOut(
-                            animationSpec = tween(durationMillis = 220, easing = ConceptMotion.EmphasizedAccelerate)
-                        )
-                    } else {
-                        // 独立二级页面返回退出：弹性柔顺滑出右侧并渐隐
-                        slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + scaleOut(
-                            targetScale = 0.968f,
-                            transformOrigin = TransformOrigin(0.85f, 0.5f),
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) + fadeOut(
-                            animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedAccelerate)
-                        )
-                    }
+                    // 独立二级页面返回退出：弹性柔顺滑出右侧并渐隐
+                    slideOutHorizontally(
+                        targetOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + scaleOut(
+                        targetScale = 0.968f,
+                        transformOrigin = TransformOrigin(0.85f, 0.5f),
+                        animationSpec = ConceptMotion.spatialPageSpring()
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedAccelerate)
+                    )
                 }
             ) {
-                // 发现页（在平板横屏 DUAL_PANE_HOME 模式下：左栏发现页 + 右栏我的页一左一右平铺显示，底栏不显示）
+                // 主舞台统一根路由：
+                // - 平板横屏 DUAL_PANE_HOME：左栏发现页 + 右栏我的页同屏平铺展示；
+                // - 手机与平板竖屏/分屏：由 MainHomeTabsStage 执行 120Hz 纯 GPU 同平面左右水平滑动，彻底隔离 NavHost 2.7.7 竞态
                 composable(Screen.Discover.route) {
                     if (navMode == com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME) {
                         androidx.compose.foundation.layout.Row(
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            HomeScreen(
-                                viewModel = homeViewModel,
-                                onSongClick = { song, list ->
-                                    musicPlayerViewModel.playSong(song, list)
-                                },
-                                onPlayPersonalFm = { song, list ->
-                                    musicPlayerViewModel.playSong(song, list, isPersonalFm = true)
-                                },
-                                onSearchClick = {
-                                    searchViewModel.resetTabToDefault()
-                                    navController.navigate("search") { launchSingleTop = true }
-                                },
-                                onOpenDailyRecommend = {
-                                    navController.navigate("daily_recommend") { launchSingleTop = true }
-                                },
-                                onOpenNewSongExpress = {
-                                    navController.navigate("new_song_express") { launchSingleTop = true }
-                                },
-                                onOpenRank = { rankId ->
-                                    navController.navigate("rank_detail/$rankId") { launchSingleTop = true }
-                                },
-                                onOpenRadio = { channelId ->
-                                    val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
-                                    navController.navigate("radio_station/$target") { launchSingleTop = true }
-                                },
-                                currentSong = currentSong,
-                                isPlaying = isPlaying,
-                                onTogglePlayPause = { musicPlayerViewModel.togglePlayPause() },
-                                onSongMoreClick = { song ->
-                                    actionSheetSong = song
-                                    actionSheetRemoveCallback = null
-                                },
-                                isOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null,
-                                onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
+                            Box(
                                 modifier = Modifier
                                     .weight(0.53f)
                                     .fillMaxSize()
-                            )
+                            ) {
+                                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Discover.route) {
+                                    renderDiscoverScreen(true, Modifier.fillMaxSize())
+                                }
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -754,87 +794,26 @@ internal fun MainAppScaffold(
                                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
                             )
 
-                            LibraryScreen(
-                                viewModel = libraryViewModel,
-                                onLogin = openLogin,
-                                onAccounts = { navController.navigate("accounts") { launchSingleTop = true } },
-                                onOpenPlaylist = { playlistId ->
-                                    navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
-                                },
-                                onOpenSearch = {
-                                    searchViewModel.resetTabToDefault()
-                                    navController.navigate("search") { launchSingleTop = true }
-                                },
-                                onOpenSettings = {
-                                    navController.navigate("settings") { launchSingleTop = true }
-                                },
-                                onOpenDownloadQueue = {
-                                    navController.navigate("download_queue") { launchSingleTop = true }
-                                },
-                                onOpenVipCenter = {
-                                    navController.navigate("vip_center") { launchSingleTop = true }
-                                },
-                                onOpenArtist = { artistId ->
-                                    navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
-                                },
-                                onOpenAlbum = { albumId ->
-                                    navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
-                                },
-                                onPlaySong = { song, list ->
-                                    musicPlayerViewModel.playSong(song, list)
-                                },
-                                onOpenCloudDisk = {
-                                    navController.navigate("cloud_disk") { launchSingleTop = true }
-                                },
-                                onOpenListenRank = {
-                                    navController.navigate("listen_rank") { launchSingleTop = true }
-                                },
-                                onOpenPlaylistSortSheet = { isCreated ->
-                                    isGlobalSheetDismissing = false
-                                    globalPlaylistSortIsCreatedByMe = isCreated
-                                },
-                                isOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null,
-                                onSubSheetOpenChanged = { isLibrarySubSheetOpen = it },
+                            Box(
                                 modifier = Modifier
                                     .weight(0.47f)
                                     .fillMaxSize()
-                            )
+                            ) {
+                                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Library.route) {
+                                    renderLibraryScreen(true, Modifier.fillMaxSize())
+                                }
+                            }
                         }
                     } else {
-                        HomeScreen(
-                            viewModel = homeViewModel,
-                            onSongClick = { song, list ->
-                                musicPlayerViewModel.playSong(song, list)
+                        MainHomeTabsStage(
+                            selectedTab = selectedMainTab,
+                            tabSaveableStateHolder = tabSaveableStateHolder,
+                            discoverContent = { isTabActive ->
+                                renderDiscoverScreen(isTabActive, Modifier.fillMaxSize())
                             },
-                            onPlayPersonalFm = { song, list ->
-                                musicPlayerViewModel.playSong(song, list, isPersonalFm = true)
-                            },
-                            onSearchClick = {
-                                searchViewModel.resetTabToDefault()
-                                navController.navigate("search") { launchSingleTop = true }
-                            },
-                            onOpenDailyRecommend = {
-                                navController.navigate("daily_recommend") { launchSingleTop = true }
-                            },
-                            onOpenNewSongExpress = {
-                                navController.navigate("new_song_express") { launchSingleTop = true }
-                            },
-                            onOpenRank = { rankId ->
-                                navController.navigate("rank_detail/$rankId") { launchSingleTop = true }
-                            },
-                            onOpenRadio = { channelId ->
-                                val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
-                                navController.navigate("radio_station/$target") { launchSingleTop = true }
-                            },
-                            currentSong = currentSong,
-                            isPlaying = isPlaying,
-                            onTogglePlayPause = { musicPlayerViewModel.togglePlayPause() },
-                            onSongMoreClick = { song ->
-                                actionSheetSong = song
-                                actionSheetRemoveCallback = null
-                            },
-                            isOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null,
-                            onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
+                            libraryContent = { isTabActive ->
+                                renderLibraryScreen(isTabActive, Modifier.fillMaxSize())
+                            }
                         )
                     }
                 }
@@ -909,49 +888,22 @@ internal fun MainAppScaffold(
                     )
                 }
 
-                // 我的页
-                composable(Screen.Library.route) {
-                    LibraryScreen(
-                        viewModel = libraryViewModel,
-                        onLogin = openLogin,
-                        onAccounts = { navController.navigate("accounts") { launchSingleTop = true } },
-                        onOpenPlaylist = { playlistId ->
-                            navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
-                        },
-                        onOpenSearch = {
-                            searchViewModel.resetTabToDefault()
-                            navController.navigate("search") { launchSingleTop = true }
-                        },
-                        onOpenSettings = {
-                            navController.navigate("settings") { launchSingleTop = true }
-                        },
-                        onOpenDownloadQueue = {
-                            navController.navigate("download_queue") { launchSingleTop = true }
-                        },
-                        onOpenVipCenter = {
-                            navController.navigate("vip_center") { launchSingleTop = true }
-                        },
-                        onOpenArtist = { artistId ->
-                            navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
-                        },
-                        onOpenAlbum = { albumId ->
-                            navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
-                        },
-                        onPlaySong = { song, list ->
-                            musicPlayerViewModel.playSong(song, list)
-                        },
-                        onOpenCloudDisk = {
-                            navController.navigate("cloud_disk") { launchSingleTop = true }
-                        },
-                        onOpenListenRank = {
-                            navController.navigate("listen_rank") { launchSingleTop = true }
-                        },
-                        onOpenPlaylistSortSheet = { isCreated ->
-                            isGlobalSheetDismissing = false
-                            globalPlaylistSortIsCreatedByMe = isCreated
-                        },
-                        isOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null,
-                        onSubSheetOpenChanged = { isLibrarySubSheetOpen = it }
+                // 兼容旧版进程状态恢复：若历史 SavedState 栈顶停留在 "library"，自动切至「我的」Tab 并归并回统一主路由
+                composable(
+                    route = Screen.Library.route,
+                    enterTransition = { androidx.compose.animation.EnterTransition.None },
+                    exitTransition = { androidx.compose.animation.ExitTransition.None },
+                    popEnterTransition = { androidx.compose.animation.EnterTransition.None },
+                    popExitTransition = { androidx.compose.animation.ExitTransition.None }
+                ) {
+                    LaunchedEffect(Unit) {
+                        selectedMainTab = 1
+                        navController.popBackStack(Screen.Discover.route, inclusive = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
                     )
                 }
 
@@ -1214,13 +1166,13 @@ internal fun MainAppScaffold(
             BottomNavBar(
                 currentRoute = currentRoute,
                 onNavigate = { route ->
-                    if (route != currentRoute) {
-                        navController.navigate(route) {
-                            popUpTo(navController.graph.startDestinationId) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
+                    val targetTab = mainTabIndex(route)
+                    if (targetTab >= 0) {
+                        if (navRoute != Screen.Discover.route) {
+                            navController.popBackStack(Screen.Discover.route, inclusive = false)
+                        }
+                        if (selectedMainTab != targetTab) {
+                            selectedMainTab = targetTab
                         }
                     }
                 }
@@ -1306,5 +1258,125 @@ internal fun MainAppScaffold(
                 }
             }
         )
+    }
+}
+
+/**
+ * 主页面（「发现」与「我的」）120Hz 同平面水平滑轨舞台：
+ * - 两页始终在全屏固定约束下测量，仅在 GPU `graphicsLayer` 阶段按连续弹簧相位做 100% 满屏宽水平位移 (`dir * fullWidth`)、
+ *   微妙景深缩放与方向性运动虚化，彻底杜绝 `navigation-compose 2.7.7` 下因 `visibleEntries` / `saveState` 竞态触发默认
+ *   `SizeTransform(clip=true)` 而产生的「居中窗口向四周扩散填充满屏幕」异常；
+ * - 支持中途快速往返点击时的连续速度平滑反转；静止后自动卸载非激活 Tab 并通过 `SaveableStateHolder` 无损保留两页滚动位置。
+ */
+@Composable
+private fun MainHomeTabsStage(
+    selectedTab: Int,
+    tabSaveableStateHolder: SaveableStateHolder,
+    discoverContent: @Composable (isTabActive: Boolean) -> Unit,
+    libraryContent: @Composable (isTabActive: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tabProgress = remember { Animatable(selectedTab.toFloat()) }
+    val tabBlurPulse = remember { Animatable(0f) }
+    var lastObservedTab by remember { mutableIntStateOf(selectedTab) }
+
+    LaunchedEffect(selectedTab) {
+        val target = selectedTab.toFloat()
+        if (selectedTab != lastObservedTab) {
+            lastObservedTab = selectedTab
+            launch {
+                tabBlurPulse.snapTo(1f)
+                tabBlurPulse.animateTo(
+                    targetValue = 0f,
+                    animationSpec = ConceptMotion.coplanarTabSpring()
+                )
+            }
+        }
+        if (tabProgress.value != target || tabProgress.targetValue != target) {
+            tabProgress.animateTo(
+                targetValue = target,
+                animationSpec = ConceptMotion.coplanarTabSpring()
+            )
+        }
+    }
+
+    val renderDiscover by remember(selectedTab) {
+        derivedStateOf {
+            shouldRenderMainTab(
+                tabIndex = 0,
+                selectedTab = selectedTab,
+                progress = tabProgress.value,
+                isAnimating = tabProgress.isRunning
+            )
+        }
+    }
+    val renderLibrary by remember(selectedTab) {
+        derivedStateOf {
+            shouldRenderMainTab(
+                tabIndex = 1,
+                selectedTab = selectedTab,
+                progress = tabProgress.value,
+                isAnimating = tabProgress.isRunning
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .graphicsLayer {
+                val pulse = tabBlurPulse.value.coerceIn(0f, 1f)
+                val blurX = pulse * 16f * this.density
+                applyDirectionalMotionBlur(blurX = blurX, blurY = blurX * 0.08f)
+            }
+    ) {
+        if (renderDiscover) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (selectedTab == 0) 1f else 0f)
+                    .graphicsLayer {
+                        val tf = computeMainTabLayerTransform(
+                            tabIndex = 0,
+                            progress = tabProgress.value,
+                            fullWidth = size.width,
+                            selectedTab = selectedTab
+                        )
+                        translationX = tf.translationX
+                        scaleX = tf.scale
+                        scaleY = tf.scale
+                        alpha = tf.alpha
+                    }
+            ) {
+                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Discover.route) {
+                    discoverContent(selectedTab == 0)
+                }
+            }
+        }
+
+        if (renderLibrary) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (selectedTab == 1) 1f else 0f)
+                    .graphicsLayer {
+                        val tf = computeMainTabLayerTransform(
+                            tabIndex = 1,
+                            progress = tabProgress.value,
+                            fullWidth = size.width,
+                            selectedTab = selectedTab
+                        )
+                        translationX = tf.translationX
+                        scaleX = tf.scale
+                        scaleY = tf.scale
+                        alpha = tf.alpha
+                    }
+            ) {
+                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Library.route) {
+                    libraryContent(selectedTab == 1)
+                }
+            }
+        }
     }
 }

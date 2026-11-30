@@ -2188,4 +2188,94 @@ class UiAlignmentRegressionTest {
         assertFalse("蓝牙耳机滑块不应再硬编码收窄为 -600f..600f", settingsCode.contains("valueRange = -600f..600f"))
         assertTrue("蓝牙耳机设置页应接入统一上限与精确手动输入弹窗", settingsCode.contains("BLUETOOTH_LYRIC_OFFSET_MAX_MS") && settingsCode.contains("LyricOffsetCustomInputDialog"))
     }
+
+    @Test
+    fun `底栏发现与我的同平面水平滑轨与无窗口扩散回归验证`() {
+        val fullW = 1080f
+
+        // 1. 静止在「发现」页 (progress = 0f)：发现居中满幅，我的严格位于右侧屏外 (+fullW)
+        val discoverAt0 = com.concept.music.ui.navigation.computeMainTabLayerTransform(0, 0f, fullW, selectedTab = 0)
+        val libraryAt0 = com.concept.music.ui.navigation.computeMainTabLayerTransform(1, 0f, fullW, selectedTab = 0)
+        assertEquals(0f, discoverAt0.translationX, 0.01f)
+        assertEquals(1f, discoverAt0.scale, 0.001f)
+        assertEquals(1f, discoverAt0.alpha, 0.001f)
+        assertEquals(1f, discoverAt0.zIndex, 0.001f)
+        assertEquals(fullW, libraryAt0.translationX, 0.01f)
+        assertEquals(0.965f, libraryAt0.scale, 0.001f)
+        assertEquals(0f, libraryAt0.alpha, 0.001f)
+        assertEquals(0f, libraryAt0.zIndex, 0.001f)
+
+        // 2. 切换中点 (progress = 0.5f)：两页严格维持 100% 满屏宽水平间距 (Library.x - Discover.x == fullW)
+        val discoverMid = com.concept.music.ui.navigation.computeMainTabLayerTransform(0, 0.5f, fullW, selectedTab = 1)
+        val libraryMid = com.concept.music.ui.navigation.computeMainTabLayerTransform(1, 0.5f, fullW, selectedTab = 1)
+        assertEquals(-540f, discoverMid.translationX, 0.01f)
+        assertEquals(540f, libraryMid.translationX, 0.01f)
+        assertEquals(fullW, libraryMid.translationX - discoverMid.translationX, 0.01f)
+        assertTrue("中点缩放应保持在微景深区间而非从 0 扩散", libraryMid.scale in 0.965f..1f)
+        assertTrue("中点透明度应饱满清晰", libraryMid.alpha >= 0.70f)
+
+        // 3. 静止在「我的」页 (progress = 1f) 及欠阻尼弹簧微过冲 (progress = 1.015f / -0.015f)
+        val discoverAt1 = com.concept.music.ui.navigation.computeMainTabLayerTransform(0, 1f, fullW, selectedTab = 1)
+        val libraryAt1 = com.concept.music.ui.navigation.computeMainTabLayerTransform(1, 1f, fullW, selectedTab = 1)
+        assertEquals(-fullW, discoverAt1.translationX, 0.01f)
+        assertEquals(0f, libraryAt1.translationX, 0.01f)
+        assertEquals(1f, libraryAt1.scale, 0.001f)
+        assertEquals(1f, libraryAt1.alpha, 0.001f)
+        assertEquals(1f, libraryAt1.zIndex, 0.001f)
+
+        val libraryOvershoot = com.concept.music.ui.navigation.computeMainTabLayerTransform(1, 1.015f, fullW, selectedTab = 1)
+        assertTrue("欠阻尼过冲时缩放必须合法钳制", libraryOvershoot.scale in 0.965f..1f)
+        assertTrue("欠阻尼过冲时透明度必须合法钳制", libraryOvershoot.alpha in 0f..1f)
+
+        // 4. 挂载生命周期不变量：静止仅挂载激活页；切换第 0 帧及弹簧穿越目标值期间两页共存，防闪烁与提前卸载
+        assertTrue(com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 0, progress = 0f, isAnimating = false))
+        assertFalse(com.concept.music.ui.navigation.shouldRenderMainTab(1, selectedTab = 0, progress = 0f, isAnimating = false))
+        assertTrue("切换第 0 帧即使协程尚未启动也必须立即挂载目标页", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 0f, isAnimating = false))
+        assertTrue(com.concept.music.ui.navigation.shouldRenderMainTab(1, selectedTab = 1, progress = 0f, isAnimating = false))
+        assertTrue("欠阻尼弹簧过冲穿越 1.0f 瞬间若仍在动画中不应提前卸载旧页", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 1f, isAnimating = true))
+        assertFalse("动画彻底结束并停稳在 1.0f 后应卸载非激活页释放开销", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 1f, isAnimating = false))
+
+        // 5. 逻辑路由映射：手机/平板竖屏按 Tab 映射，平板横屏双栏平铺恒归并至 Discover，二级路由原样透传
+        assertEquals(
+            com.concept.music.ui.navigation.Screen.Discover.route,
+            com.concept.music.ui.navigation.resolveEffectiveMainRoute(
+                com.concept.music.ui.navigation.Screen.Discover.route,
+                selectedMainTab = 0,
+                navMode = com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR
+            )
+        )
+        assertEquals(
+            com.concept.music.ui.navigation.Screen.Library.route,
+            com.concept.music.ui.navigation.resolveEffectiveMainRoute(
+                com.concept.music.ui.navigation.Screen.Discover.route,
+                selectedMainTab = 1,
+                navMode = com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR
+            )
+        )
+        assertEquals(
+            com.concept.music.ui.navigation.Screen.Discover.route,
+            com.concept.music.ui.navigation.resolveEffectiveMainRoute(
+                com.concept.music.ui.navigation.Screen.Discover.route,
+                selectedMainTab = 1,
+                navMode = com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME
+            )
+        )
+        assertEquals(
+            "playlist_detail/like",
+            com.concept.music.ui.navigation.resolveEffectiveMainRoute(
+                "playlist_detail/like",
+                selectedMainTab = 1,
+                navMode = com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR
+            )
+        )
+
+        // 6. 源码架构契约：底栏主 Tab 彻底隔离 NavHost saveState/restoreState 竞态，NavHost 显式 TopStart 对齐
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertTrue("NavHost 应显式设置 contentAlignment = Alignment.TopStart 规避 2.7.7 默认 Center 扩散", scaffoldCode.contains("contentAlignment = Alignment.TopStart"))
+        assertTrue("主页面切换应由 MainHomeTabsStage 承接并通过 SaveableStateHolder 保留滚动状态", scaffoldCode.contains("MainHomeTabsStage(") && scaffoldCode.contains("rememberSaveableStateHolder()"))
+        assertFalse("底栏切换不应再经由 NavHost popUpTo+saveState+restoreState 触发 b/550924680 竞态", scaffoldCode.contains("saveState = true") || scaffoldCode.contains("restoreState = true"))
+    }
 }
