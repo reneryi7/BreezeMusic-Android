@@ -63,7 +63,8 @@ fun BottomNavBar(
     val selectedIndex = if (currentRoute == Screen.Library.route) 1 else 0
     val slideProgress by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
+        visibilityThreshold = 0.001f,
         label = "bottomNavSlideProgress"
     )
 
@@ -240,7 +241,8 @@ private fun VerticalFloatingNavInteractiveContent(
             val isSelected = selectedIndex == index
             val morphProgress by animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
-                animationSpec = ConceptMotion.expressiveSpring(),
+                animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
+                visibilityThreshold = 0.001f,
                 label = "verticalIconMorph_$index"
             )
             val textColor by animateColorAsState(
@@ -373,7 +375,8 @@ private fun BottomNavInteractiveContent(
             val isSelected = selectedIndex == index
             val morphProgress by animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
-                animationSpec = ConceptMotion.expressiveSpring(),
+                animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
+                visibilityThreshold = 0.001f,
                 label = "iconMorph_$index"
             )
             val textColor by animateColorAsState(

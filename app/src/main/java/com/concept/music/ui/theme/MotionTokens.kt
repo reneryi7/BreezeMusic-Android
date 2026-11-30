@@ -53,9 +53,9 @@ object ConceptMotion {
     const val SPATIAL_SHEET_DAMPING = 0.81f
     const val SPATIAL_SHEET_STIFFNESS = 335f
 
-    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：与底栏流体胶囊同频共振
-    const val COPLANAR_TAB_DAMPING = 0.82f
-    const val COPLANAR_TAB_STIFFNESS = 325f
+    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：临界阻尼零过冲（0px 越界回弹与边缝暴露），高刚度丝滑归位
+    const val COPLANAR_TAB_DAMPING = Spring.DampingRatioNoBouncy
+    const val COPLANAR_TAB_STIFFNESS = 460f
 
     // 分类标题下方内容同平面切换弹簧：富有弹性的横向切入与归位
     const val CATEGORY_CONTENT_DAMPING = 0.77f

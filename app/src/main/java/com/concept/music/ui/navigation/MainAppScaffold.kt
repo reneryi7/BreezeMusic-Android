@@ -98,6 +98,14 @@ internal fun mainTabIndex(route: String): Int = when (route) {
     else -> -1
 }
 
+/**
+ * 主页面归一化滑轨进度 (0f..1f) 的亚像素收敛阈值：
+ * - `Animatable(0f)` 默认使用 `Spring.DefaultDisplacementThreshold = 0.01f`，
+ *   乘以全屏宽（1080~1440px）会导致末端残留 10~14px 的单帧硬跳变；
+ * - 收紧至 `0.00025f` 后，1080p 屏幕末端误差 <= 0.27px、2K 屏幕 <= 0.36px，实现零跳动丝滑归位。
+ */
+internal const val MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD = 0.00025f
+
 internal data class MainTabLayerTransform(
     val translationX: Float,
     val scale: Float,
@@ -107,7 +115,7 @@ internal data class MainTabLayerTransform(
 
 /**
  * 计算「发现 (0) ↔ 我的 (1)」同平面 100% 满屏宽左右滑动的 GPU 图层变换参数：
- * - 两页始终保持 100% 满屏尺寸，仅通过水平位移 (`dir * fullWidth`)、微景深缩放与柔和平滑淡入淡出完成切换；
+ * - 两页始终保持 100% 满屏尺寸，仅通过水平位移 (`dir * fullWidth`)、C1 连续平滑微景深缩放与柔和平滑淡入淡出完成切换；
  * - 彻底绕开 navigation-compose 2.7.7 NavHost 兜底分支隐式开启 SizeTransform(clip=true) 导致的居中裁剪窗口扩散缺陷 (b/550924680)。
  */
 internal fun computeMainTabLayerTransform(
@@ -118,14 +126,31 @@ internal fun computeMainTabLayerTransform(
 ): MainTabLayerTransform {
     val dir = tabIndex - progress
     val dist = abs(dir).coerceIn(0f, 1f)
-    val scale = 1f - 0.035f * dist
-    val alpha = (1f - dist * dist).coerceIn(0f, 1f)
+    val distSq = dist * dist
+    val scale = 1f - 0.035f * distSq
+    val alpha = (1f - distSq).coerceIn(0f, 1f)
     return MainTabLayerTransform(
         translationX = dir * fullWidth,
         scale = scale,
         alpha = alpha,
         zIndex = if (tabIndex == selectedTab) 1f else 0f
     )
+}
+
+/**
+ * 计算主页面水平滑轨的速度-相位联动方向性运动虚化半径 (px)：
+ * - 仅在高速滑行中段生效，起止两端自然衰减归零，在着陆前提前释放 RenderEffect 离屏层，杜绝末端清晰度跳变。
+ */
+internal fun computeMainTabMotionBlurPx(
+    progress: Float,
+    velocity: Float,
+    density: Float
+): Float {
+    val clampedP = progress.coerceIn(0f, 1f)
+    val edgeEnvelope = kotlin.math.sin(clampedP * kotlin.math.PI.toFloat()).coerceIn(0f, 1f)
+    val speedFactor = (abs(velocity) / 7.5f).coerceIn(0f, 1f)
+    val rawBlur = edgeEnvelope * speedFactor * 10f * density
+    return if (rawBlur < 0.6f) 0f else rawBlur.coerceAtMost(24f)
 }
 
 internal fun shouldRenderMainTab(
@@ -135,7 +160,7 @@ internal fun shouldRenderMainTab(
     isAnimating: Boolean
 ): Boolean {
     if (tabIndex == selectedTab) return true
-    return isAnimating || abs(progress - selectedTab.toFloat()) > 0.0005f
+    return isAnimating || abs(progress - selectedTab.toFloat()) > MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
 }
 
 internal fun resolveEffectiveMainRoute(
@@ -1263,9 +1288,9 @@ internal fun MainAppScaffold(
 
 /**
  * 主页面（「发现」与「我的」）120Hz 同平面水平滑轨舞台：
- * - 两页始终在全屏固定约束下测量，仅在 GPU `graphicsLayer` 阶段按连续弹簧相位做 100% 满屏宽水平位移 (`dir * fullWidth`)、
- *   微妙景深缩放与方向性运动虚化，彻底杜绝 `navigation-compose 2.7.7` 下因 `visibleEntries` / `saveState` 竞态触发默认
- *   `SizeTransform(clip=true)` 而产生的「居中窗口向四周扩散填充满屏幕」异常；
+ * - 两页始终在全屏固定约束下测量，仅在 GPU `graphicsLayer` 阶段按临界阻尼连续弹簧相位做 100% 满屏宽水平位移 (`dir * fullWidth`)、
+ *   C1 连续微景深缩放与速度联动方向性运动虚化，彻底杜绝 `navigation-compose 2.7.7` 下因 `visibleEntries` / `saveState` 竞态触发默认
+ *   `SizeTransform(clip=true)` 而产生的「居中窗口向四周扩散填充满屏幕」异常，并配合亚像素收敛阈值 (`0.00025f`) 保证零过冲、零末端跳变；
  * - 支持中途快速往返点击时的连续速度平滑反转；静止后自动卸载非激活 Tab 并通过 `SaveableStateHolder` 无损保留两页滚动位置。
  */
 @Composable
@@ -1276,26 +1301,21 @@ private fun MainHomeTabsStage(
     libraryContent: @Composable (isTabActive: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tabProgress = remember { Animatable(selectedTab.toFloat()) }
-    val tabBlurPulse = remember { Animatable(0f) }
-    var lastObservedTab by remember { mutableIntStateOf(selectedTab) }
+    val tabProgress = remember {
+        Animatable(
+            initialValue = selectedTab.toFloat(),
+            visibilityThreshold = MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
+        )
+    }
 
     LaunchedEffect(selectedTab) {
         val target = selectedTab.toFloat()
-        if (selectedTab != lastObservedTab) {
-            lastObservedTab = selectedTab
-            launch {
-                tabBlurPulse.snapTo(1f)
-                tabBlurPulse.animateTo(
-                    targetValue = 0f,
-                    animationSpec = ConceptMotion.coplanarTabSpring()
-                )
-            }
-        }
         if (tabProgress.value != target || tabProgress.targetValue != target) {
             tabProgress.animateTo(
                 targetValue = target,
-                animationSpec = ConceptMotion.coplanarTabSpring()
+                animationSpec = ConceptMotion.coplanarTabSpring(
+                    visibilityThreshold = MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
+                )
             )
         }
     }
@@ -1326,8 +1346,11 @@ private fun MainHomeTabsStage(
             .fillMaxSize()
             .clipToBounds()
             .graphicsLayer {
-                val pulse = tabBlurPulse.value.coerceIn(0f, 1f)
-                val blurX = pulse * 16f * this.density
+                val blurX = computeMainTabMotionBlurPx(
+                    progress = tabProgress.value,
+                    velocity = tabProgress.velocity,
+                    density = this.density
+                )
                 applyDirectionalMotionBlur(blurX = blurX, blurY = blurX * 0.08f)
             }
     ) {

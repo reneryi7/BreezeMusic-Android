@@ -14,7 +14,7 @@
 
 ### 优化 (Changed)
 - **主页面「发现 ↔ 我的」升级为 120Hz GPU 同平面水平滑轨舞台**：
-  - 将「发现」与「我的」一级主页面切换从 `NavHost` 的多路由 `popUpTo / saveState / restoreState / launchSingleTop` 中彻底解耦，收归至单一主路由内的 `MainHomeTabsStage` 连续弹簧滑轨容器，滑行全程仅在 GPU `graphicsLayer` 阶段执行 100% 满屏宽水平位移（`dir * fullWidth`）、微景深缩放与方向性运动虚化，支持中途快速往返点击时的连续速度平滑反转。
+  - 将「发现」与「我的」一级主页面切换从 `NavHost` 的多路由 `popUpTo / saveState / restoreState / launchSingleTop` 中彻底解耦，收归至单一主路由内的 `MainHomeTabsStage` 连续弹簧滑轨容器，采用临界阻尼零过冲弹簧与亚像素收敛精度，在 GPU `graphicsLayer` 阶段执行 100% 满屏宽水平位移（`dir * fullWidth`）、C1 连续微景深缩放与速度联动方向性运动虚化，支持中途快速往返点击时的连续速度平滑反转，并同步收紧底栏胶囊滑块收敛精度。
   - 通过提升至宿主层的 `SaveableStateHolder` 无损保留「发现」与「我的」各自列表滚动位置与状态，同步兼容手机竖屏、平板竖屏/分屏与平板横屏双栏平铺（`DUAL_PANE_HOME`），并保留在「我的」页按系统返回键滑回「发现」页的交互习惯与旧版进程状态恢复兜底。
 
 ### 修复 (Fixed)

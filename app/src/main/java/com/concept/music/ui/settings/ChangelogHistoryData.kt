@@ -137,7 +137,7 @@ private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
                 moduleTitle = "三、主页面「发现 ↔ 我的」120Hz GPU 水平滑轨重构与转场修复",
                 points = listOf(
                     "将「发现 ↔ 我的」同平面双 Tab 从 NavHost 2.7.7 的 popUpTo/saveState/restoreState 路由切换中彻底解耦，改为单一主路由内的 MainHomeTabsStage 120Hz GPU 水平滑轨舞台，彻底根治偶发命中兜底 SizeTransform(clip=true) 导致的「居中窗口向四周扩散填满屏幕」异常（b/550924680）",
-                    "完整保留 coplanarTabSpring 100% 满屏宽左右滑动与方向性运动虚化、中途快速往返连点平滑反转、SaveableStateHolder 独立滚动位置记忆、系统返回键由「我的」滑回「发现」、平板横屏双栏平铺（DUAL_PANE_HOME）及旧版进程状态恢复兜底，并显式为 NavHost 设置 contentAlignment = Alignment.TopStart"
+                    "采用临界阻尼零过冲弹簧与亚像素收敛精度执行 100% 满屏宽左右滑动、C1 连续微景深缩放与速度联动方向性运动虚化，同步收紧底栏胶囊滑块精度，支持中途快速往返连点平滑反转、SaveableStateHolder 独立滚动位置记忆、系统返回键由「我的」滑回「发现」、平板横屏双栏平铺（DUAL_PANE_HOME）及旧版进程状态恢复兜底，并显式为 NavHost 设置 contentAlignment = Alignment.TopStart"
                 )
             )
         )

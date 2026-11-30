@@ -1692,10 +1692,14 @@ class UiAlignmentRegressionTest {
 
     @Test
     fun `设置页全面无边框美化与全局120fps弹性物理动效及方向性运动虚化验证`() {
-        // 1. 验证分层弹性弹簧物理参数（处于欠阻尼灵动区间 0.72f..0.86f，消除过阻尼迟滞感）
+        // 1. 验证分层弹性弹簧物理参数（页面/抽屉/分类/浮窗保持欠阻尼灵动区间，全屏主页面滑轨采用临界阻尼零过冲）
         assertTrue(com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_DAMPING in 0.78f..0.88f)
         assertTrue(com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_DAMPING in 0.76f..0.86f)
-        assertTrue(com.concept.music.ui.theme.ConceptMotion.COPLANAR_TAB_DAMPING in 0.76f..0.86f)
+        assertEquals(
+            androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            com.concept.music.ui.theme.ConceptMotion.COPLANAR_TAB_DAMPING,
+            0.001f
+        )
         assertTrue(com.concept.music.ui.theme.ConceptMotion.CATEGORY_CONTENT_DAMPING in 0.72f..0.84f)
         assertTrue(com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_DAMPING in 0.70f..0.82f)
 
@@ -1714,7 +1718,7 @@ class UiAlignmentRegressionTest {
 
         // 3. 验证主页面同平面左右滑动虚化与分类标题下方内容方向虚化
         val mainActivityCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/MainActivity.kt").readModuleSourceText(Charsets.UTF_8)
-        assertTrue("主页面切换应采用同平面 100% 满屏宽左右滑动与 coplanarTabSpring", mainActivityCode.contains("dir * fullWidth") && mainActivityCode.contains("coplanarTabSpring()"))
+        assertTrue("主页面切换应采用同平面 100% 满屏宽左右滑动与 coplanarTabSpring", mainActivityCode.contains("dir * fullWidth") && mainActivityCode.contains("coplanarTabSpring("))
         assertTrue("主页面切换应挂载 applyDirectionalMotionBlur 方向性运动虚化", mainActivityCode.contains("applyDirectionalMotionBlur("))
 
         val themeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/Theme.kt").readModuleSourceText(Charsets.UTF_8)
@@ -2269,13 +2273,49 @@ class UiAlignmentRegressionTest {
             )
         )
 
-        // 6. 源码架构契约：底栏主 Tab 彻底隔离 NavHost saveState/restoreState 竞态，NavHost 显式 TopStart 对齐
+        // 6. 源码架构契约：底栏主 Tab 彻底隔离 NavHost saveState/restoreState 竞态，NavHost 显式 TopStart 对齐，滑轨显式传入亚像素收敛阈值
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
         val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
         assertTrue("NavHost 应显式设置 contentAlignment = Alignment.TopStart 规避 2.7.7 默认 Center 扩散", scaffoldCode.contains("contentAlignment = Alignment.TopStart"))
         assertTrue("主页面切换应由 MainHomeTabsStage 承接并通过 SaveableStateHolder 保留滚动状态", scaffoldCode.contains("MainHomeTabsStage(") && scaffoldCode.contains("rememberSaveableStateHolder()"))
+        assertTrue("主页面滑轨应显式传入 MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD 消除归一化弹簧末端跳变", scaffoldCode.contains("visibilityThreshold = MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD"))
         assertFalse("底栏切换不应再经由 NavHost popUpTo+saveState+restoreState 触发 b/550924680 竞态", scaffoldCode.contains("saveState = true") || scaffoldCode.contains("restoreState = true"))
+
+        // 7. 真实 Compose FloatSpringSpec 物理轨迹验证：零过冲单调推进 + 1080p/2K 屏末端残差 < 0.5px（无硬跳变）+ 速度联动虚化起止归零
+        val tabSpring = androidx.compose.animation.core.FloatSpringSpec(
+            dampingRatio = com.concept.music.ui.theme.ConceptMotion.COPLANAR_TAB_DAMPING,
+            stiffness = com.concept.music.ui.theme.ConceptMotion.COPLANAR_TAB_STIFFNESS,
+            visibilityThreshold = com.concept.music.ui.navigation.MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
+        )
+        val durNanos = tabSpring.getDurationNanos(0f, 1f, 0f)
+        assertTrue("弹簧时长应处于合理流畅区间 (350ms..700ms): ${durNanos / 1_000_000L}ms", durNanos in 350_000_000L..700_000_000L)
+        var prevVal = -1f
+        val stepNanos = 8_333_333L // 120Hz 帧间隔
+        var t = 0L
+        while (t <= durNanos) {
+            val v = tabSpring.getValueFromNanos(t, 0f, 1f, 0f)
+            assertTrue("临界阻尼弹簧应严格单调递增不回弹: prev=$prevVal, cur=$v at ${t / 1_000_000L}ms", v >= prevVal - 1e-5f)
+            assertTrue("临界阻尼弹簧不得过冲越界露缝: cur=$v at ${t / 1_000_000L}ms", v <= 1.0001f)
+            prevVal = v
+            t += stepNanos
+        }
+        val finalVal = tabSpring.getValueFromNanos(durNanos, 0f, 1f, 0f)
+        val snapPx1080 = kotlin.math.abs(1f - finalVal) * 1080f
+        val snapPx1440 = kotlin.math.abs(1f - finalVal) * 1440f
+        assertTrue("1080p 屏末端归位误差必须小于 0.5px，实际=$snapPx1080", snapPx1080 < 0.5f)
+        assertTrue("2K 屏末端归位误差必须小于 0.5px，实际=$snapPx1440", snapPx1440 < 0.5f)
+
+        // 反向切换 (1f -> 0f) 同样严格单调无过冲
+        val revDurNanos = tabSpring.getDurationNanos(1f, 0f, 0f)
+        val revFinalVal = tabSpring.getValueFromNanos(revDurNanos, 1f, 0f, 0f)
+        assertTrue("反向切换 2K 屏末端归位误差必须小于 0.5px", kotlin.math.abs(revFinalVal) * 1440f < 0.5f)
+
+        // 速度-相位联动方向虚化：起点/末端着陆均为 0px，高速中段正常生效
+        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0f, 0f, 3f), 0.001f)
+        assertTrue("高速滑行中段应产生平滑方向性虚化", com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0.4f, 6.5f, 3f) > 5f)
+        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0.97f, 0.4f, 3f), 0.001f)
+        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(1f, 0f, 3f), 0.001f)
     }
 }
