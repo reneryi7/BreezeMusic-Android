@@ -72,7 +72,8 @@ internal fun CarChartsDrawerContent(
     var rankSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loadingRank by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = selectedRank != null) {
+    val isCoveredByHigherOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = selectedRank != null && !isCoveredByHigherOverlay) {
         selectedRank = null
     }
 

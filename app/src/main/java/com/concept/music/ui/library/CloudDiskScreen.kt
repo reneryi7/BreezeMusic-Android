@@ -65,6 +65,7 @@ import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptCyanAccentColor
@@ -146,7 +147,8 @@ fun CloudDiskScreen(
         }
     }
 
-    BackHandler {
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = !isCoveredByGlobalOverlay) {
         when {
             selectionMode -> {
                 selectionMode = false

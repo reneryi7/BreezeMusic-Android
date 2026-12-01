@@ -21,7 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.SaveableStateHolder
@@ -86,6 +86,7 @@ import com.concept.music.ui.library.PlaylistOrderSortSheet
 import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.applyDirectionalMotionBlur
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
@@ -176,6 +177,79 @@ internal fun resolveEffectiveMainRoute(
     return navRoute
 }
 
+internal fun hasBlockingGlobalOverlayForNavContent(
+    showNowPlaying: Boolean,
+    hasCurrentSong: Boolean,
+    showCommentsScreen: Boolean,
+    showViperEffectOverlay: Boolean,
+    hasActiveResourceComment: Boolean,
+    showGlobalQueueSheet: Boolean,
+    hasActionSheetSong: Boolean,
+    hasSongToAddToPlaylist: Boolean,
+    showCreatePlaylistFromGlobal: Boolean,
+    hasDetailSheetSong: Boolean,
+    hasSongToDownload: Boolean,
+    hasSongToShare: Boolean,
+    hasPlaylistToShare: Boolean,
+    hasDetectedSharedTarget: Boolean,
+    hasMultiArtistPickerSong: Boolean,
+    hasGlobalPlaylistSortSheet: Boolean
+): Boolean = (showNowPlaying && hasCurrentSong) ||
+    showCommentsScreen ||
+    showViperEffectOverlay ||
+    hasActiveResourceComment ||
+    showGlobalQueueSheet ||
+    hasActionSheetSong ||
+    hasSongToAddToPlaylist ||
+    showCreatePlaylistFromGlobal ||
+    hasDetailSheetSong ||
+    hasSongToDownload ||
+    hasSongToShare ||
+    hasPlaylistToShare ||
+    hasDetectedSharedTarget ||
+    hasMultiArtistPickerSong ||
+    hasGlobalPlaylistSortSheet
+
+internal fun shouldEnableHoistedNowPlayingBack(
+    showNowPlaying: Boolean,
+    hasCurrentSong: Boolean,
+    showCommentsScreen: Boolean,
+    showViperEffectOverlay: Boolean,
+    hasActiveResourceComment: Boolean,
+    hasActionSheetSong: Boolean,
+    hasSongToAddToPlaylist: Boolean,
+    showCreatePlaylistFromGlobal: Boolean,
+    hasDetailSheetSong: Boolean,
+    hasSongToDownload: Boolean,
+    hasSongToShare: Boolean,
+    hasPlaylistToShare: Boolean,
+    hasDetectedSharedTarget: Boolean,
+    hasMultiArtistPickerSong: Boolean,
+    hasGlobalPlaylistSortSheet: Boolean
+): Boolean = showNowPlaying &&
+    hasCurrentSong &&
+    !showCommentsScreen &&
+    !showViperEffectOverlay &&
+    !hasActiveResourceComment &&
+    !hasActionSheetSong &&
+    !hasSongToAddToPlaylist &&
+    !showCreatePlaylistFromGlobal &&
+    !hasDetailSheetSong &&
+    !hasSongToDownload &&
+    !hasSongToShare &&
+    !hasPlaylistToShare &&
+    !hasDetectedSharedTarget &&
+    !hasMultiArtistPickerSong &&
+    !hasGlobalPlaylistSortSheet
+
+internal fun shouldEnableSameRouteReopenBack(
+    reopenEntryId: String?,
+    currentEntryId: String?,
+    hasBlockingGlobalOverlay: Boolean
+): Boolean = !reopenEntryId.isNullOrBlank() &&
+    reopenEntryId == currentEntryId &&
+    !hasBlockingGlobalOverlay
+
 internal data class ResourceCommentOverlayTarget(
     val targetType: CommentTargetType,
     val resourceId: String,
@@ -193,7 +267,7 @@ internal class MainOverlayStateHolder {
     val activeResourceCommentTargetState = mutableStateOf<ResourceCommentOverlayTarget?>(null)
     val showViperEffectOverlayState = mutableStateOf(false)
     val reopenNowPlayingAtBackStackIdState = mutableStateOf<String?>(null)
-    val reopenNowPlayingOnSameRouteBackState = mutableStateOf(false)
+    val reopenNowPlayingSameRouteEntryIdState = mutableStateOf<String?>(null)
     val actionSheetSongState = mutableStateOf<Song?>(null)
     val actionSheetRemoveCallbackState = mutableStateOf<(() -> Unit)?>(null)
     val songToAddToPlaylistState = mutableStateOf<Song?>(null)
@@ -209,6 +283,29 @@ internal class MainOverlayStateHolder {
     val isLibrarySubSheetOpenState = mutableStateOf(false)
     val globalPlaylistSortIsCreatedByMeState = mutableStateOf<Boolean?>(null)
     val isGlobalSheetDismissingState = mutableStateOf(false)
+
+    fun dismissTransientGlobalOverlays(clearReopenMarks: Boolean = true) {
+        showCommentsScreenState.value = false
+        showViperEffectOverlayState.value = false
+        activeResourceCommentTargetState.value = null
+        showGlobalQueueSheetState.value = false
+        actionSheetSongState.value = null
+        actionSheetRemoveCallbackState.value = null
+        songToAddToPlaylistState.value = null
+        showCreatePlaylistFromGlobalState.value = false
+        detailSheetSongState.value = null
+        songToDownloadState.value = null
+        songToShareState.value = null
+        playlistToShareState.value = null
+        detectedSharedTargetState.value = null
+        multiArtistPickerSongState.value = null
+        globalPlaylistSortIsCreatedByMeState.value = null
+        isGlobalSheetDismissingState.value = false
+        if (clearReopenMarks) {
+            reopenNowPlayingAtBackStackIdState.value = null
+            reopenNowPlayingSameRouteEntryIdState.value = null
+        }
+    }
 }
 
 @Composable
@@ -274,10 +371,13 @@ internal fun MainAppScaffold(
     var activeResourceCommentTarget by overlayState.activeResourceCommentTargetState
     var showViperEffectOverlay by overlayState.showViperEffectOverlayState
     var reopenNowPlayingAtBackStackId by overlayState.reopenNowPlayingAtBackStackIdState
-    var reopenNowPlayingOnSameRouteBack by overlayState.reopenNowPlayingOnSameRouteBackState
+    var reopenNowPlayingSameRouteEntryId by overlayState.reopenNowPlayingSameRouteEntryIdState
     var actionSheetSong by overlayState.actionSheetSongState
     var actionSheetRemoveCallback by overlayState.actionSheetRemoveCallbackState
+    var songToAddToPlaylist by overlayState.songToAddToPlaylistState
+    var showCreatePlaylistFromGlobal by overlayState.showCreatePlaylistFromGlobalState
     var detailSheetSong by overlayState.detailSheetSongState
+    var songToDownload by overlayState.songToDownloadState
     var songToShare by overlayState.songToShareState
     var songPendingManualLyricBind by overlayState.songPendingManualLyricBindState
     var playlistToShare by overlayState.playlistToShareState
@@ -313,6 +413,25 @@ internal fun MainAppScaffold(
         playlistToShare != null ||
         activeResourceCommentTarget != null
 
+    val isNavContentCoveredByGlobalOverlay = hasBlockingGlobalOverlayForNavContent(
+        showNowPlaying = showNowPlaying,
+        hasCurrentSong = currentSong != null,
+        showCommentsScreen = showCommentsScreen,
+        showViperEffectOverlay = showViperEffectOverlay,
+        hasActiveResourceComment = activeResourceCommentTarget != null,
+        showGlobalQueueSheet = showGlobalQueueSheet && !showNowPlaying,
+        hasActionSheetSong = actionSheetSong != null,
+        hasSongToAddToPlaylist = songToAddToPlaylist != null,
+        showCreatePlaylistFromGlobal = showCreatePlaylistFromGlobal,
+        hasDetailSheetSong = detailSheetSong != null,
+        hasSongToDownload = songToDownload != null,
+        hasSongToShare = songToShare != null,
+        hasPlaylistToShare = playlistToShare != null,
+        hasDetectedSharedTarget = detectedSharedTarget != null,
+        hasMultiArtistPickerSong = multiArtistPickerSong != null,
+        hasGlobalPlaylistSortSheet = hasGlobalExtendedSheet
+    )
+
     val mainScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val incomingIntentShareText by MainActivity.incomingSharedTextFlow.collectAsState()
@@ -323,12 +442,7 @@ internal fun MainAppScaffold(
     LaunchedEffect(openWidgetStudioRequest) {
         if (openWidgetStudioRequest == null) return@LaunchedEffect
         showNowPlaying = false
-        showCommentsScreen = false
-        showViperEffectOverlay = false
-        activeResourceCommentTarget = null
-        showGlobalQueueSheet = false
-        actionSheetSong = null
-        detailSheetSong = null
+        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
         navController.navigate("settings") { launchSingleTop = true }
     }
 
@@ -336,15 +450,7 @@ internal fun MainAppScaffold(
     LaunchedEffect(openNowPlayingRequestToken, currentSong) {
         if (openNowPlayingRequestToken == 0L) return@LaunchedEffect
         if (currentSong != null) {
-            showCommentsScreen = false
-            showViperEffectOverlay = false
-            activeResourceCommentTarget = null
-            showGlobalQueueSheet = false
-            actionSheetSong = null
-            detailSheetSong = null
-            multiArtistPickerSong = null
-            reopenNowPlayingAtBackStackId = null
-            reopenNowPlayingOnSameRouteBack = false
+            overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
             showNowPlaying = true
             MainActivity.openNowPlayingRequestFlow.value = 0L
         } else {
@@ -435,53 +541,79 @@ internal fun MainAppScaffold(
         val wasInPlayer = showNowPlaying
         val currentEntry = navController.currentBackStackEntry
         val curRoutePattern = currentEntry?.destination?.route.orEmpty()
+        val rawArtistArg = targetRoute.substringAfter("artist_detail/")
         val isSameArtist = targetRoute.startsWith("artist_detail/") &&
             curRoutePattern == "artist_detail/{artistId}" &&
-            currentEntry?.arguments?.getString("artistId") == targetRoute.substringAfter("artist_detail/")
+            currentEntry?.arguments?.getString("artistId").let { arg ->
+                arg == rawArtistArg || arg == android.net.Uri.decode(rawArtistArg)
+            }
+        val rawAlbumArg = targetRoute.substringAfter("album_detail/")
         val isSameAlbum = targetRoute.startsWith("album_detail/") &&
             curRoutePattern == "album_detail/{albumId}" &&
-            currentEntry?.arguments?.getString("albumId") == targetRoute.substringAfter("album_detail/")
+            currentEntry?.arguments?.getString("albumId").let { arg ->
+                arg == rawAlbumArg || arg == android.net.Uri.decode(rawAlbumArg)
+            }
 
         showCommentsScreen = false
         showViperEffectOverlay = false
         if (isSameArtist || isSameAlbum) {
             if (wasInPlayer) {
-                reopenNowPlayingOnSameRouteBack = true
+                reopenNowPlayingSameRouteEntryId = currentEntry?.id
                 showNowPlaying = false
             }
         } else {
             if (wasInPlayer) {
                 reopenNowPlayingAtBackStackId = currentEntry?.id
-                reopenNowPlayingOnSameRouteBack = false
+                reopenNowPlayingSameRouteEntryId = null
                 showNowPlaying = false
             }
             navController.navigate(targetRoute) { launchSingleTop = true }
         }
     }
 
-    val handleSubPageBack: () -> Unit = {
-        if (reopenNowPlayingOnSameRouteBack) {
-            reopenNowPlayingOnSameRouteBack = false
-            showNowPlaying = true
-        } else {
-            val prevId = navController.previousBackStackEntry?.id
-            val shouldReopenPlayer = reopenNowPlayingAtBackStackId != null && prevId == reopenNowPlayingAtBackStackId
+    val safePopForEntry: (String) -> Unit = { entryId ->
+        if (navController.currentBackStackEntry?.id == entryId &&
+            navController.previousBackStackEntry != null
+        ) {
             navController.popBackStack()
-            if (shouldReopenPlayer) {
-                reopenNowPlayingAtBackStackId = null
+        }
+    }
+
+    val handleSubPageBackForEntry: (String) -> Unit = { entryId ->
+        if (navController.currentBackStackEntry?.id == entryId) {
+            if (reopenNowPlayingSameRouteEntryId == entryId) {
+                reopenNowPlayingSameRouteEntryId = null
                 showNowPlaying = true
+            } else if (navController.previousBackStackEntry != null) {
+                val prevId = navController.previousBackStackEntry?.id
+                val shouldReopenPlayer = reopenNowPlayingAtBackStackId != null && prevId == reopenNowPlayingAtBackStackId
+                navController.popBackStack()
+                if (shouldReopenPlayer) {
+                    reopenNowPlayingAtBackStackId = null
+                    showNowPlaying = true
+                }
             }
         }
     }
 
-    // 监听系统侧滑返回：当回退栈退回到从播放页出发前的 Entry 时，自动恢复打开播放页
-    LaunchedEffect(navBackStackEntry?.id) {
+    // 监听系统侧滑返回：当回退栈退回到从播放页出发前的 Entry 时，自动恢复打开播放页；
+    // 回到主舞台根路由时自动清理可能残留的同路由恢复标记，杜绝跨页泄漏。
+    LaunchedEffect(navBackStackEntry?.id, navRoute) {
         val currentId = navBackStackEntry?.id
         if (reopenNowPlayingAtBackStackId != null && currentId == reopenNowPlayingAtBackStackId) {
             reopenNowPlayingAtBackStackId = null
             showNowPlaying = true
         }
+        if (reopenNowPlayingSameRouteEntryId != null && navRoute == Screen.Discover.route) {
+            reopenNowPlayingSameRouteEntryId = null
+        }
     }
+
+    val isSameRouteReopenBackActive = shouldEnableSameRouteReopenBack(
+        reopenEntryId = reopenNowPlayingSameRouteEntryId,
+        currentEntryId = navBackStackEntry?.id,
+        hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay
+    )
 
     // 在主路由停留在「我的」页且无任何上层浮层时，按系统返回键平滑水平滑回「发现」页（与历史回退栈体验保持一致）
     androidx.activity.compose.BackHandler(
@@ -489,18 +621,10 @@ internal fun MainAppScaffold(
             navMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME &&
             selectedMainTab == 1 &&
             !isMainSubSheetOpen &&
-            !showNowPlaying &&
-            !showCommentsScreen &&
-            !showViperEffectOverlay &&
-            !showGlobalQueueSheet &&
-            !reopenNowPlayingOnSameRouteBack
+            !isNavContentCoveredByGlobalOverlay &&
+            !isSameRouteReopenBackActive
     ) {
         selectedMainTab = 0
-    }
-
-    androidx.activity.compose.BackHandler(enabled = reopenNowPlayingOnSameRouteBack && !showNowPlaying) {
-        reopenNowPlayingOnSameRouteBack = false
-        showNowPlaying = true
     }
 
     val navigateToSingleArtist: (String, String?) -> Unit = { artistName, preResolvedId ->
@@ -720,20 +844,24 @@ internal fun MainAppScaffold(
         )
     }
 
-    // 根容器铺设主题背景色，且主界面保持 100% 满幅尺寸不内缩，彻底杜绝全屏浮层进出时四周露出窗口白边
+    // 根容器铺设主题背景色，且主界面保持 100% 满幅尺寸不内缩，彻底杜绝全屏浮层进出时四周露出窗口白边；
+    // 关键返回栈架构：直接使用普通 Surface（非 SubcomposeLayout 的 Scaffold）承载 NavHost，
+    // 确保 NavHost 内部 BackHandler 在 Composition 阶段严格早于 MainGlobalOverlaysHost 的常驻播放页/同路由 BackHandler 注册，
+    // 并通过 LocalGlobalOverlayCoversNavContent 通知二级路由内部局部 BackHandler 在全局浮层覆盖时自动让位。
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Scaffold(
+        Surface(
             modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets(0, 0, 0, 0)
-        ) { innerPadding ->
+            color = MaterialTheme.colorScheme.background
+        ) {
+            CompositionLocalProvider(
+                LocalGlobalOverlayCoversNavContent provides isNavContentCoveredByGlobalOverlay
+            ) {
             androidx.compose.foundation.layout.Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
+                modifier = Modifier.fillMaxSize()
             ) {
                 NavHost(
                     navController = navController,
@@ -844,10 +972,10 @@ internal fun MainAppScaffold(
                 }
 
                 // 每日推荐独立页
-                composable("daily_recommend") {
+                composable("daily_recommend") { backStackEntry ->
                     DailyRecommendScreen(
                         viewModel = homeViewModel,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -860,10 +988,10 @@ internal fun MainAppScaffold(
                 }
 
                 // 概念新歌速递独立页
-                composable("new_song_express") {
+                composable("new_song_express") { backStackEntry ->
                     NewSongExpressScreen(
                         viewModel = homeViewModel,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -881,7 +1009,7 @@ internal fun MainAppScaffold(
                     RankDetailScreen(
                         viewModel = homeViewModel,
                         initialRankId = rankId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -900,7 +1028,7 @@ internal fun MainAppScaffold(
                     RadioScreen(
                         viewModel = homeViewModel,
                         initialChannelId = channelId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -933,12 +1061,12 @@ internal fun MainAppScaffold(
                 }
 
                 // 本地/云盘双页中心独立页面（兼容保留 "cloud_disk" 路由名）
-                composable("cloud_disk") {
+                composable("cloud_disk") { backStackEntry ->
                     LocalAndCloudMusicScreen(
                         viewModel = libraryViewModel,
                         currentPlayingSongId = currentSong?.id,
                         isPlaying = isPlaying,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onLogin = openLogin,
                         onPlaySong = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
@@ -958,12 +1086,12 @@ internal fun MainAppScaffold(
                 }
 
                 // 云端听歌排行独立页面
-                composable("listen_rank") {
+                composable("listen_rank") { backStackEntry ->
                     ListenRankScreen(
                         viewModel = libraryViewModel,
                         currentPlayingSongId = currentSong?.id,
                         isPlaying = isPlaying,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onPlaySong = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -982,7 +1110,7 @@ internal fun MainAppScaffold(
                 }
 
                 // VIP 权益中心独立页面
-                composable("vip_center") {
+                composable("vip_center") { backStackEntry ->
                     val account by libraryViewModel.accountState.collectAsState()
                     val vip by libraryViewModel.vipState.collectAsState()
                     val isLoggedIn = account.auth == AuthState.READY
@@ -990,7 +1118,7 @@ internal fun MainAppScaffold(
                         state = vip,
                         loggedIn = isLoggedIn,
                         autoClaim = account.current?.autoClaim ?: false,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onClaim = { libraryViewModel.claimVip() },
                         onAutoChange = { libraryViewModel.setAuto(it) },
                         onRefresh = { libraryViewModel.refreshAccount() },
@@ -999,10 +1127,10 @@ internal fun MainAppScaffold(
                 }
 
                 // 设置与播放偏好中心
-                composable("settings") {
+                composable("settings") { backStackEntry ->
                     SettingsScreen(
                         viewModel = musicPlayerViewModel,
-                        onBackClick = { navController.popBackStack() },
+                        onBackClick = { safePopForEntry(backStackEntry.id) },
                         onOpenViperEffect = {
                             navController.navigate("viper_effect") { launchSingleTop = true }
                         }
@@ -1010,16 +1138,16 @@ internal fun MainAppScaffold(
                 }
 
                 // 蝰蛇音效与专业均衡器独立页面路由
-                composable("viper_effect") {
+                composable("viper_effect") { backStackEntry ->
                     ViperSoundEffectScreen(
-                        onBack = { navController.popBackStack() }
+                        onBack = { safePopForEntry(backStackEntry.id) }
                     )
                 }
 
                 // 下载队列独立页面路由（我的页右上角动态下载图标一键直达）
-                composable("download_queue") {
+                composable("download_queue") { backStackEntry ->
                     com.concept.music.ui.settings.DownloadQueueScreen(
-                        onBack = { navController.popBackStack() }
+                        onBack = { safePopForEntry(backStackEntry.id) }
                     )
                 }
 
@@ -1029,7 +1157,7 @@ internal fun MainAppScaffold(
                     PlaylistDetailScreen(
                         viewModel = libraryViewModel,
                         playlistId = playlistId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -1072,7 +1200,7 @@ internal fun MainAppScaffold(
                     val albumId = backStackEntry.arguments?.getString("albumId") ?: ""
                     AlbumDetailScreen(
                         albumId = albumId,
-                        onBack = handleSubPageBack,
+                        onBack = { handleSubPageBackForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -1100,7 +1228,7 @@ internal fun MainAppScaffold(
                     val isArtistFollowed = libraryViewModel.isArtistFollowed(artistId, followedArtists)
                     ArtistDetailScreen(
                         artistId = artistId,
-                        onBack = handleSubPageBack,
+                        onBack = { handleSubPageBackForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
@@ -1122,10 +1250,10 @@ internal fun MainAppScaffold(
                 }
 
                 // 搜索页
-                composable("search") {
+                composable("search") { backStackEntry ->
                     SearchScreen(
                         viewModel = searchViewModel,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                             showNowPlaying = true
@@ -1148,15 +1276,16 @@ internal fun MainAppScaffold(
                 }
 
                 // 登录与账号管理
-                composable("login") {
-                    LoginScreen(libraryViewModel, onBack = { navController.popBackStack() })
+                composable("login") { backStackEntry ->
+                    LoginScreen(libraryViewModel, onBack = { safePopForEntry(backStackEntry.id) })
                 }
-                composable("accounts") {
-                    AccountsScreen(libraryViewModel, onBack = { navController.popBackStack() }, onLogin = openLogin)
+                composable("accounts") { backStackEntry ->
+                    AccountsScreen(libraryViewModel, onBack = { safePopForEntry(backStackEntry.id) }, onLogin = openLogin)
                 }
 
 
                 }
+            }
             }
         }
 
@@ -1194,6 +1323,8 @@ internal fun MainAppScaffold(
                     val targetTab = mainTabIndex(route)
                     if (targetTab >= 0) {
                         if (navRoute != Screen.Discover.route) {
+                            reopenNowPlayingAtBackStackId = null
+                            reopenNowPlayingSameRouteEntryId = null
                             navController.popBackStack(Screen.Discover.route, inclusive = false)
                         }
                         if (selectedMainTab != targetTab) {
@@ -1267,6 +1398,8 @@ internal fun MainAppScaffold(
         MainGlobalOverlaysHost(
             overlayState = overlayState,
             navController = navController,
+            currentBackStackEntryId = navBackStackEntry?.id,
+            isNavContentCoveredByGlobalOverlay = isNavContentCoveredByGlobalOverlay,
             musicPlayerViewModel = musicPlayerViewModel,
             libraryViewModel = libraryViewModel,
             currentSong = currentSong,

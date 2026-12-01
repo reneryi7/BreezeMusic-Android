@@ -60,6 +60,7 @@ import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
@@ -132,7 +133,8 @@ fun SearchScreen(
     val currentHasSearched by rememberUpdatedState(hasSearched)
     val currentQuery by rememberUpdatedState(query)
 
-    BackHandler(enabled = true) {
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = !isCoveredByGlobalOverlay) {
         if (suggestions.isNotEmpty()) {
             viewModel.dismissSuggestions()
         } else if (hasSearched || query.isNotEmpty()) {

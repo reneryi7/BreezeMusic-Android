@@ -90,6 +90,8 @@ import com.concept.music.ui.viewmodel.SearchViewModel
 internal fun BoxScope.MainGlobalOverlaysHost(
     overlayState: MainOverlayStateHolder,
     navController: NavHostController,
+    currentBackStackEntryId: String? = null,
+    isNavContentCoveredByGlobalOverlay: Boolean = false,
     musicPlayerViewModel: MusicPlayerViewModel,
     libraryViewModel: LibraryViewModel,
     currentSong: Song?,
@@ -106,7 +108,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     var activeResourceCommentTarget by overlayState.activeResourceCommentTargetState
     var showViperEffectOverlay by overlayState.showViperEffectOverlayState
     var reopenNowPlayingAtBackStackId by overlayState.reopenNowPlayingAtBackStackIdState
-    var reopenNowPlayingOnSameRouteBack by overlayState.reopenNowPlayingOnSameRouteBackState
+    var reopenNowPlayingSameRouteEntryId by overlayState.reopenNowPlayingSameRouteEntryIdState
     var actionSheetSong by overlayState.actionSheetSongState
     var actionSheetRemoveCallback by overlayState.actionSheetRemoveCallbackState
     var songToAddToPlaylist by overlayState.songToAddToPlaylistState
@@ -146,30 +148,46 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 常驻根层级播放页返回拦截器（脱离 AnimatedVisibility 生命周期）：
-        // 彻底修复后台点击小组件经 onNewIntent 打开播放页后，ColorOS / Android 14+ 预测性返回漏截直接退回桌面的问题，
-        // 确保按返回键先逐级收起内部面板，再平滑收起播放页停留在微风音乐主界面内。
+        // 同路由返回恢复播放页拦截器（置于 NavHost 之后、常驻播放页 BackHandler 之前）：
+        // 保证在「歌手/专辑页 → 播放页 → 同歌手/同专辑」场景下，侧边返回严格优先于 NavHost 出栈，
+        // 且绑定精确的 entryId（下钻新页或被全局浮层覆盖时自动让位，杜绝跨页泄漏）。
+        val isSameRouteReopenBackActive = shouldEnableSameRouteReopenBack(
+            reopenEntryId = reopenNowPlayingSameRouteEntryId,
+            currentEntryId = currentBackStackEntryId,
+            hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay
+        )
+        androidx.activity.compose.BackHandler(enabled = isSameRouteReopenBackActive) {
+            reopenNowPlayingSameRouteEntryId = null
+            showNowPlaying = true
+        }
+
+        // 常驻根层级播放页返回拦截器（脱离 AnimatedVisibility 生命周期，且因 MainAppScaffold 移除 Scaffold SubcomposeLayout 而严格注册在 NavHost 之后）：
+        // 1. 彻底修复后台点击小组件经 onNewIntent 打开播放页后，ColorOS / Android 14+ 预测性返回漏截直接退回桌面的问题；
+        // 2. 彻底修复从歌单/歌手/专辑等二级路由点击悬浮播放条进入播放页后，首次侧边返回被 NavHost 抢先偷弹底层页面的缺陷。
         androidx.activity.compose.BackHandler(
-            enabled = showNowPlaying &&
-                currentSong != null &&
-                !showCommentsScreen &&
-                !showViperEffectOverlay &&
-                activeResourceCommentTarget == null &&
-                actionSheetSong == null &&
-                songToAddToPlaylist == null &&
-                !showCreatePlaylistFromGlobal &&
-                detailSheetSong == null &&
-                songToDownload == null &&
-                songToShare == null &&
-                playlistToShare == null &&
-                detectedSharedTarget == null &&
-                multiArtistPickerSong == null
+            enabled = shouldEnableHoistedNowPlayingBack(
+                showNowPlaying = showNowPlaying,
+                hasCurrentSong = currentSong != null,
+                showCommentsScreen = showCommentsScreen,
+                showViperEffectOverlay = showViperEffectOverlay,
+                hasActiveResourceComment = activeResourceCommentTarget != null,
+                hasActionSheetSong = actionSheetSong != null,
+                hasSongToAddToPlaylist = songToAddToPlaylist != null,
+                showCreatePlaylistFromGlobal = showCreatePlaylistFromGlobal,
+                hasDetailSheetSong = detailSheetSong != null,
+                hasSongToDownload = songToDownload != null,
+                hasSongToShare = songToShare != null,
+                hasPlaylistToShare = playlistToShare != null,
+                hasDetectedSharedTarget = detectedSharedTarget != null,
+                hasMultiArtistPickerSong = multiArtistPickerSong != null,
+                hasGlobalPlaylistSortSheet = globalPlaylistSortIsCreatedByMe != null
+            )
         ) {
             val consumedByInner = nowPlayingInnerBackInterceptor?.invoke() == true
             if (!consumedByInner) {
                 showNowPlaying = false
                 reopenNowPlayingAtBackStackId = null
-                reopenNowPlayingOnSameRouteBack = false
+                reopenNowPlayingSameRouteEntryId = null
             }
         }
 
@@ -211,7 +229,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 onDismiss = {
                     showNowPlaying = false
                     reopenNowPlayingAtBackStackId = null
-                    reopenNowPlayingOnSameRouteBack = false
+                    reopenNowPlayingSameRouteEntryId = null
                 },
                 onAddToPlaylist = { songToAddToPlaylist = it },
                 onOpenComments = {
@@ -292,7 +310,13 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 独立歌单 / 专辑评论浮层
+        // 独立歌单 / 专辑评论浮层（缓存最近目标确保 380ms 退场滑出动画完整播放）
+        var lastResourceCommentTarget by remember { mutableStateOf<ResourceCommentOverlayTarget?>(null) }
+        LaunchedEffect(activeResourceCommentTarget) {
+            if (activeResourceCommentTarget != null) {
+                lastResourceCommentTarget = activeResourceCommentTarget
+            }
+        }
         AnimatedVisibility(
             visible = activeResourceCommentTarget != null,
             enter = slideInVertically(
@@ -304,7 +328,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
             ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
         ) {
-            val target = activeResourceCommentTarget
+            val target = activeResourceCommentTarget ?: lastResourceCommentTarget
             if (target != null) {
                 ResourceCommentsScreen(
                     targetType = target.targetType,

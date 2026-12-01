@@ -93,7 +93,8 @@ private enum class SoundEffectMainTab(
 fun ViperSoundEffectScreen(
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = !isCoveredByGlobalOverlay, onBack = onBack)
 
     val state by AudioEffectManager.state.collectAsState()
     var selectedMainTab by remember { mutableIntStateOf(0) }

@@ -208,7 +208,8 @@ fun LocalAndCloudMusicScreen(
         }
     }
 
-    BackHandler {
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = !isCoveredByGlobalOverlay) {
         when {
             activeTab == LocalCloudDefaultTab.LOCAL && localSelectionMode -> {
                 localSelectionMode = false

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -205,6 +206,15 @@ class ConceptOverlaySheetScope internal constructor(
 }
 
 /**
+ * 标识当前 `NavHost` 内容区域（或车机底层抽屉）上方是否存在更高层级的激活全局浮层
+ * （如全屏播放页、评论页、蝰蛇音效浮层、全局队列/歌曲菜单/弹窗等）。
+ *
+ * 位于 `NavHost` 路由内部的局部 `BackHandler` 与页内抽屉必须结合 `!LocalGlobalOverlayCoversNavContent.current`
+ * 进行门控，防止因 `NavBackStackEntry` 生命周期晚于全局宿主而在 `OnBackPressedDispatcher` 栈顶抢先拦截返回事件。
+ */
+val LocalGlobalOverlayCoversNavContent = compositionLocalOf { false }
+
+/**
  * 通用自研玻璃拟态浮层与弹性弹窗动画宿主容器 (ConceptAnimatedOverlaySheet)：
  * - 完整复刻播放页「播放队列抽屉 (QueueBottomSheet)」丝滑柔和的底层架构：
  *   1. 零独立 DialogWindow 创建开销，消除打开/关闭首帧卡顿；
@@ -280,7 +290,8 @@ fun ConceptAnimatedOverlaySheet(
         }
     }
 
-    BackHandler(enabled = visible && !isDismissing) {
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = visible && !isDismissing && !isCoveredByGlobalOverlay) {
         triggerAnimatedDismiss()
     }
 

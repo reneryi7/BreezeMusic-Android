@@ -2318,4 +2318,264 @@ class UiAlignmentRegressionTest {
         assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0.97f, 0.4f, 3f), 0.001f)
         assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(1f, 0f, 3f), 0.001f)
     }
+
+    @Test
+    fun `二级详情页进入播放页侧边返回优先级、全局浮层遮挡门控与防连弹回归验证`() {
+        // 1. 验证全局浮层遮挡门控真值覆盖：无浮层为 false，任意一项浮层激活即为 true
+        assertFalse(
+            com.concept.music.ui.navigation.hasBlockingGlobalOverlayForNavContent(
+                showNowPlaying = false,
+                hasCurrentSong = true,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                showGlobalQueueSheet = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+        assertFalse(
+            "showNowPlaying=true 但无当前曲目时不应误封锁 NavHost 返回",
+            com.concept.music.ui.navigation.hasBlockingGlobalOverlayForNavContent(
+                showNowPlaying = true,
+                hasCurrentSong = false,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                showGlobalQueueSheet = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+        assertTrue(
+            "全屏播放页打开时必须封锁 NavHost 内部局部 BackHandler",
+            com.concept.music.ui.navigation.hasBlockingGlobalOverlayForNavContent(
+                showNowPlaying = true,
+                hasCurrentSong = true,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                showGlobalQueueSheet = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+        assertTrue(
+            "全局歌曲菜单打开时必须封锁底层页局部 BackHandler",
+            com.concept.music.ui.navigation.hasBlockingGlobalOverlayForNavContent(
+                showNowPlaying = false,
+                hasCurrentSong = true,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                showGlobalQueueSheet = false,
+                hasActionSheetSong = true,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+
+        // 2. 验证常驻根级播放页 BackHandler 使能门控：无更上层弹窗时启用，存在评论/音效/歌单排序等上层浮层时让位
+        assertTrue(
+            com.concept.music.ui.navigation.shouldEnableHoistedNowPlayingBack(
+                showNowPlaying = true,
+                hasCurrentSong = true,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+        assertFalse(
+            "存在评论浮层时常驻播放页 BackHandler 应让位",
+            com.concept.music.ui.navigation.shouldEnableHoistedNowPlayingBack(
+                showNowPlaying = true,
+                hasCurrentSong = true,
+                showCommentsScreen = true,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = false
+            )
+        )
+        assertFalse(
+            "存在全局歌单排序抽屉时常驻播放页 BackHandler 应让位",
+            com.concept.music.ui.navigation.shouldEnableHoistedNowPlayingBack(
+                showNowPlaying = true,
+                hasCurrentSong = true,
+                showCommentsScreen = false,
+                showViperEffectOverlay = false,
+                hasActiveResourceComment = false,
+                hasActionSheetSong = false,
+                hasSongToAddToPlaylist = false,
+                showCreatePlaylistFromGlobal = false,
+                hasDetailSheetSong = false,
+                hasSongToDownload = false,
+                hasSongToShare = false,
+                hasPlaylistToShare = false,
+                hasDetectedSharedTarget = false,
+                hasMultiArtistPickerSong = false,
+                hasGlobalPlaylistSortSheet = true
+            )
+        )
+
+        // 3. 验证同路由回播放页严格绑定 entryId 且受全局浮层门控（下钻专辑页时自动失效）
+        assertTrue(
+            com.concept.music.ui.navigation.shouldEnableSameRouteReopenBack(
+                reopenEntryId = "artist_entry_1",
+                currentEntryId = "artist_entry_1",
+                hasBlockingGlobalOverlay = false
+            )
+        )
+        assertFalse(
+            "从同路由歌手页下钻进入专辑页后不得误触同路由回播放页",
+            com.concept.music.ui.navigation.shouldEnableSameRouteReopenBack(
+                reopenEntryId = "artist_entry_1",
+                currentEntryId = "album_entry_2",
+                hasBlockingGlobalOverlay = false
+            )
+        )
+        assertFalse(
+            "全局浮层覆盖在同路由详情页上方时应先关闭全局浮层",
+            com.concept.music.ui.navigation.shouldEnableSameRouteReopenBack(
+                reopenEntryId = "artist_entry_1",
+                currentEntryId = "artist_entry_1",
+                hasBlockingGlobalOverlay = true
+            )
+        )
+
+        // 4. 验证 MainOverlayStateHolder.dismissTransientGlobalOverlays 彻底清理全部临时浮层与恢复标记
+        val holder = com.concept.music.ui.navigation.MainOverlayStateHolder()
+        holder.showCommentsScreenState.value = true
+        holder.showViperEffectOverlayState.value = true
+        holder.showGlobalQueueSheetState.value = true
+        holder.showCreatePlaylistFromGlobalState.value = true
+        holder.globalPlaylistSortIsCreatedByMeState.value = true
+        holder.reopenNowPlayingAtBackStackIdState.value = "entry_prev"
+        holder.reopenNowPlayingSameRouteEntryIdState.value = "entry_same"
+        holder.dismissTransientGlobalOverlays(clearReopenMarks = true)
+        assertFalse(holder.showCommentsScreenState.value)
+        assertFalse(holder.showViperEffectOverlayState.value)
+        assertFalse(holder.showGlobalQueueSheetState.value)
+        assertFalse(holder.showCreatePlaylistFromGlobalState.value)
+        assertNull(holder.globalPlaylistSortIsCreatedByMeState.value)
+        assertNull(holder.reopenNowPlayingAtBackStackIdState.value)
+        assertNull(holder.reopenNowPlayingSameRouteEntryIdState.value)
+
+        // 5. 源码架构契约：彻底消除 Scaffold SubcomposeLayout 导致的 NavHost 晚注册问题并验证全链路门控
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertFalse(
+            "MainAppScaffold 严禁使用带 SubcomposeLayout 的 Scaffold 包裹 NavHost，否则 NavHost BackHandler 会晚于 MainGlobalOverlaysHost 注册",
+            Regex("""(?<![A-Za-z0-9_])Scaffold\s*\(""").containsMatchIn(scaffoldCode)
+        )
+        assertTrue(
+            "MainAppScaffold 应通过 LocalGlobalOverlayCoversNavContent 包裹 NavHost 通知二级页让位",
+            scaffoldCode.contains("LocalGlobalOverlayCoversNavContent provides isNavContentCoveredByGlobalOverlay")
+        )
+        val navHostIdx = scaffoldCode.indexOf("NavHost(")
+        val overlaysHostIdx = scaffoldCode.indexOf("MainGlobalOverlaysHost(")
+        assertTrue(
+            "MainGlobalOverlaysHost 必须在 NavHost 之后组合以确保常驻返回拦截优先级严格高于 NavHost",
+            navHostIdx in 1 until overlaysHostIdx
+        )
+        assertTrue(
+            "MainAppScaffold 应使用基于 entryId 的 safePopForEntry 防止退场动画期双击顶栏返回连弹",
+            scaffoldCode.contains("safePopForEntry(backStackEntry.id)") && scaffoldCode.contains("handleSubPageBackForEntry(backStackEntry.id)")
+        )
+
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val sameRouteBackIdx = overlaysCode.indexOf("shouldEnableSameRouteReopenBack(")
+        val hoistedPlayerBackIdx = overlaysCode.indexOf("shouldEnableHoistedNowPlayingBack(")
+        assertTrue(
+            "同路由回播放页 BackHandler 应位于 MainGlobalOverlaysHost 内且在常驻播放页 BackHandler 之前",
+            sameRouteBackIdx in 1 until hoistedPlayerBackIdx
+        )
+        assertTrue(
+            "MainGlobalOverlaysHost 应保留 useHoistedBackHandler = true 兼容后台小组件返回栈修复",
+            overlaysCode.contains("useHoistedBackHandler = true")
+        )
+        assertTrue(
+            "资源评论浮层应缓存 lastResourceCommentTarget 保证退场动画完整播放",
+            overlaysCode.contains("lastResourceCommentTarget")
+        )
+
+        val nowPlayingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "NowPlayingSheet.consumeInnerBackState 应兜底覆盖更多设置/下载/歌词海报/音质/定时/倍速等页内弹窗",
+            nowPlayingCode.contains("showMoreControlSheet -> { showMoreControlSheet = false; true }") &&
+                nowPlayingCode.contains("showDownloadDialog -> { showDownloadDialog = false; true }") &&
+                nowPlayingCode.contains("showLyricPosterDialog -> { showLyricPosterDialog = false; true }")
+        )
+
+        val gatedFiles = listOf(
+            "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt",
+            "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/LocalAndCloudMusicScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt",
+            "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt",
+            "app/src/car/java/com/concept/music/ui/car/CarCockpitRoot.kt",
+            "app/src/car/java/com/concept/music/ui/car/CarSourceGlassDrawer.kt",
+            "app/src/car/java/com/concept/music/ui/car/CarDrawerItemComponents.kt"
+        )
+        gatedFiles.forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue(
+                "$relPath 必须接入 LocalGlobalOverlayCoversNavContent 防止在全局浮层下方抢占返回事件",
+                code.contains("LocalGlobalOverlayCoversNavContent")
+            )
+        }
+    }
 }

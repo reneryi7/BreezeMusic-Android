@@ -455,7 +455,8 @@ private fun CarMyLibraryDrawerContent(
     var subView by remember { mutableStateOf(CarLibrarySubView.ROOT) }
     var selectedPlaylistTitle by remember { mutableStateOf("") }
 
-    BackHandler(enabled = subView != CarLibrarySubView.ROOT) {
+    val isCoveredByHigherOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = subView != CarLibrarySubView.ROOT && !isCoveredByHigherOverlay) {
         subView = CarLibrarySubView.ROOT
     }
 

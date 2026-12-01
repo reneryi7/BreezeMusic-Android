@@ -315,14 +315,18 @@ fun CarCockpitRoot(
             onOpenQrLogin = { showQrLogin = true }
         )
 
-        // 右侧悬浮毛玻璃音源 / 待播队列抽屉
+        // 右侧悬浮毛玻璃音源 / 待播队列抽屉（当更上层座舱模态卡片开启时，通过 LocalGlobalOverlayCoversNavContent 抑制抽屉子页局部 BackHandler）
+        val isHigherCarOverlayOpen = showQrLogin || showQualityPicker || showMinimalSettings || showCabinAcoustic
         AnimatedVisibility(
             visible = activeDrawer != null,
             enter = fadeIn() + slideInHorizontally { it / 3 },
             exit = fadeOut() + slideOutHorizontally { it / 3 }
         ) {
             val currentDrawer = activeDrawer ?: return@AnimatedVisibility
-            CarSourceGlassDrawer(
+            CompositionLocalProvider(
+                LocalGlobalOverlayCoversNavContent provides isHigherCarOverlayOpen
+            ) {
+                CarSourceGlassDrawer(
                 drawerType = currentDrawer,
                 layoutSpec = layoutSpec,
                 renderCaps = renderCaps,
@@ -337,12 +341,13 @@ fun CarCockpitRoot(
                     musicPlayerViewModel.playSong(song, queue, isPersonalFm = isFm)
                     activeDrawer = null
                 },
-                onPlayNextSong = { song ->
-                    musicPlayerViewModel.playNext(song)
-                    Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
-                },
-                onDismiss = { activeDrawer = null }
-            )
+                    onPlayNextSong = { song ->
+                        musicPlayerViewModel.playNext(song)
+                        Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
+                    },
+                    onDismiss = { activeDrawer = null }
+                )
+            }
         }
 
         // 64-bit 俯视车厢皇帝位声学卡片

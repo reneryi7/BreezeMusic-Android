@@ -582,12 +582,22 @@ fun NowPlayingSheet(
         }
     }
 
-    // 内部子面板/横屏/歌词页返回拦截器：供 MainActivity 根级 BackHandler 优先调用（规避 Android 14+ / ColorOS 嵌套 AnimatedVisibility 返回漏截）
+    // 内部子面板/横屏/歌词页返回拦截器：供 MainActivity 根级 BackHandler 优先调用（规避 Android 14+ / ColorOS 嵌套 AnimatedVisibility 返回漏截，
+    // 并对全量页内子弹窗/抽屉提供退场期二次返回安全兜底，避免误关整个播放页）
     val consumeInnerBackState = rememberUpdatedState<() -> Boolean> {
         when {
             showCarQuickControlSheet -> { showCarQuickControlSheet = false; true }
             showArtistPickerDialog -> { showArtistPickerDialog = false; true }
             showCoverPreviewDialog -> { showCoverPreviewDialog = false; true }
+            showAudioEffectScreen -> { showAudioEffectScreen = false; true }
+            showLyricPosterDialog -> { showLyricPosterDialog = false; true }
+            showDownloadDialog -> { showDownloadDialog = false; true }
+            showShareSongSheet -> { showShareSongSheet = false; true }
+            showDetailSheet -> { showDetailSheet = false; true }
+            showSpeedPitchDialog -> { showSpeedPitchDialog = false; true }
+            showSleepTimerDialog -> { showSleepTimerDialog = false; true }
+            showQualityDialog -> { showQualityDialog = false; true }
+            showMoreControlSheet -> { showMoreControlSheet = false; true }
             showQueueSheet -> { showQueueSheet = false; true }
             showLyricSettingsDialog -> { showLyricSettingsDialog = false; true }
             effectiveLandscape -> { exitLandscape(); true }

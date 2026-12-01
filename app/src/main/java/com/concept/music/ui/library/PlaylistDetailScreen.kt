@@ -97,6 +97,7 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
@@ -304,10 +305,11 @@ fun PlaylistDetailScreen(
         isInlineReorderMode = false
     }
 
-    BackHandler(enabled = isInlineReorderMode) {
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = isInlineReorderMode && !isCoveredByGlobalOverlay) {
         cancelInlineReorderMode()
     }
-    BackHandler(enabled = isMultiSelectMode && !isInlineReorderMode) {
+    BackHandler(enabled = isMultiSelectMode && !isInlineReorderMode && !isCoveredByGlobalOverlay) {
         isMultiSelectMode = false
         selectedSongIds = emptySet()
     }

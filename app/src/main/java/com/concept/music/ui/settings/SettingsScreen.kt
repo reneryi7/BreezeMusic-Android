@@ -271,9 +271,10 @@ fun SettingsScreen(
         }
     }
 
-    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（平板左右分栏模式下仅对三级子页拦截返回）
+    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（平板左右分栏模式下仅对三级子页拦截返回，且受全局浮层门控）
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(
-        enabled = if (isMasterDetail) {
+        enabled = !isCoveredByGlobalOverlay && if (isMasterDetail) {
             showChangelogSubPage || showDownloadHistorySubPage
         } else {
             activeCategory != null || showChangelogSubPage || showDownloadHistorySubPage
