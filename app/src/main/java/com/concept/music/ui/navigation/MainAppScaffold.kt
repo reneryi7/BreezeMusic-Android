@@ -1215,6 +1215,9 @@ internal fun MainAppScaffold(
                             actionSheetSong = song
                             actionSheetRemoveCallback = null
                         },
+                        onOpenDownloadSettings = {
+                            navController.navigate("settings") { launchSingleTop = true }
+                        },
                         onLocalLyricsUpdated = {
                             musicPlayerViewModel.reloadCurrentSongLyric()
                         }

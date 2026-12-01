@@ -154,6 +154,19 @@ object NetworkClientProvider {
             }
             .build()
     }
+
+    /**
+     * 云盘大文件分片上传专用派生客户端：
+     * 共享连接池、DNS 安全解析与凭据防泄漏拦截器，仅针对 1MB 弱网分片适当延长写/总超时，避免上传中途被 25s 默认超时中断。
+     */
+    val cloudUploadClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .connectTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
 }
 
 interface KugouTransport {
@@ -577,6 +590,12 @@ class DirectKugouTransport(
         val isBodylessMethod = method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
         var lastException: IOException? = null
 
+        val effectiveClient = if (path.contains("/multipart/", ignoreCase = true) && client === NetworkClientProvider.baseClient) {
+            NetworkClientProvider.cloudUploadClient
+        } else {
+            client
+        }
+
         for ((candidateHost, candidateHeaders) in candidates) {
             val url = candidateHost.toHttpUrl().newBuilder().addPathSegments(path.trimStart('/')).apply {
                 params.forEach { (key, value) -> addQueryParameter(key, value) }
@@ -592,7 +611,7 @@ class DirectKugouTransport(
                 .build()
             try {
                 return@withContext suspendCancellableCoroutine { continuation ->
-                    val call = client.newCall(request)
+                    val call = effectiveClient.newCall(request)
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {

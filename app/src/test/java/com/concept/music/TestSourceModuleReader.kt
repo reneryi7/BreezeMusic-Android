@@ -109,7 +109,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/library/LibraryScreenComponents.kt"
     ),
     "ui/library/CloudDiskScreen.kt" to listOf(
-        "ui/library/CloudDiskComponents.kt"
+        "ui/library/CloudDiskComponents.kt",
+        "ui/library/CloudDiskUploadComponents.kt"
     ),
     "ui/library/ListenRankScreen.kt" to listOf(
         "ui/library/ListenRankComponents.kt"

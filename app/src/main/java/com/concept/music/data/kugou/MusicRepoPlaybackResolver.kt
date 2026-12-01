@@ -61,11 +61,15 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
     }
     if (song.isCloudSong) {
         val cloudScope = accounts.context()?.session?.userId ?: "guest"
-        val cloudCacheKey = "cloud_${cloudScope}_${song.hash.trim().lowercase()}_cloud"
+        val cloudCacheKey = "cloud_${cloudScope}_${song.hash.trim().lowercase()}_${preferredQuality.apiValue}"
         getValidCachedPlayback(cloudCacheKey)?.let { return it }
         val cloudDeferred = inFlightPlayback.computeIfAbsent(cloudCacheKey) {
             inFlightScope.async {
-                val cloudResult = resolveUserCloudPlayback(song)
+                val cloudResult = resolveUserCloudPlayback(
+                    song = song,
+                    preferredQuality = preferredQuality,
+                    allowCatalogFallback = true
+                )
                 putCachedPlayback(cloudCacheKey, cloudResult)
                 cloudResult
             }

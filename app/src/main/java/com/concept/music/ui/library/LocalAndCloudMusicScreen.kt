@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.data.kugou.AuthState
+import com.concept.music.data.model.CloudDiskQueryEngine
 import com.concept.music.data.model.LocalCloudDefaultTab
 import com.concept.music.data.model.LocalMusicQueryEngine
 import com.concept.music.data.model.LocalPrimaryTab
@@ -64,6 +65,7 @@ fun LocalAndCloudMusicScreen(
     onPlaySong: (Song, List<Song>) -> Unit,
     onAddNextPlay: (Song) -> Unit = {},
     onOpenSongActions: ((Song) -> Unit)? = null,
+    onOpenDownloadSettings: (() -> Unit)? = null,
     onLocalLyricsUpdated: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -150,6 +152,31 @@ fun LocalAndCloudMusicScreen(
                 val pruned = localSelectedTrackIds.intersect(visibleLocalTrackIds)
                 if (pruned.size != localSelectedTrackIds.size) {
                     localSelectedTrackIds = pruned
+                }
+            }
+        }
+    }
+
+    // 计算当前搜索条件下可见的云盘曲目 ID 与已选体积（供顶栏全选/反选与体积统计严格同步）
+    val visibleCloudItems = remember(cloudSummary.songs, searchQuery) {
+        CloudDiskQueryEngine.filterAndSort(cloudSummary.songs, searchQuery)
+    }
+    val visibleCloudKvIds = remember(visibleCloudItems) {
+        visibleCloudItems.mapNotNull { it.kvId.takeIf { id -> id > 0L } }.toSet()
+    }
+    val selectedCloudBytes = remember(visibleCloudItems, cloudSelectedKvIds) {
+        visibleCloudItems.filter { it.kvId in cloudSelectedKvIds }.sumOf { it.fileSize.coerceAtLeast(0L) }
+    }
+
+    LaunchedEffect(visibleCloudKvIds, cloudSelectionMode) {
+        if (cloudSelectionMode) {
+            if (visibleCloudKvIds.isEmpty()) {
+                cloudSelectionMode = false
+                cloudSelectedKvIds = emptySet()
+            } else {
+                val pruned = cloudSelectedKvIds.intersect(visibleCloudKvIds)
+                if (pruned.size != cloudSelectedKvIds.size) {
+                    cloudSelectedKvIds = pruned
                 }
             }
         }
@@ -290,12 +317,24 @@ fun LocalAndCloudMusicScreen(
                                     )
                                 }
                                 isCloudSelecting -> {
-                                    Text(
-                                        text = "已选 ${cloudSelectedKvIds.size} 首云盘曲目",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "已选 ${cloudSelectedKvIds.size} 首",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (cloudSelectedKvIds.isNotEmpty() && selectedCloudBytes > 0L) {
+                                                "共 ${CloudDiskQueryEngine.formatBytes(selectedCloudBytes)}"
+                                            } else {
+                                                "点击曲目可批量管理"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                                 else -> {
                                     LocalCloudSegmentedPillSwitcher(
@@ -332,11 +371,26 @@ fun LocalAndCloudMusicScreen(
                                 )
                             }
                         } else if (isCloudSelecting) {
-                            val allIds = cloudSummary.songs.mapNotNull { it.kvId.takeIf { id -> id > 0L } }.toSet()
-                            val allSelected = allIds.isNotEmpty() && cloudSelectedKvIds.size == allIds.size
+                            val allSelected = visibleCloudKvIds.isNotEmpty() &&
+                                cloudSelectedKvIds.size == visibleCloudKvIds.size
+                            if (visibleCloudKvIds.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        cloudSelectedKvIds = visibleCloudKvIds - cloudSelectedKvIds
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "反选",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cyanAccent
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = {
-                                    cloudSelectedKvIds = if (allSelected) emptySet() else allIds
+                                    cloudSelectedKvIds = if (allSelected) emptySet() else visibleCloudKvIds
                                 }
                             ) {
                                 Icon(
@@ -417,18 +471,6 @@ fun LocalAndCloudMusicScreen(
                                                 thickness = 0.5.dp,
                                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                                             )
-                                            if (cloudSummary.songs.isNotEmpty()) {
-                                                com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                    text = "批量管理云盘曲目",
-                                                    icon = Icons.Rounded.Checklist,
-                                                    onClick = {
-                                                        requestAnimatedDismiss {
-                                                            cloudSelectionMode = true
-                                                            cloudSelectedKvIds = emptySet()
-                                                        }
-                                                    }
-                                                )
-                                            }
                                             com.concept.music.ui.components.ConceptPopupMenuItemRow(
                                                 text = if (cloudLoading) "云盘同步中..." else "刷新音乐云盘",
                                                 icon = Icons.Rounded.CloudSync,
@@ -682,6 +724,7 @@ fun LocalAndCloudMusicScreen(
                                 onPlaySong = onPlaySong,
                                 onAddNextPlay = onAddNextPlay,
                                 onOpenSongActions = onOpenSongActions,
+                                onOpenDownloadSettings = onOpenDownloadSettings,
                                 onTopScrolledChanged = { isLocalCloudTopBarScrolled = it }
                             )
                         }

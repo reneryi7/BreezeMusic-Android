@@ -8,6 +8,7 @@ import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
+import com.concept.music.data.model.CloudUploadTaskItem
 import com.concept.music.data.model.FollowedArtist
 import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.LoginDeviceItem
@@ -125,6 +126,9 @@ class LibraryViewModel(
     internal val _cloudDiskError = MutableStateFlow<String?>(null)
     val cloudDiskError = _cloudDiskError.asStateFlow()
 
+    internal val _cloudUploadTasks = MutableStateFlow<List<CloudUploadTaskItem>>(emptyList())
+    val cloudUploadTasks = _cloudUploadTasks.asStateFlow()
+
     // 本地音乐曲库（多目录 SAF 增量扫描 + Hi-Res/无损识别 + 独立歌词匹配 + 默认显示页偏好）
     val localFolders = VipManager.localMusic.folders
     val localLyricFolders = VipManager.localMusic.lyricFolders
@@ -214,6 +218,9 @@ class LibraryViewModel(
     internal var purchasedAssetsJob: Job? = null
     internal var cloudDiskJob: Job? = null
     internal var cloudDiskCoverFillJob: Job? = null
+    internal var cloudUploadRunnerJob: Job? = null
+    internal var cloudUploadActiveTaskId: String? = null
+    internal var cloudUploadCurrentTaskJob: Job? = null
     internal var listenRankWeekJob: Job? = null
     internal var listenRankMonthJob: Job? = null
     internal var listenRankAllJob: Job? = null
@@ -284,6 +291,10 @@ class LibraryViewModel(
                             latestCloudPlaylists = emptyList()
                             cloudDiskJob?.cancel()
                             cloudDiskCoverFillJob?.cancel()
+                            cloudUploadCurrentTaskJob?.cancel()
+                            cloudUploadRunnerJob?.cancel()
+                            cloudUploadActiveTaskId = null
+                            _cloudUploadTasks.value = emptyList()
                             listenRankWeekJob?.cancel()
                             listenRankMonthJob?.cancel()
                             listenRankAllJob?.cancel()
@@ -1391,6 +1402,24 @@ class LibraryViewModel(
         deleteCloudSongImpl(item, onResult)
     fun deleteCloudSongsBatch(items: List<CloudSongItem>, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
         deleteCloudSongsBatchImpl(items, onResult)
+    fun enqueueCloudUploadFromUris(
+        context: android.content.Context,
+        uris: List<android.net.Uri>,
+        onSummary: (String) -> Unit = {}
+    ) = enqueueCloudUploadFromUrisImpl(context, uris, onSummary)
+    fun enqueueCloudUploadFromLocalTracks(
+        context: android.content.Context,
+        tracks: List<com.concept.music.data.model.LocalAudioTrack>,
+        onSummary: (String) -> Unit = {}
+    ) = enqueueCloudUploadFromLocalTracksImpl(context, tracks, onSummary)
+    fun retryCloudUploadTask(
+        context: android.content.Context,
+        taskId: String,
+        onSummary: (String) -> Unit = {}
+    ) = retryCloudUploadTaskImpl(context, taskId, onSummary)
+    fun cancelCloudUploadTask(taskId: String) = cancelCloudUploadTaskImpl(taskId)
+    fun cancelAllCloudUploads() = cancelAllCloudUploadsImpl()
+    fun clearFinishedCloudUploadTasks() = clearFinishedCloudUploadTasksImpl()
     fun loadListenRank(type: Int = 0, force: Boolean = false) = loadListenRankImpl(type, force)
     fun clearLocalListenStats(onDone: () -> Unit = {}) = clearLocalListenStatsImpl(onDone)
     fun loadListeningPreferenceAndBlacklist() = loadListeningPreferenceAndBlacklistImpl()

@@ -45,10 +45,15 @@ fun SongDownloadDialog(
 ) {
     val context = LocalContext.current
     val downloadConfig by MusicDownloadManager.config.collectAsState()
+    val isCloudOriginal = song.isCloudSong
     var enrichedSong by remember(song.id, song.hash) { mutableStateOf(song) }
-    var resolvingQualities by remember(song.id, song.hash) { mutableStateOf(true) }
+    var resolvingQualities by remember(song.id, song.hash) { mutableStateOf(!isCloudOriginal) }
 
-    LaunchedEffect(song.id, song.hash) {
+    LaunchedEffect(song.id, song.hash, isCloudOriginal) {
+        if (isCloudOriginal) {
+            resolvingQualities = false
+            return@LaunchedEffect
+        }
         resolvingQualities = true
         val fetched = runCatching {
             VipManager.music.enrichSongsPrivilegeLite(listOf(song)).firstOrNull()
@@ -65,8 +70,12 @@ fun SongDownloadDialog(
         else list.sortedByDescending { it.ordinal }
     }
 
-    var selectedQuality by remember(availableQualities, downloadConfig.defaultDownloadQuality) {
-        val pref = downloadConfig.defaultDownloadQuality
+    var selectedQuality by remember(availableQualities, downloadConfig.defaultDownloadQuality, isCloudOriginal) {
+        val pref = if (isCloudOriginal) {
+            enrichedSong.actualPlayQuality ?: enrichedSong.highestQuality
+        } else {
+            downloadConfig.defaultDownloadQuality
+        }
         mutableStateOf(
             if (pref in availableQualities) pref else availableQualities.firstOrNull() ?: AudioQuality.HIGH
         )
@@ -166,7 +175,85 @@ fun SongDownloadDialog(
                     }
                 }
 
-                // 音质档位选择区
+                // 音质档位选择区（云盘歌曲采用原文件直下展示卡，在线歌曲展示多档位单选）
+                if (isCloudOriginal) {
+                    val cloudFormatLabel = enrichedSong.cloudExtName.trim().uppercase(java.util.Locale.ROOT)
+                        .ifBlank {
+                            when (selectedQuality) {
+                                AudioQuality.HI_RES, AudioQuality.LOSSLESS -> "FLAC"
+                                else -> "MP3"
+                            }
+                        }
+                    val cloudSizeLabel = if (enrichedSong.fileSizeByte > 0L) {
+                        com.concept.music.data.model.CloudDiskQueryEngine.formatBytes(enrichedSong.fileSizeByte)
+                    } else ""
+                    val cloudSpecText = buildList {
+                        add(cloudFormatLabel)
+                        if (enrichedSong.bitrateKbps >= 32) add("${enrichedSong.bitrateKbps}kbps")
+                        if (cloudSizeLabel.isNotBlank()) add(cloudSizeLabel)
+                    }.joinToString(" · ")
+                    val cyanAccent = conceptCyanAccentColor()
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cyanAccent.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(cyanAccent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDownload,
+                                    contentDescription = null,
+                                    tint = cyanAccent,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "云盘原文件直下",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = textPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = cyanAccent.copy(alpha = 0.20f)
+                                    ) {
+                                        Text(
+                                            text = selectedQuality.shortBadge,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = cyanAccent,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (cloudSpecText.isNotBlank()) "$cloudSpecText · 保持上传原始音质（直链受限时自动无损补位）"
+                                    else "直接下载云盘原文件，保持上传原始音质",
+                                    fontSize = 11.2.sp,
+                                    color = textSecondary,
+                                    lineHeight = 15.5.sp
+                                )
+                            }
+                        }
+                    }
+                } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -278,6 +365,7 @@ fun SongDownloadDialog(
                             }
                         }
                     }
+                }
                 }
 
                 // 元数据、高清封面内嵌与歌词保存快捷开关（全面采用无边框色阶胶囊）
@@ -406,6 +494,8 @@ fun BatchSongDownloadDialog(
 ) {
     val context = LocalContext.current
     val downloadConfig by MusicDownloadManager.config.collectAsState()
+    val allCloudSongs = remember(songs) { songs.isNotEmpty() && songs.all { it.isCloudSong } }
+    val totalCloudBytes = remember(songs) { songs.sumOf { it.fileSizeByte.coerceAtLeast(0L) } }
     var selectedQuality by remember(downloadConfig.defaultDownloadQuality) {
         mutableStateOf(downloadConfig.defaultDownloadQuality)
     }
@@ -501,6 +591,54 @@ fun BatchSongDownloadDialog(
                     }
                 }
 
+                if (allCloudSongs) {
+                    val cyanAccent = conceptCyanAccentColor()
+                    val sizeSummary = if (totalCloudBytes > 0L) {
+                        " · 约 ${com.concept.music.data.model.CloudDiskQueryEngine.formatBytes(totalCloudBytes)}"
+                    } else ""
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cyanAccent.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(cyanAccent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDownload,
+                                    contentDescription = null,
+                                    tint = cyanAccent,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "云盘原文件批量直下 (${songs.size} 首$sizeSummary)",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = textPrimary
+                                )
+                                Text(
+                                    text = "后台双通道按原文件音质顺序下载，遇限流曲目自动无损补位并保留原有内嵌封面",
+                                    fontSize = 11.2.sp,
+                                    color = textSecondary,
+                                    lineHeight = 15.5.sp
+                                )
+                            }
+                        }
+                    }
+                } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "优先下载音质（单曲缺失时自动平滑降级）",
@@ -570,6 +708,7 @@ fun BatchSongDownloadDialog(
                             }
                         }
                     }
+                }
                 }
 
                 Surface(

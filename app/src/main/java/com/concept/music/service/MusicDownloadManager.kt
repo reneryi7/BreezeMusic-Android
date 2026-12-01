@@ -363,11 +363,15 @@ object MusicDownloadManager {
     }
 
     /**
-     * 根据解析出的播放 URL 与实际音质推断文件扩展名（.flac / .mp3 / .ogg / .m4a）
+     * 根据解析出的播放 URL、云盘原始扩展名与实际音质推断文件扩展名（.flac / .mp3 / .ogg / .m4a / .wav / .ape）
      */
-    internal fun deduceAudioFileExtension(url: String, actualQuality: AudioQuality): String {
+    internal fun deduceAudioFileExtension(
+        url: String,
+        actualQuality: AudioQuality,
+        preferredExt: String = ""
+    ): String {
         val cleanPath = url.substringBefore('?').lowercase(Locale.ROOT)
-        return when {
+        val urlExt = when {
             cleanPath.endsWith(".flac") -> ".flac"
             cleanPath.endsWith(".mp3") -> ".mp3"
             cleanPath.endsWith(".ogg") -> ".ogg"
@@ -375,12 +379,55 @@ object MusicDownloadManager {
             cleanPath.endsWith(".aac") -> ".aac"
             cleanPath.endsWith(".wav") -> ".wav"
             cleanPath.endsWith(".ape") -> ".ape"
-            actualQuality == AudioQuality.HI_RES || actualQuality == AudioQuality.LOSSLESS -> ".flac"
-            else -> ".mp3"
+            else -> ""
         }
+        if (urlExt.isNotEmpty()) return urlExt
+        val hint = preferredExt.trim().trimStart('.').lowercase(Locale.ROOT)
+        val hintExt = when (hint) {
+            "flac", "mp3", "ogg", "m4a", "aac", "wav", "ape", "opus" -> ".$hint"
+            else -> ""
+        }
+        if (hintExt.isNotEmpty()) return hintExt
+        return if (actualQuality == AudioQuality.HI_RES || actualQuality == AudioQuality.LOSSLESS) ".flac" else ".mp3"
+    }
+
+    /**
+     * 为下载任务构造安全且元数据完整的 Song：
+     * - 云盘曲目严格锁定原始 `hash`、`cloudKvId`、`cloudExtName`、`fileSizeByte` 与 `actualPlayQuality`，
+     *   绝不被 `/v2/get_res_privilege/lite` 返回的曲库 `primaryHash` 覆盖（避免 `query_musicclound_url` 404 失效）；
+     * - 仅安全补全缺失的封面、专辑名、专辑 ID、发行日期与曲库 ID 供高清封面/歌词内嵌及大文件补位通道使用。
+     */
+    internal fun mergeSongMetadataForDownload(
+        initialSong: Song,
+        privilegeHint: Song?,
+        resolvedAlbumName: String,
+        resolvedAlbumId: String
+    ): Song {
+        if (initialSong.isCloudSong) {
+            val cleanResolvedAlbum = resolvedAlbumName.trim().takeIf { it.isNotBlank() && it != "我的音乐云盘" }.orEmpty()
+            val cleanInitialAlbum = initialSong.album.trim().takeIf { it.isNotBlank() && it != "我的音乐云盘" }.orEmpty()
+            return initialSong.copy(
+                album = cleanResolvedAlbum.ifBlank { cleanInitialAlbum },
+                albumId = resolvedAlbumId.trim().ifBlank { initialSong.albumId },
+                coverUrl = initialSong.coverUrl.ifBlank { privilegeHint?.coverUrl.orEmpty() },
+                publishDate = initialSong.publishDate.ifBlank { privilegeHint?.publishDate.orEmpty() },
+                albumAudioId = initialSong.albumAudioId.takeIf { it > 0L } ?: (privilegeHint?.albumAudioId ?: 0L),
+                audioId = initialSong.audioId.takeIf { it > 0L } ?: (privilegeHint?.audioId ?: 0L),
+                durationMs = initialSong.durationMs.takeIf { it > 0L } ?: (privilegeHint?.durationMs ?: 0L)
+            )
+        }
+        val base = privilegeHint ?: initialSong
+        return base.copy(
+            album = resolvedAlbumName.ifBlank { base.album },
+            albumId = resolvedAlbumId.ifBlank { base.albumId }
+        )
     }
 
     internal fun songDownloadDedupeKey(song: Song): String {
+        if (song.isCloudSong) {
+            val h = song.hash.trim().lowercase(Locale.ROOT)
+            return "cloud:${song.cloudKvId}:$h"
+        }
         val primaryHash = song.hash.trim().lowercase(Locale.ROOT)
         if (primaryHash.isNotBlank()) return "h:$primaryHash"
         val cleanId = song.id.trim().lowercase(Locale.ROOT)
@@ -461,9 +508,11 @@ object MusicDownloadManager {
         }
         _tasks.update { newTasks + it }
         refreshShortcutBadgeState(triggerUnseenOnIdle = false)
+        val allCloudBatch = newTasks.all { it.song.isCloudSong }
+        val qualityDesc = if (allCloudBatch) "云盘原文件" else quality.label
         Toast.makeText(
             context,
-            "已将 ${newTasks.size} 首歌曲加入下载队列 (${quality.label})，可在「我的」页右上角或「设置 → 下载」查看进度",
+            "已将 ${newTasks.size} 首歌曲加入下载队列 ($qualityDesc)，可在「我的」页右上角或「设置 → 下载」查看进度",
             Toast.LENGTH_LONG
         ).show()
 
@@ -536,9 +585,10 @@ object MusicDownloadManager {
         }
         _tasks.update { listOf(newTask) + it }
         refreshShortcutBadgeState(triggerUnseenOnIdle = false)
+        val singleQualityDesc = if (song.isCloudSong) "云盘原文件" else quality.label
         Toast.makeText(
             context,
-            "已开始下载：《${song.title}》(${quality.label})",
+            "已开始下载：《${song.title}》($singleQualityDesc)",
             Toast.LENGTH_SHORT
         ).show()
 
@@ -573,24 +623,32 @@ object MusicDownloadManager {
         try {
             updateTask(taskId) { it.copy(status = DownloadTaskStatus.RESOLVING, progress = 0.05f) }
 
-            // 1. 补全歌曲完整音质规格 (res_hash / sq_hash / 320_hash) 与真实专辑详情（对齐 kgmusicbot fetch_gateway_track_info）
-            val enrichedSong = runCatching {
+            // 1. 补全歌曲音质规格与真实专辑详情（云盘曲目严格保护原始 Hash 与 kvId 不被覆盖，仅补全缺失封面/专辑/歌词元数据）
+            val privilegeHint = runCatching {
                 VipManager.music.enrichSongsPrivilegeLite(listOf(initialTask.song)).firstOrNull()
-            }.getOrNull() ?: initialTask.song
+            }.getOrNull()
 
+            val albumLookupTarget = privilegeHint ?: initialTask.song
             val (resolvedAlbumName, resolvedAlbumId) = runCatching {
-                VipManager.music.resolveSongAlbumMeta(enrichedSong)
-            }.getOrDefault(enrichedSong.album to enrichedSong.albumId)
+                VipManager.music.resolveSongAlbumMeta(albumLookupTarget)
+            }.getOrDefault(albumLookupTarget.album to albumLookupTarget.albumId)
 
-            val fullSong = enrichedSong.copy(
-                album = resolvedAlbumName.ifBlank { enrichedSong.album },
-                albumId = resolvedAlbumId.ifBlank { enrichedSong.albumId }
+            val fullSong = mergeSongMetadataForDownload(
+                initialSong = initialTask.song,
+                privilegeHint = privilegeHint,
+                resolvedAlbumName = resolvedAlbumName,
+                resolvedAlbumId = resolvedAlbumId
             )
 
-            // 2. 按请求音质解析最佳可用下载流（内部支持 Hi-Res -> SQ 无损 -> 高品 320K -> 标准 128K 自动降级）
+            // 2. 按请求音质解析最佳可用下载流（云盘曲目直走三通道云盘解析，普通曲目支持 Hi-Res -> SQ -> 320K -> 128K 自动降级）
+            val effectiveReqQuality = if (fullSong.isCloudSong) {
+                fullSong.actualPlayQuality ?: fullSong.highestQuality
+            } else {
+                initialTask.requestedQuality
+            }
             val playbackResult = VipManager.music.resolvePlayback(
                 song = fullSong,
-                preferredQuality = initialTask.requestedQuality,
+                preferredQuality = effectiveReqQuality,
                 useAccompaniment = false
             )
             if (playbackResult.url.isBlank()) {
@@ -598,7 +656,11 @@ object MusicDownloadManager {
             }
 
             val actualQuality = playbackResult.actualQuality
-            val ext = deduceAudioFileExtension(playbackResult.url, actualQuality)
+            val ext = deduceAudioFileExtension(
+                url = playbackResult.url,
+                actualQuality = actualQuality,
+                preferredExt = fullSong.cloudExtName
+            )
             val safeBaseName = buildSafeBaseFileName(fullSong.artist, fullSong.title)
             val audioFileName = "$safeBaseName$ext"
             val appDataDir = runCatching { context.applicationInfo?.dataDir }.getOrNull()
@@ -692,12 +754,15 @@ object MusicDownloadManager {
                     }
                 }
 
-                // 根据下载后文件的真实魔数修正扩展名（例如酷狗部分 128K 接口返回 OGG 容器）
+                // 根据下载后文件的真实魔数修正扩展名（支持 FLAC/MP3/OGG/WAV/M4A/APE）
                 val detectedContainer = AudioMetadataEmbedder.detectFormat(stagingAudioFile, ext)
                 val finalExt = when (detectedContainer) {
                     AudioMetadataEmbedder.AudioContainerFormat.FLAC -> ".flac"
                     AudioMetadataEmbedder.AudioContainerFormat.MP3 -> ".mp3"
                     AudioMetadataEmbedder.AudioContainerFormat.OGG -> ".ogg"
+                    AudioMetadataEmbedder.AudioContainerFormat.WAV -> ".wav"
+                    AudioMetadataEmbedder.AudioContainerFormat.M4A -> ".m4a"
+                    AudioMetadataEmbedder.AudioContainerFormat.APE -> ".ape"
                     AudioMetadataEmbedder.AudioContainerFormat.OTHER -> ext
                 }
                 finalAudioFileName = "$safeBaseName$finalExt"
@@ -752,6 +817,8 @@ object MusicDownloadManager {
                         ".flac" -> "audio/flac"
                         ".ogg" -> "audio/ogg"
                         ".wav" -> "audio/wav"
+                        ".m4a", ".aac" -> "audio/mp4"
+                        ".ape" -> "audio/ape"
                         else -> "audio/mpeg"
                     },
                     isAudio = true

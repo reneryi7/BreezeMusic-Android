@@ -2,31 +2,23 @@ package com.concept.music.ui.library
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
@@ -34,66 +26,48 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.CloudDiskSummary
+import com.concept.music.data.model.CloudDiskQueryEngine
+import com.concept.music.data.model.CloudDiskSortOption
 import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.Song
+import com.concept.music.service.AppPermissionManager
 import com.concept.music.ui.components.AddToPlaylistDialog
-import com.concept.music.ui.components.BadgeTag
-import com.concept.music.ui.components.ConceptSoftFloatingVisibility
+import com.concept.music.ui.components.BatchSongDownloadDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
-import com.concept.music.ui.components.conceptSoftPopupShadow
-import com.concept.music.ui.components.LibraryShortcutGlyph
-import com.concept.music.ui.components.RefinedShortcutBadge
-import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
-import com.concept.music.ui.theme.ConceptCoralAccent
+import com.concept.music.ui.components.SongDownloadDialog
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
-import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
-import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.softCardClickable
-import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.viewmodel.LibraryViewModel
-import java.util.Locale
 
-internal enum class CloudSortOption(val label: String) {
-    LATEST("最新上传"),
-    FILE_SIZE("文件大小")
-}
+private val STANDALONE_CLOUD_UPLOAD_MIME_TYPES = arrayOf(
+    "audio/*",
+    "application/ogg",
+    "application/octet-stream"
+)
 
-internal fun formatCloudSpaceText(bytes: Long): String {
-    if (bytes <= 0L) return "0 MB"
-    val gb = bytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-    return if (gb >= 1.0) String.format(Locale.US, "%.2f GB", gb)
-    else String.format(Locale.US, "%.1f MB", bytes.toDouble() / (1024.0 * 1024.0))
-}
+internal fun formatCloudSpaceText(bytes: Long): String = CloudDiskQueryEngine.formatBytes(bytes)
 
 /**
  * 独立「音乐云盘」全屏页面：
- * - 告别旧版局促抽屉弹窗，提供流体容量仪表卡、云盘内搜索、无损筛选、多维排序、批量多选与真实酷狗云端同步删除。
+ * - 无框沉浸式歌曲列表、流体容量仪表卡、双源本地上传与实时队列进度；
+ * - 页内「多选」与「排序」工具条 + 顶栏全选/反选 + 底部悬浮多选 Dock；
+ * - 真实酷狗云端同步删除与受权限开关门控的云盘原文件单曲/批量下载。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -104,7 +78,8 @@ fun CloudDiskScreen(
     onBack: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onAddNextPlay: (Song) -> Unit = {},
-    onOpenSongActions: ((Song) -> Unit)? = null
+    onOpenSongActions: ((Song) -> Unit)? = null,
+    onOpenDownloadSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -115,8 +90,13 @@ fun CloudDiskScreen(
     val deleting by viewModel.cloudDiskDeleting.collectAsState()
     val errorMessage by viewModel.cloudDiskError.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
+    val uploadTasks by viewModel.cloudUploadTasks.collectAsState()
+    val localTracks by viewModel.localTracks.collectAsState()
+    val permissionState by AppPermissionManager.state.collectAsState()
+    val downloadEnabled = permissionState.musicDownloadEnabled
 
     val cyanAccent = conceptCyanAccentColor()
+    val goldAccent = conceptGoldAccentColor()
     val cardBg = conceptFloatingCardColor()
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
@@ -124,13 +104,44 @@ fun CloudDiskScreen(
 
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var sortOption by remember { mutableStateOf(CloudSortOption.LATEST) }
+    var sortOption by remember { mutableStateOf(CloudDiskSortOption.LATEST) }
+    var showSortPopup by remember { mutableStateOf(false) }
+    var isSortPopupClosing by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedKvIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var pendingDeleteItems by remember { mutableStateOf<List<CloudSongItem>?>(null) }
     var batchAddToPlaylistSongs by remember { mutableStateOf<List<Song>?>(null) }
     var showCreatePlaylistForBatch by remember { mutableStateOf(false) }
+    var singleDownloadSong by remember { mutableStateOf<Song?>(null) }
+    var batchDownloadSongs by remember { mutableStateOf<List<Song>?>(null) }
+    var showLocalLibraryUploadPicker by remember { mutableStateOf(false) }
     var refreshSpin by remember { mutableIntStateOf(0) }
+
+    val uploadFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.enqueueCloudUploadFromUris(context, uris) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val launchDeviceAudioPicker: () -> Unit = {
+        runCatching {
+            uploadFilePickerLauncher.launch(STANDALONE_CLOUD_UPLOAD_MIME_TYPES)
+        }.onFailure {
+            Toast.makeText(context, "当前设备未找到系统音频文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val openLocalLibraryPicker: () -> Unit = {
+        if (localTracks.isEmpty()) {
+            Toast.makeText(context, "本地曲库暂无已扫描曲目，请先在「本地音乐」导入目录或直接选择手机文件", Toast.LENGTH_LONG).show()
+        } else {
+            showLocalLibraryUploadPicker = true
+        }
+    }
 
     val listState = rememberLazyListState()
     val pullRefreshState = rememberPullToRefreshState()
@@ -168,26 +179,35 @@ fun CloudDiskScreen(
     }
 
     val displayedItems = remember(summary.songs, searchQuery, sortOption) {
-        val kw = searchQuery.trim().lowercase(Locale.ROOT)
-        val filtered = if (kw.isEmpty()) {
-            summary.songs
-        } else {
-            summary.songs.filter { item ->
-                item.title.lowercase(Locale.ROOT).contains(kw) ||
-                    item.artist.lowercase(Locale.ROOT).contains(kw) ||
-                    item.album.lowercase(Locale.ROOT).contains(kw) ||
-                    item.extName.lowercase(Locale.ROOT).contains(kw)
+        CloudDiskQueryEngine.filterAndSort(summary.songs, searchQuery, sortOption)
+    }
+
+    val visibleKvIds = remember(displayedItems) {
+        displayedItems.mapNotNull { it.kvId.takeIf { id -> id > 0L } }.toSet()
+    }
+
+    LaunchedEffect(visibleKvIds, selectionMode) {
+        if (selectionMode) {
+            if (visibleKvIds.isEmpty()) {
+                selectionMode = false
+                selectedKvIds = emptySet()
+            } else {
+                val pruned = selectedKvIds.intersect(visibleKvIds)
+                if (pruned.size != selectedKvIds.size) {
+                    selectedKvIds = pruned
+                }
             }
-        }
-        when (sortOption) {
-            CloudSortOption.LATEST -> filtered
-            CloudSortOption.FILE_SIZE -> filtered.sortedByDescending { it.fileSize }
         }
     }
 
-    // 预构建并缓存完整 Song 列表，彻底消除列表滚动/点击时反复映射 toSong() 引发的掉帧
     val displayedSongs = remember(displayedItems) {
         displayedItems.map { it.toSong() }
+    }
+    val selectedItems = remember(displayedItems, selectedKvIds) {
+        displayedItems.filter { it.kvId in selectedKvIds }
+    }
+    val selectedBytes = remember(selectedItems) {
+        selectedItems.sumOf { it.fileSize.coerceAtLeast(0L) }
     }
 
     val isCloudTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
@@ -200,192 +220,118 @@ fun CloudDiskScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                ConceptScrollAwareTopBarContainer(
                     isScrolled = isCloudTopBarScrolled
                 ) {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                text = if (selectionMode) "已选 ${selectedKvIds.size} 首云盘曲目" else "音乐云盘",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 19.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!selectionMode && summary.songs.isNotEmpty()) {
-                                val countDisplay = maxOf(summary.totalCount, summary.songs.size)
+                    TopAppBar(
+                        title = {
+                            Column {
                                 Text(
-                                    text = if (loadingMore || summary.hasMore) {
-                                        "正在同步全量云盘 · 已加载 ${summary.songs.size} 首"
-                                    } else {
-                                        "酷狗官方私有云实时同步 · 共 $countDisplay 首"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        color = subText,
-                                        fontSize = 11.sp
-                                    )
+                                    text = if (selectionMode) "已选 ${selectedKvIds.size} 首" else "音乐云盘",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 19.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
                                 if (selectionMode) {
-                                    selectionMode = false
-                                    selectedKvIds = emptySet()
-                                } else {
-                                    onBack()
+                                    Text(
+                                        text = if (selectedBytes > 0L) "共 ${CloudDiskQueryEngine.formatBytes(selectedBytes)}" else "点击曲目可批量管理",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = subText,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                } else if (summary.songs.isNotEmpty()) {
+                                    val countDisplay = maxOf(summary.totalCount, summary.songs.size)
+                                    Text(
+                                        text = if (loadingMore || summary.hasMore) {
+                                            "正在同步全量云盘 · 已加载 ${summary.songs.size} 首"
+                                        } else {
+                                            "酷狗官方私有云实时同步 · 共 $countDisplay 首"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = subText,
+                                            fontSize = 11.sp
+                                        )
+                                    )
                                 }
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (selectionMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回"
-                            )
-                        }
-                    },
-                    actions = {
-                        if (selectionMode) {
-                            val allIds = displayedItems.mapNotNull { it.kvId.takeIf { id -> id > 0L } }.toSet()
-                            val allSelected = allIds.isNotEmpty() && selectedKvIds.size == allIds.size
+                        },
+                        navigationIcon = {
                             IconButton(
                                 onClick = {
-                                    selectedKvIds = if (allSelected) emptySet() else allIds
+                                    if (selectionMode) {
+                                        selectionMode = false
+                                        selectedKvIds = emptySet()
+                                    } else {
+                                        onBack()
+                                    }
                                 }
                             ) {
                                 Icon(
-                                    imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
-                                    contentDescription = if (allSelected) "取消全选" else "全选",
-                                    tint = cyanAccent
+                                    imageVector = if (selectionMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = if (selectionMode) "退出多选" else "返回"
                                 )
                             }
-                        } else {
-                            IconButton(onClick = {
-                                searchExpanded = !searchExpanded
-                                if (!searchExpanded) searchQuery = ""
-                            }) {
-                                Icon(
-                                    imageVector = if (searchExpanded) Icons.Rounded.SearchOff else Icons.Rounded.Search,
-                                    contentDescription = "搜索云盘",
-                                    tint = if (searchExpanded) cyanAccent else primaryText
-                                )
-                            }
-                            if (summary.songs.isNotEmpty()) {
+                        },
+                        actions = {
+                            if (selectionMode) {
+                                val allSelected = visibleKvIds.isNotEmpty() && selectedKvIds.size == visibleKvIds.size
+                                if (visibleKvIds.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { selectedKvIds = visibleKvIds - selectedKvIds },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "反选",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = cyanAccent
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedKvIds = if (allSelected) emptySet() else visibleKvIds
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
+                                        contentDescription = if (allSelected) "取消全选" else "全选",
+                                        tint = cyanAccent
+                                    )
+                                }
+                            } else {
                                 IconButton(onClick = {
-                                    selectionMode = true
-                                    selectedKvIds = emptySet()
+                                    searchExpanded = !searchExpanded
+                                    if (!searchExpanded) searchQuery = ""
                                 }) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Checklist,
-                                        contentDescription = "批量管理",
-                                        tint = primaryText
+                                        imageVector = if (searchExpanded) Icons.Rounded.SearchOff else Icons.Rounded.Search,
+                                        contentDescription = "搜索云盘",
+                                        tint = if (searchExpanded) cyanAccent else primaryText
+                                    )
+                                }
+                                IconButton(
+                                    enabled = !loading,
+                                    onClick = {
+                                        refreshSpin += 1
+                                        viewModel.loadCloudDisk(force = true)
+                                    }
+                                ) {
+                                    ConceptFluidRefreshIcon(
+                                        tint = cyanAccent,
+                                        isRefreshing = loading,
+                                        spinTrigger = refreshSpin,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
-                            IconButton(
-                                enabled = !loading,
-                                onClick = {
-                                    refreshSpin += 1
-                                    viewModel.loadCloudDisk(force = true)
-                                }
-                            ) {
-                                ConceptFluidRefreshIcon(
-                                    tint = cyanAccent,
-                                    isRefreshing = loading,
-                                    spinTrigger = refreshSpin,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-                )
-                }
-            },
-            bottomBar = {
-                ConceptSoftFloatingVisibility(
-                    visible = selectionMode,
-                    slideOffsetYDp = 32.dp
-                ) { progressProvider ->
-                    val selectedItems = remember(summary.songs, selectedKvIds) {
-                        summary.songs.filter { it.kvId in selectedKvIds }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .conceptSoftPopupShadow(
-                                cornerRadius = 24.dp,
-                                isDark = isDark,
-                                ambientAlphaMultiplier = 0.85f,
-                                progressProvider = progressProvider
-                            )
-                    ) {
-                        Surface(
-                            color = if (isDark) Color(0xFF131B2A) else Color.White,
-                            shadowElevation = 0.dp,
-                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
-                                }
-                        ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilledTonalButton(
-                                enabled = selectedItems.isNotEmpty(),
-                                onClick = {
-                                    selectedItems.reversed().forEach { onAddNextPlay(it.toSong()) }
-                                    Toast.makeText(context, "已将 ${selectedItems.size} 首云盘歌曲加入下一首播放", Toast.LENGTH_SHORT).show()
-                                    selectionMode = false
-                                    selectedKvIds = emptySet()
-                                },
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(Icons.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("下一首播", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                            FilledTonalButton(
-                                enabled = selectedItems.isNotEmpty(),
-                                onClick = {
-                                    batchAddToPlaylistSongs = selectedItems.map { it.toSong() }
-                                },
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("加入歌单", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Button(
-                                enabled = selectedItems.isNotEmpty() && !deleting,
-                                onClick = { pendingDeleteItems = selectedItems },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error
-                                ),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = if (deleting) "同步删除中..." else "云端删除 (${selectedItems.size})",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                    )
                 }
             }
         ) { innerPadding ->
@@ -405,14 +351,14 @@ fun CloudDiskScreen(
                         start = horizontalPad,
                         end = horizontalPad,
                         top = 6.dp,
-                        bottom = if (selectionMode) 110.dp else 124.dp
+                        bottom = if (selectionMode) 176.dp else 132.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     // 1. 搜索框平滑展开区
                     item(key = "cloud_search_bar") {
                         AnimatedVisibility(
-                            visible = searchExpanded,
+                            visible = searchExpanded && !selectionMode,
                             enter = expandVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeIn(),
                             exit = shrinkVertically(animationSpec = tween(200)) + fadeOut()
                         ) {
@@ -433,96 +379,105 @@ fun CloudDiskScreen(
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedContainerColor = cardBg,
                                     unfocusedContainerColor = cardBg,
-                                    focusedBorderColor = cyanAccent.copy(alpha = 0.55f),
+                                    focusedBorderColor = Color.Transparent,
                                     unfocusedBorderColor = Color.Transparent
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 4.dp)
+                                    .padding(bottom = 8.dp)
                             )
                         }
                     }
 
                     // 2. 顶部雅致云端容量仪表与操作概览卡
                     item(key = "cloud_hero_overview") {
-                        CloudStorageOverviewHeroCard(
-                            summary = summary,
-                            displayedCount = displayedItems.size,
-                            cyanAccent = cyanAccent,
-                            isDark = isDark,
-                            onPlayAll = {
-                                if (displayedSongs.isNotEmpty()) {
-                                    onPlaySong(displayedSongs.first(), displayedSongs)
-                                }
-                            },
-                            onShufflePlay = {
-                                if (displayedSongs.isNotEmpty()) {
-                                    val shuffled = displayedSongs.shuffled()
-                                    onPlaySong(shuffled.first(), shuffled)
-                                }
-                            }
-                        )
+                        Column {
+                            CloudStorageOverviewHeroCard(
+                                summary = summary,
+                                displayedCount = displayedItems.size,
+                                localLibraryCount = localTracks.size,
+                                cyanAccent = cyanAccent,
+                                goldAccent = goldAccent,
+                                isDark = isDark,
+                                onPlayAll = {
+                                    if (displayedSongs.isNotEmpty()) {
+                                        onPlaySong(displayedSongs.first(), displayedSongs)
+                                    }
+                                },
+                                onShufflePlay = {
+                                    if (displayedSongs.isNotEmpty()) {
+                                        val shuffled = displayedSongs.shuffled()
+                                        onPlaySong(shuffled.first(), shuffled)
+                                    }
+                                },
+                                onUploadFromDeviceFiles = launchDeviceAudioPicker,
+                                onUploadFromLocalLibrary = openLocalLibraryPicker
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
 
-                    // 3. 精简排序栏（仅保留右侧「最新上传 / 文件大小」一键切换，去除冗余音质分类按钮）
-                    if (summary.songs.isNotEmpty()) {
-                        item(key = "cloud_sort_bar", contentType = "cloud_sort_bar") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (searchQuery.isNotBlank()) {
-                                        "匹配到 ${displayedItems.size} 首曲目"
-                                    } else if (loadingMore || summary.hasMore) {
-                                        "同步中 · 已加载 ${summary.songs.size} 首"
-                                    } else {
-                                        "云盘曲目"
-                                    },
-                                    color = subText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(start = 4.dp)
-                                )
-
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = elevatedBg,
-                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                        sortOption = if (sortOption == CloudSortOption.LATEST) {
-                                            CloudSortOption.FILE_SIZE
-                                        } else {
-                                            CloudSortOption.LATEST
+                    // 3. 实时上传进度队列面板
+                    if (uploadTasks.isNotEmpty()) {
+                        item(key = "cloud_upload_queue") {
+                            Column {
+                                CloudUploadQueueCard(
+                                    tasks = uploadTasks,
+                                    cyanAccent = cyanAccent,
+                                    isDark = isDark,
+                                    onRetryTask = { taskId ->
+                                        viewModel.retryCloudUploadTask(context, taskId) { msg ->
+                                            if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.SwapVert,
-                                            contentDescription = "切换排序方式",
-                                            tint = ConceptPrimary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = sortOption.label,
-                                            color = primaryText,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
+                                    },
+                                    onCancelTask = { viewModel.cancelCloudUploadTask(it) },
+                                    onCancelAll = { viewModel.cancelAllCloudUploads() },
+                                    onClearFinished = { viewModel.clearFinishedCloudUploadTasks() }
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
                             }
                         }
                     }
 
-                    // 4. 内容列表态
+                    // 4. 页内工具条：状态计数 + 页内「多选」+「排序」锚点浮窗 + 同步刷新
+                    if (summary.songs.isNotEmpty()) {
+                        item(key = "cloud_sort_bar", contentType = "cloud_sort_bar") {
+                            CloudDiskActionToolbar(
+                                summaryText = when {
+                                    searchQuery.isNotBlank() -> "匹配到 ${displayedItems.size} 首曲目"
+                                    loadingMore || summary.hasMore -> "同步中 · 已加载 ${summary.songs.size} 首"
+                                    else -> "云盘曲目"
+                                },
+                                canShowMultiSelect = displayedItems.isNotEmpty() && !selectionMode,
+                                sortOption = sortOption,
+                                showSortPopup = showSortPopup,
+                                isSortPopupClosing = isSortPopupClosing,
+                                loading = loading,
+                                refreshSpin = refreshSpin,
+                                cyanAccent = cyanAccent,
+                                elevatedBg = elevatedBg,
+                                subText = subText,
+                                onEnterMultiSelect = {
+                                    showSortPopup = false
+                                    selectionMode = true
+                                    selectedKvIds = emptySet()
+                                },
+                                onToggleSortPopup = { showSortPopup = !showSortPopup },
+                                onDismissSortPopup = { showSortPopup = false },
+                                onSortClosingChanged = { isSortPopupClosing = it },
+                                onSelectSort = { next ->
+                                    sortOption = next
+                                    showSortPopup = false
+                                },
+                                onRefresh = {
+                                    refreshSpin += 1
+                                    viewModel.loadCloudDisk(force = true)
+                                }
+                            )
+                        }
+                    }
+
+                    // 5. 无框沉浸式歌曲列表态
                     when {
                         loading && summary.songs.isEmpty() -> {
                             item(key = "cloud_initial_loading") {
@@ -541,7 +496,9 @@ fun CloudDiskScreen(
                                 Surface(
                                     shape = RoundedCornerShape(24.dp),
                                     color = cardBg,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -556,7 +513,12 @@ fun CloudDiskScreen(
                                             tint = subText.copy(alpha = 0.6f),
                                             modifier = Modifier.size(42.dp)
                                         )
-                                        Text(errorMessage ?: "云盘加载失败", color = subText, fontSize = 13.5.sp)
+                                        Text(
+                                            text = errorMessage ?: "云盘加载失败",
+                                            color = subText,
+                                            fontSize = 13.5.sp,
+                                            textAlign = TextAlign.Center
+                                        )
                                         Button(
                                             onClick = { viewModel.loadCloudDisk(force = true) },
                                             shape = RoundedCornerShape(14.dp)
@@ -569,40 +531,14 @@ fun CloudDiskScreen(
                         }
                         displayedItems.isEmpty() -> {
                             item(key = "cloud_empty_state") {
-                                Surface(
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = cardBg,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 52.dp, horizontal = 24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        RefinedShortcutBadge(
-                                            glyph = LibraryShortcutGlyph.CLOUD_DISK,
-                                            accentColor = cyanAccent,
-                                            size = 54.dp
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = if (summary.songs.isEmpty()) "个人音乐云盘暂无曲目" else "没有符合筛选条件的云盘歌曲",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = primaryText
-                                        )
-                                        Text(
-                                            text = if (summary.songs.isEmpty()) {
-                                                "您在酷狗各端上传的私有无损与珍藏音频会实时在此同步呈现"
-                                            } else {
-                                                "请尝试更换或清空搜索关键词"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = subText
-                                        )
-                                    }
-                                }
+                                CloudDiskEmptyPlaceholder(
+                                    isFilteredEmpty = summary.songs.isNotEmpty(),
+                                    localLibraryCount = localTracks.size,
+                                    cyanAccent = cyanAccent,
+                                    cardBg = cardBg,
+                                    onUploadFromDeviceFiles = launchDeviceAudioPicker,
+                                    onUploadFromLocalLibrary = openLocalLibraryPicker
+                                )
                             }
                         }
                         else -> {
@@ -617,15 +553,16 @@ fun CloudDiskScreen(
                                         (songModel.hash.isNotBlank() && currentPlayingSongId.contains(songModel.hash.take(8), ignoreCase = true)))
                                 val isSelected = item.kvId in selectedKvIds
 
-                                CloudSongRowCard(
+                                CloudSongRow(
                                     index = index + 1,
                                     item = item,
                                     isCurrent = isCurrentPlaying,
                                     isPlaying = isCurrentPlaying && isPlaying,
                                     selectionMode = selectionMode,
                                     selected = isSelected,
+                                    downloadEnabled = downloadEnabled,
                                     cyanAccent = cyanAccent,
-                                    cardBg = cardBg,
+                                    goldAccent = goldAccent,
                                     onClick = {
                                         if (selectionMode) {
                                             if (item.kvId > 0L) {
@@ -647,6 +584,9 @@ fun CloudDiskScreen(
                                     },
                                     onAddToPlaylist = {
                                         batchAddToPlaylistSongs = listOf(songModel)
+                                    },
+                                    onDownload = {
+                                        singleDownloadSong = songModel
                                     },
                                     onMoreActions = onOpenSongActions?.let { handler -> { handler(songModel) } },
                                     onDelete = {
@@ -679,46 +619,56 @@ fun CloudDiskScreen(
                         contentColor = cyanAccent
                     )
                 }
+
+                CloudMultiSelectFloatingDock(
+                    visible = selectionMode,
+                    selectedItems = selectedItems,
+                    deleting = deleting,
+                    downloadEnabled = downloadEnabled,
+                    cyanAccent = cyanAccent,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 90.dp),
+                    onPlaySelected = { chosenSongs ->
+                        onPlaySong(chosenSongs.first(), chosenSongs)
+                        selectionMode = false
+                        selectedKvIds = emptySet()
+                    },
+                    onPlayNextSelected = { chosenSongs ->
+                        chosenSongs.asReversed().forEach { onAddNextPlay(it) }
+                        Toast.makeText(context, "已将 ${chosenSongs.size} 首云盘歌曲加入下一首播放", Toast.LENGTH_SHORT).show()
+                        selectionMode = false
+                        selectedKvIds = emptySet()
+                    },
+                    onAddToPlaylistSelected = { chosenSongs ->
+                        batchAddToPlaylistSongs = chosenSongs
+                    },
+                    onDownloadSelected = { chosenSongs ->
+                        batchDownloadSongs = chosenSongs
+                    },
+                    onDeleteSelected = { chosenItems ->
+                        pendingDeleteItems = chosenItems
+                    }
+                )
             }
         }
     }
 
     pendingDeleteItems?.let { targets ->
-        val titleText = if (targets.size == 1) {
-            "从云盘永久删除？"
-        } else {
-            "批量删除 ${targets.size} 首云盘歌曲？"
-        }
-        val bodyText = if (targets.size == 1) {
-            "确认将《${targets.first().title}》从酷狗官方云盘中实时永久移除吗？删除后不可恢复。"
-        } else {
-            "确认将所选的 ${targets.size} 首云盘曲目从酷狗官方云盘永久移除吗？删除操作将实时同步至云端。"
-        }
-        AlertDialog(
-            onDismissRequest = { if (!deleting) pendingDeleteItems = null },
-            title = { Text(titleText, fontWeight = FontWeight.ExtraBold) },
-            text = { Text(bodyText) },
-            confirmButton = {
-                TextButton(
-                    enabled = !deleting,
-                    onClick = {
-                        val toDelete = targets
-                        pendingDeleteItems = null
-                        viewModel.deleteCloudSongsBatch(toDelete) { ok, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            if (ok && selectionMode) {
-                                selectionMode = false
-                                selectedKvIds = emptySet()
-                            }
-                        }
+        CloudDeleteConfirmDialog(
+            targets = targets,
+            deleting = deleting,
+            onDismiss = { if (!deleting) pendingDeleteItems = null },
+            onConfirm = {
+                val toDelete = targets
+                pendingDeleteItems = null
+                viewModel.deleteCloudSongsBatch(toDelete) { ok, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (ok && selectionMode) {
+                        selectionMode = false
+                        selectedKvIds = emptySet()
                     }
-                ) {
-                    Text("永久删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !deleting, onClick = { pendingDeleteItems = null }) {
-                    Text("取消")
                 }
             }
         )
@@ -733,18 +683,16 @@ fun CloudDiskScreen(
             AddToPlaylistDialog(
                 song = leadSong,
                 playlists = createdLists,
+                batchCount = songsToAdd.size,
                 onDismiss = { batchAddToPlaylistSongs = null },
                 onSelectPlaylist = { pl ->
-                    val targetListId = pl.resolveEffectiveListId()
                     batchAddToPlaylistSongs = null
-                    if (targetListId > 0L) {
-                        viewModel.addSongsToPlaylistBatch(targetListId, songsToAdd, pl.title) { _, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }
-                        if (selectionMode) {
-                            selectionMode = false
-                            selectedKvIds = emptySet()
-                        }
+                    viewModel.addSongsToPlaylistBatch(pl, songsToAdd) { _, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    if (selectionMode) {
+                        selectionMode = false
+                        selectedKvIds = emptySet()
                     }
                 },
                 onCreateNewPlaylist = {
@@ -762,6 +710,44 @@ fun CloudDiskScreen(
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     onDone(ok)
                     if (ok) showCreatePlaylistForBatch = false
+                }
+            }
+        )
+    }
+
+    singleDownloadSong?.let { targetSong ->
+        SongDownloadDialog(
+            song = targetSong,
+            onDismiss = { singleDownloadSong = null },
+            onOpenDownloadSettings = onOpenDownloadSettings
+        )
+    }
+
+    batchDownloadSongs?.let { targets ->
+        if (targets.isNotEmpty()) {
+            BatchSongDownloadDialog(
+                songs = targets,
+                sourceTitle = "音乐云盘",
+                onDismiss = { batchDownloadSongs = null },
+                onOpenDownloadSettings = onOpenDownloadSettings,
+                onEnqueued = { enqueuedCount ->
+                    if (enqueuedCount > 0 && selectionMode) {
+                        selectionMode = false
+                        selectedKvIds = emptySet()
+                    }
+                }
+            )
+        }
+    }
+
+    if (showLocalLibraryUploadPicker) {
+        LocalTracksCloudUploadPickerSheet(
+            localTracks = localTracks,
+            onDismiss = { showLocalLibraryUploadPicker = false },
+            onConfirmUpload = { chosenTracks ->
+                showLocalLibraryUploadPicker = false
+                viewModel.enqueueCloudUploadFromLocalTracks(context, chosenTracks) { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         )

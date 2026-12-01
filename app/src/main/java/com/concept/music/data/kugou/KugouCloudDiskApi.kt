@@ -3,8 +3,12 @@ package com.concept.music.data.kugou
 import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.BlacklistEntry
+import com.concept.music.data.model.CloudDeleteBatchResult
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
+import com.concept.music.data.model.CloudTrackMatchInfo
+import com.concept.music.data.model.CloudUploadResult
+import com.concept.music.data.model.CloudUploadStage
 import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.DailyHistoryEntry
 import com.concept.music.data.model.ListenRankItem
@@ -26,14 +30,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.time.DayOfWeek
 import java.time.Instant
@@ -43,9 +52,15 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 
 private val CLOUD_LOSSLESS_EXTENSIONS = setOf("flac", "ape", "wav", "dsf", "dff", "alac")
+private const val CLOUD_UPLOAD_BUCKET = "musicclound"
+internal const val CLOUD_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024 // 1 MB 分片（对齐 user_cloud_upload.js）
+private const val CLOUD_DELETE_MAX_BATCH_SIZE = 30
+private const val CLOUD_TRUNCATION_SUSPECT_SOURCE_BYTES = 12L * 1024L * 1024L
+private const val CLOUD_TRUNCATION_CEILING_BYTES = 11L * 1024L * 1024L
 
 /**
  * 精准解析云盘曲目的真实码率 (kbps)、扩展名与音质等级：
@@ -493,74 +508,539 @@ suspend fun MusicApiRepository.fillMissingCloudDiskCovers(
     }
 }
 
-suspend fun MusicApiRepository.resolveUserCloudPlayback(song: Song): PlaybackResult = auth { ctx ->
-    val session = ctx.session
-    val hashLower = song.hash.trim().lowercase(Locale.ROOT)
-    if (hashLower.isBlank()) throw IOException("云盘曲目缺少有效 Hash")
-    val resp = transport.call(
-        path = "/bsstrackercdngz/v2/query_musicclound_url",
-        session = session,
-        method = "GET",
-        query = mapOf(
-            "hash" to hashLower,
-            "ssa_flag" to "is_fromtrack",
-            "version" to "20102",
-            "ssl" to "1",
-            "album_audio_id" to song.albumAudioId.toString(),
-            "pid" to "20026",
-            "audio_id" to song.audioId.toString(),
-            "kv_id" to (song.cloudKvId.takeIf { it > 0L } ?: 2L).toString(),
-            "key" to KugouSigner.signCloudKey(hashLower, 20026),
-            "bucket" to "musicclound",
-            "name" to "${song.artist} - ${song.title}",
-            "with_res_tag" to "0"
-        )
-    )
-    if (resp.code == 20010) {
-        throw ApiFailure(20010, resp.errorMsg())
+/**
+ * 校验并规范化云盘分片上传服务端返回的 `external_host`：
+ * - 强制规范为 HTTPS（非测试回环环境下绝不降级明文 HTTP）；
+ * - 严格校验主机名属于 `kugou.com` 或其子域且非私网/回环地址，防止凭据外泄或 SSRF。
+ */
+internal fun resolveSafeCloudUploadBaseUrl(
+    rawExternalHost: String,
+    allowLoopbackForTest: Boolean = false
+): String {
+    val trimmed = rawExternalHost.trim().trimEnd('/')
+    if (trimmed.isBlank()) throw IOException("云盘分片上传节点地址为空")
+    val withScheme = when {
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        trimmed.startsWith("http://", ignoreCase = true) -> {
+            if (allowLoopbackForTest) trimmed else "https://" + trimmed.substring(7)
+        }
+        else -> "https://$trimmed"
     }
-    val root = resp.data
-    val directUrl = root.text("url")
-        ?: root.arr("url")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
-        ?: root.arr("backupUrl")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
-        ?: resp.body.text("url")
-        ?: resp.body.arr("url")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
+    val parsed = withScheme.toHttpUrlOrNull()
+        ?: throw IOException("云盘分片上传节点地址非法: $rawExternalHost")
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+        throw SecurityException("已拦截携带认证信息的异常上传节点地址")
+    }
+    val hostLower = parsed.host.trimEnd('.').lowercase(Locale.ROOT)
+    val isLoopback = NetworkClientProvider.isLocalLoopbackOrJvmMockHost(hostLower)
+    if (allowLoopbackForTest && isLoopback) {
+        return "${parsed.scheme}://${parsed.host}" + if (parsed.port != okhttp3.HttpUrl.defaultPort(parsed.scheme)) ":${parsed.port}" else ""
+    }
+    if (!parsed.isHttps) {
+        throw SecurityException("云盘分片上传节点必须使用 HTTPS: $hostLower")
+    }
+    if (SecurityGuards.isDisallowedNonPublicHost(hostLower) ||
+        !SecurityGuards.matchesDomainOrSubdomain(hostLower, "kugou.com")
+    ) {
+        throw SecurityException("已拦截非酷狗授信域名的云盘上传节点: $hostLower")
+    }
+    val portSuffix = if (parsed.port != 443) ":${parsed.port}" else ""
+    return "https://${parsed.host}$portSuffix"
+}
+
+/**
+ * 将本地音频的扩展名/码率映射为酷狗云盘 `add_files` 内部品质枚举（与 `parseCloudDiskBitrateAndQuality` 互逆）：
+ * - 5: Hi-Res 无损（>=1450kbps 或 DSD）
+ * - 4: 标准无损（FLAC/WAV/APE/ALAC 或 >=700kbps）
+ * - 3: 高品 320K（>=256kbps）
+ * - 2: 标准音质
+ */
+internal fun resolveCloudUploadBitrateCode(
+    extName: String,
+    bitrateKbps: Int,
+    fileSizeBytes: Long,
+    durationMs: Long
+): Int {
+    val cleanExt = extName.trim().trimStart('.').lowercase(Locale.ROOT)
+    val estKbps = if (bitrateKbps >= 32) {
+        bitrateKbps
+    } else if (durationMs > 1_000L && fileSizeBytes > 0L) {
+        ((fileSizeBytes * 8L) / durationMs).toInt()
+    } else 0
+    return when {
+        cleanExt in setOf("dsf", "dff", "dsd") -> 5
+        cleanExt in CLOUD_LOSSLESS_EXTENSIONS && estKbps >= 1450 -> 5
+        cleanExt in CLOUD_LOSSLESS_EXTENSIONS || estKbps >= 700 -> 4
+        estKbps >= 256 -> 3
+        else -> 2
+    }
+}
+
+/**
+ * 流式计算输入流 MD5（32 位小写 hex）与精确总字节数，全程仅占用 64KB 堆内存，零整文件 OOM 风险。
+ */
+internal suspend fun computeStreamMd5AndSize(
+    openStream: () -> InputStream,
+    onBytesHashed: ((Long) -> Unit)? = null
+): Pair<String, Long> = withContext(Dispatchers.IO) {
+    val digest = MessageDigest.getInstance("MD5")
+    val buf = ByteArray(64 * 1024)
+    var total = 0L
+    var lastNotify = 0L
+    openStream().use { input ->
+        while (true) {
+            coroutineContext.ensureActive()
+            val n = input.read(buf)
+            if (n == -1) break
+            if (n > 0) {
+                digest.update(buf, 0, n)
+                total += n
+                if (total - lastNotify >= 512 * 1024L) {
+                    lastNotify = total
+                    onBytesHashed?.invoke(total)
+                }
+            }
+        }
+    }
+    onBytesHashed?.invoke(total)
+    val hex = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    hex to total
+}
+
+private fun readExactChunk(input: InputStream, maxSize: Int): ByteArray {
+    val buf = ByteArray(maxSize)
+    var offset = 0
+    while (offset < maxSize) {
+        val n = input.read(buf, offset, maxSize - offset)
+        if (n == -1) break
+        if (n > 0) offset += n
+    }
+    return if (offset == maxSize) buf else buf.copyOf(offset)
+}
+
+private fun parseCloudMatchCandidate(el: JsonElement?): CloudTrackMatchInfo? {
+    val candidate = when {
+        el == null || el.isJsonNull -> null
+        el.isJsonArray -> el.asJsonArray.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+        el.isJsonObject -> el.asJsonObject
+        else -> null
+    } ?: return null
+    val audioInfo = candidate.obj("audio_info")
+    val albumInfo = candidate.obj("album_info")
+    val albumAudioId = candidate.longVal("album_audio_id") ?: 0L
+    val audioId = audioInfo?.longVal("audio_id") ?: candidate.longVal("audio_id") ?: 0L
+    val hashStd = (audioInfo?.text("hash") ?: candidate.text("hash") ?: "").trim().lowercase(Locale.ROOT)
+    if (albumAudioId <= 0L && audioId <= 0L && hashStd.isBlank()) return null
+    val rawCover = albumInfo?.text("sizable_cover")
+        ?: candidate.text("sizable_cover")
+        ?: candidate.obj("trans_param")?.text("union_cover")
         ?: ""
-    if (directUrl.isBlank()) {
-        throw IOException("无法获取该云盘歌曲播放链接，请稍后重试")
-    }
-    val fSize = root.longVal("fileSize") ?: root.longVal("filesize") ?: song.fileSizeByte
-    val br = root.number("bitRate") ?: root.number("bitrate") ?: song.bitrateKbps
-    val ext = root.text("extName") ?: root.text("extname")
-    val (q, kbps) = deduceQuality(directUrl, br.toLong(), fSize, song.durationMs, ext)
-    PlaybackResult(
-        url = directUrl,
-        actualQuality = q,
-        bitrateKbps = kbps,
-        fileSizeByte = fSize,
-        resolvedHash = hashLower
+    return CloudTrackMatchInfo(
+        albumAudioId = albumAudioId,
+        audioId = audioId,
+        hashStd = hashStd,
+        authorName = (candidate.text("author_name") ?: candidate.text("singer_name") ?: "").trim(),
+        audioName = (candidate.text("ori_audio_name")
+            ?: candidate.text("audio_name")
+            ?: candidate.text("songname")
+            ?: "").trim(),
+        albumName = (albumInfo?.text("album_name") ?: candidate.text("album_name") ?: "").trim(),
+        coverUrl = imageUrl(rawCover)
     )
 }
 
-suspend fun MusicApiRepository.deleteUserCloudSongs(items: List<CloudSongItem>): Boolean = auth { ctx ->
-    if (items.isEmpty()) return@auth false
+/**
+ * 云盘上传前曲库匹配（纯端侧全 HTTPS 移植 MakcRe/KuGouMusicApi `user_cloud_match.js`）：
+ * 通过 `gateway.kugou.com/v2/album_audio/audio` + `x-router: kmr.service.kugou.com` 根据文件 MD5 匹配官方曲库信息，
+ * 获取 `hash_std`、`audio_id`、`album_audio_id` 以便上传后云盘自动关联官方封面与歌词。
+ */
+suspend fun MusicApiRepository.matchUserCloudTracks(
+    hashes: List<String>,
+    albumAudioIds: List<Long> = emptyList()
+): List<CloudTrackMatchInfo> {
+    val cleanHashes = hashes.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
+    if (cleanHashes.isEmpty()) return emptyList()
+    return auth { ctx ->
+        val d = device()
+        val clientTime = System.currentTimeMillis() / 1000
+        val dataArr = JsonArray().apply {
+            cleanHashes.forEachIndexed { idx, hash ->
+                add(JsonObject().apply {
+                    addProperty("hash", hash)
+                    val aid = albumAudioIds.getOrNull(idx) ?: albumAudioIds.firstOrNull() ?: 0L
+                    if (aid > 0L) addProperty("album_audio_id", aid.toString())
+                })
+            }
+        }
+        val body = JsonObject().apply {
+            addProperty("appid", KugouSigner.APP_ID)
+            addProperty("clienttime", clientTime)
+            addProperty("clientver", KugouSigner.CLIENT_VERSION)
+            add("data", dataArr)
+            addProperty("dfid", d.dfid.ifBlank { "-" })
+            addProperty("key", KugouSigner.paramsKey(clientTime))
+            addProperty("mid", d.mid)
+            addProperty("show_privilege", 0)
+            addProperty("show_author_alias", 0)
+            addProperty("show_rel_album_audio_info", 0)
+            addProperty("show_remarks", 0)
+        }
+        val resp = transport.callAdvanced(
+            path = "/v2/album_audio/audio",
+            host = "https://gateway.kugou.com",
+            method = "POST",
+            body = body,
+            session = ctx.session,
+            headers = mapOf(
+                "x-router" to "kmr.service.kugou.com",
+                "Content-Type" to "application/json"
+            ),
+            sign = false,
+            includeDefaultParams = false,
+            device = d
+        )
+        if (resp.body.number("status") != 1) return@auth emptyList()
+        val arr = resp.body.arr("data") ?: resp.data.arr("data") ?: return@auth emptyList()
+        arr.mapNotNull { parseCloudMatchCandidate(it) }
+    }
+}
+
+/**
+ * 纯 Kotlin 端侧流式上传本地音频至酷狗个人音乐云盘（移植自 MakcRe/KuGouMusicApi `user_cloud_upload.js`）：
+ * 1. Pass 1 64KB 流式计算 MD5 与文件精确大小（零整文件入堆 OOM）；
+ * 2. 自动曲库匹配（`matchUserCloudTracks`）；
+ * 3. `GET https://gateway.kugou.com/bsstrackercdngz/v1/upload/auth` 获取 BSS 授权；
+ * 4. `POST https://bssulbig.kugou.com/v2/multipart/initiate/music` 初始化分片上传并判断秒传；
+ * 5. 若非秒传：`POST https://<external_host>/v3/multipart/upload` 按 1MB 逐片流式上传（单片失败自动重试）+ `/v3/multipart/complete` 完成合并；
+ * 6. `POST https://mcloudservice.kugou.com/v1/add_files`（AES+RSA）同步添加至用户个人音乐云盘。
+ */
+suspend fun MusicApiRepository.uploadUserCloudTrack(
+    openStream: () -> InputStream,
+    fileName: String,
+    extName: String,
+    title: String,
+    artist: String,
+    fileSizeBytes: Long = 0L,
+    durationMs: Long = 0L,
+    bitrateKbps: Int = 0,
+    autoMatch: Boolean = true,
+    preComputedMd5AndSize: Pair<String, Long>? = null,
+    allowLoopbackHostForTest: Boolean = false,
+    onProgress: (stage: CloudUploadStage, progress: Float, uploadedBytes: Long, uploadedParts: Int, totalParts: Int) -> Unit = { _, _, _, _, _ -> }
+): CloudUploadResult = auth { ctx ->
     val session = ctx.session
     val d = device()
-    val arr = JsonArray()
-    items.forEach { item ->
-        if (item.kvId > 0L) {
-            arr.add(JsonObject().apply {
-                addProperty("kv_id", item.kvId)
-                addProperty("album_audio_id", item.albumAudioId)
-            })
+    val uuid = d.guid.ifBlank { "-" }
+    val dfid = d.dfid.ifBlank { "-" }
+    val cleanExt = extName.trim().trimStart('.').lowercase(Locale.ROOT).ifBlank {
+        fileName.substringAfterLast('.', "mp3").lowercase(Locale.ROOT)
+    }
+
+    // 阶段 0：流式 MD5 与精确字节数计算（若调用方已前置计算则直接复用，零重复 IO）
+    val (fileMd5, actualFileSize) = if (preComputedMd5AndSize != null && preComputedMd5AndSize.first.isNotBlank() && preComputedMd5AndSize.second > 0L) {
+        onProgress(CloudUploadStage.HASHING, 0.10f, 0L, 0, 0)
+        preComputedMd5AndSize.first.lowercase(Locale.ROOT) to preComputedMd5AndSize.second
+    } else {
+        onProgress(CloudUploadStage.HASHING, 0.03f, 0L, 0, 0)
+        computeStreamMd5AndSize(openStream) { hashed ->
+            val frac = if (fileSizeBytes > 0L) (hashed.toFloat() / fileSizeBytes.toFloat()).coerceIn(0f, 1f) else 0.5f
+            onProgress(CloudUploadStage.HASHING, 0.03f + frac * 0.07f, 0L, 0, 0)
         }
     }
-    if (arr.size() == 0) return@auth false
-    val dataObj = JsonObject().apply { add("data", arr) }
+    if (actualFileSize <= 0L) throw IOException("所选音频文件为空，无法上传")
 
-    suspend fun attemptDelete(uidAsString: Boolean): JsonObject? {
+    // 阶段 1：可选自动曲库匹配
+    var matchInfo: CloudTrackMatchInfo? = null
+    if (autoMatch) {
+        onProgress(CloudUploadStage.MATCHING, 0.12f, 0L, 0, 0)
+        matchInfo = suspendRunCatching { matchUserCloudTracks(listOf(fileMd5)).firstOrNull() }.getOrNull()
+    }
+
+    val hashStd = matchInfo?.hashStd?.takeIf { it.isNotBlank() } ?: fileMd5
+    val audioId = matchInfo?.audioId ?: 0L
+    val albumAudioId = matchInfo?.albumAudioId ?: 0L
+    val cleanArtist = artist.trim().takeIf { it.isNotBlank() && it != "未知歌手" }
+        ?: matchInfo?.authorName.orEmpty()
+    val cleanTitle = title.trim().takeIf { it.isNotBlank() && it != "未知歌曲" }
+        ?: matchInfo?.audioName?.takeIf { it.isNotBlank() }
+        ?: stripKnownAudioFileExtension(fileName).ifBlank { fileMd5 }
+    val cloudDisplayName = buildString {
+        if (cleanArtist.isNotBlank()) append("$cleanArtist - ")
+        append(cleanTitle)
+        append(".$cleanExt")
+    }
+
+    fun buildBssHeaders(authorization: String? = null, contentType: String? = null): Map<String, String> =
+        linkedMapOf<String, String>().apply {
+            put("User-Agent", "Android15-1070-${KugouSigner.CLIENT_VERSION}-201-0-wifi")
+            put("KG-RC", "1")
+            put("KG-Rec", "1")
+            put("KG-THash", KugouSigner.randomHex(7))
+            if (!authorization.isNullOrBlank()) put("Authorization", authorization)
+            if (!contentType.isNullOrBlank()) put("Content-Type", contentType)
+        }
+
+    fun signBssQuery(raw: LinkedHashMap<String, String>): LinkedHashMap<String, String> {
+        raw["signature"] = KugouSigner.signature(raw, "", web = false)
+        return raw
+    }
+
+    fun parseJsonBytes(bytes: ByteArray, stageLabel: String): JsonObject {
+        val text = String(bytes, Charsets.UTF_8).trim()
+        val parsed = runCatching { JsonParser.parseString(text) }.getOrNull()
+        if (parsed != null && parsed.isJsonObject) return parsed.asJsonObject
+        throw IOException("${stageLabel}返回了无法识别的响应")
+    }
+
+    // 阶段 2：获取 BSS 上传授权
+    coroutineContext.ensureActive()
+    onProgress(CloudUploadStage.AUTHORIZING, 0.16f, 0L, 0, 0)
+    val authQuery = signBssQuery(
+        linkedMapOf(
+            "bucket" to CLOUD_UPLOAD_BUCKET,
+            "filename" to fileMd5,
+            "method" to "POST",
+            "loginType" to if (session.token.isNotBlank() && session.userId != "0") "1" else "0",
+            "buVerifyCode" to KugouSigner.bssVerifyCode(CLOUD_UPLOAD_BUCKET, KugouSigner.APP_ID),
+            "extranet" to "1",
+            "userid" to session.userId,
+            "token" to session.token,
+            "version" to KugouSigner.CLIENT_VERSION.toString(),
+            "dfid" to dfid,
+            "mid" to d.mid,
+            "uuid" to uuid,
+            "appid" to KugouSigner.APP_ID.toString(),
+            "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+            "clienttime" to (System.currentTimeMillis() / 1000).toString()
+        )
+    )
+    val authResp = transport.callAdvanced(
+        path = "/bsstrackercdngz/v1/upload/auth",
+        host = "https://gateway.kugou.com",
+        method = "GET",
+        query = authQuery,
+        session = session,
+        headers = buildBssHeaders(),
+        sign = false,
+        includeDefaultParams = false,
+        device = d
+    )
+    if (authResp.code == 20010) throw ApiFailure(20010, authResp.errorMsg())
+    val authorization = authResp.data.text("authorization")?.takeIf { it.isNotBlank() }
+        ?: authResp.body.obj("data")?.text("authorization")?.takeIf { it.isNotBlank() }
+        ?: throw IOException(authResp.errorMsg().ifBlank { "获取云盘上传授权失败" })
+
+    // 阶段 3：初始化分片上传（全 HTTPS）并检测是否命中极速秒传
+    coroutineContext.ensureActive()
+    onProgress(CloudUploadStage.AUTHORIZING, 0.20f, 0L, 0, 0)
+    val initQuery = signBssQuery(
+        linkedMapOf(
+            "bucket" to CLOUD_UPLOAD_BUCKET,
+            "filename" to fileMd5,
+            "ssl" to "1",
+            "extendname" to cleanExt,
+            "version" to KugouSigner.CLIENT_VERSION.toString(),
+            "userid" to session.userId,
+            "token" to session.token,
+            "authorization" to authorization,
+            "dfid" to dfid,
+            "mid" to d.mid,
+            "uuid" to uuid,
+            "appid" to KugouSigner.APP_ID.toString(),
+            "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+            "clienttime" to (System.currentTimeMillis() / 1000).toString()
+        )
+    )
+    val initRawBytes = transport.requestBinaryBytes(
+        path = "/v2/multipart/initiate/music",
+        host = "https://bssulbig.kugou.com",
+        method = "POST",
+        query = initQuery,
+        rawBodyBytes = ByteArray(0),
+        session = session,
+        headers = buildBssHeaders(authorization = authorization, contentType = "application/octet-stream"),
+        sign = false,
+        includeDefaultParams = false,
+        device = d
+    )
+    val initJson = parseJsonBytes(initRawBytes, "初始化云盘上传")
+    val initStatus = initJson.number("status")
+    val initErrCode = initJson.number("err_code") ?: initJson.number("errcode") ?: initJson.number("error_code") ?: 0
+    if ((initStatus != null && initStatus != 1) || initErrCode != 0) {
+        throw IOException(
+            initJson.text("errmsg")
+                ?: initJson.text("error_msg")
+                ?: initJson.text("msg")
+                ?: "初始化云盘上传失败 (code=$initErrCode)"
+        )
+    }
+    val initData = initJson.obj("data") ?: JsonObject()
+    val uploadId = initData.text("upload_id").orEmpty().trim()
+    val externalHostRaw = initData.text("external_host").orEmpty().trim()
+    var bssFileHash = initData.text("x-bss-filename")?.takeIf { it.isNotBlank() }
+        ?: initData.text("x-bss-hash")?.takeIf { it.isNotBlank() }
+        ?: fileMd5
+    val isInstantUpload = uploadId.isBlank()
+
+    // 阶段 4 & 5：仅当未命中秒传时，执行 1MB 流式分片上传与分片合并
+    if (!isInstantUpload) {
+        if (externalHostRaw.isBlank()) {
+            throw IOException(initJson.text("errmsg") ?: initJson.text("msg") ?: "云盘初始化未返回有效上传节点")
+        }
+        val uploadBaseUrl = resolveSafeCloudUploadBaseUrl(
+            rawExternalHost = externalHostRaw,
+            allowLoopbackForTest = allowLoopbackHostForTest
+        )
+        val totalParts = ((actualFileSize + CLOUD_UPLOAD_CHUNK_SIZE_BYTES - 1L) / CLOUD_UPLOAD_CHUNK_SIZE_BYTES)
+            .toInt()
+            .coerceAtLeast(1)
+        var uploadedBytes = 0L
+        var uploadedParts = 0
+
+        onProgress(CloudUploadStage.UPLOADING, 0.22f, 0L, 0, totalParts)
+
+        openStream().use { input ->
+            for (partIdx in 0 until totalParts) {
+                coroutineContext.ensureActive()
+                val chunk = readExactChunk(input, CLOUD_UPLOAD_CHUNK_SIZE_BYTES)
+                if (chunk.isEmpty()) break
+                val partNumber = partIdx + 1
+
+                var lastPartError: Exception? = null
+                var partOk = false
+                for (attempt in 0 until 3) {
+                    coroutineContext.ensureActive()
+                    try {
+                        val partQuery = signBssQuery(
+                            linkedMapOf(
+                                "bucket" to CLOUD_UPLOAD_BUCKET,
+                                "authorization" to authorization,
+                                "filename" to fileMd5,
+                                "partnumber" to partNumber.toString(),
+                                "upload_id" to uploadId,
+                                "body_empty" to "1",
+                                "version" to KugouSigner.CLIENT_VERSION.toString(),
+                                "userid" to session.userId,
+                                "token" to session.token,
+                                "dfid" to dfid,
+                                "mid" to d.mid,
+                                "uuid" to uuid,
+                                "appid" to KugouSigner.APP_ID.toString(),
+                                "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                                "clienttime" to (System.currentTimeMillis() / 1000).toString()
+                            )
+                        )
+                        val partRespBytes = transport.requestBinaryBytes(
+                            path = "/v3/multipart/upload",
+                            host = uploadBaseUrl,
+                            method = "POST",
+                            query = partQuery,
+                            rawBodyBytes = chunk,
+                            session = session,
+                            headers = buildBssHeaders(authorization = authorization, contentType = "application/octet-stream"),
+                            sign = false,
+                            includeDefaultParams = false,
+                            device = d
+                        )
+                        val partJson = parseJsonBytes(partRespBytes, "分片 #$partNumber 上传")
+                        if (partJson.number("status") == 1) {
+                            partOk = true
+                            break
+                        }
+                        lastPartError = IOException(partJson.text("errmsg") ?: partJson.text("msg") ?: "分片 #$partNumber 上传被服务端拒绝")
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException || e is SecurityException) throw e
+                        lastPartError = e
+                    }
+                    if (attempt < 2) {
+                        delay(450L * (attempt + 1))
+                    }
+                }
+                if (!partOk) {
+                    throw (lastPartError ?: IOException("分片 #$partNumber 上传失败"))
+                }
+
+                uploadedParts = partNumber
+                uploadedBytes = (uploadedBytes + chunk.size).coerceAtMost(actualFileSize)
+                val partFrac = (uploadedBytes.toFloat() / actualFileSize.toFloat()).coerceIn(0f, 1f)
+                onProgress(CloudUploadStage.UPLOADING, 0.22f + partFrac * 0.66f, uploadedBytes, uploadedParts, totalParts)
+            }
+        }
+
+        // 阶段 5：完成分片合并
+        coroutineContext.ensureActive()
+        onProgress(CloudUploadStage.COMMITTING, 0.90f, actualFileSize, uploadedParts, totalParts)
+        val completeQuery = signBssQuery(
+            linkedMapOf(
+                "bucket" to CLOUD_UPLOAD_BUCKET,
+                "authorization" to authorization,
+                "filename" to fileMd5,
+                "partnumber" to uploadedParts.coerceAtLeast(1).toString(),
+                "upload_id" to uploadId,
+                "md5" to fileMd5,
+                "version" to KugouSigner.CLIENT_VERSION.toString(),
+                "userid" to session.userId,
+                "token" to session.token,
+                "if_id3" to "1",
+                "dfid" to dfid,
+                "mid" to d.mid,
+                "uuid" to uuid,
+                "appid" to KugouSigner.APP_ID.toString(),
+                "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                "clienttime" to (System.currentTimeMillis() / 1000).toString()
+            )
+        )
+        val completeRespBytes = transport.requestBinaryBytes(
+            path = "/v3/multipart/complete",
+            host = uploadBaseUrl,
+            method = "POST",
+            query = completeQuery,
+            rawBodyBytes = ByteArray(0),
+            session = session,
+            headers = buildBssHeaders(authorization = authorization, contentType = "application/octet-stream"),
+            sign = false,
+            includeDefaultParams = false,
+            device = d
+        )
+        val completeJson = parseJsonBytes(completeRespBytes, "完成云盘上传合并")
+        if (completeJson.number("status") != 1) {
+            throw IOException(completeJson.text("errmsg") ?: completeJson.text("msg") ?: "完成分片合并失败")
+        }
+        completeJson.obj("data")?.text("x-bss-filename")?.takeIf { it.isNotBlank() }?.let {
+            bssFileHash = it
+        }
+    } else {
+        onProgress(CloudUploadStage.COMMITTING, 0.86f, actualFileSize, 1, 1)
+    }
+
+    // 阶段 6：AES + RSA 提交文件记录至酷狗个人云盘 (/v1/add_files)
+    coroutineContext.ensureActive()
+    val bitrateCode = resolveCloudUploadBitrateCode(cleanExt, bitrateKbps, actualFileSize, durationMs)
+    val timeLenSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val addPayload = JsonObject().apply {
+        add(
+            "data",
+            JsonArray().apply {
+                add(JsonObject().apply {
+                    addProperty("name", cloudDisplayName)
+                    addProperty("ext", cleanExt)
+                    addProperty("author_name", cleanArtist)
+                    addProperty("hash", bssFileHash)
+                    addProperty("hash_std", hashStd)
+                    addProperty("audio_id", audioId)
+                    addProperty("bitrate", bitrateCode)
+                    addProperty("album_audio_id", albumAudioId)
+                    addProperty("size", actualFileSize)
+                    addProperty("timelen", timeLenSec)
+                })
+            }
+        )
+        addProperty("list_ver", 0)
+    }
+
+    suspend fun attemptAddFiles(uidAsString: Boolean): JsonObject? {
         val clientTime = System.currentTimeMillis() / 1000
-        val (aesKey, cipherBytes) = KugouSigner.playlistAesEncryptBytes(KugouSigner.gson.toJson(dataObj))
+        val (aesKey, cipherBytes) = KugouSigner.playlistAesEncryptBytes(KugouSigner.gson.toJson(addPayload))
         val uidValue: Any = if (uidAsString) session.userId else (session.userId.toLongOrNull() ?: 0L)
         val pJson = KugouSigner.gson.toJson(
             mapOf(
@@ -579,7 +1059,7 @@ suspend fun MusicApiRepository.deleteUserCloudSongs(items: List<CloudSongItem>):
             "p" to p
         )
         val rawBytes = transport.requestBinaryBytes(
-            path = "/v1/del_files",
+            path = "/v1/add_files",
             session = session,
             query = query,
             rawBodyBytes = cipherBytes,
@@ -593,20 +1073,248 @@ suspend fun MusicApiRepository.deleteUserCloudSongs(items: List<CloudSongItem>):
         return decodeEncryptedJsonResponse(rawBytes, aesKey)
     }
 
-    // 对齐 user_cloud_del.js（优先使用 String uid，若服务端校验数值型 uid 则回退一次）
-    var resp = suspendRunCatching { attemptDelete(uidAsString = true) }.getOrNull()
-    var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
-    if (errCode == 20010) {
-        throw ApiFailure(20010, resp?.text("error_msg") ?: "登录已过期")
+    var addResp = suspendRunCatching { attemptAddFiles(uidAsString = true) }.getOrNull()
+    var addErrCode = addResp?.number("err_code") ?: addResp?.number("error_code") ?: addResp?.number("errcode") ?: 0
+    if (addErrCode == 20010) {
+        throw ApiFailure(20010, addResp?.text("error_msg") ?: "登录已过期")
     }
-    if (resp == null || resp.number("status") != 1 || errCode != 0) {
-        resp = suspendRunCatching { attemptDelete(uidAsString = false) }.getOrNull()
-        errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+    if (addResp == null || addResp.number("status") != 1 || addErrCode != 0) {
+        addResp = suspendRunCatching { attemptAddFiles(uidAsString = false) }.getOrNull()
+        addErrCode = addResp?.number("err_code") ?: addResp?.number("error_code") ?: addResp?.number("errcode") ?: 0
+        if (addErrCode == 20010) {
+            throw ApiFailure(20010, addResp?.text("error_msg") ?: "登录已过期")
+        }
+    }
+    if (addResp == null || addResp.number("status") != 1 || addErrCode != 0) {
+        val msg = addResp?.text("error_msg") ?: addResp?.text("errmsg") ?: addResp?.text("msg")
+            ?: "文件已上传但同步云盘列表失败，请稍后刷新重试"
+        throw IOException(msg)
+    }
+
+    val addedData = addResp.obj("data")
+    val firstItem = addedData?.arr("list")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+        ?: addedData?.arr("info")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+        ?: addResp.arr("data")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+    val resolvedKvId = firstItem?.longVal("kv_id") ?: firstItem?.longVal("fileid") ?: addedData?.longVal("kv_id") ?: 0L
+
+    onProgress(
+        if (isInstantUpload) CloudUploadStage.INSTANT_COMPLETED else CloudUploadStage.COMPLETED,
+        1f,
+        actualFileSize,
+        if (isInstantUpload) 1 else ((actualFileSize + CLOUD_UPLOAD_CHUNK_SIZE_BYTES - 1L) / CLOUD_UPLOAD_CHUNK_SIZE_BYTES).toInt().coerceAtLeast(1),
+        if (isInstantUpload) 1 else ((actualFileSize + CLOUD_UPLOAD_CHUNK_SIZE_BYTES - 1L) / CLOUD_UPLOAD_CHUNK_SIZE_BYTES).toInt().coerceAtLeast(1)
+    )
+
+    CloudUploadResult(
+        hash = bssFileHash,
+        localMd5 = fileMd5,
+        hashStd = hashStd,
+        audioId = audioId,
+        albumAudioId = albumAudioId,
+        kvId = resolvedKvId,
+        fileSize = actualFileSize,
+        instantUpload = isInstantUpload,
+        matchedOfficial = matchInfo != null,
+        displayName = cloudDisplayName
+    )
+}
+
+/**
+ * 三层云盘音源直链解析（播放与下载共用）：
+ * 1. 通道 1：`query_musicclound_url`（`ssl=1`，真实 `kv_id`）；
+ * 2. 通道 2：`query_musicclound_url`（`ssl=0`，`kv_id=2` 兼容上游抓包参数）；
+ * 3. 通道 3：当云盘直链失败或命中酷狗 ~10MB 接口截断限制、且曲目已匹配酷狗官方曲库时，平滑回退概念版官方音源通道（`/v6/priv_url` → `/v5/url`）补位获取完整无损/高品直链。
+ */
+suspend fun MusicApiRepository.resolveUserCloudPlayback(
+    song: Song,
+    preferredQuality: AudioQuality = song.actualPlayQuality ?: song.highestQuality,
+    allowCatalogFallback: Boolean = true
+): PlaybackResult = auth { ctx ->
+    val session = ctx.session
+    val hashLower = song.hash.trim().lowercase(Locale.ROOT)
+    if (hashLower.isBlank()) throw IOException("云盘曲目缺少有效 Hash")
+
+    suspend fun queryDirectCloudUrl(sslFlag: String, kvIdValue: Long): PlaybackResult? {
+        val resp = transport.call(
+            path = "/bsstrackercdngz/v2/query_musicclound_url",
+            session = session,
+            method = "GET",
+            query = mapOf(
+                "hash" to hashLower,
+                "ssa_flag" to "is_fromtrack",
+                "version" to "20102",
+                "ssl" to sslFlag,
+                "album_audio_id" to song.albumAudioId.toString(),
+                "pid" to "20026",
+                "audio_id" to song.audioId.toString(),
+                "kv_id" to kvIdValue.toString(),
+                "key" to KugouSigner.signCloudKey(hashLower, 20026),
+                "bucket" to CLOUD_UPLOAD_BUCKET,
+                "name" to "${song.artist} - ${song.title}",
+                "with_res_tag" to "0"
+            )
+        )
+        if (resp.code == 20010) {
+            throw ApiFailure(20010, resp.errorMsg())
+        }
+        val root = resp.data
+        val directUrl = root.text("url")
+            ?: root.arr("url")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
+            ?: root.arr("backupUrl")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
+            ?: resp.body.text("url")
+            ?: resp.body.arr("url")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
+            ?: ""
+        if (directUrl.isBlank()) return null
+        val fSize = root.longVal("fileSize") ?: root.longVal("filesize") ?: song.fileSizeByte
+        val br = root.number("bitRate") ?: root.number("bitrate") ?: song.bitrateKbps
+        val ext = (root.text("extName") ?: root.text("extname"))?.takeIf { it.isNotBlank() }
+            ?: song.cloudExtName.takeIf { it.isNotBlank() }
+        val (q, kbps) = deduceQuality(directUrl, br.toLong(), fSize, song.durationMs, ext)
+        return PlaybackResult(
+            url = directUrl,
+            actualQuality = q,
+            bitrateKbps = kbps,
+            fileSizeByte = fSize,
+            resolvedHash = hashLower
+        )
+    }
+
+    val primaryKvId = song.cloudKvId.takeIf { it > 0L } ?: 2L
+    val directAttempt1 = suspendRunCatching { queryDirectCloudUrl(sslFlag = "1", kvIdValue = primaryKvId) }.let { res ->
+        val ex = res.exceptionOrNull()
+        if (ex is ApiFailure && ex.code == 20010) throw ex
+        res.getOrNull()
+    }
+    val directResult = directAttempt1 ?: suspendRunCatching {
+        queryDirectCloudUrl(sslFlag = "0", kvIdValue = 2L)
+    }.let { res ->
+        val ex = res.exceptionOrNull()
+        if (ex is ApiFailure && ex.code == 20010) throw ex
+        res.getOrNull()
+    }
+
+    val suspectedCloudTruncation = directResult != null &&
+        song.fileSizeByte >= CLOUD_TRUNCATION_SUSPECT_SOURCE_BYTES &&
+        directResult.fileSizeByte in 1L..CLOUD_TRUNCATION_CEILING_BYTES &&
+        directResult.fileSizeByte < (song.fileSizeByte * 65L) / 100L
+
+    val hasCatalogIdentity = song.albumAudioId > 0L || song.audioId > 0L
+    if (allowCatalogFallback && (directResult == null || suspectedCloudTruncation) && hasCatalogIdentity) {
+        val catalogFallback = suspendRunCatching {
+            val proxyBase = song.copy(
+                id = "catalog_cloud_${hashLower.take(12)}",
+                cloudKvId = 0L
+            )
+            val enrichedProxy = suspendRunCatching {
+                enrichSongsPrivilegeLite(listOf(proxyBase)).firstOrNull()
+            }.getOrNull() ?: proxyBase
+            resolvePlaybackInternal(enrichedProxy, session, preferredQuality)
+        }.getOrNull()
+        if (catalogFallback != null &&
+            catalogFallback.url.isNotBlank() &&
+            !catalogFallback.isFreePart &&
+            (directResult == null || catalogFallback.fileSizeByte > directResult.fileSizeByte || catalogFallback.actualQuality.ordinal > directResult.actualQuality.ordinal)
+        ) {
+            return@auth catalogFallback
+        }
+    }
+
+    directResult ?: throw IOException("无法获取该云盘歌曲直链，请稍后重试")
+}
+
+/**
+ * 批量同步删除酷狗个人云盘曲目（自动按每批最多 30 首分片提交至 `/v1/del_files`，返回精确成功/失败集合）。
+ */
+suspend fun MusicApiRepository.deleteUserCloudSongsBatchDetailed(
+    items: List<CloudSongItem>,
+    batchSize: Int = CLOUD_DELETE_MAX_BATCH_SIZE
+): CloudDeleteBatchResult = auth { ctx ->
+    val validItems = items.filter { it.kvId > 0L }.distinctBy { it.kvId }
+    if (validItems.isEmpty()) {
+        return@auth CloudDeleteBatchResult(errorMessage = "所选云盘曲目缺少有效云端文件 ID")
+    }
+    val session = ctx.session
+    val d = device()
+    val effectiveBatchSize = batchSize.coerceIn(1, CLOUD_DELETE_MAX_BATCH_SIZE)
+    val deletedIds = LinkedHashSet<Long>()
+    val failedIds = LinkedHashSet<Long>()
+    var lastErrorMsg: String? = null
+
+    for (chunk in validItems.chunked(effectiveBatchSize)) {
+        val arr = JsonArray()
+        chunk.forEach { item ->
+            arr.add(JsonObject().apply {
+                addProperty("kv_id", item.kvId)
+                addProperty("album_audio_id", item.albumAudioId)
+            })
+        }
+        val dataObj = JsonObject().apply { add("data", arr) }
+
+        suspend fun attemptDelete(uidAsString: Boolean): JsonObject? {
+            val clientTime = System.currentTimeMillis() / 1000
+            val (aesKey, cipherBytes) = KugouSigner.playlistAesEncryptBytes(KugouSigner.gson.toJson(dataObj))
+            val uidValue: Any = if (uidAsString) session.userId else (session.userId.toLongOrNull() ?: 0L)
+            val pJson = KugouSigner.gson.toJson(
+                mapOf(
+                    "aes" to aesKey,
+                    "uid" to uidValue,
+                    "token" to session.token
+                )
+            )
+            val p = KugouSigner.rsaPkcs1(pJson, lite = true).uppercase(Locale.ROOT)
+            val query = linkedMapOf(
+                "clienttime" to clientTime.toString(),
+                "mid" to d.mid,
+                "key" to KugouSigner.paramsKey(clientTime),
+                "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                "appid" to KugouSigner.APP_ID.toString(),
+                "p" to p
+            )
+            val rawBytes = transport.requestBinaryBytes(
+                path = "/v1/del_files",
+                session = session,
+                query = query,
+                rawBodyBytes = cipherBytes,
+                host = "https://mcloudservice.kugou.com",
+                method = "POST",
+                headers = mapOf("Content-Type" to "application/octet-stream"),
+                sign = false,
+                includeDefaultParams = false,
+                device = d
+            )
+            return decodeEncryptedJsonResponse(rawBytes, aesKey)
+        }
+
+        // 对齐 user_cloud_del.js（优先使用 String uid，若服务端校验数值型 uid 则回退一次）
+        var resp = suspendRunCatching { attemptDelete(uidAsString = true) }.getOrNull()
+        var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
         if (errCode == 20010) {
             throw ApiFailure(20010, resp?.text("error_msg") ?: "登录已过期")
         }
+        if (resp == null || resp.number("status") != 1 || errCode != 0) {
+            resp = suspendRunCatching { attemptDelete(uidAsString = false) }.getOrNull()
+            errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
+            if (errCode == 20010) {
+                throw ApiFailure(20010, resp?.text("error_msg") ?: "登录已过期")
+            }
+        }
+        if (resp != null && resp.number("status") == 1 && errCode == 0) {
+            chunk.forEach { deletedIds.add(it.kvId) }
+        } else {
+            chunk.forEach { failedIds.add(it.kvId) }
+            lastErrorMsg = resp?.text("error_msg") ?: resp?.text("errmsg") ?: "部分云盘曲目删除失败"
+        }
     }
-    resp != null && resp.number("status") == 1 && errCode == 0
+
+    CloudDeleteBatchResult(
+        deletedKvIds = deletedIds,
+        failedKvIds = failedIds,
+        errorMessage = lastErrorMsg
+    )
+}
+
+suspend fun MusicApiRepository.deleteUserCloudSongs(items: List<CloudSongItem>): Boolean {
+    return deleteUserCloudSongsBatchDetailed(items).allSucceeded
 }
 
 // =========================================================================

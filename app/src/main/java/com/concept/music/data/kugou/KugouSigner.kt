@@ -66,6 +66,13 @@ object KugouSigner {
     fun paramsKey(time: Long, extra: String = ""): String = md5("$APP_ID$ANDROID_SALT$CLIENT_VERSION$time$extra")
     fun signCloudKey(hash: String, pid: Int = 20026): String =
         md5("musicclound${hash.lowercase()}${pid}ebd1ac3134c880bda6a2194537843caa0162e2e7")
+    fun bssVerifyCode(bucket: String = "musicclound", appId: Int = APP_ID): String =
+        md5("$appId${bucket}8ae10344e9738dcb")
+    fun randomHex(length: Int): String {
+        val alphabet = "0123456789abcdef"
+        val random = SecureRandom()
+        return buildString(length) { repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) } }
+    }
     fun rsaNoPadLiteToken(rawToken: String): String {
         val encrypted = rsa("moc.uoguk.59::$rawToken", useStandardKey = false).uppercase()
         return "h5$encrypted"

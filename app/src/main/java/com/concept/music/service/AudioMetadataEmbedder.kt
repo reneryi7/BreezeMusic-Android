@@ -63,6 +63,9 @@ object AudioMetadataEmbedder {
         FLAC,
         MP3,
         OGG,
+        WAV,
+        M4A,
+        APE,
         OTHER
     }
 
@@ -191,32 +194,63 @@ object AudioMetadataEmbedder {
 
     fun detectFormat(file: File, fallbackExt: String = ""): AudioContainerFormat {
         if (file.exists() && file.length() >= 4L) {
-            val header = ByteArray(4)
-            runCatching {
+            val header = ByteArray(12)
+            val readLen = runCatching {
                 file.inputStream().use { it.read(header) }
-            }
-            if (header[0] == 'f'.code.toByte() &&
+            }.getOrDefault(0)
+            if (readLen >= 4 &&
+                header[0] == 'f'.code.toByte() &&
                 header[1] == 'L'.code.toByte() &&
                 header[2] == 'a'.code.toByte() &&
                 header[3] == 'C'.code.toByte()
             ) {
                 return AudioContainerFormat.FLAC
             }
-            if (header[0] == 'O'.code.toByte() &&
+            if (readLen >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'A'.code.toByte() &&
+                header[10] == 'V'.code.toByte() &&
+                header[11] == 'E'.code.toByte()
+            ) {
+                return AudioContainerFormat.WAV
+            }
+            if (readLen >= 8 &&
+                header[4] == 'f'.code.toByte() &&
+                header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() &&
+                header[7] == 'p'.code.toByte()
+            ) {
+                return AudioContainerFormat.M4A
+            }
+            if (readLen >= 4 &&
+                header[0] == 'M'.code.toByte() &&
+                header[1] == 'A'.code.toByte() &&
+                header[2] == 'C'.code.toByte() &&
+                header[3] == ' '.code.toByte()
+            ) {
+                return AudioContainerFormat.APE
+            }
+            if (readLen >= 4 &&
+                header[0] == 'O'.code.toByte() &&
                 header[1] == 'g'.code.toByte() &&
                 header[2] == 'g'.code.toByte() &&
                 header[3] == 'S'.code.toByte()
             ) {
                 return AudioContainerFormat.OGG
             }
-            if (header[0] == 'I'.code.toByte() &&
+            if (readLen >= 3 &&
+                header[0] == 'I'.code.toByte() &&
                 header[1] == 'D'.code.toByte() &&
                 header[2] == '3'.code.toByte()
             ) {
                 return AudioContainerFormat.MP3
             }
             // MPEG Audio Frame Sync (0xFF 0xE0+)
-            if ((header[0].toInt() and 0xFF) == 0xFF && ((header[1].toInt() and 0xE0) == 0xE0)) {
+            if (readLen >= 2 && (header[0].toInt() and 0xFF) == 0xFF && ((header[1].toInt() and 0xE0) == 0xE0)) {
                 return AudioContainerFormat.MP3
             }
         }
@@ -225,6 +259,9 @@ object AudioMetadataEmbedder {
             "flac" -> AudioContainerFormat.FLAC
             "mp3" -> AudioContainerFormat.MP3
             "ogg" -> AudioContainerFormat.OGG
+            "wav" -> AudioContainerFormat.WAV
+            "m4a", "aac", "alac" -> AudioContainerFormat.M4A
+            "ape" -> AudioContainerFormat.APE
             else -> AudioContainerFormat.OTHER
         }
     }
@@ -254,6 +291,9 @@ object AudioMetadataEmbedder {
             AudioContainerFormat.FLAC -> runCatching { embedFlacMetadata(file, meta) }.getOrDefault(false)
             AudioContainerFormat.MP3 -> runCatching { embedMp3Id3v23Metadata(file, meta) }.getOrDefault(false)
             AudioContainerFormat.OGG -> runCatching { embedOggVorbisMetadata(file, meta) }.getOrDefault(false)
+            AudioContainerFormat.WAV,
+            AudioContainerFormat.M4A,
+            AudioContainerFormat.APE,
             AudioContainerFormat.OTHER -> false
         }
     }
@@ -645,9 +685,22 @@ object AudioMetadataEmbedder {
             writeFrame("USLT", usltPayload)
         }
 
+        // 若本次未提供新封面（例如云盘私有未收录 MP3 无法联网拉取封面）且原文件已有 ID3v2 头，自动提取并保留原文件内嵌封面
+        val effectiveCoverBytes = if (meta.coverBytes != null && meta.coverBytes.isNotEmpty()) {
+            meta.coverBytes
+        } else if (audioStartOffset > 0L) {
+            runCatching {
+                file.inputStream().buffered(STREAM_COPY_BUFFER_BYTES).use { stream ->
+                    LocalAudioMetadataParser.parseFromStream(stream, file.name, fileLen).coverBytes
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
         // 内嵌高清封面帧 (APIC，对齐 kgmusicbot: APIC(mime="image/jpeg", type=3, desc="Cover", data=img_data))
-        if (meta.coverBytes != null && meta.coverBytes.isNotEmpty()) {
-            val mime = detectImageMimeType(meta.coverBytes)
+        if (effectiveCoverBytes != null && effectiveCoverBytes.isNotEmpty()) {
+            val mime = detectImageMimeType(effectiveCoverBytes)
             val apicPayload = ByteArrayOutputStream().apply {
                 write(0) // ISO-8859-1 for description
                 write(mime.toByteArray(Charsets.ISO_8859_1))
@@ -655,7 +708,7 @@ object AudioMetadataEmbedder {
                 write(3) // Picture Type 3 = Cover (front)
                 write("Cover".toByteArray(Charsets.ISO_8859_1))
                 write(0) // null terminator for description
-                write(meta.coverBytes)
+                write(effectiveCoverBytes)
             }.toByteArray()
             writeFrame("APIC", apicPayload)
         }

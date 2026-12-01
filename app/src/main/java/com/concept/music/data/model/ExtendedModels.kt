@@ -119,9 +119,172 @@ data class CloudSongItem(
             actualPlayQuality = eq,
             bitrateKbps = bitrate,
             fileSizeByte = fileSize,
-            cloudKvId = kvId
+            cloudKvId = kvId,
+            cloudExtName = extName
         )
     }
+}
+
+/**
+ * 云盘曲目多维排序选项
+ */
+enum class CloudDiskSortOption(
+    val key: String,
+    val label: String,
+    val shortHint: String
+) {
+    LATEST("latest", "最新上传", "按上传时间从新到旧"),
+    FILE_SIZE("file_size", "文件大小", "按文件体积从大到小"),
+    TITLE("title", "歌名", "按歌曲名称 A-Z"),
+    ARTIST("artist", "歌手", "按歌手名称 A-Z")
+}
+
+/**
+ * 云盘曲目纯函数查询、筛选、排序与体积统计引擎（零 Android 依赖，供 UI 与单测共用）
+ */
+object CloudDiskQueryEngine {
+    fun filterAndSort(
+        items: List<CloudSongItem>,
+        searchQuery: String = "",
+        sortOption: CloudDiskSortOption = CloudDiskSortOption.LATEST
+    ): List<CloudSongItem> {
+        val kw = searchQuery.trim().lowercase(java.util.Locale.ROOT)
+        val filtered = if (kw.isEmpty()) {
+            items
+        } else {
+            items.filter { item ->
+                item.title.lowercase(java.util.Locale.ROOT).contains(kw) ||
+                    item.artist.lowercase(java.util.Locale.ROOT).contains(kw) ||
+                    item.album.lowercase(java.util.Locale.ROOT).contains(kw) ||
+                    item.extName.lowercase(java.util.Locale.ROOT).contains(kw) ||
+                    item.name.lowercase(java.util.Locale.ROOT).contains(kw)
+            }
+        }
+        if (filtered.size <= 1) return filtered
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+        return when (sortOption) {
+            CloudDiskSortOption.LATEST -> filtered
+            CloudDiskSortOption.FILE_SIZE -> filtered.sortedWith(
+                compareByDescending<CloudSongItem> { it.fileSize }
+                    .thenComparator { a, b -> collator.compare(a.title, b.title) }
+            )
+            CloudDiskSortOption.TITLE -> filtered.sortedWith { a, b ->
+                val cmp = collator.compare(a.title, b.title)
+                if (cmp != 0) cmp else b.addTimestampSec.compareTo(a.addTimestampSec)
+            }
+            CloudDiskSortOption.ARTIST -> filtered.sortedWith { a, b ->
+                val cmp = collator.compare(a.artist, b.artist)
+                if (cmp != 0) cmp else collator.compare(a.title, b.title)
+            }
+        }
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 MB"
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytes >= gb -> String.format(java.util.Locale.US, "%.2f GB", bytes / gb)
+            bytes >= mb -> String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
+            else -> String.format(java.util.Locale.US, "%.0f KB", (bytes / kb).coerceAtLeast(1.0))
+        }
+    }
+}
+
+/**
+ * 云盘曲库上传前匹配信息（对齐 MakcRe/KuGouMusicApi user_cloud_match.js）
+ */
+@Immutable
+data class CloudTrackMatchInfo(
+    val albumAudioId: Long = 0L,
+    val audioId: Long = 0L,
+    val hashStd: String = "",
+    val authorName: String = "",
+    val audioName: String = "",
+    val albumName: String = "",
+    val coverUrl: String = ""
+)
+
+/**
+ * 本地音频上传至酷狗个人云盘的任务阶段
+ */
+enum class CloudUploadStage(val label: String) {
+    QUEUED("等待上传"),
+    HASHING("计算指纹..."),
+    MATCHING("匹配曲库..."),
+    AUTHORIZING("获取云盘授权..."),
+    UPLOADING("分片上传中"),
+    COMMITTING("同步至云盘..."),
+    COMPLETED("上传完成"),
+    INSTANT_COMPLETED("极速秒传成功"),
+    SKIPPED_DUPLICATE("云盘已存在"),
+    FAILED("上传失败"),
+    CANCELLED("已取消");
+
+    val isActive: Boolean
+        get() = this == QUEUED || this == HASHING || this == MATCHING ||
+            this == AUTHORIZING || this == UPLOADING || this == COMMITTING
+
+    val isSuccess: Boolean
+        get() = this == COMPLETED || this == INSTANT_COMPLETED || this == SKIPPED_DUPLICATE
+}
+
+/**
+ * 云盘本地上传单曲任务条目
+ */
+@Immutable
+data class CloudUploadTaskItem(
+    val taskId: String,
+    val sourceUri: String,
+    val fileName: String,
+    val title: String,
+    val artist: String,
+    val extName: String,
+    val fileSizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val bitrateKbps: Int = 0,
+    val stage: CloudUploadStage = CloudUploadStage.QUEUED,
+    val progress: Float = 0f,
+    val uploadedBytes: Long = 0L,
+    val uploadedParts: Int = 0,
+    val totalParts: Int = 0,
+    val isInstantUpload: Boolean = false,
+    val matchedOfficialTrack: Boolean = false,
+    val errorMessage: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * 单首本地音频上传至酷狗个人云盘的协议层返回结果
+ */
+@Immutable
+data class CloudUploadResult(
+    val hash: String,
+    val localMd5: String,
+    val hashStd: String,
+    val audioId: Long = 0L,
+    val albumAudioId: Long = 0L,
+    val kvId: Long = 0L,
+    val fileSize: Long = 0L,
+    val instantUpload: Boolean = false,
+    val matchedOfficial: Boolean = false,
+    val displayName: String = ""
+)
+
+/**
+ * 云端批量删除分片执行结果
+ */
+@Immutable
+data class CloudDeleteBatchResult(
+    val deletedKvIds: Set<Long> = emptySet(),
+    val failedKvIds: Set<Long> = emptySet(),
+    val errorMessage: String? = null
+) {
+    val allSucceeded: Boolean
+        get() = deletedKvIds.isNotEmpty() && failedKvIds.isEmpty()
 }
 
 /**
