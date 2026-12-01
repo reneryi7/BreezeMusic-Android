@@ -12,12 +12,14 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +61,7 @@ import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
+import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softClickable
@@ -82,9 +85,28 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
     }
     val state by viewModel.login.collectAsState()
     LaunchedEffect(state.completed) { if (state.completed) onBack() }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize().statusBarsPadding().imePadding(), contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { TextButton(onClick = onBack) { Text("返回") }; Text("登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
+    val loginListState = rememberLazyListState()
+    val isLoginTopBarScrolled by remember { derivedStateOf { loginListState.canScrollBackward } }
+    ConceptStageBackground(Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                isScrolled = isLoginTopBarScrolled
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onBack) { Text("返回") }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("登录酷狗账号", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) { LazyColumn(state = loginListState, modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item { Text("登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
         item {
             TabRow(state.tab) {
                 listOf("手机验证码", "酷狗扫码", "QQ 扫码").forEachIndexed { index, label ->
@@ -104,64 +126,70 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                 }
             }
         }
-        when (state.tab) {
-            LoginTabs.PHONE -> {
-                item {
-                    OutlinedTextField(state.mobile, viewModel::setMobile, Modifier.fillMaxWidth(), enabled = !state.busy,
-                        singleLine = true, label = { Text("中国大陆手机号") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
-                }
-                item {
-                    OutlinedTextField(state.code, viewModel::setCode, Modifier.fillMaxWidth(), enabled = !state.busy,
-                        singleLine = true, label = { Text("短信验证码") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = viewModel::sendCode, enabled = !state.busy && state.resendSeconds == 0 && state.mobile.length == 11) {
-                            Text(if (state.resendSeconds > 0) "${state.resendSeconds} 秒后重发" else "发送验证码")
+        item(key = "login_tab_content_stage") {
+            AnimatedContent(
+                targetState = state.tab,
+                transitionSpec = {
+                    conceptCategoryContentTransition(if (targetState >= initialState) 1 else -1)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = "loginTabContentTransition"
+            ) { activeTab ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    when (activeTab) {
+                        LoginTabs.PHONE -> {
+                            OutlinedTextField(state.mobile, viewModel::setMobile, Modifier.fillMaxWidth(), enabled = !state.busy,
+                                singleLine = true, label = { Text("中国大陆手机号") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                            OutlinedTextField(state.code, viewModel::setCode, Modifier.fillMaxWidth(), enabled = !state.busy,
+                                singleLine = true, label = { Text("短信验证码") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedButton(onClick = viewModel::sendCode, enabled = !state.busy && state.resendSeconds == 0 && state.mobile.length == 11) {
+                                    Text(if (state.resendSeconds > 0) "${state.resendSeconds} 秒后重发" else "发送验证码")
+                                }
+                                Button(onClick = { viewModel.phoneLogin() }, enabled = !state.busy && state.mobile.length == 11 && state.code.length >= 4) { Text("登录") }
+                            }
+                            Text("请使用已有酷狗账号；如未注册，请先在官方 App 注册。", style = MaterialTheme.typography.bodySmall)
+                            state.candidates.forEach { candidate ->
+                                OutlinedCard(onClick = { if (!state.busy) viewModel.phoneLogin(candidate.userId) }, modifier = Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        if (candidate.avatarUrl.isNotEmpty()) AsyncImage(candidate.avatarUrl, "头像", Modifier.size(40.dp))
+                                        Column { Text(candidate.nickname); Text("酷狗 ID：${candidate.userId}") }
+                                    }
+                                }
+                            }
                         }
-                        Button(onClick = { viewModel.phoneLogin() }, enabled = !state.busy && state.mobile.length == 11 && state.code.length >= 4) { Text("登录") }
-                    }
-                    Text("请使用已有酷狗账号；如未注册，请先在官方 App 注册。", style = MaterialTheme.typography.bodySmall)
-                }
-                items(state.candidates, key = { it.userId }) { candidate ->
-                    OutlinedCard(onClick = { if (!state.busy) viewModel.phoneLogin(candidate.userId) }, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (candidate.avatarUrl.isNotEmpty()) AsyncImage(candidate.avatarUrl, "头像", Modifier.size(40.dp))
-                            Column { Text(candidate.nickname); Text("酷狗 ID：${candidate.userId}") }
+                        LoginTabs.KUGOU_QR -> {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                val bitmap = remember(state.qr?.imageUrl) { decodeQr(state.qr?.imageUrl) }
+                                if (bitmap != null) Image(bitmap.asImageBitmap(), "酷狗登录二维码", Modifier.size(240.dp))
+                                else if (state.qr != null) Text("二维码图片无法识别，请重新生成")
+                                Text(state.qrStatus)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = viewModel::createQr, enabled = !state.busy) { Text("重新生成") }
+                                    if (bitmap != null) SaveQrButton(bitmap, filePrefix = "酷狗登录")
+                                }
+                                Text("可保存二维码，在酷狗音乐 App 扫一扫中从相册识别；确认后返回本应用。", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
-                    }
-                }
-            }
-            LoginTabs.KUGOU_QR -> {
-                item {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        val bitmap = remember(state.qr?.imageUrl) { decodeQr(state.qr?.imageUrl) }
-                        if (bitmap != null) Image(bitmap.asImageBitmap(), "酷狗登录二维码", Modifier.size(240.dp))
-                        else if (state.qr != null) Text("二维码图片无法识别，请重新生成")
-                        Text(state.qrStatus)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = viewModel::createQr, enabled = !state.busy) { Text("重新生成") }
-                            if (bitmap != null) SaveQrButton(bitmap, filePrefix = "酷狗登录")
+                        else -> {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                val bitmap = remember(state.qqQrImageUrl) { decodeQr(state.qqQrImageUrl) }
+                                if (bitmap != null) Image(bitmap.asImageBitmap(), "QQ 登录二维码", Modifier.size(240.dp))
+                                else if (state.qqQrImageUrl != null) Text("二维码图片无法识别，请重新生成")
+                                Text(state.qqQrStatus)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = viewModel::createQqQr, enabled = !state.busy) { Text("重新生成") }
+                                    if (bitmap != null) SaveQrButton(bitmap, filePrefix = "QQ登录")
+                                }
+                                Text(
+                                    "支持用另一台设备的手机 QQ 扫一扫；单机使用时可点击「保存二维码」，在手机 QQ 扫一扫中从相册识别，确认授权后返回本应用。",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                         }
-                        Text("可保存二维码，在酷狗音乐 App 扫一扫中从相册识别；确认后返回本应用。", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-            else -> {
-                item {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        val bitmap = remember(state.qqQrImageUrl) { decodeQr(state.qqQrImageUrl) }
-                        if (bitmap != null) Image(bitmap.asImageBitmap(), "QQ 登录二维码", Modifier.size(240.dp))
-                        else if (state.qqQrImageUrl != null) Text("二维码图片无法识别，请重新生成")
-                        Text(state.qqQrStatus)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = viewModel::createQqQr, enabled = !state.busy) { Text("重新生成") }
-                            if (bitmap != null) SaveQrButton(bitmap, filePrefix = "QQ登录")
-                        }
-                        Text(
-                            "支持用另一台设备的手机 QQ 扫一扫；单机使用时可点击「保存二维码」，在手机 QQ 扫一扫中从相册识别，确认授权后返回本应用。",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
                     }
                 }
             }
@@ -169,6 +197,8 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
         if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
     } }
+        }
+    }
 }
 
 internal fun decodeQr(data: String?): Bitmap? = runCatching {

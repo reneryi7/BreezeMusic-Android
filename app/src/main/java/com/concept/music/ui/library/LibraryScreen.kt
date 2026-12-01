@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -84,6 +85,7 @@ import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptCyanAccentColor
@@ -99,6 +101,7 @@ import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import kotlinx.coroutines.launch
 
@@ -429,7 +432,7 @@ fun LibraryScreen(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(podAccent.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -460,7 +463,8 @@ fun LibraryScreen(
                                         text = "专注 ${focusPodState.formattedRemaining}",
                                         color = podAccent,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                                     )
                                 }
                             }
@@ -538,7 +542,7 @@ fun LibraryScreen(
                                                 showCreateDialog = true
                                             }
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(44.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Add,
@@ -553,7 +557,7 @@ fun LibraryScreen(
                                     Box {
                                         IconButton(
                                             onClick = { showAssetToolsMenu = true },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(44.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.MoreVert,
@@ -562,51 +566,55 @@ fun LibraryScreen(
                                                 modifier = Modifier.size(19.dp)
                                             )
                                         }
-                                        DropdownMenu(
+                                        com.concept.music.ui.components.ConceptAnchoredPopup(
                                             expanded = showAssetToolsMenu,
                                             onDismissRequest = { showAssetToolsMenu = false },
-                                            modifier = Modifier.background(conceptSheetContainerColor(), RoundedCornerShape(16.dp))
-                                        ) {
-                                            if (selectedTab == 0) {
-                                                DropdownMenuItem(
-                                                    leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                                    text = { Text("导入外部歌单", fontSize = 13.5.sp) },
-                                                    onClick = {
-                                                        showAssetToolsMenu = false
-                                                        showImportDialog = true
-                                                    }
-                                                )
-                                            }
-                                            if (sortableCount >= 2 && isLoggedIn) {
-                                                DropdownMenuItem(
-                                                    leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                                    text = { Text("调整歌单云端排序", fontSize = 13.5.sp) },
-                                                    onClick = {
-                                                        showAssetToolsMenu = false
-                                                        val isCreated = selectedTab == 0
-                                                        if (onOpenPlaylistSortSheet != null) {
-                                                            onOpenPlaylistSortSheet(isCreated)
-                                                        } else {
-                                                            playlistSortTargetTab = selectedTab
+                                            width = 186.dp,
+                                            alignment = Alignment.TopEnd,
+                                            anchorOffsetY = 40.dp,
+                                            cornerRadius = 18.dp
+                                        ) { requestAnimatedDismiss ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                if (selectedTab == 0) {
+                                                    com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                        text = "导入外部歌单",
+                                                        icon = Icons.Rounded.FileUpload,
+                                                        onClick = {
+                                                            requestAnimatedDismiss { showImportDialog = true }
                                                         }
+                                                    )
+                                                }
+                                                if (sortableCount >= 2 && isLoggedIn) {
+                                                    com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                        text = "调整歌单云端排序",
+                                                        icon = Icons.Rounded.SwapVert,
+                                                        onClick = {
+                                                            val isCreated = selectedTab == 0
+                                                            val tabSnapshot = selectedTab
+                                                            requestAnimatedDismiss {
+                                                                if (onOpenPlaylistSortSheet != null) {
+                                                                    onOpenPlaylistSortSheet(isCreated)
+                                                                } else {
+                                                                    playlistSortTargetTab = tabSnapshot
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                                @Suppress("DEPRECATION")
+                                                com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                    text = if (isGridView) "切换为列表视图" else "切换为网格视图",
+                                                    icon = if (isGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                                                    onClick = {
+                                                        requestAnimatedDismiss { viewModel.toggleGridView() }
                                                     }
                                                 )
                                             }
-                                            DropdownMenuItem(
-                                                leadingIcon = {
-                                                    @Suppress("DEPRECATION")
-                                                    Icon(
-                                                        imageVector = if (isGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                },
-                                                text = { Text(if (isGridView) "切换为列表视图" else "切换为网格视图", fontSize = 13.5.sp) },
-                                                onClick = {
-                                                    showAssetToolsMenu = false
-                                                    viewModel.toggleGridView()
-                                                }
-                                            )
                                         }
                                     }
                                 } else {
@@ -618,7 +626,7 @@ fun LibraryScreen(
                                                 viewModel.refreshFollowedArtists()
                                             } else if (selectedTab == 3) viewModel.refreshPurchasedAssets()
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(44.dp)
                                     ) {
                                         ConceptFluidRefreshIcon(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -652,6 +660,7 @@ fun LibraryScreen(
                     label = "libraryAssetTabContentTransition",
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clipToBounds()
                         .horizontalCategorySwipe(
                             currentIndex = selectedTab,
                             itemCount = 4,
@@ -765,7 +774,7 @@ fun LibraryScreen(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .softClickable {
+                                                .softRowClickable {
                                                     if (artist.id.isNotBlank()) onOpenArtist(artist.id)
                                                 }
                                         ) {
@@ -891,7 +900,7 @@ fun LibraryScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .softClickable {
+                                                    .softRowClickable {
                                                         if (album.albumId.isNotBlank()) onOpenAlbum(album.albumId)
                                                     }
                                             ) {
@@ -973,7 +982,7 @@ fun LibraryScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .softClickable {
+                                                    .softRowClickable {
                                                         s?.let { songObj ->
                                                             onPlaySong(songObj, allPurchasedSongs.ifEmpty { listOf(songObj) })
                                                         }
@@ -1025,7 +1034,7 @@ fun LibraryScreen(
                                                         Spacer(modifier = Modifier.height(3.dp))
                                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                                             if (s?.isHiRes == true) {
-                                                                BadgeTag(text = "Hi-Res", color = VipGold)
+                                                                BadgeTag(text = "Hi-Res", color = conceptGoldAccentColor())
                                                                 Spacer(modifier = Modifier.width(4.dp))
                                                             } else if (s?.isLossless == true) {
                                                                 BadgeTag(text = "SQ", color = ConceptPrimary)
@@ -1202,7 +1211,7 @@ fun LibraryScreen(
                         if (adaptiveInfo.navigationMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME) {
                             IconButton(
                                 onClick = onOpenSearch,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
@@ -1215,7 +1224,7 @@ fun LibraryScreen(
 
                         IconButton(
                             onClick = onOpenSettings,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
@@ -1390,6 +1399,7 @@ private fun DynamicDownloadQueueShortcutButton(
 ) {
     val isDark = LocalIsDarkTheme.current
     val isLifecycleStarted = rememberIsLifecycleStarted()
+    val reducedMotion = LocalReducedMotionEnabled.current
     val isActive = state.activeCount > 0
     val isAllFailed = !isActive && state.failedInSessionCount > 0 && state.completedInSessionCount == 0
 
@@ -1406,7 +1416,7 @@ private fun DynamicDownloadQueueShortcutButton(
         label = "downloadShortcutProgress"
     )
 
-    val arrowPulseY = if (isActive && isLifecycleStarted) {
+    val arrowPulseY = if (isActive && isLifecycleStarted && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "downloadShortcutArrowPulse")
         val y by infiniteTransition.animateFloat(
             initialValue = -1.6f,

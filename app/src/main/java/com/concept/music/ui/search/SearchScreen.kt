@@ -30,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,6 +67,7 @@ import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softCardClickable
+import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.conceptCategoryContentTransition
@@ -195,7 +197,13 @@ fun SearchScreen(
                     )
                 }
         ) {
-            // 顶部无边框搜索输入胶囊
+            // 顶部无边框搜索输入胶囊（列表滚离顶部时柔和浮现半透明底托与极细分隔线）
+            val isSearchTopBarScrolled by remember(activeListState) {
+                derivedStateOf { activeListState.canScrollBackward }
+            }
+            com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                isScrolled = isSearchTopBarScrolled
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,6 +263,7 @@ fun SearchScreen(
                         .height(50.dp)
                 )
             }
+            }
 
             // 开放式极简分类导航栏（综合 / 单曲 / 歌手 / 专辑 / 歌单）
             if (hasSearched && query.isNotEmpty()) {
@@ -294,10 +303,21 @@ fun SearchScreen(
                 }
             }
 
+            val searchStageState = when {
+                suggestions.isNotEmpty() && !hasSearched -> 0
+                loading -> 1
+                hasSearched && query.isNotEmpty() -> 2
+                else -> 3
+            }
             Box(modifier = Modifier.fillMaxSize()) {
-                when {
+                androidx.compose.animation.Crossfade(
+                    targetState = searchStageState,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "searchStageStateCrossfade"
+                ) { stage ->
+                when (stage) {
                     // 1. 输入联想实时浮层
-                    suggestions.isNotEmpty() && !hasSearched -> {
+                    0 -> {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -307,7 +327,7 @@ fun SearchScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .softClickable {
+                                        .softRowClickable {
                                             keyboardController?.hide()
                                             viewModel.search(text)
                                         }
@@ -337,7 +357,7 @@ fun SearchScreen(
                     }
 
                     // 2. 搜索中状态
-                    loading -> {
+                    1 -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(
@@ -357,7 +377,7 @@ fun SearchScreen(
                     }
 
                     // 3. 搜索结果展示（带平滑分类切换过渡动画）
-                    hasSearched && query.isNotEmpty() -> {
+                    2 -> {
                         val displayKw = lastSearchedKeyword.ifBlank { query }
                         AnimatedContent(
                             targetState = selectedTab,
@@ -368,6 +388,7 @@ fun SearchScreen(
                             label = "searchTabContentTransition",
                             modifier = Modifier
                                 .fillMaxSize()
+                                .clipToBounds()
                                 .horizontalCategorySwipe(
                                     currentIndex = selectedTab.ordinal,
                                     itemCount = SearchTab.entries.size,
@@ -795,6 +816,7 @@ fun SearchScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

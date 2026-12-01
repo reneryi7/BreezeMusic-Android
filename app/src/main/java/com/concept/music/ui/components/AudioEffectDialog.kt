@@ -28,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -91,10 +92,11 @@ private enum class SoundEffectMainTab(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ViperSoundEffectScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isBackHandlerEnabled: Boolean = true
 ) {
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
-    BackHandler(enabled = !isCoveredByGlobalOverlay, onBack = onBack)
+    BackHandler(enabled = isBackHandlerEnabled && !isCoveredByGlobalOverlay, onBack = onBack)
 
     val state by AudioEffectManager.state.collectAsState()
     var selectedMainTab by remember { mutableIntStateOf(0) }
@@ -268,6 +270,7 @@ fun ViperSoundEffectScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .clipToBounds()
                         .horizontalCategorySwipe(
                             currentIndex = selectedMainTab,
                             itemCount = SoundEffectMainTab.entries.size,
@@ -368,85 +371,99 @@ private fun ViperPresetLibraryTab(
     val allViperPresets = remember {
         EffectPreset.entries.filter { it != EffectPreset.OFF && !it.isEqPreset }
     }
-    val filteredPresets = remember(selectedCategory, allViperPresets) {
-        if (selectedCategory == ViperEffectCategory.ALL) {
-            allViperPresets
-        } else {
-            allViperPresets.filter { it.category == selectedCategory }
+
+    val categoryTabs = remember {
+        ViperEffectCategory.entries.map { cat ->
+            val accent = when (cat) {
+                ViperEffectCategory.ALL -> ConceptPrimary
+                ViperEffectCategory.FLAGSHIP -> VipGold
+                ViperEffectCategory.SPATIAL_3D -> ConceptCyanAccent
+                ViperEffectCategory.RETRO_ANALOG -> ConceptAmberAccent
+                ViperEffectCategory.GENRE_VOCAL -> ConceptVioletAccent
+                ViperEffectCategory.DEVICE_CAR -> ConceptMintAccent
+            }
+            ConceptCategoryTabItem(
+                key = cat.key,
+                label = cat.label,
+                accentColor = accent
+            )
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 分类筛选栏
-        item {
-            val categoryTabs = remember {
-                ViperEffectCategory.entries.map { cat ->
-                    val accent = when (cat) {
-                        ViperEffectCategory.ALL -> ConceptPrimary
-                        ViperEffectCategory.FLAGSHIP -> VipGold
-                        ViperEffectCategory.SPATIAL_3D -> ConceptCyanAccent
-                        ViperEffectCategory.RETRO_ANALOG -> ConceptAmberAccent
-                        ViperEffectCategory.GENRE_VOCAL -> ConceptVioletAccent
-                        ViperEffectCategory.DEVICE_CAR -> ConceptMintAccent
-                    }
-                    ConceptCategoryTabItem(
-                        key = cat.key,
-                        label = cat.label,
-                        accentColor = accent
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp)
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                ConceptSlidingCategoryTabs(
-                    tabs = categoryTabs,
-                    selectedKey = selectedCategory.key,
-                    onSelectTab = { key ->
-                        ViperEffectCategory.entries.find { it.key == key }?.let(onSelectCategory)
-                    },
-                    itemSpacing = 18.dp,
-                    fontSize = 13.sp,
-                    indicatorWidth = 18.dp,
-                    fillWidth = false
-                )
-            }
-        }
+    Column(modifier = Modifier.fillMaxSize()) {
+        // L1 固定子分类筛选栏（自带边缘淡出与居中滚动，不随 L2 音效宫格切页抖动）
+        ConceptSlidingCategoryTabs(
+            tabs = categoryTabs,
+            selectedKey = selectedCategory.key,
+            onSelectTab = { key ->
+                ViperEffectCategory.entries.find { it.key == key }?.let(onSelectCategory)
+            },
+            itemSpacing = 18.dp,
+            fontSize = 13.sp,
+            indicatorWidth = 18.dp,
+            fillWidth = true,
+            scrollable = true,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
-        // 双列清爽音效宫格（无边框色块选中，高可读性）
-        val presetRows = filteredPresets.chunked(2)
-        items(presetRows) { rowPresets ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                rowPresets.forEach { preset ->
-                    val isSelected = state.isEnabled && state.currentPreset == preset
-                    val onlineMeta = state.onlineEffectMeta[preset.modeId]
-                    ViperEffectPresetCard(
-                        preset = preset,
-                        onlineDesc = onlineMeta?.description,
-                        isSelected = isSelected,
-                        onClick = {
-                            if (isSelected) {
-                                onJumpToTuning()
-                            } else {
-                                AudioEffectManager.setPreset(preset)
-                                Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+        // L2 音效宫格内容区：严格限定于子分类 Tag 栏下方，使用全站统一轻盈切页动效
+        AnimatedContent(
+            targetState = selectedCategory,
+            transitionSpec = {
+                conceptCategoryContentTransition(if (targetState.ordinal >= initialState.ordinal) 1 else -1)
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+            label = "viperPresetCategoryTransition"
+        ) { activeCat ->
+            val activePresets = remember(activeCat, allViperPresets) {
+                if (activeCat == ViperEffectCategory.ALL) {
+                    allViperPresets
+                } else {
+                    allViperPresets.filter { it.category == activeCat }
                 }
-                if (rowPresets.size == 1) {
-                    Spacer(modifier = Modifier.weight(1f))
+            }
+            val presetRows = remember(activePresets) { activePresets.chunked(2) }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 双列清爽音效宫格（无边框色块选中，高可读性）
+                items(presetRows) { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowPresets.forEach { preset ->
+                            val isSelected = state.isEnabled && state.currentPreset == preset
+                            val onlineMeta = state.onlineEffectMeta[preset.modeId]
+                            ViperEffectPresetCard(
+                                preset = preset,
+                                onlineDesc = onlineMeta?.description,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isSelected) {
+                                        onJumpToTuning()
+                                    } else {
+                                        AudioEffectManager.setPreset(preset)
+                                        Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowPresets.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }

@@ -50,6 +50,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -628,11 +629,11 @@ fun HomeScreen(
                                 val initialIdx = rankCategories.indexOf(initialState).coerceAtLeast(0)
                                 val targetIdx = rankCategories.indexOf(targetState).coerceAtLeast(0)
                                 val direction = if (targetIdx >= initialIdx) 1 else -1
-                                (slideInHorizontally(animationSpec = tween(260)) { fullWidth -> direction * (fullWidth / 7) } +
-                                    fadeIn(animationSpec = tween(240))) togetherWith
-                                    (slideOutHorizontally(animationSpec = tween(200)) { fullWidth -> -direction * (fullWidth / 9) } +
-                                        fadeOut(animationSpec = tween(160)))
+                                conceptCategoryContentTransition(direction)
                             },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds(),
                             label = "rankCategoryTransition"
                         ) { catKey ->
                             val currentRanksForCat = remember(ranks, catKey) {
@@ -929,7 +930,7 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .size(56.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Brush.linearGradient(listOf(ConceptMintAccent, ConceptPrimaryDark))),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1044,6 +1045,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 240.dp)
                             .padding(vertical = 36.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1063,7 +1065,7 @@ fun HomeScreen(
                     val curHash = currentSong?.hash.orEmpty()
                     LazyColumn(
                         state = pfmListState,
-                        modifier = Modifier.heightIn(max = 460.dp)
+                        modifier = Modifier.heightIn(min = 280.dp, max = 460.dp)
                     ) {
                         itemsIndexed(
                             items = displayedPfmSongs,
@@ -1297,12 +1299,18 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (quickFmLoading) {
-                    LinearProgressIndicator(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                        color = ConceptPrimary
-                    )
+                            .height(280.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = ConceptPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 } else {
                     val qfmListState = rememberLazyListState()
                     val displayedQfmSongs by rememberProgressiveSongList(
@@ -1317,7 +1325,7 @@ fun HomeScreen(
                     val curHash = currentSong?.hash.orEmpty()
                     LazyColumn(
                         state = qfmListState,
-                        modifier = Modifier.heightIn(max = 420.dp)
+                        modifier = Modifier.heightIn(min = 280.dp, max = 420.dp)
                     ) {
                         itemsIndexed(
                             items = displayedQfmSongs,

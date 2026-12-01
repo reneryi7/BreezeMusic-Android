@@ -1,14 +1,6 @@
 package com.concept.music.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import com.concept.music.ui.theme.ConceptMotion
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -19,8 +11,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalIsDarkTheme
@@ -51,6 +43,7 @@ suspend fun LazyListState.smoothFastScrollToItem(
 
 /**
  * 悬浮于页面上层的极简返回顶部按钮（仅显示图标，无多余文字）
+ * 使用双层零 FBO 裁切软影与临界阻尼浮现，彻底杜绝硬件阴影爆闪与结尾弹跳抖动。
  */
 @Composable
 fun FloatingScrollToTopButton(
@@ -60,35 +53,45 @@ fun FloatingScrollToTopButton(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val containerBg = if (isDark) Color(0xEE182438) else Color(0xF5FFFFFF)
+    val containerBg = if (isDark) Color(0xFF1A263A) else Color(0xFFFFFFFF)
 
-    AnimatedVisibility(
+    ConceptSoftFloatingVisibility(
         visible = visible,
-        enter = fadeIn(tween(180, easing = ConceptMotion.EmphasizedDecelerate)) +
-            scaleIn(initialScale = 0.75f, animationSpec = ConceptMotion.expressiveSpring()) +
-            slideInVertically(animationSpec = ConceptMotion.expressiveSpring()) { it / 2 },
-        exit = fadeOut(tween(150, easing = ConceptMotion.EmphasizedAccelerate)) +
-            scaleOut(targetScale = 0.75f, animationSpec = ConceptMotion.spatialPageSpring()) +
-            slideOutVertically(animationSpec = ConceptMotion.spatialPageSpring()) { it / 2 },
-        modifier = modifier
-    ) {
-        FilledIconButton(
-            onClick = onClick,
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = containerBg,
-                contentColor = accentColor
-            ),
+        modifier = modifier,
+        slideOffsetYDp = 16.dp,
+        initialScale = 0.84f,
+        exitDurationMs = 150
+    ) { progressProvider ->
+        Box(
             modifier = Modifier
                 .size(42.dp)
-                .shadow(8.dp, CircleShape)
+                .conceptSoftPopupShadow(
+                    cornerRadius = 21.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = 0.92f,
+                    progressProvider = progressProvider
+                )
         ) {
-            Icon(
-                imageVector = Icons.Rounded.VerticalAlignTop,
-                contentDescription = "返回顶部",
-                tint = accentColor,
-                modifier = Modifier.size(21.dp)
-            )
+            FilledIconButton(
+                onClick = onClick,
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = containerBg,
+                    contentColor = accentColor
+                ),
+                modifier = Modifier
+                    .size(42.dp)
+                    .graphicsLayer {
+                        alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VerticalAlignTop,
+                    contentDescription = "返回顶部",
+                    tint = accentColor,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
         }
     }
 }

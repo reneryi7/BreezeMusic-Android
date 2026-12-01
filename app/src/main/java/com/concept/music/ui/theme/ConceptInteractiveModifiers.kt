@@ -66,6 +66,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,12 +79,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -92,6 +99,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,6 +113,7 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -186,9 +195,10 @@ private class SoftBouncePressNode(
     private var pressAlpha: Float
 ) : Modifier.Node(), PointerInputModifierNode, DrawModifierNode {
     private var isPressed: Boolean = false
-    private var currentScale: Float = 1f
-    private var scaleAnim: Animatable<Float, *>? = null
+    private var currentProgress: Float = 0f
+    private var pressAnim: Animatable<Float, *>? = null
     private var animJob: Job? = null
+    private var cachedLayerPaint: Paint? = null
 
     override val shouldAutoInvalidate: Boolean get() = false
 
@@ -210,7 +220,7 @@ private class SoftBouncePressNode(
         animJob?.cancel()
         animJob = null
         isPressed = false
-        currentScale = 1f
+        currentProgress = 0f
         super.onDetach()
     }
 
@@ -264,30 +274,44 @@ private class SoftBouncePressNode(
         if (isPressed == pressed) return
         isPressed = pressed
         if (!isAttached) {
-            currentScale = 1f
+            currentProgress = 0f
             return
         }
         animJob?.cancel()
-        val anim = scaleAnim ?: Animatable(currentScale).also { scaleAnim = it }
-        val target = if (pressed) pressScale else 1f
+        val anim = pressAnim ?: Animatable(currentProgress).also { pressAnim = it }
+        val target = if (pressed) 1f else 0f
         val spec = if (pressed) ConceptMotion.softPressSpring<Float>() else ConceptMotion.softReleaseSpring<Float>()
         animJob = coroutineScope.launch {
             anim.animateTo(
                 targetValue = target,
                 animationSpec = spec
             ) {
-                currentScale = value
+                currentProgress = value.coerceIn(0f, 1.15f)
                 invalidateDraw()
             }
         }
     }
 
     override fun ContentDrawScope.draw() {
-        val s = currentScale
-        if (s >= 0.999f) {
+        val p = currentProgress
+        if (p <= 0.002f) {
             drawContent()
-        } else {
-            scale(scaleX = s, scaleY = s, pivot = center) {
+            return
+        }
+        val clampedP = p.coerceIn(0f, 1f)
+        val s = (1f + (pressScale - 1f) * p).coerceIn(0.84f, 1.02f)
+        val targetAlpha = (1f + (pressAlpha - 1f) * clampedP).coerceIn(0.50f, 1f)
+        val applyAlphaLayer = targetAlpha < 0.992f
+        scale(scaleX = s, scaleY = s, pivot = center) {
+            if (applyAlphaLayer) {
+                val paint = cachedLayerPaint ?: Paint().also { cachedLayerPaint = it }
+                paint.alpha = targetAlpha
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(Rect(Offset.Zero, size), paint)
+                    this@draw.drawContent()
+                    canvas.restore()
+                }
+            } else {
                 this@draw.drawContent()
             }
         }
@@ -295,13 +319,14 @@ private class SoftBouncePressNode(
 }
 
 /**
- * 柔和唯美无框点击反馈修饰符（零 `Modifier.composed` 开销 + 惰性按压激活 + 100% Draw 阶段渲染）
+ * 柔和唯美无框按钮/胶囊点击反馈修饰符（零 `Modifier.composed` 开销 + 惰性按压激活 + 100% Draw 阶段渲染）
+ * 适用于小图标、胶囊按钮等紧凑控件（默认 `pressScale = 0.92f`、`pressAlpha = 0.84f`）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.softClickable(
     enabled: Boolean = true,
-    pressScale: Float = 0.93f,
-    pressAlpha: Float = 0.76f,
+    pressScale: Float = 0.92f,
+    pressAlpha: Float = 0.84f,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier {
@@ -327,8 +352,26 @@ fun Modifier.softClickable(
 }
 
 /**
- * 柔和圆润卡片/列表项点击反馈修饰符：
- * - 当用于需要展示外侧 3D 边缘光晕阴影的日推卡片时，传入 clip = false 以保留外围柔和立体光晕；
+ * 全宽列表行柔和按压反馈修饰符（克制 `0.985f` 微缩 + `0.94f` 微透，避免整行大幅度内缩失衡）
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.softRowClickable(
+    enabled: Boolean = true,
+    pressScale: Float = 0.985f,
+    pressAlpha: Float = 0.94f,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+): Modifier = softClickable(
+    enabled = enabled,
+    pressScale = pressScale,
+    pressAlpha = pressAlpha,
+    onLongClick = onLongClick,
+    onClick = onClick
+)
+
+/**
+ * 柔和圆润卡片点击反馈修饰符（中大卡片默认 `0.975f` 微缩 + `0.92f` 微透）：
+ * - 当用于需要展示外侧光晕阴影的卡片时，传入 clip = false 以保留外围柔和立体光晕；
  * - 普通无阴影水彩卡片默认 clip = true。
  */
 fun Modifier.softCardClickable(
@@ -336,7 +379,7 @@ fun Modifier.softCardClickable(
     shape: Shape = RoundedCornerShape(24.dp),
     clip: Boolean = true,
     pressScale: Float = 0.975f,
-    pressAlpha: Float = 0.90f,
+    pressAlpha: Float = 0.92f,
     onClick: () -> Unit
 ): Modifier {
     val clipped = if (clip) this.clip(shape) else this
@@ -351,20 +394,34 @@ fun Modifier.softCardClickable(
 }
 
 /**
- * 全站统一纯水平分类内容切换过渡动画（严格沿水平轴平移 + 轻盈淡入淡出，彻底去除偏心斜角缩放）：
- * 通过 `SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })` 避免在 `LazyColumn` 内引发高度弹簧震荡。
+ * 全站统一克制水平分类内容切换过渡动画（方案 4A）：
+ * - 严格沿水平轴轻移（入场 `min(fullWidth / 10, 108px)`，退场 `min(fullWidth / 12, 84px)`），彻底告别大幅飞入；
+ * - 采用临界阻尼 `ConceptMotion.categoryContentSpring()` 零过冲落位；
+ * - 采用非对称防重影交叉淡变（退 90ms 快速清空，进延迟 25ms 后 180ms 清晰落位）；
+ * - `SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })` 避免在 `LazyColumn` 内引发高度震荡。
  */
 fun conceptCategoryContentTransition(direction: Int): ContentTransform {
     val dir = if (direction >= 0) 1 else -1
     return ContentTransform(
         targetContentEnter = slideInHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> dir * (fullWidth / 5) } +
-            fadeIn(animationSpec = tween(durationMillis = 200, easing = ConceptMotion.EmphasizedDecelerate)),
+        ) { fullWidth -> dir * (fullWidth / 10).coerceAtMost(108) } +
+            fadeIn(
+                animationSpec = tween(
+                    durationMillis = 180,
+                    delayMillis = 25,
+                    easing = ConceptMotion.EmphasizedDecelerate
+                )
+            ),
         initialContentExit = slideOutHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> -dir * (fullWidth / 6) } +
-            fadeOut(animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedAccelerate)),
+        ) { fullWidth -> -dir * (fullWidth / 12).coerceAtMost(84) } +
+            fadeOut(
+                animationSpec = tween(
+                    durationMillis = 90,
+                    easing = ConceptMotion.EmphasizedAccelerate
+                )
+            ),
         sizeTransform = SizeTransform(
             clip = false,
             sizeAnimationSpec = { _, _ -> snap() }
@@ -373,22 +430,26 @@ fun conceptCategoryContentTransition(direction: Int): ContentTransform {
 }
 
 /**
- * 针对同平面分类内容流的 120fps GPU 弹性灵动切换 + 左右方向性运动虚化修饰符（与搜索结果页、新歌速递独立页同款动效）：
- * - 同步首帧状态检测 (`selectedIndex != prevIndex`)，消除 `LaunchedEffect` 启动前的 1 帧闪烁；
- * - 将 `anim.value` 的读取严格封装在 `Modifier.graphicsLayer { ... }` 内部，切换分类时 0 次宿主重组；
- * - 采用与 `conceptCategoryContentTransition` 完全一致的水平位移 (`dir * (fullWidth / 4)`)、水平缩放 (`0.94f -> 1f`)、
- *   焦点中心 (`TransformOrigin(0.72f / 0.28f, 0.50f)`) 及 `ConceptMotion.categoryContentSpring()` 弹性配速；
- * - 保持 `scaleY = 1f` 与 `translationY = 0f`，使 `LazyColumn` 内多行条目切换时严丝合缝如单一整体平面般同步滑移，绝不产生行间裂隙；
- * - 根据切换进度实时通过 `applyDirectionalMotionBlur` 施加与 `horizontalCategorySwipe` 完全一致的水平方向运动虚化 (`14f * density`)，定格后自动归零。
+ * 全站统一同平面列表内容轻量化 GPU 水平切换修饰符（方案 4A，0 运动模糊、临界阻尼零过冲）：
+ * - 与 `conceptCategoryContentTransition` 严格保持完全一致的克制位移上限（`min(fullW * 10%, 34.dp)`）、
+ *   临界阻尼配速与轻柔淡显 (`0.58f -> 1f`)；
+ * - 严格 0 模糊，确保 120Hz 高刷下列表文字与封面 100% 锐利清晰；
+ * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)。
  */
 @Composable
 fun rememberCategorySwitchGraphicModifier(
     selectedIndex: Int,
-    applyMotionBlur: Boolean = true
+    @Suppress("UNUSED_PARAMETER") applyMotionBlur: Boolean = false
 ): Modifier {
+    val reducedMotion = LocalReducedMotionEnabled.current
     var prevIndex by remember { mutableIntStateOf(selectedIndex) }
     var direction by remember { mutableIntStateOf(1) }
-    val anim = remember { Animatable(1f) }
+    val anim = remember {
+        Animatable(
+            initialValue = 1f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
     val isPendingSwitch = selectedIndex != prevIndex
     val currentDir = if (isPendingSwitch) {
         if (selectedIndex >= prevIndex) 1 else -1
@@ -396,121 +457,103 @@ fun rememberCategorySwitchGraphicModifier(
         direction
     }
 
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, reducedMotion) {
         if (selectedIndex != prevIndex) {
             direction = if (selectedIndex >= prevIndex) 1 else -1
             prevIndex = selectedIndex
             anim.snapTo(0f)
-            anim.animateTo(
-                targetValue = 1f,
-                animationSpec = ConceptMotion.categoryContentSpring()
-            )
+            if (reducedMotion) {
+                anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
+                )
+            } else {
+                anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = ConceptMotion.categoryContentSpring(
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    )
+                )
+            }
         }
     }
 
     return Modifier.graphicsLayer {
         val rawP = if (selectedIndex != prevIndex) 0f else anim.value
         val clampedP = rawP.coerceIn(0f, 1f)
-        val dir = currentDir
-        val inv = 1f - rawP
-        if (abs(inv) > 0.002f) {
+        val inv = 1f - clampedP
+        if (inv > 0.001f) {
             val fullW = size.width.takeIf { it > 0f } ?: (360f * density)
-            translationX = dir * inv * (fullW * 0.20f)
+            val maxShiftPx = minOf(fullW * 0.10f, 34f * density)
+            translationX = if (reducedMotion) 0f else currentDir * inv * maxShiftPx
             translationY = 0f
             scaleX = 1f
             scaleY = 1f
-            alpha = (0.24f + 0.76f * clampedP).coerceIn(0f, 1f)
+            alpha = (0.58f + 0.42f * clampedP).coerceIn(0f, 1f)
             transformOrigin = TransformOrigin.Center
-            if (applyMotionBlur) {
-                val motionBlurX = (abs(inv) * 12f * density).coerceIn(0f, 18f)
-                applyDirectionalMotionBlur(blurX = motionBlurX, blurY = 0f)
-            } else {
-                applyDirectionalMotionBlur(blurX = 0f, blurY = 0f)
-            }
         } else {
             translationX = 0f
             translationY = 0f
             scaleX = 1f
             scaleY = 1f
             alpha = 1f
-            applyDirectionalMotionBlur(blurX = 0f, blurY = 0f)
         }
     }
 }
 
 /**
- * 抽屉 / BottomSheet 内容灵动弹出入场修饰符：
- * 【阶段延迟修复】：将 `progress.value` 严格移入 `graphicsLayer` 闭包内部读取，彻底消除入场期间的逐帧重组。
+ * 分类 Tag 栏正下方 L2 内容区专属轻手势左右切换修饰符（方案 4A）：
+ * - 【作用域铁律】：仅允许挂载在分类 Tag 栏正下方、带 `clipToBounds()` 的内容视口容器上，严禁包裹页面顶栏或 Tag 栏；
+ * - 彻底移除历史 28px 强模糊脉冲 (`switchBlurPulse`)，点击 Tag 时绝不触发整屏糊屏；
+ * - 拖动反馈收敛为上限 `14.dp` 的克制非线性微阻尼，松手通过临界阻尼零过冲平滑归位，自然不用力过猛；
+ * - 滑动触发阈值改为密度自适应 `72.dp`（兼容传入自定义阈值）。
  */
-fun Modifier.conceptSheetSpringEntrance(): Modifier = composed {
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = ConceptMotion.spatialSheetSpring()
-        )
-    }
-    this.graphicsLayer {
-        val p = progress.value
-        val s = 0.95f + 0.05f * p
-        scaleX = s
-        scaleY = s
-        translationY = (1f - p) * 42f * density
-        alpha = p.coerceIn(0f, 1f)
-        transformOrigin = TransformOrigin(0.5f, 0.92f)
-    }
-}
-
 fun Modifier.horizontalCategorySwipe(
     currentIndex: Int,
     itemCount: Int = 0,
     totalCount: Int = itemCount,
-    swipeThresholdPx: Float = 125f,
+    swipeThresholdPx: Float = -1f,
+    enabled: Boolean = true,
     onSelectIndex: (Int) -> Unit,
     onSwipeRightAtStart: (() -> Unit)? = null,
     onSwipeBackAtFirst: (() -> Unit)? = onSwipeRightAtStart
 ): Modifier = composed {
     val curIdx by rememberUpdatedState(currentIndex)
     val count by rememberUpdatedState(if (itemCount > 0) itemCount else totalCount)
+    val isEnabled by rememberUpdatedState(enabled)
     val onSelect by rememberUpdatedState(onSelectIndex)
     val onBack by rememberUpdatedState(onSwipeRightAtStart ?: onSwipeBackAtFirst)
+    val reducedMotion by rememberUpdatedState(LocalReducedMotionEnabled.current)
+    val density = LocalDensity.current
+    val effectiveThresholdPx = remember(swipeThresholdPx, density) {
+        if (swipeThresholdPx > 0f) swipeThresholdPx else with(density) { 72.dp.toPx() }
+    }
+    val maxFeedbackPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val touchSlopPx = remember(density) { with(density) { 10.dp.toPx() } }
     val scope = rememberCoroutineScope()
-    val dragFeedbackX = remember { Animatable(0f) }
-    var prevObservedIndex by remember { mutableIntStateOf(currentIndex) }
-    val switchBlurPulse = remember { Animatable(0f) }
-
-    LaunchedEffect(currentIndex) {
-        if (currentIndex != prevObservedIndex) {
-            prevObservedIndex = currentIndex
-            switchBlurPulse.snapTo(1f)
-            switchBlurPulse.animateTo(
-                targetValue = 0f,
-                animationSpec = ConceptMotion.categoryContentSpring()
-            )
-        }
+    val dragFeedbackX = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
     }
 
     this
         .graphicsLayer {
             val dx = dragFeedbackX.value
-            val pulse = switchBlurPulse.value.coerceIn(0f, 1f)
-            if (abs(dx) > 0.5f) {
-                translationX = dx
-            } else {
-                translationX = 0f
-            }
-            val blurX = (pulse * 14f + (abs(dx) / 40f) * 6f) * density
-            applyDirectionalMotionBlur(blurX = blurX, blurY = blurX * 0.08f)
+            translationX = if (!reducedMotion && abs(dx) > 0.35f) dx else 0f
         }
-        .pointerInput(Unit) {
+        .pointerInput(effectiveThresholdPx, maxFeedbackPx) {
             var totalDx = 0f
             var triggered = false
             val settleBack: () -> Unit = {
-                if (abs(dragFeedbackX.value) > 0.01f) {
+                if (abs(dragFeedbackX.value) > 0.1f) {
                     scope.launch {
                         dragFeedbackX.animateTo(
                             targetValue = 0f,
-                            animationSpec = ConceptMotion.gentleBounceSpring()
+                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                            )
                         )
                     }
                 }
@@ -531,29 +574,30 @@ fun Modifier.horizontalCategorySwipe(
                     settleBack()
                 },
                 onHorizontalDrag = { change, dragAmount ->
-                    if (triggered || count <= 1) return@detectHorizontalDragGestures
+                    if (!isEnabled || change.isConsumed || triggered || count <= 1) return@detectHorizontalDragGestures
                     totalDx += dragAmount
-                    if (abs(totalDx) < 14f) return@detectHorizontalDragGestures
+                    if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
                     val canGoNext = curIdx < count - 1
                     val canGoPrev = curIdx > 0 || onBack != null
                     val resistance = when {
-                        totalDx < 0f && !canGoNext -> 0.08f
-                        totalDx > 0f && !canGoPrev -> 0.08f
-                        else -> 0.26f
+                        totalDx < 0f && !canGoNext -> 0.05f
+                        totalDx > 0f && !canGoPrev -> 0.05f
+                        else -> 0.14f
                     }
-                    scope.launch {
-                        dragFeedbackX.snapTo(
-                            (dragFeedbackX.value + dragAmount * resistance).coerceIn(-40f, 40f)
-                        )
+                    if (!reducedMotion) {
+                        val rawOffset = totalDx * resistance
+                        // 渐进软上限：越接近 maxFeedbackPx 阻尼越大，绝不生硬撞墙
+                        val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
+                        scope.launch { dragFeedbackX.snapTo(dampened) }
                     }
-                    if (totalDx <= -swipeThresholdPx) {
+                    if (totalDx <= -effectiveThresholdPx) {
                         if (canGoNext) {
                             triggered = true
                             change.consume()
                             settleBack()
                             onSelect(curIdx + 1)
                         }
-                    } else if (totalDx >= swipeThresholdPx) {
+                    } else if (totalDx >= effectiveThresholdPx) {
                         if (curIdx > 0) {
                             triggered = true
                             change.consume()
@@ -565,6 +609,135 @@ fun Modifier.horizontalCategorySwipe(
                             settleBack()
                             onBack?.invoke()
                         }
+                    }
+                }
+            )
+        }
+}
+
+/**
+ * 适用于「顶部 Hero + 分类 Tag 栏随单列 LazyColumn 自然纵向滚动」页面的 L2 严格隔离手势桥接控制器（方案 4A）：
+ * - 在 Tag 栏底部调用 `markL1BoundaryBottom()` 记录分界线 Y 坐标；
+ * - 在 `LazyColumn` 上调用 `l2GestureHost(...)`：仅当起手落点位于 Tag 栏下方（L2 区域）时才响应左右轻滑，
+ *   绝不在 Hero 卡片或 Tag 栏本体上触发误滑，更绝不晃动整个 `LazyColumn`；
+ * - 在 Tag 栏下方所有 L2 条目上挂载 `l2ContentVisualModifier()`，使拖动回弹反馈（≤ 14.dp）与切页过渡
+ *   100% 严格限定在 L2 内容区内，L0 顶栏与 L1 Tag 栏纹丝不动。
+ */
+@Stable
+class CategoryL2SwipeController(
+    internal val dragFeedbackX: Animatable<Float, *>
+) {
+    internal var containerTopInRootPx: Float = 0f
+    internal var boundaryBottomInRootPx: Float = 0f
+
+    fun markL1BoundaryBottom(): Modifier = Modifier.onGloballyPositioned { coords ->
+        boundaryBottomInRootPx = coords.positionInRoot().y + coords.size.height
+    }
+
+    fun l2ContentVisualModifier(reducedMotion: Boolean): Modifier = Modifier
+        .clipToBounds()
+        .graphicsLayer {
+            val dx = dragFeedbackX.value
+            translationX = if (!reducedMotion && abs(dx) > 0.35f) dx else 0f
+        }
+}
+
+@Composable
+fun rememberCategoryL2SwipeController(): CategoryL2SwipeController {
+    val feedback = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
+    }
+    return remember(feedback) { CategoryL2SwipeController(feedback) }
+}
+
+fun Modifier.categoryL2SwipeHost(
+    controller: CategoryL2SwipeController,
+    currentIndex: Int,
+    itemCount: Int,
+    enabled: Boolean = true,
+    onSelectIndex: (Int) -> Unit
+): Modifier = composed {
+    val curIdx by rememberUpdatedState(currentIndex)
+    val count by rememberUpdatedState(itemCount)
+    val isEnabled by rememberUpdatedState(enabled)
+    val onSelect by rememberUpdatedState(onSelectIndex)
+    val reducedMotion by rememberUpdatedState(LocalReducedMotionEnabled.current)
+    val density = LocalDensity.current
+    val effectiveThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+    val maxFeedbackPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val touchSlopPx = remember(density) { with(density) { 10.dp.toPx() } }
+    val scope = rememberCoroutineScope()
+
+    this
+        .onGloballyPositioned { coords ->
+            controller.containerTopInRootPx = coords.positionInRoot().y
+        }
+        .pointerInput(controller, effectiveThresholdPx, maxFeedbackPx) {
+            var totalDx = 0f
+            var triggered = false
+            var startedBelowTagBar = false
+            val settleBack: () -> Unit = {
+                if (abs(controller.dragFeedbackX.value) > 0.1f) {
+                    scope.launch {
+                        controller.dragFeedbackX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                            )
+                        )
+                    }
+                }
+            }
+            detectHorizontalDragGestures(
+                onDragStart = { startOffset ->
+                    totalDx = 0f
+                    triggered = false
+                    val l2MinLocalY = (controller.boundaryBottomInRootPx - controller.containerTopInRootPx).coerceAtLeast(0f)
+                    startedBelowTagBar = isEnabled && startOffset.y >= l2MinLocalY
+                },
+                onDragEnd = {
+                    totalDx = 0f
+                    triggered = false
+                    startedBelowTagBar = false
+                    settleBack()
+                },
+                onDragCancel = {
+                    totalDx = 0f
+                    triggered = false
+                    startedBelowTagBar = false
+                    settleBack()
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    if (!startedBelowTagBar || !isEnabled || change.isConsumed || triggered || count <= 1) {
+                        return@detectHorizontalDragGestures
+                    }
+                    totalDx += dragAmount
+                    if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
+                    val canGoNext = curIdx < count - 1
+                    val canGoPrev = curIdx > 0
+                    val resistance = when {
+                        totalDx < 0f && !canGoNext -> 0.05f
+                        totalDx > 0f && !canGoPrev -> 0.05f
+                        else -> 0.14f
+                    }
+                    if (!reducedMotion) {
+                        val rawOffset = totalDx * resistance
+                        val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
+                        scope.launch { controller.dragFeedbackX.snapTo(dampened) }
+                    }
+                    if (totalDx <= -effectiveThresholdPx && canGoNext) {
+                        triggered = true
+                        change.consume()
+                        settleBack()
+                        onSelect(curIdx + 1)
+                    } else if (totalDx >= effectiveThresholdPx && canGoPrev) {
+                        triggered = true
+                        change.consume()
+                        settleBack()
+                        onSelect(curIdx - 1)
                     }
                 }
             )
@@ -629,10 +802,11 @@ fun ConceptSlidingCategoryTabs(
         tabs.map { it.accentColor.value }.distinct().size > 1
     }
 
-    // 丝滑弹簧驱动的浮点索引，实现横条左右连续滑动与水滴拉伸
+    // 丝滑弹簧驱动的浮点索引，实现横条左右连续滑动与水滴拉伸（显式传入亚像素收敛阈值）
     val animatedIndexState = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
+        visibilityThreshold = 0.001f,
         label = "categoryTabSlideIndex"
     )
 
@@ -652,6 +826,43 @@ fun ConceptSlidingCategoryTabs(
         label = "tabTrailColor"
     )
 
+    val fadeEdgeModifier = if (scrollable) {
+        Modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                val fadeWidthPx = 20.dp.toPx().coerceAtMost(size.width * 0.25f)
+                if (fadeWidthPx > 1f) {
+                    if (scrollState.canScrollBackward) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startX = 0f,
+                                endX = fadeWidthPx
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(fadeWidthPx, size.height),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    if (scrollState.canScrollForward) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startX = size.width - fadeWidthPx,
+                                endX = size.width
+                            ),
+                            topLeft = Offset(size.width - fadeWidthPx, 0f),
+                            size = Size(fadeWidthPx, size.height),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = if (fillWidth || trailingContent != null) modifier.fillMaxWidth() else modifier,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -660,6 +871,7 @@ fun ConceptSlidingCategoryTabs(
         Column(
             modifier = Modifier
                 .then(if (trailingContent != null) Modifier.weight(1f, fill = false) else Modifier)
+                .then(fadeEdgeModifier)
                 .then(
                     if (scrollable) {
                         Modifier

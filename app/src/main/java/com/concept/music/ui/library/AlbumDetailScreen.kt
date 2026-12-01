@@ -149,12 +149,18 @@ fun AlbumDetailScreen(
         album?.coverUrl?.takeIf { it.isNotBlank() } ?: songs.firstOrNull()?.coverUrl.orEmpty()
     }
 
+    val listState = rememberLazyListState()
+    val isAlbumTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+
     ConceptStageBackground(modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
+                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                        isScrolled = isAlbumTopBarScrolled
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -205,9 +211,9 @@ fun AlbumDetailScreen(
                             )
                         }
                     }
+                    }
                 }
             ) { innerPadding ->
-                val listState = rememberLazyListState()
                 val displayedAlbumSongs by rememberProgressiveSongList(
                     sourceSongs = filteredSongs,
                     listState = listState,
@@ -252,11 +258,11 @@ fun AlbumDetailScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(176.dp)
-                                        .shadow(14.dp, RoundedCornerShape(26.dp))
-                                        .clip(RoundedCornerShape(26.dp))
+                                        .shadow(14.dp, RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(Brush.linearGradient(listOf(ConceptAmberAccent, ConceptPrimaryDark)))
                                         .softCardClickable(
-                                            shape = RoundedCornerShape(26.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             enabled = effectiveCoverUrl.isNotBlank(),
                                             onClick = { showAlbumCoverPreview = true }
                                         ),

@@ -79,6 +79,7 @@ import com.concept.music.ui.components.ArtworkDownloadCategory
 import com.concept.music.ui.components.ArtworkSaveResult
 import com.concept.music.ui.components.BatchSongDownloadDialog
 import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
+import com.concept.music.ui.components.ConceptAnchoredPopup
 import com.concept.music.ui.components.ConceptListDragReorderState
 import com.concept.music.ui.components.CoverSquareCropDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
@@ -235,45 +236,14 @@ private fun PlaylistSortPopupButton(
     var isClosing by remember { mutableStateOf(false) }
     var isSelectingTransition by remember { mutableStateOf(false) }
     var displaySelectedMode by remember { mutableStateOf(sortMode) }
-    val popupProgress = remember { Animatable(0f) }
 
     LaunchedEffect(sortMode, showPopup) {
+        if (showPopup) {
+            isSelectingTransition = false
+        }
         if (!showPopup) {
             displaySelectedMode = sortMode
-        }
-    }
-
-    val closePopupAnimated: ((() -> Unit)?) -> Unit = remember(scope) {
-        { afterClosed ->
-            if (showPopup && !isClosing) {
-                isClosing = true
-                scope.launch {
-                    popupProgress.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = 175,
-                            easing = ConceptMotion.GentleSpatialExitEasing
-                        )
-                    )
-                    showPopup = false
-                    isClosing = false
-                    isSelectingTransition = false
-                    afterClosed?.invoke()
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(showPopup) {
-        if (showPopup) {
-            isClosing = false
             isSelectingTransition = false
-            displaySelectedMode = sortMode
-            popupProgress.snapTo(0f)
-            popupProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = ConceptMotion.floatingPopupSpring()
-            )
         }
     }
 
@@ -303,11 +273,7 @@ private fun PlaylistSortPopupButton(
             modifier = Modifier
                 .height(32.dp)
                 .softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                    if (showPopup) {
-                        closePopupAnimated(null)
-                    } else {
-                        showPopup = true
-                    }
+                    showPopup = !showPopup
                 }
         ) {
             Row(
@@ -348,177 +314,163 @@ private fun PlaylistSortPopupButton(
             }
         }
 
-        if (showPopup) {
-            val popupOffsetYPx = with(density) { 38.dp.roundToPx() }
-            Popup(
-                alignment = Alignment.TopEnd,
-                offset = IntOffset(0, popupOffsetYPx),
-                onDismissRequest = { closePopupAnimated(null) },
-                properties = PopupProperties(focusable = true)
+        ConceptAnchoredPopup(
+            expanded = showPopup,
+            onDismissRequest = {
+                showPopup = false
+                isSelectingTransition = false
+            },
+            width = if (canCustomSortTracks) 168.dp else 148.dp,
+            alignment = Alignment.TopEnd,
+            anchorOffsetY = 38.dp,
+            transformOrigin = TransformOrigin(0.90f, 0.04f),
+            cornerRadius = 18.dp,
+            onClosingStateChanged = { isClosing = it }
+        ) { requestAnimatedDismiss ->
+            val modes = PlaylistSortMode.entries
+            val rowHeight = 40.dp
+            val selectedIdx = modes.indexOf(displaySelectedMode).coerceAtLeast(0)
+            val highlightOffsetY by animateDpAsState(
+                targetValue = rowHeight * selectedIdx,
+                animationSpec = ConceptMotion.expressiveSpring(),
+                label = "playlistSortHighlightSlide"
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
-                val modes = PlaylistSortMode.entries
-                val rowHeight = 40.dp
-                val selectedIdx = modes.indexOf(displaySelectedMode).coerceAtLeast(0)
-                val highlightOffsetY by animateDpAsState(
-                    targetValue = rowHeight * selectedIdx,
-                    animationSpec = ConceptMotion.expressiveSpring(),
-                    label = "playlistSortHighlightSlide"
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = conceptSheetContainerColor().copy(alpha = 0.98f),
-                    shadowElevation = 18.dp,
-                    modifier = Modifier
-                        .width(if (canCustomSortTracks) 168.dp else 148.dp)
-                        .graphicsLayer {
-                            val rawP = popupProgress.value
-                            val clampedP = rawP.coerceIn(0f, 1f)
-                            val s = (0.84f + 0.16f * rawP).coerceIn(0.76f, 1.04f)
-                            scaleX = s
-                            scaleY = s
-                            translationY = (1f - rawP) * -10.dp.toPx()
-                            alpha = (clampedP * 1.12f).coerceIn(0f, 1f)
-                            transformOrigin = TransformOrigin(0.90f, 0f)
-                        }
-                ) {
-                    Column(
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // 底层流体滑动高亮胶囊：选中切换时弹簧顺滑滑至目标行
+                    Box(
                         modifier = Modifier
+                            .offset(y = highlightOffsetY)
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    ) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            // 底层流体滑动高亮胶囊：选中切换时弹簧顺滑滑至目标行
-                            Box(
-                                modifier = Modifier
-                                    .offset(y = highlightOffsetY)
-                                    .fillMaxWidth()
-                                    .height(rowHeight)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(ConceptPrimary.copy(alpha = 0.14f))
+                            .height(rowHeight)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConceptPrimary.copy(alpha = 0.14f))
+                    )
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        modes.forEach { mode ->
+                            val isSelected = mode == displaySelectedMode
+                            val itemColor by animateColorAsState(
+                                targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurface,
+                                animationSpec = tween(180),
+                                label = "sortOptionColor_${mode.name}"
                             )
-
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                modes.forEach { mode ->
-                                    val isSelected = mode == displaySelectedMode
-                                    val itemColor by animateColorAsState(
-                                        targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurface,
-                                        animationSpec = tween(180),
-                                        label = "sortOptionColor_${mode.name}"
-                                    )
-                                    val iconTint by animateColorAsState(
-                                        targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        animationSpec = tween(180),
-                                        label = "sortOptionIcon_${mode.name}"
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(rowHeight)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .softClickable(
-                                                enabled = !isClosing && !isSelectingTransition,
-                                                pressScale = 0.97f
-                                            ) {
-                                                if (isSelectingTransition || isClosing) return@softClickable
-                                                isSelectingTransition = true
-                                                val changed = mode != displaySelectedMode
-                                                if (changed) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    displaySelectedMode = mode
-                                                    onSortModeChange(mode)
-                                                }
-                                                scope.launch {
-                                                    delay(if (changed) 225L else 85L)
-                                                    closePopupAnimated(null)
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = mode.menuIcon(),
-                                            contentDescription = null,
-                                            tint = iconTint,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = mode.label,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                            color = itemColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        AnimatedVisibility(
-                                            visible = isSelected,
-                                            enter = scaleIn(
-                                                initialScale = 0.45f,
-                                                animationSpec = ConceptMotion.expressiveSpring()
-                                            ) + fadeIn(tween(150)),
-                                            exit = scaleOut(
-                                                targetScale = 0.55f,
-                                                animationSpec = tween(110)
-                                            ) + fadeOut(tween(100))
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "当前已选",
-                                                tint = ConceptPrimary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (canCustomSortTracks) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                            val iconTint by animateColorAsState(
+                                targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(180),
+                                label = "sortOptionIcon_${mode.name}"
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(rowHeight)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(cyanAccent.copy(alpha = 0.10f))
                                     .softClickable(
                                         enabled = !isClosing && !isSelectingTransition,
                                         pressScale = 0.97f
                                     ) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        closePopupAnimated { onEnterCustomSort() }
+                                        if (isSelectingTransition || isClosing) return@softClickable
+                                        isSelectingTransition = true
+                                        val changed = mode != displaySelectedMode
+                                        if (changed) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            displaySelectedMode = mode
+                                            onSortModeChange(mode)
+                                        }
+                                        scope.launch {
+                                            delay(if (changed) 225L else 85L)
+                                            requestAnimatedDismiss(null)
+                                        }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SwapVert,
-                                    contentDescription = "自定义默认排序",
-                                    tint = cyanAccent,
+                                    imageVector = mode.menuIcon(),
+                                    contentDescription = null,
+                                    tint = iconTint,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "自定义默认排序",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cyanAccent,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = if (isPureLocalPlaylist) "拖拽调整 · 本机保存" else "拖拽调整 · 同步云端",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                        maxLines = 1
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = itemColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AnimatedVisibility(
+                                    visible = isSelected,
+                                    enter = scaleIn(
+                                        initialScale = 0.45f,
+                                        animationSpec = ConceptMotion.expressiveSpring()
+                                    ) + fadeIn(tween(150)),
+                                    exit = scaleOut(
+                                        targetScale = 0.55f,
+                                        animationSpec = tween(110)
+                                    ) + fadeOut(tween(100))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "当前已选",
+                                        tint = ConceptPrimary,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (canCustomSortTracks) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cyanAccent.copy(alpha = 0.10f))
+                            .softClickable(
+                                enabled = !isClosing && !isSelectingTransition,
+                                pressScale = 0.97f
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                requestAnimatedDismiss { onEnterCustomSort() }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "自定义默认排序",
+                            tint = cyanAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "自定义默认排序",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = cyanAccent,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (isPureLocalPlaylist) "拖拽调整 · 本机保存" else "拖拽调整 · 同步云端",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                maxLines = 1
+                            )
                         }
                     }
                 }

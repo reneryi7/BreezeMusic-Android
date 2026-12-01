@@ -42,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -135,10 +136,16 @@ fun NewSongExpressScreen(
 
     val collapsedDates = remember(selectedPeriod) { mutableStateMapOf<String, Boolean>() }
 
+    val newSongListState = rememberLazyListState()
+    val isNewSongTopBarScrolled by remember { derivedStateOf { newSongListState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isNewSongTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Row(verticalAlignment = Alignment.Bottom) {
@@ -181,11 +188,11 @@ fun NewSongExpressScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             val periodKeys = remember { NEW_SONG_PERIOD_TABS.map { it.key } }
             val curPeriodIdx = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0)
-            val newSongListState = rememberLazyListState()
             val newSongScope = rememberCoroutineScope()
             val progressiveSongs by rememberProgressiveSongList(
                 sourceSongs = songs,
@@ -218,8 +225,8 @@ fun NewSongExpressScreen(
             val curPlayingHash = currentSong?.hash.orEmpty()
             val showNewSongScrollTop by remember(songs.size) {
                 derivedStateOf {
-                    newSongListState.firstVisibleItemIndex > 1 ||
-                        (newSongListState.firstVisibleItemIndex == 1 && newSongListState.firstVisibleItemScrollOffset > 140)
+                    newSongListState.firstVisibleItemIndex > 0 ||
+                        (newSongListState.firstVisibleItemIndex == 0 && newSongListState.firstVisibleItemScrollOffset > 140)
                 }
             }
             Box(
@@ -232,60 +239,66 @@ fun NewSongExpressScreen(
                 selectedIndex = curPeriodIdx,
                 applyMotionBlur = false
             )
-            LazyColumn(
-                state = newSongListState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalCategorySwipe(
-                        currentIndex = curPeriodIdx,
-                        itemCount = periodKeys.size,
-                        onSelectIndex = { nextIdx ->
-                            periodKeys.getOrNull(nextIdx)?.let { key ->
-                                viewModel.selectNewSongPeriod(key, forceRefresh = false)
-                            }
+            Column(modifier = Modifier.fillMaxSize()) {
+                // L1 固定极简五维语种导航栏（与 L2 内容区严格隔离，绝不随左右切页手势晃动）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    val fullPeriodTabs = remember(violetAccent) {
+                        NEW_SONG_PERIOD_TABS.map { tab ->
+                            ConceptCategoryTabItem(
+                                key = tab.key,
+                                label = tab.label,
+                                accentColor = violetAccent
+                            )
                         }
-                    ),
-                contentPadding = PaddingValues(bottom = 112.dp)
-            ) {
-                // 1. 开放式极简五维语种导航栏
-                item(key = "ns_top_tabs", contentType = "ns_header") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        val fullPeriodTabs = remember(violetAccent) {
-                            NEW_SONG_PERIOD_TABS.map { tab ->
-                                ConceptCategoryTabItem(
-                                    key = tab.key,
-                                    label = tab.label,
-                                    accentColor = violetAccent
-                                )
-                            }
-                        }
-                        ConceptSlidingCategoryTabs(
-                            tabs = fullPeriodTabs,
-                            selectedKey = selectedPeriod,
-                            onSelectTab = { key -> viewModel.selectNewSongPeriod(key, forceRefresh = false) },
-                            itemSpacing = 24.dp,
-                            fontSize = 14.5.sp,
-                            indicatorWidth = 20.dp
-                        )
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                        )
                     }
+                    ConceptSlidingCategoryTabs(
+                        tabs = fullPeriodTabs,
+                        selectedKey = selectedPeriod,
+                        onSelectTab = { key -> viewModel.selectNewSongPeriod(key, forceRefresh = false) },
+                        itemSpacing = 24.dp,
+                        fontSize = 14.5.sp,
+                        indicatorWidth = 20.dp
+                    )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    )
                 }
 
-                // 2. 开放式操作栏：全部播放 + 折叠/展开全部日期
-                item(key = "ns_action_bar", contentType = "ns_action") {
-                    val allCollapsed = dateGroups.isNotEmpty() && dateGroups.all { collapsedDates[it.date] == true }
-                    Row(
+                // L2 严格裁切的内容视口（左右手势与轻盈切换动效仅作用于 Tag 栏下方内容）
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                ) {
+                    LazyColumn(
+                        state = newSongListState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .then(periodSwitchAnimMod)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .fillMaxSize()
+                            .horizontalCategorySwipe(
+                                currentIndex = curPeriodIdx,
+                                itemCount = periodKeys.size,
+                                onSelectIndex = { nextIdx ->
+                                    periodKeys.getOrNull(nextIdx)?.let { key ->
+                                        viewModel.selectNewSongPeriod(key, forceRefresh = false)
+                                    }
+                                }
+                            )
+                            .then(periodSwitchAnimMod),
+                        contentPadding = PaddingValues(bottom = 112.dp)
+                    ) {
+                        // 1. 开放式操作栏：全部播放 + 折叠/展开全部日期
+                        item(key = "ns_action_bar", contentType = "ns_action") {
+                            val allCollapsed = dateGroups.isNotEmpty() && dateGroups.all { collapsedDates[it.date] == true }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -360,7 +373,7 @@ fun NewSongExpressScreen(
                     stickyHeader(key = "header_${selectedPeriod}_$pubDate", contentType = "date_header") {
                         val arrowRotation by animateFloatAsState(
                             targetValue = if (isCollapsed) -90f else 0f,
-                            animationSpec = ConceptMotion.expressiveSpring(),
+                            animationSpec = ConceptMotion.categoryContentSpring(),
                             label = "dateCollapseArrow_$pubDate"
                         )
 
@@ -368,7 +381,6 @@ fun NewSongExpressScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(stickyDateHeaderBg)
-                                .then(periodSwitchAnimMod)
                                 .softClickable { collapsedDates[pubDate] = !isCollapsed }
                                 .padding(horizontal = 16.dp)
                         ) {
@@ -429,7 +441,7 @@ fun NewSongExpressScreen(
                     }
 
                     item(key = "ns_group_songs_$pubDate", contentType = "date_song_group") {
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = !isCollapsed,
                             enter = expandVertically(
                                 animationSpec = ConceptMotion.spatialPageSpring(),
@@ -447,7 +459,6 @@ fun NewSongExpressScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(periodSwitchAnimMod)
                             ) {
                                 if (nsAdaptive.useTwoColumnSongOrCardGrid) {
                                     val pairs = remember(group.indexedSongs) { group.indexedSongs.chunked(2) }
@@ -490,6 +501,8 @@ fun NewSongExpressScreen(
                             }
                         }
                     }
+                }
+            }
                 }
             }
 

@@ -167,10 +167,15 @@ fun ListenRankScreen(
         }
     }
 
+    var isListenRankTopBarScrolled by remember { mutableStateOf(false) }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isListenRankTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Column {
@@ -213,52 +218,44 @@ fun ListenRankScreen(
                                     tint = primaryText
                                 )
                             }
-                            DropdownMenu(
+                            com.concept.music.ui.components.ConceptAnchoredPopup(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false },
-                                modifier = Modifier.background(conceptSheetContainerColor(), RoundedCornerShape(16.dp))
-                            ) {
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (ascending) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                                            contentDescription = null,
-                                            tint = goldAccent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    text = { Text(if (ascending) "切换为次数降序" else "切换为次数升序", fontSize = 13.5.sp) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        ascending = !ascending
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    },
-                                    text = {
-                                        Text(
-                                            text = "清空本机听歌统计",
-                                            fontSize = 13.5.sp,
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showClearConfirm = true
-                                    }
-                                )
+                                width = 186.dp,
+                                alignment = Alignment.TopEnd,
+                                anchorOffsetY = 44.dp,
+                                cornerRadius = 18.dp
+                            ) { requestAnimatedDismiss ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                        text = if (ascending) "切换为次数降序" else "切换为次数升序",
+                                        icon = if (ascending) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                        iconTint = goldAccent,
+                                        onClick = {
+                                            requestAnimatedDismiss { ascending = !ascending }
+                                        }
+                                    )
+                                    com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                        text = "清空本机听歌统计",
+                                        icon = Icons.Rounded.DeleteOutline,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        iconTint = MaterialTheme.colorScheme.error,
+                                        onClick = {
+                                            requestAnimatedDismiss { showClearConfirm = true }
+                                        }
+                                    )
+                                }
                             }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
@@ -329,7 +326,8 @@ fun ListenRankScreen(
                             heroContent = {},
                             onPlaySong = onPlaySong,
                             onOpenArtist = onOpenArtist,
-                            onOpenSongMore = onOpenSongMore
+                            onOpenSongMore = onOpenSongMore,
+                            onTopScrolledChanged = { isListenRankTopBarScrolled = it }
                         )
                     }
                 }
@@ -397,7 +395,8 @@ fun ListenRankScreen(
                         horizontalPadding = horizontalPad,
                         onPlaySong = onPlaySong,
                         onOpenArtist = onOpenArtist,
-                        onOpenSongMore = onOpenSongMore
+                        onOpenSongMore = onOpenSongMore,
+                        onTopScrolledChanged = { isListenRankTopBarScrolled = it }
                     )
                 }
             }

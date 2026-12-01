@@ -1691,38 +1691,58 @@ class UiAlignmentRegressionTest {
     }
 
     @Test
-    fun `设置页全面无边框美化与全局120fps弹性物理动效及方向性运动虚化验证`() {
-        // 1. 验证分层弹性弹簧物理参数（页面/抽屉/分类/浮窗保持欠阻尼灵动区间，全屏主页面滑轨采用临界阻尼零过冲）
-        assertTrue(com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_DAMPING in 0.78f..0.88f)
-        assertTrue(com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_DAMPING in 0.76f..0.86f)
+    fun `设置页全面无边框美化与全局120fps临界阻尼纯净动效验证`() {
+        // 1. 验证全局分层弹簧全部收敛为临界阻尼零过冲（Spring.DampingRatioNoBouncy = 1.0f）
+        assertEquals(
+            androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_DAMPING,
+            0.001f
+        )
+        assertEquals(
+            androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_DAMPING,
+            0.001f
+        )
         assertEquals(
             androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
             com.concept.music.ui.theme.ConceptMotion.COPLANAR_TAB_DAMPING,
             0.001f
         )
-        assertTrue(com.concept.music.ui.theme.ConceptMotion.CATEGORY_CONTENT_DAMPING in 0.72f..0.84f)
-        assertTrue(com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_DAMPING in 0.70f..0.82f)
+        assertEquals(
+            androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            com.concept.music.ui.theme.ConceptMotion.CATEGORY_CONTENT_DAMPING,
+            0.001f
+        )
+        assertEquals(
+            androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_DAMPING,
+            0.001f
+        )
 
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
 
-        // 2. 验证设置页已彻底移除所有边框线组件 (FilterChip / OutlinedButton / AssistChip / .border)
+        // 2. 验证设置页已彻底移除所有边框线组件 (FilterChip / OutlinedButton / AssistChip / .border) 且不再残留运动虚化脉冲
         val settingsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("设置页不应再使用带边框的 FilterChip", settingsCode.contains("FilterChip("))
         assertFalse("设置页不应再使用带边框的 OutlinedButton", settingsCode.contains("OutlinedButton("))
         assertFalse("设置页不应再使用带边框的 AssistChip", settingsCode.contains("AssistChip("))
         assertFalse("设置页不应再使用 .border( 边框线修饰符", settingsCode.contains(".border("))
+        assertFalse("设置页二级子页切换不应再挂载运动虚化 applyDirectionalMotionBlur", settingsCode.contains("applyDirectionalMotionBlur("))
+        assertFalse("设置页二级子页切换不应再保留旧 subPageBlurPulse", settingsCode.contains("subPageBlurPulse"))
         assertTrue("设置页应使用无边框色阶胶囊 ConceptBorderlessChoicePill", settingsCode.contains("ConceptBorderlessChoicePill("))
         assertTrue("设置页应使用无边框色阶按钮 ConceptTonalActionButton", settingsCode.contains("ConceptTonalActionButton("))
 
-        // 3. 验证主页面同平面左右滑动虚化与分类标题下方内容方向虚化
+        // 3. 验证全站页面与主 Tab / 分类切换已统一为方案 1A/4A 纯净零运动虚化体系
         val mainActivityCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/MainActivity.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("主页面切换应采用同平面 100% 满屏宽左右滑动与 coplanarTabSpring", mainActivityCode.contains("dir * fullWidth") && mainActivityCode.contains("coplanarTabSpring("))
-        assertTrue("主页面切换应挂载 applyDirectionalMotionBlur 方向性运动虚化", mainActivityCode.contains("applyDirectionalMotionBlur("))
+        assertTrue("二级独立页面应统一接入 ConceptSpatialPageFrame 纯净视差景深流", mainActivityCode.contains("ConceptSpatialPageFrame("))
+        assertFalse("页面与主 Tab 转场不应再挂载 applyDirectionalMotionBlur 运动虚化", mainActivityCode.contains("applyDirectionalMotionBlur("))
 
-        val themeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/Theme.kt").readModuleSourceText(Charsets.UTF_8)
-        assertTrue("分类标题下方内容切换应使用 categoryContentSpring 并支持 applyDirectionalMotionBlur", themeCode.contains("categoryContentSpring()") && themeCode.contains("applyDirectionalMotionBlur("))
+        val interactiveModifiersCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/ConceptInteractiveModifiers.kt").readText(Charsets.UTF_8)
+        assertTrue("分类标题下方内容切换应使用 categoryContentSpring", interactiveModifiersCode.contains("categoryContentSpring("))
+        assertFalse("分类内容切换与滑动修饰符不应再挂载 applyDirectionalMotionBlur 运动虚化", interactiveModifiersCode.contains("applyDirectionalMotionBlur("))
 
         // 4. 验证全局抽屉与悬浮窗统一使用零重组 ConceptAnimatedOverlaySheet 弹性架构
         val sheetsToVerify = listOf(
@@ -2312,11 +2332,9 @@ class UiAlignmentRegressionTest {
         val revFinalVal = tabSpring.getValueFromNanos(revDurNanos, 1f, 0f, 0f)
         assertTrue("反向切换 2K 屏末端归位误差必须小于 0.5px", kotlin.math.abs(revFinalVal) * 1440f < 0.5f)
 
-        // 速度-相位联动方向虚化：起点/末端着陆均为 0px，高速中段正常生效
-        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0f, 0f, 3f), 0.001f)
-        assertTrue("高速滑行中段应产生平滑方向性虚化", com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0.4f, 6.5f, 3f) > 5f)
-        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(0.97f, 0.4f, 3f), 0.001f)
-        assertEquals(0f, com.concept.music.ui.navigation.computeMainTabMotionBlurPx(1f, 0f, 3f), 0.001f)
+        // 方案 1A 纯净锐利转场：主 Tab 切换已彻底移除速度联动方向虚化
+        assertFalse("MainAppScaffold 不应再保留 computeMainTabMotionBlurPx", scaffoldCode.contains("computeMainTabMotionBlurPx"))
+        assertFalse("MainAppScaffold 不应再调用 applyDirectionalMotionBlur", scaffoldCode.contains("applyDirectionalMotionBlur("))
     }
 
     @Test
@@ -2577,5 +2595,128 @@ class UiAlignmentRegressionTest {
                 code.contains("LocalGlobalOverlayCoversNavContent")
             )
         }
+    }
+
+    @Test
+    fun `全站临界阻尼零过冲轨迹与统一抽屉软影弹窗及L2分类隔离回归验证`() {
+        val threshold = com.concept.music.ui.theme.ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        val stepNanos = 8_333_333L // 120Hz 帧步长
+
+        data class SpringProfile(
+            val name: String,
+            val damping: Float,
+            val stiffness: Float,
+            val maxSpanPx: Float
+        )
+
+        val profiles = listOf(
+            SpringProfile(
+                name = "spatialSheetSpring",
+                damping = com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_DAMPING,
+                stiffness = com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_STIFFNESS,
+                maxSpanPx = 2200f
+            ),
+            SpringProfile(
+                name = "floatingPopupSpring",
+                damping = com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_DAMPING,
+                stiffness = com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_STIFFNESS,
+                maxSpanPx = 1440f
+            ),
+            SpringProfile(
+                name = "categoryContentSpring",
+                damping = com.concept.music.ui.theme.ConceptMotion.CATEGORY_CONTENT_DAMPING,
+                stiffness = com.concept.music.ui.theme.ConceptMotion.CATEGORY_CONTENT_STIFFNESS,
+                maxSpanPx = 1440f
+            ),
+            SpringProfile(
+                name = "spatialPageSpring",
+                damping = com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_DAMPING,
+                stiffness = com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_STIFFNESS,
+                maxSpanPx = 1440f
+            )
+        )
+
+        profiles.forEach { profile ->
+            val spec = androidx.compose.animation.core.FloatSpringSpec(
+                dampingRatio = profile.damping,
+                stiffness = profile.stiffness,
+                visibilityThreshold = threshold
+            )
+            val durNanos = spec.getDurationNanos(0f, 1f, 0f)
+            assertTrue("${profile.name} 时长应合理流畅: ${durNanos / 1_000_000L}ms", durNanos in 180_000_000L..750_000_000L)
+            var prev = -1f
+            var t = 0L
+            while (t <= durNanos) {
+                val cur = spec.getValueFromNanos(t, 0f, 1f, 0f)
+                assertTrue("${profile.name} 临界阻尼轨迹必须严格单调递增: prev=$prev cur=$cur", cur >= prev - 1e-5f)
+                assertTrue("${profile.name} 临界阻尼轨迹不得过冲抖动: cur=$cur", cur <= 1.0001f)
+                prev = cur
+                t += stepNanos
+            }
+            val finalVal = spec.getValueFromNanos(durNanos, 0f, 1f, 0f)
+            val residualPx = kotlin.math.abs(1f - finalVal) * profile.maxSpanPx
+            assertTrue(
+                "${profile.name} 在 ${profile.maxSpanPx}px 跨度下末帧残差必须 < 0.5px，实际=$residualPx",
+                residualPx < 0.5f
+            )
+        }
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+
+        // 1. 零残留原生 M3 ModalBottomSheet（CarModeOverlays 与 PlaylistDetailScreen 已全量迁移）
+        listOf(
+            "app/src/main/java/com/concept/music/ui/components/CarModeOverlays.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
+        ).forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertFalse("$relPath 不应再残留原生 ModalBottomSheet(", code.contains("ModalBottomSheet("))
+            assertTrue(
+                "$relPath 应迁移至 ConceptAnimatedOverlaySheet / ConceptAdaptiveBottomSheetContainer",
+                code.contains("ConceptAnimatedOverlaySheet(") || code.contains("ConceptAdaptiveBottomSheetContainer(")
+            )
+        }
+
+        // 2. 统一软影锚点小弹窗容器 ConceptAnchoredPopup 验收（3 处核心小弹窗 + 4 处溢出菜单）
+        val anchoredPopupCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue("ConceptAnchoredPopup 应采用 ClipOp.Difference 镂空双层自绘软影", anchoredPopupCode.contains("ClipOp.Difference") && anchoredPopupCode.contains("conceptSoftPopupShadow("))
+        assertTrue("ConceptAnchoredPopup 卡片应禁用硬件 shadowElevation 改由双层软影同步显现", anchoredPopupCode.contains("shadowElevation = 0.dp"))
+        assertTrue("ConceptAnchoredPopup.kt 应提供 ConceptSoftFloatingVisibility 供底部悬浮条/回顶按钮复用", anchoredPopupCode.contains("fun ConceptSoftFloatingVisibility("))
+
+        val popupAdopters = listOf(
+            "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt",
+            "app/src/main/java/com/concept/music/ui/library/LocalMusicComponents.kt",
+            "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/ListenRankScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/LocalAndCloudMusicScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt"
+        )
+        popupAdopters.forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue("$relPath 应接入统一 ConceptAnchoredPopup", code.contains("ConceptAnchoredPopup("))
+            assertFalse("$relPath 不应再保留露角原生 DropdownMenu(", code.contains("DropdownMenu("))
+        }
+
+        // 3. 四处曾误包整页/Tag栏的分类重灾页严格 L2 隔离验收
+        listOf(
+            "app/src/main/java/com/concept/music/ui/home/NewSongExpressScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
+            "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt"
+        ).forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue("$relPath 的 L2 分类内容区必须挂载 clipToBounds() 严格隔离", code.contains(".clipToBounds()"))
+            assertFalse("$relPath 不得使用 applyDirectionalMotionBlur", code.contains("applyDirectionalMotionBlur("))
+        }
+        val artistComponentsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailComponents.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("ArtistDetailComponents 应清理旧死代码 tabAnimMod", artistComponentsCode.contains("tabAnimMod"))
     }
 }

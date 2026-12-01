@@ -134,7 +134,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.readableOnDarkSurface
@@ -627,8 +626,9 @@ internal fun rememberRoundedCoverMotionState(
         label = "squareCoverScale"
     )
 
-    LaunchedEffect(isPlaying, songKey, activeAndVisible) {
-        if (!activeAndVisible) return@LaunchedEffect
+    val coverReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    LaunchedEffect(isPlaying, songKey, activeAndVisible, coverReducedMotion) {
+        if (!activeAndVisible || coverReducedMotion) return@LaunchedEffect
         val twoPi = ROUNDED_COVER_TWO_PI_RAD
         if (isPlaying) {
             hasEverPlayed = true

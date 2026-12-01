@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,13 +49,18 @@ fun IsolatedCarBluetoothPromptHost(
     val context = LocalContext.current
     val carState by CarSessionManager.state.collectAsState()
     val candidate = carState.pendingPromptCandidate
+    var cachedCandidate by remember { mutableStateOf(candidate) }
+    if (candidate != null) {
+        cachedCandidate = candidate
+    }
+    val promptVisible = candidate != null && carState.featureEnabled && !carState.isCarModeActive
 
-    AnimatedVisibility(
-        visible = candidate != null && carState.featureEnabled && !carState.isCarModeActive,
-        enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 2 },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 2 }
-    ) {
-        val activeCandidate = candidate ?: return@AnimatedVisibility
+    ConceptSoftFloatingVisibility(
+        visible = promptVisible,
+        slideOffsetYDp = 26.dp,
+        modifier = Modifier.fillMaxSize()
+    ) { progressProvider ->
+        val activeCandidate = cachedCandidate ?: return@ConceptSoftFloatingVisibility
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -62,13 +68,27 @@ fun IsolatedCarBluetoothPromptHost(
                 .padding(horizontal = 16.dp, vertical = 86.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xF2101827),
-                contentColor = Color.White,
-                shadowElevation = 14.dp,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .conceptSoftPopupShadow(
+                        cornerRadius = 24.dp,
+                        isDark = true,
+                        ambientAlphaMultiplier = 1.0f,
+                        progressProvider = progressProvider
+                    )
             ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xFF101827),
+                    contentColor = Color.White,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                        }
+                ) {
                 Column(
                     modifier = Modifier
                         .background(
@@ -187,6 +207,7 @@ fun IsolatedCarBluetoothPromptHost(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -196,7 +217,6 @@ fun IsolatedCarBluetoothPromptHost(
  * 播放页顶部「车载模式」胶囊点击弹出的座舱声学快捷控制面板：
  * 大字号、高对比度、无边框大触控热区，支持一秒切换四款座舱声场与蓝牙呼吸歌词。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CarModeQuickControlSheet(
     onDismiss: () -> Unit,
@@ -204,32 +224,23 @@ fun CarModeQuickControlSheet(
 ) {
     val context = LocalContext.current
     val carState by CarSessionManager.state.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showQuickCarOffsetDialog by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    ConceptAdaptiveBottomSheetContainer(
+        onDismiss = onDismiss,
+        zIndex = 96f,
+        maxCardWidth = 540.dp,
+        portraitMaxHeight = 680.dp,
+        wrapContentHeight = true,
         containerColor = Color(0xFF0E1522),
-        contentColor = Color.White,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.24f))
-            )
-        }
-    ) {
+        showDragHandle = true
+    ) { _ ->
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -522,7 +533,7 @@ fun CarModeQuickControlSheet(
                         onClick = {
                             CarSessionManager.disconnectCurrentCarSessionTemporarily(context)
                             onSyncLyricOffset()
-                            onDismiss()
+                            requestDismiss()
                             Toast.makeText(context, "已临时退出车载模式并还原手机日常音效", Toast.LENGTH_SHORT).show()
                         }
                     )
@@ -549,6 +560,7 @@ fun CarModeQuickControlSheet(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
+        }
         }
     }
 

@@ -250,21 +250,22 @@ fun SongActionBottomSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                val sheetGoldAccent = com.concept.music.ui.theme.conceptGoldAccentColor()
                                 if (song.isLocalSong) {
                                     BadgeTag(
                                         text = song.localQualityBadgeLabel,
-                                        color = if (song.isHiRes) VipGold else if (song.isLossless) ConceptCyanAccent else ConceptPrimary
+                                        color = if (song.isHiRes) sheetGoldAccent else if (song.isLossless) ConceptCyanAccent else ConceptPrimary
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                 } else if (song.isHiRes) {
-                                    BadgeTag(text = "Hi-Res", color = VipGold)
+                                    BadgeTag(text = "Hi-Res", color = sheetGoldAccent)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 } else if (song.isLossless) {
                                     BadgeTag(text = "SQ", color = ConceptPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
                                 if (song.isVip && !song.isLocalSong) {
-                                    BadgeTag(text = "VIP", color = VipGold)
+                                    BadgeTag(text = "VIP", color = sheetGoldAccent)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
                                 Text(

@@ -62,7 +62,9 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.*
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.*
 import kotlinx.coroutines.launch
@@ -130,7 +132,8 @@ internal fun LocalMusicTabContent(
     onCreateLocalPlaylistWithSongs: (String, List<Song>, (Boolean) -> Unit) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onAddNextPlay: (Song) -> Unit,
-    onOpenSongActions: ((Song) -> Unit)? = null
+    onOpenSongActions: ((Song) -> Unit)? = null,
+    onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -236,57 +239,19 @@ internal fun LocalMusicTabContent(
     val rootListState = rememberLazyListState()
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
 
-    // 仅作用于下方列表内容的 120fps GPU 横移 + 方向性运动虚化，绝不波及顶部 Hero 卡、一级 Tag 栏与工具栏
+    // 严格 L2 隔离：零模糊轻盈横移 + 仅在 Tag 栏下方内容区响应左右轻滑（≤ 14.dp 软反馈），绝不波及顶部 Hero 卡与一级 Tag 栏
     val tabSwitchAnimMod = rememberCategorySwitchGraphicModifier(
         selectedIndex = primaryTab.ordinal,
-        applyMotionBlur = true
+        applyMotionBlur = false
     )
-
-    val latestPrimaryTab by rememberUpdatedState(primaryTab)
-    val latestDrillDown by rememberUpdatedState(drillDown)
-    val latestSelectionMode by rememberUpdatedState(selectionMode)
+    val localL2SwipeController = rememberCategoryL2SwipeController()
+    val localReducedMotion = LocalReducedMotionEnabled.current
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                var totalDx = 0f
-                var triggered = false
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalDx = 0f
-                        triggered = false
-                    },
-                    onDragEnd = {
-                        totalDx = 0f
-                        triggered = false
-                    },
-                    onDragCancel = {
-                        totalDx = 0f
-                        triggered = false
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (triggered || latestDrillDown != null || latestSelectionMode) return@detectHorizontalDragGestures
-                        totalDx += dragAmount
-                        val curIdx = latestPrimaryTab.ordinal
-                        val count = LocalPrimaryTab.entries.size
-                        if (totalDx <= -130f && curIdx < count - 1) {
-                            triggered = true
-                            change.consume()
-                            activePopup = ActiveSecondaryPopup.NONE
-                            onSelectPrimaryTab(LocalPrimaryTab.entries[curIdx + 1])
-                        } else if (totalDx >= 130f && curIdx > 0) {
-                            triggered = true
-                            change.consume()
-                            activePopup = ActiveSecondaryPopup.NONE
-                            onSelectPrimaryTab(LocalPrimaryTab.entries[curIdx - 1])
-                        }
-                    }
-                )
-            },
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        // 顶层与二级钻取页面之间具备丝滑弹性推入 / 弹出过渡，并完整保留顶层列表滚动位置
+        // 顶层与二级钻取页面统一采用方案 1A L3 纯净共享轴 X（0 模糊、临界阻尼零过冲、36dp 轻滑），并完整保留顶层列表滚动位置
         AnimatedContent(
             targetState = drillDown,
             contentKey = { target -> target?.stableKey ?: "local_root_page" },
@@ -294,31 +259,36 @@ internal fun LocalMusicTabContent(
                 val enteringDrillDown = initialState == null && targetState != null
                 val exitingDrillDown = initialState != null && targetState == null
                 when {
+                    localReducedMotion -> ContentTransform(
+                        targetContentEnter = fadeIn(animationSpec = tween(90)),
+                        initialContentExit = fadeOut(animationSpec = tween(80)),
+                        sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                    )
                     enteringDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
                             animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> (fullWidth * 0.28f).toInt() } +
-                            fadeIn(animationSpec = tween(220, easing = ConceptMotion.EmphasizedDecelerate)),
+                        ) { fullWidth -> (fullWidth / 9).coerceAtMost(108) } +
+                            fadeIn(animationSpec = tween(190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
                         initialContentExit = slideOutHorizontally(
                             animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
-                            fadeOut(animationSpec = tween(180, easing = ConceptMotion.EmphasizedAccelerate)),
+                        ) { fullWidth -> -(fullWidth / 12).coerceAtMost(72) } +
+                            fadeOut(animationSpec = tween(100, easing = ConceptMotion.EmphasizedAccelerate)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     exitingDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
                             animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
-                            fadeIn(animationSpec = tween(220, easing = ConceptMotion.EmphasizedDecelerate)),
+                        ) { fullWidth -> -(fullWidth / 12).coerceAtMost(72) } +
+                            fadeIn(animationSpec = tween(190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
                         initialContentExit = slideOutHorizontally(
                             animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> (fullWidth * 0.28f).toInt() } +
-                            fadeOut(animationSpec = tween(180, easing = ConceptMotion.EmphasizedAccelerate)),
+                        ) { fullWidth -> (fullWidth / 9).coerceAtMost(108) } +
+                            fadeOut(animationSpec = tween(100, easing = ConceptMotion.EmphasizedAccelerate)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     else -> ContentTransform(
-                        targetContentEnter = fadeIn(animationSpec = tween(200)),
-                        initialContentExit = fadeOut(animationSpec = tween(160)),
+                        targetContentEnter = fadeIn(animationSpec = tween(180)),
+                        initialContentExit = fadeOut(animationSpec = tween(110)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                 }
@@ -350,6 +320,10 @@ internal fun LocalMusicTabContent(
             val showTrackList = activeDrillDown != null || primaryTab == LocalPrimaryTab.ALL_SONGS
             val canShowMultiSelectBtn = showTrackList && pageDisplayedTracks.isNotEmpty() && !selectionMode
             val listState = if (activeDrillDown == null) rootListState else rememberLazyListState()
+            LaunchedEffect(listState, activeDrillDown) {
+                snapshotFlow { listState.canScrollBackward }
+                    .collect { onTopScrolledChanged(it) }
+            }
 
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -359,7 +333,19 @@ internal fun LocalMusicTabContent(
                     state = listState,
                     modifier = Modifier
                         .widthIn(max = 880.dp)
-                        .fillMaxSize(),
+                        .fillMaxSize()
+                        .categoryL2SwipeHost(
+                            controller = localL2SwipeController,
+                            currentIndex = primaryTab.ordinal,
+                            itemCount = LocalPrimaryTab.entries.size,
+                            enabled = activeDrillDown == null && !selectionMode,
+                            onSelectIndex = { nextIdx ->
+                                LocalPrimaryTab.entries.getOrNull(nextIdx)?.let { target ->
+                                    activePopup = ActiveSecondaryPopup.NONE
+                                    onSelectPrimaryTab(target)
+                                }
+                            }
+                        ),
                     contentPadding = PaddingValues(
                         start = horizontalPad,
                         end = horizontalPad,
@@ -428,7 +414,8 @@ internal fun LocalMusicTabContent(
                                 )
                                 HorizontalDivider(
                                     thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                    modifier = localL2SwipeController.markL1BoundaryBottom()
                                 )
                                 if (showTrackList) {
                                     Spacer(modifier = Modifier.height(8.dp))
@@ -533,13 +520,14 @@ internal fun LocalMusicTabContent(
                                     }
                                 }
 
-                                // 独立「音质」无框按钮 + 紧凑弹性小浮窗
+                                // 独立「音质」无框按钮 + 紧凑双层柔和软影锚点小浮窗（外部关闭亦完整播放收起动画，箭头实时同步）
+                                var isQualityPopupClosing by remember { mutableStateOf(false) }
                                 Box {
                                     LocalFilterAnchorButton(
                                         icon = Icons.Rounded.GraphicEq,
                                         label = if (qualityFilter == LocalQualityFilter.ALL) "音质" else qualityFilter.label,
                                         active = qualityFilter != LocalQualityFilter.ALL,
-                                        expanded = activePopup == ActiveSecondaryPopup.QUALITY,
+                                        expanded = activePopup == ActiveSecondaryPopup.QUALITY && !isQualityPopupClosing,
                                         accentColor = if (qualityFilter == LocalQualityFilter.HI_RES) goldAccent else cyanAccent,
                                         containerBg = elevatedBg,
                                         onClick = {
@@ -550,43 +538,48 @@ internal fun LocalMusicTabContent(
                                             }
                                         }
                                     )
-                                    if (activePopup == ActiveSecondaryPopup.QUALITY) {
-                                        LocalFilterFloatingPopup(
-                                            title = "音质筛选",
-                                            popupWidth = 174.dp,
-                                            onDismiss = { activePopup = ActiveSecondaryPopup.NONE },
-                                            items = LocalQualityFilter.entries.map { qf ->
-                                                FilterPopupOption(
-                                                    key = qf.key,
-                                                    label = qf.label,
-                                                    subtitle = qf.shortHint,
-                                                    count = pageQualityCounts[qf] ?: 0,
-                                                    selected = qf == qualityFilter,
-                                                    accentColor = when (qf) {
-                                                        LocalQualityFilter.HI_RES -> goldAccent
-                                                        LocalQualityFilter.FLAC_WAV -> cyanAccent
-                                                        LocalQualityFilter.MP3_AAC -> ConceptPrimary
-                                                        LocalQualityFilter.ALL -> ConceptPrimary
-                                                    }
-                                                )
-                                            },
-                                            onSelect = { key ->
-                                                val picked = LocalQualityFilter.entries.firstOrNull { it.key == key }
-                                                    ?: LocalQualityFilter.ALL
-                                                onSelectQualityFilter(picked)
+                                    LocalFilterFloatingPopup(
+                                        expanded = activePopup == ActiveSecondaryPopup.QUALITY,
+                                        title = "音质筛选",
+                                        popupWidth = 174.dp,
+                                        onDismiss = {
+                                            if (activePopup == ActiveSecondaryPopup.QUALITY) {
                                                 activePopup = ActiveSecondaryPopup.NONE
                                             }
-                                        )
-                                    }
+                                        },
+                                        onClosingStateChanged = { isQualityPopupClosing = it },
+                                        items = LocalQualityFilter.entries.map { qf ->
+                                            FilterPopupOption(
+                                                key = qf.key,
+                                                label = qf.label,
+                                                subtitle = qf.shortHint,
+                                                count = pageQualityCounts[qf] ?: 0,
+                                                selected = qf == qualityFilter,
+                                                accentColor = when (qf) {
+                                                    LocalQualityFilter.HI_RES -> goldAccent
+                                                    LocalQualityFilter.FLAC_WAV -> cyanAccent
+                                                    LocalQualityFilter.MP3_AAC -> ConceptPrimary
+                                                    LocalQualityFilter.ALL -> ConceptPrimary
+                                                }
+                                            )
+                                        },
+                                        onSelect = { key ->
+                                            val picked = LocalQualityFilter.entries.firstOrNull { it.key == key }
+                                                ?: LocalQualityFilter.ALL
+                                            onSelectQualityFilter(picked)
+                                            activePopup = ActiveSecondaryPopup.NONE
+                                        }
+                                    )
                                 }
 
-                                // 独立「排序」无框按钮（默认态直接展示「默认」）+ 超紧凑弹性小浮窗
+                                // 独立「排序」无框按钮（默认态直接展示「默认」）+ 超紧凑双层柔和软影锚点小浮窗
+                                var isSortPopupClosing by remember { mutableStateOf(false) }
                                 Box {
                                     LocalFilterAnchorButton(
                                         icon = Icons.Rounded.SwapVert,
                                         label = sortOption.label,
                                         active = sortOption != LocalSortOption.DEFAULT,
-                                        expanded = activePopup == ActiveSecondaryPopup.SORT,
+                                        expanded = activePopup == ActiveSecondaryPopup.SORT && !isSortPopupClosing,
                                         accentColor = ConceptPrimary,
                                         containerBg = elevatedBg,
                                         onClick = {
@@ -597,29 +590,33 @@ internal fun LocalMusicTabContent(
                                             }
                                         }
                                     )
-                                    if (activePopup == ActiveSecondaryPopup.SORT) {
-                                        LocalFilterFloatingPopup(
-                                            title = "排序方式",
-                                            popupWidth = 118.dp,
-                                            onDismiss = { activePopup = ActiveSecondaryPopup.NONE },
-                                            items = LocalSortOption.entries.map { so ->
-                                                FilterPopupOption(
-                                                    key = so.key,
-                                                    label = so.label,
-                                                    subtitle = so.shortHint,
-                                                    count = null,
-                                                    selected = so == sortOption,
-                                                    accentColor = ConceptPrimary
-                                                )
-                                            },
-                                            onSelect = { key ->
-                                                val picked = LocalSortOption.entries.firstOrNull { it.key == key }
-                                                    ?: LocalSortOption.DEFAULT
-                                                onSelectSortOption(picked)
+                                    LocalFilterFloatingPopup(
+                                        expanded = activePopup == ActiveSecondaryPopup.SORT,
+                                        title = "排序方式",
+                                        popupWidth = 118.dp,
+                                        onDismiss = {
+                                            if (activePopup == ActiveSecondaryPopup.SORT) {
                                                 activePopup = ActiveSecondaryPopup.NONE
                                             }
-                                        )
-                                    }
+                                        },
+                                        onClosingStateChanged = { isSortPopupClosing = it },
+                                        items = LocalSortOption.entries.map { so ->
+                                            FilterPopupOption(
+                                                key = so.key,
+                                                label = so.label,
+                                                subtitle = so.shortHint,
+                                                count = null,
+                                                selected = so == sortOption,
+                                                accentColor = ConceptPrimary
+                                            )
+                                        },
+                                        onSelect = { key ->
+                                            val picked = LocalSortOption.entries.firstOrNull { it.key == key }
+                                                ?: LocalSortOption.DEFAULT
+                                            onSelectSortOption(picked)
+                                            activePopup = ActiveSecondaryPopup.NONE
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -628,8 +625,14 @@ internal fun LocalMusicTabContent(
                         }
                     }
 
-                    // 4. 列表主体（顶层切换一级 Tab 时，方向性虚化与滑移动画仅挂载在下方列表条目上）
-                    val itemAnimModifier = if (activeDrillDown == null) tabSwitchAnimMod else Modifier
+                    // 4. 列表主体（顶层切换一级 Tab 时，零模糊轻盈滑移与跟手微反馈仅挂载在 Tag 栏下方 L2 内容条目上）
+                    val itemAnimModifier = if (activeDrillDown == null) {
+                        localL2SwipeController
+                            .l2ContentVisualModifier(localReducedMotion)
+                            .then(tabSwitchAnimMod)
+                    } else {
+                        Modifier
+                    }
                     if (showTrackList) {
                         if (pageDisplayedTracks.isEmpty()) {
                             item(key = "local_tracks_empty_filter") {
@@ -804,15 +807,14 @@ internal fun LocalMusicTabContent(
         }
 
         // 底部无框悬浮多选操作条（自动避让底部迷你播放栏）
-        AnimatedVisibility(
+        ConceptSoftFloatingVisibility(
             visible = selectionMode,
-            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+            slideOffsetYDp = 24.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 90.dp)
-        ) {
+        ) { progressProvider ->
             val chosenTracks = remember(activeDisplayedTracks, selectedTrackIds) {
                 activeDisplayedTracks.filter { it.id in selectedTrackIds }
             }
@@ -820,14 +822,28 @@ internal fun LocalMusicTabContent(
                 chosenTracks.map { it.toSong() }
             }
             val hasSelection = chosenSongs.isNotEmpty()
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = conceptSheetContainerColor().copy(alpha = 0.96f),
-                shadowElevation = 14.dp,
+            val dockDark = LocalIsDarkTheme.current
+            Box(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
+                    .conceptSoftPopupShadow(
+                        cornerRadius = 24.dp,
+                        isDark = dockDark,
+                        ambientAlphaMultiplier = 0.92f,
+                        progressProvider = progressProvider
+                    )
             ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = conceptSheetContainerColor(),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                        }
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -879,6 +895,7 @@ internal fun LocalMusicTabContent(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
             }
         }
     }
@@ -1148,12 +1165,12 @@ private fun LocalTrackRowCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                // 单行徽章硬上限 ≤ 2，保持曲目副标题清晰克制
                 BadgeTag(text = qualityBadgeText, color = qualityBadgeColor)
-                if (track.isHiRes && track.format.isNotBlank() && track.format != "HI-RES") {
-                    BadgeTag(text = track.format.uppercase(Locale.ROOT), color = cyanAccent)
-                }
                 if (track.hasLocalLyric) {
                     BadgeTag(text = "词", color = ConceptMintAccent)
+                } else if (track.isHiRes && track.format.isNotBlank() && track.format != "HI-RES") {
+                    BadgeTag(text = track.format.uppercase(Locale.ROOT), color = cyanAccent)
                 }
 
                 val tailSpec = when (sortOption) {

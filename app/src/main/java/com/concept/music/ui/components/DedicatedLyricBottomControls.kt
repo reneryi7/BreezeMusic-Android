@@ -135,7 +135,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.readableOnDarkSurface
@@ -383,22 +382,26 @@ internal fun LyricPageMinimalBottomBar(
                     text = formatDuration(displayTimeMs),
                     color = if (isDragging) accentColor.readableOnDarkSurface(0.46f) else Color.White.copy(alpha = 0.56f),
                     fontSize = 10.5.sp,
-                    fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                 )
                 Text(
                     text = formatDuration(durationMs),
                     color = Color.White.copy(alpha = 0.42f),
                     fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                 )
             }
 
+            val lyricScrubHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(26.dp)
                     .steplessHorizontalScrubGesture(
                         onScrubStart = { startF ->
+                            lyricScrubHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                             isDragging = true
                             dragFraction = startF
                         },

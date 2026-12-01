@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -55,6 +56,7 @@ import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.LibraryViewModel
@@ -81,33 +83,41 @@ internal fun ListenRankContentStage(
     horizontalPadding: Dp = 0.dp,
     onPlaySong: (Song, List<Song>) -> Unit,
     onOpenArtist: (String, String, List<Song>) -> Unit,
-    onOpenSongMore: (Song) -> Unit
+    onOpenSongMore: (Song) -> Unit,
+    onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val scopes = ListenRankScope.entries
     val currentScopeIdx = scopes.indexOf(selectedScope).coerceAtLeast(0)
+    // 切换「常听歌曲 / 最常听歌手」维度时，仅轻移下方领奖台与列表，绝不把 Hero 卡及其内部的胶囊按钮本身滑走
+    val dimensionSwitchAnimMod = rememberCategorySwitchGraphicModifier(
+        selectedIndex = dimension.ordinal,
+        applyMotionBlur = false
+    )
 
     AnimatedContent(
-        targetState = Pair(selectedScope, dimension),
+        targetState = selectedScope,
         transitionSpec = {
-            val fromIdx = scopes.indexOf(initialState.first)
-            val toIdx = scopes.indexOf(targetState.first)
-            val dir = when {
-                toIdx != fromIdx -> if (toIdx > fromIdx) 1 else -1
-                targetState.second.ordinal >= initialState.second.ordinal -> 1
-                else -> -1
-            }
+            val fromIdx = scopes.indexOf(initialState)
+            val toIdx = scopes.indexOf(targetState)
+            val dir = if (toIdx >= fromIdx) 1 else -1
             conceptCategoryContentTransition(dir)
         },
         label = "listenRankContentTransition",
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .horizontalCategorySwipe(
                 currentIndex = currentScopeIdx,
                 itemCount = scopes.size,
                 onSelectIndex = { idx -> scopes.getOrNull(idx)?.let(onScopeChange) }
             )
-    ) { (_, activeDim) ->
+    ) { activeScope ->
         val listState = rememberLazyListState()
+        LaunchedEffect(listState, activeScope) {
+            snapshotFlow { listState.canScrollBackward }
+                .collect { onTopScrolledChanged(it) }
+        }
+        val activeDim = dimension
         val isEmpty = if (activeDim == ListenRankDimension.SONGS) sortedSongs.isEmpty() else sortedArtists.isEmpty()
         val showSongPodium = activeDim == ListenRankDimension.SONGS && !ascending && sortedSongs.size >= 3
         val showArtistPodium = activeDim == ListenRankDimension.ARTISTS && !ascending && sortedArtists.size >= 3
@@ -126,9 +136,11 @@ internal fun ListenRankContentStage(
             if (isEmpty) {
                 item(key = "rank_empty_item", contentType = "rank_empty") {
                     ListenRankEmptyPlaceholder(
-                        scope = selectedScope,
+                        scope = activeScope,
                         goldAccent = goldAccent,
-                        modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 28.dp)
+                        modifier = Modifier
+                            .then(dimensionSwitchAnimMod)
+                            .padding(horizontal = horizontalPadding, vertical = 28.dp)
                     )
                 }
             } else if (activeDim == ListenRankDimension.SONGS) {
@@ -139,14 +151,16 @@ internal fun ListenRankContentStage(
                             goldAccent = goldAccent,
                             isDark = isDark,
                             onSongClick = { song -> onPlaySong(song, songQueue) },
-                            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp)
+                            modifier = Modifier
+                                .then(dimensionSwitchAnimMod)
+                                .padding(horizontal = horizontalPadding, vertical = 10.dp)
                         )
                     }
                 }
                 val listSongs = if (showSongPodium) sortedSongs.drop(3) else sortedSongs
                 itemsIndexed(
                     items = listSongs,
-                    key = { idx, item -> "rank_song_${selectedScope.key}_${item.song.hash.ifBlank { item.song.id }}_$idx" },
+                    key = { idx, item -> "rank_song_${activeScope.key}_${item.song.hash.ifBlank { item.song.id }}_$idx" },
                     contentType = { _, _ -> "rank_song_row" }
                 ) { idx, item ->
                     val isCurrent = currentPlayingSongId != null &&
@@ -161,7 +175,9 @@ internal fun ListenRankContentStage(
                         elevatedBg = elevatedBg,
                         onClick = { onPlaySong(item.song, songQueue) },
                         onMoreClick = { onOpenSongMore(item.song) },
-                        modifier = Modifier.padding(horizontal = horizontalPadding)
+                        modifier = Modifier
+                            .then(dimensionSwitchAnimMod)
+                            .padding(horizontal = horizontalPadding)
                     )
                     if (idx < listSongs.lastIndex) {
                         HorizontalDivider(
@@ -181,14 +197,16 @@ internal fun ListenRankContentStage(
                             onArtistClick = { artist ->
                                 onOpenArtist(artist.artistId, artist.artistName, artist.songs)
                             },
-                            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp)
+                            modifier = Modifier
+                                .then(dimensionSwitchAnimMod)
+                                .padding(horizontal = horizontalPadding, vertical = 10.dp)
                         )
                     }
                 }
                 val listArtists = if (showArtistPodium) sortedArtists.drop(3) else sortedArtists
                 itemsIndexed(
                     items = listArtists,
-                    key = { idx, item -> "rank_artist_${selectedScope.key}_${item.artistName}_$idx" },
+                    key = { idx, item -> "rank_artist_${activeScope.key}_${item.artistName}_$idx" },
                     contentType = { _, _ -> "rank_artist_row" }
                 ) { idx, artist ->
                     OpenListenRankArtistRow(
@@ -197,7 +215,9 @@ internal fun ListenRankContentStage(
                         goldAccent = goldAccent,
                         elevatedBg = elevatedBg,
                         onClick = { onOpenArtist(artist.artistId, artist.artistName, artist.songs) },
-                        modifier = Modifier.padding(horizontal = horizontalPadding)
+                        modifier = Modifier
+                            .then(dimensionSwitchAnimMod)
+                            .padding(horizontal = horizontalPadding)
                     )
                     if (idx < listArtists.lastIndex) {
                         HorizontalDivider(
@@ -608,7 +628,7 @@ private fun OpenListenRankSongRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (song.isHiRes) {
-                    BadgeTag(text = "Hi-Res", color = VipGold)
+                    BadgeTag(text = "Hi-Res", color = conceptGoldAccentColor())
                 } else if (song.isLossless) {
                     BadgeTag(text = "SQ", color = ConceptPrimary)
                 }

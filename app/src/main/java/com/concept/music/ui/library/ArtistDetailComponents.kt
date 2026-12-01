@@ -74,11 +74,9 @@ internal fun ArtistSongsToolbarSection(
     onPlayAll: () -> Unit,
     onSelectSort: (String) -> Unit
 ) {
-    val tabAnimMod = rememberCategorySwitchGraphicModifier(selectedTab)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(tabAnimMod)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -168,11 +166,9 @@ internal fun ArtistEncyclopediaSection(
     artist: ArtistItem?,
     songs: List<Song>
 ) {
-    val tabAnimMod = rememberCategorySwitchGraphicModifier(selectedTab)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(tabAnimMod)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

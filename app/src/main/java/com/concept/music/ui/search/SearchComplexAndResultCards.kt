@@ -70,6 +70,7 @@ import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.viewmodel.SearchViewModel
 
 /**
@@ -543,7 +544,7 @@ internal fun ArtistSearchCard(artist: ArtistItem, onClick: () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .softClickable { onClick() }
+            .softRowClickable { onClick() }
     ) {
         Row(
             modifier = Modifier
@@ -838,7 +839,7 @@ internal fun SearchExpandableSongGroupRow(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .softClickable {
+                                    .softRowClickable {
                                         val versionPlayQueue = buildList {
                                             add(verSong)
                                             add(primary)
@@ -1093,7 +1094,7 @@ internal fun AlbumCardItem(album: AlbumItem, onClick: () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .softClickable { onClick() }
+            .softRowClickable { onClick() }
     ) {
         Row(
             modifier = Modifier
@@ -1175,7 +1176,7 @@ internal fun PlaylistSearchCard(playlist: PlaylistItem, onClick: () -> Unit = {}
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .softClickable { onClick() }
+            .softRowClickable { onClick() }
     ) {
         Row(
             modifier = Modifier

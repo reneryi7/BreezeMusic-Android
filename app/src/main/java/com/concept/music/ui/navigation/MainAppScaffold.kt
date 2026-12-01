@@ -6,8 +6,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,6 +24,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,6 +35,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +52,8 @@ import kotlin.math.abs
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -87,7 +99,10 @@ import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
-import com.concept.music.ui.theme.applyDirectionalMotionBlur
+import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
+import com.concept.music.ui.theme.conceptSheetContainerColor
+import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
@@ -136,22 +151,6 @@ internal fun computeMainTabLayerTransform(
         alpha = alpha,
         zIndex = if (tabIndex == selectedTab) 1f else 0f
     )
-}
-
-/**
- * 计算主页面水平滑轨的速度-相位联动方向性运动虚化半径 (px)：
- * - 仅在高速滑行中段生效，起止两端自然衰减归零，在着陆前提前释放 RenderEffect 离屏层，杜绝末端清晰度跳变。
- */
-internal fun computeMainTabMotionBlurPx(
-    progress: Float,
-    velocity: Float,
-    density: Float
-): Float {
-    val clampedP = progress.coerceIn(0f, 1f)
-    val edgeEnvelope = kotlin.math.sin(clampedP * kotlin.math.PI.toFloat()).coerceIn(0f, 1f)
-    val speedFactor = (abs(velocity) / 7.5f).coerceIn(0f, 1f)
-    val rawBlur = edgeEnvelope * speedFactor * 10f * density
-    return if (rawBlur < 0.6f) 0f else rawBlur.coerceAtMost(24f)
 }
 
 internal fun shouldRenderMainTab(
@@ -258,9 +257,85 @@ internal data class ResourceCommentOverlayTarget(
     val coverUrl: String
 )
 
+/**
+ * 方案 1A「纯净视差景深流」页面级零重组视差框架：
+ * - 前景入场时在页面左缘外侧绘制 12dp 极轻渐变投影，营造实体叠层质感，100% 保持文字与画面锐利零模糊；
+ * - 底页退居次层 (`PostExit`) 时自动叠加柔和暗幕 Scrim（浅色 14% / 深色 28%），返回时同步丝滑淡退；
+ * - 静止态 (`Visible`) 下完全零绘制开销。
+ */
+@OptIn(androidx.compose.animation.ExperimentalAnimationApi::class)
+@Composable
+private fun AnimatedContentScope.ConceptSpatialPageFrame(
+    enableEdgeShadow: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val targetScrim = if (isDark) 0.28f else 0.14f
+    val scrimAlphaState = transition.animateFloat(
+        transitionSpec = {
+            tween(durationMillis = if (reducedMotion) 90 else 280, easing = ConceptMotion.EmphasizedDecelerate)
+        },
+        label = "spatialPageScrimAlpha"
+    ) { state ->
+        if (state == EnterExitState.PostExit) targetScrim else 0f
+    }
+    val edgeShadowAlphaState = transition.animateFloat(
+        transitionSpec = {
+            tween(durationMillis = if (reducedMotion) 80 else 260, easing = ConceptMotion.EmphasizedDecelerate)
+        },
+        label = "spatialPageEdgeShadowAlpha"
+    ) { state ->
+        if (!reducedMotion && enableEdgeShadow && state == EnterExitState.PreEnter) 1f else 0f
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithContent {
+                val edgeAlpha = edgeShadowAlphaState.value
+                if (edgeAlpha > 0.01f) {
+                    val shadowW = 12.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = (if (isDark) 0.22f else 0.10f) * edgeAlpha)
+                            ),
+                            startX = -shadowW,
+                            endX = 0f
+                        ),
+                        topLeft = Offset(-shadowW, 0f),
+                        size = Size(shadowW, size.height)
+                    )
+                }
+                drawContent()
+                val scrim = scrimAlphaState.value
+                if (scrim > 0.005f) {
+                    drawRect(color = Color.Black.copy(alpha = scrim))
+                }
+            }
+    ) {
+        content()
+    }
+}
+
+private fun NavGraphBuilder.spatialComposable(
+    route: String,
+    enableEdgeShadow: Boolean = true,
+    content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
+) {
+    composable(route = route) { backStackEntry ->
+        ConceptSpatialPageFrame(enableEdgeShadow = enableEdgeShadow) {
+            content(backStackEntry)
+        }
+    }
+}
+
 @Stable
 internal class MainOverlayStateHolder {
     val showNowPlayingState = mutableStateOf(false)
+    val nowPlayingDismissedByGestureState = mutableStateOf(false)
     val nowPlayingInnerBackInterceptorState = mutableStateOf<(() -> Boolean)?>(null)
     val showGlobalQueueSheetState = mutableStateOf(false)
     val showCommentsScreenState = mutableStateOf(false)
@@ -848,13 +923,41 @@ internal fun MainAppScaffold(
     // 关键返回栈架构：直接使用普通 Surface（非 SubcomposeLayout 的 Scaffold）承载 NavHost，
     // 确保 NavHost 内部 BackHandler 在 Composition 阶段严格早于 MainGlobalOverlaysHost 的常驻播放页/同路由 BackHandler 注册，
     // 并通过 LocalGlobalOverlayCoversNavContent 通知二级路由内部局部 BackHandler 在全局浮层覆盖时自动让位。
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val isLargeScreen = adaptiveInfo.isLargeScreenDevice
+    val hasFullScreenImmersiveOverlay = (showNowPlaying && currentSong != null) ||
+        showCommentsScreen ||
+        activeResourceCommentTarget != null
+    val navStageRecedeScaleState = animateFloatAsState(
+        targetValue = if (hasFullScreenImmersiveOverlay && !reducedMotion) 0.968f else 1f,
+        animationSpec = ConceptMotion.spatialPageSpring(
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        ),
+        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
+        label = "navStageRecedeScale"
+    )
+    var dismissedPlayerError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(playerError) {
+        if (playerError == null) {
+            dismissedPlayerError = null
+        } else if (dismissedPlayerError != null && dismissedPlayerError != playerError) {
+            dismissedPlayerError = null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = navStageRecedeScaleState.value
+                    scaleX = s
+                    scaleY = s
+                },
             color = MaterialTheme.colorScheme.background
         ) {
             CompositionLocalProvider(
@@ -871,60 +974,62 @@ internal fun MainAppScaffold(
                         .weight(1f)
                         .fillMaxSize(),
                 enterTransition = {
-                    // 独立二级页面卡片推入：采用带适度弹性的 spatialPageSpring 平滑推入 + 微妙景深缩放
-                    slideInHorizontally(
-                        initialOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + scaleIn(
-                        initialScale = 0.968f,
-                        transformOrigin = TransformOrigin(0.85f, 0.5f),
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + fadeIn(
-                        animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
-                    )
+                    when {
+                        reducedMotion -> fadeIn(tween(90))
+                        isLargeScreen -> slideInHorizontally(
+                            initialOffsetX = { fullWidth -> (fullWidth * 0.20f).toInt().coerceAtMost(300) },
+                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                        ) + fadeIn(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedDecelerate))
+                        else -> slideInHorizontally(
+                            initialOffsetX = { fullWidth -> fullWidth },
+                            animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
+                        )
+                    }
                 },
                 exitTransition = {
-                    // 独立二级页面推入时：底层旧页面同步执行弹性视差左移 (-12% 屏宽) 与微缩景深
-                    slideOutHorizontally(
-                        targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + scaleOut(
-                        targetScale = 0.975f,
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + fadeOut(
-                        animationSpec = tween(durationMillis = 260, easing = ConceptMotion.EmphasizedAccelerate)
-                    )
+                    when {
+                        reducedMotion -> fadeOut(tween(90))
+                        isLargeScreen -> slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt().coerceAtMost(120) },
+                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                        ) + fadeOut(tween(durationMillis = 160, easing = ConceptMotion.EmphasizedAccelerate))
+                        else -> slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
+                            animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
+                        )
+                    }
                 },
                 popEnterTransition = {
-                    // 独立二级页面返回时：底层页面从 -12% 视差位置以弹性弹簧丝滑复原
-                    slideInHorizontally(
-                        initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + scaleIn(
-                        initialScale = 0.975f,
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + fadeIn(
-                        animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate)
-                    )
+                    when {
+                        reducedMotion -> fadeIn(tween(90))
+                        isLargeScreen -> slideInHorizontally(
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt().coerceAtMost(120) },
+                            animationSpec = tween(durationMillis = 270, easing = ConceptMotion.SpatialSilkDecelerate)
+                        ) + fadeIn(tween(durationMillis = 200, easing = ConceptMotion.EmphasizedDecelerate))
+                        else -> slideInHorizontally(
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
+                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                        )
+                    }
                 },
                 popExitTransition = {
-                    // 独立二级页面返回退出：弹性柔顺滑出右侧并渐隐
-                    slideOutHorizontally(
-                        targetOffsetX = { fullWidth -> (fullWidth * 0.36f).toInt() },
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + scaleOut(
-                        targetScale = 0.968f,
-                        transformOrigin = TransformOrigin(0.85f, 0.5f),
-                        animationSpec = ConceptMotion.spatialPageSpring()
-                    ) + fadeOut(
-                        animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedAccelerate)
-                    )
+                    when {
+                        reducedMotion -> fadeOut(tween(90))
+                        isLargeScreen -> slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> (fullWidth * 0.20f).toInt().coerceAtMost(300) },
+                            animationSpec = tween(durationMillis = 270, easing = ConceptMotion.SpatialSilkDecelerate)
+                        ) + fadeOut(tween(durationMillis = 170, easing = ConceptMotion.EmphasizedAccelerate))
+                        else -> slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> fullWidth },
+                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                        )
+                    }
                 }
             ) {
                 // 主舞台统一根路由：
                 // - 平板横屏 DUAL_PANE_HOME：左栏发现页 + 右栏我的页同屏平铺展示；
                 // - 手机与平板竖屏/分屏：由 MainHomeTabsStage 执行 120Hz 纯 GPU 同平面左右水平滑动，彻底隔离 NavHost 2.7.7 竞态
-                composable(Screen.Discover.route) {
+                spatialComposable(Screen.Discover.route, enableEdgeShadow = false) {
                     if (navMode == com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME) {
                         androidx.compose.foundation.layout.Row(
                             modifier = Modifier.fillMaxSize()
@@ -972,7 +1077,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 每日推荐独立页
-                composable("daily_recommend") { backStackEntry ->
+                spatialComposable("daily_recommend") { backStackEntry ->
                     DailyRecommendScreen(
                         viewModel = homeViewModel,
                         onBack = { safePopForEntry(backStackEntry.id) },
@@ -988,7 +1093,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 概念新歌速递独立页
-                composable("new_song_express") { backStackEntry ->
+                spatialComposable("new_song_express") { backStackEntry ->
                     NewSongExpressScreen(
                         viewModel = homeViewModel,
                         onBack = { safePopForEntry(backStackEntry.id) },
@@ -1004,7 +1109,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 巅峰排行榜独立页
-                composable("rank_detail/{rankId}") { backStackEntry ->
+                spatialComposable("rank_detail/{rankId}") { backStackEntry ->
                     val rankId = backStackEntry.arguments?.getString("rankId")?.toIntOrNull() ?: 6666
                     RankDetailScreen(
                         viewModel = homeViewModel,
@@ -1023,7 +1128,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 精选场景电台专区独立页
-                composable("radio_station/{channelId}") { backStackEntry ->
+                spatialComposable("radio_station/{channelId}") { backStackEntry ->
                     val channelId = backStackEntry.arguments?.getString("channelId") ?: "all"
                     RadioScreen(
                         viewModel = homeViewModel,
@@ -1061,7 +1166,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 本地/云盘双页中心独立页面（兼容保留 "cloud_disk" 路由名）
-                composable("cloud_disk") { backStackEntry ->
+                spatialComposable("cloud_disk") { backStackEntry ->
                     LocalAndCloudMusicScreen(
                         viewModel = libraryViewModel,
                         currentPlayingSongId = currentSong?.id,
@@ -1086,7 +1191,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 云端听歌排行独立页面
-                composable("listen_rank") { backStackEntry ->
+                spatialComposable("listen_rank") { backStackEntry ->
                     ListenRankScreen(
                         viewModel = libraryViewModel,
                         currentPlayingSongId = currentSong?.id,
@@ -1110,7 +1215,7 @@ internal fun MainAppScaffold(
                 }
 
                 // VIP 权益中心独立页面
-                composable("vip_center") { backStackEntry ->
+                spatialComposable("vip_center") { backStackEntry ->
                     val account by libraryViewModel.accountState.collectAsState()
                     val vip by libraryViewModel.vipState.collectAsState()
                     val isLoggedIn = account.auth == AuthState.READY
@@ -1127,7 +1232,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 设置与播放偏好中心
-                composable("settings") { backStackEntry ->
+                spatialComposable("settings") { backStackEntry ->
                     SettingsScreen(
                         viewModel = musicPlayerViewModel,
                         onBackClick = { safePopForEntry(backStackEntry.id) },
@@ -1138,21 +1243,21 @@ internal fun MainAppScaffold(
                 }
 
                 // 蝰蛇音效与专业均衡器独立页面路由
-                composable("viper_effect") { backStackEntry ->
+                spatialComposable("viper_effect") { backStackEntry ->
                     ViperSoundEffectScreen(
                         onBack = { safePopForEntry(backStackEntry.id) }
                     )
                 }
 
                 // 下载队列独立页面路由（我的页右上角动态下载图标一键直达）
-                composable("download_queue") { backStackEntry ->
+                spatialComposable("download_queue") { backStackEntry ->
                     com.concept.music.ui.settings.DownloadQueueScreen(
                         onBack = { safePopForEntry(backStackEntry.id) }
                     )
                 }
 
                 // 歌单详情页
-                composable("playlist_detail/{playlistId}") { backStackEntry ->
+                spatialComposable("playlist_detail/{playlistId}") { backStackEntry ->
                     val playlistId = backStackEntry.arguments?.getString("playlistId") ?: "like"
                     PlaylistDetailScreen(
                         viewModel = libraryViewModel,
@@ -1196,7 +1301,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 专辑详情页
-                composable("album_detail/{albumId}") { backStackEntry ->
+                spatialComposable("album_detail/{albumId}") { backStackEntry ->
                     val albumId = backStackEntry.arguments?.getString("albumId") ?: ""
                     AlbumDetailScreen(
                         albumId = albumId,
@@ -1222,7 +1327,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 歌手详情页
-                composable("artist_detail/{artistId}") { backStackEntry ->
+                spatialComposable("artist_detail/{artistId}") { backStackEntry ->
                     val artistId = backStackEntry.arguments?.getString("artistId") ?: ""
                     val followedArtists by libraryViewModel.followedArtists.collectAsState()
                     val isArtistFollowed = libraryViewModel.isArtistFollowed(artistId, followedArtists)
@@ -1250,7 +1355,7 @@ internal fun MainAppScaffold(
                 }
 
                 // 搜索页
-                composable("search") { backStackEntry ->
+                spatialComposable("search") { backStackEntry ->
                     SearchScreen(
                         viewModel = searchViewModel,
                         onBack = { safePopForEntry(backStackEntry.id) },
@@ -1276,10 +1381,10 @@ internal fun MainAppScaffold(
                 }
 
                 // 登录与账号管理
-                composable("login") { backStackEntry ->
+                spatialComposable("login") { backStackEntry ->
                     LoginScreen(libraryViewModel, onBack = { safePopForEntry(backStackEntry.id) })
                 }
-                composable("accounts") { backStackEntry ->
+                spatialComposable("accounts") { backStackEntry ->
                     AccountsScreen(libraryViewModel, onBack = { safePopForEntry(backStackEntry.id) }, onLogin = openLogin)
                 }
 
@@ -1290,31 +1395,34 @@ internal fun MainAppScaffold(
         }
 
         // 「发现 / 我的」主导航栏：平板竖屏/分屏悬浮于左侧垂直居中 (Alignment.CenterStart)，手机端贴底展示 (Alignment.BottomCenter)
-        // 当发现页三大抽屉（猜你喜欢、全部榜单、电台）或我的页心流舱打开时，导航栏与悬浮播放条同步丝滑退场；退出抽屉瞬间同步丝滑浮现
         AnimatedVisibility(
             visible = showBottomNavBar && !isMainSubSheetOpen,
             modifier = Modifier.align(if (adaptiveInfo.isLargeScreenDevice) Alignment.CenterStart else Alignment.BottomCenter),
-            enter = if (adaptiveInfo.isLargeScreenDevice) {
+            enter = if (reducedMotion) {
+                fadeIn(tween(100))
+            } else if (adaptiveInfo.isLargeScreenDevice) {
                 slideInHorizontally(
                     initialOffsetX = { -it },
                     animationSpec = ConceptMotion.spatialSheetSpring()
-                ) + fadeIn(animationSpec = tween(durationMillis = 280, easing = ConceptMotion.GentleSpatialEnterEasing))
+                ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
             } else {
                 slideInVertically(
                     initialOffsetY = { it },
                     animationSpec = ConceptMotion.spatialSheetSpring()
-                ) + fadeIn(animationSpec = tween(durationMillis = 280, easing = ConceptMotion.GentleSpatialEnterEasing))
+                ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
             },
-            exit = if (adaptiveInfo.isLargeScreenDevice) {
+            exit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else if (adaptiveInfo.isLargeScreenDevice) {
                 slideOutHorizontally(
                     targetOffsetX = { -it },
-                    animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
-                ) + fadeOut(animationSpec = tween(durationMillis = 210, easing = ConceptMotion.GentleSpatialExitEasing))
+                    animationSpec = tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = ConceptMotion.GentleSpatialExitEasing))
             } else {
                 slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
-                ) + fadeOut(animationSpec = tween(durationMillis = 210, easing = ConceptMotion.GentleSpatialExitEasing))
+                    animationSpec = tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = ConceptMotion.GentleSpatialExitEasing))
             }
         ) {
             BottomNavBar(
@@ -1335,14 +1443,17 @@ internal fun MainAppScaffold(
             )
         }
 
-        // 固定底部锚点 10.dp：平板端由于悬浮导航栏已移至左侧垂直居中，底部悬浮播放条无需再向上避让底栏，直接贴底居中展示
-        val navBarAvoidOffsetPx = with(density) { (-56.dp).toPx() }
+        // 精确校正避让距离至 -60.dp（严格贴合 58.8.dp 底栏 + 呼吸间隙），并改用临界阻尼零过冲曲线与亚像素收敛阈值
+        val navBarAvoidOffsetPx = with(density) { (-60.dp).toPx() }
         val shouldAvoidBottomNav = !adaptiveInfo.isLargeScreenDevice &&
             !isSubDetail &&
             navMode == com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR
         val miniBarOffsetYState = animateFloatAsState(
             targetValue = if (shouldAvoidBottomNav) navBarAvoidOffsetPx else 0f,
-            animationSpec = ConceptMotion.spatialSheetSpring(),
+            animationSpec = ConceptMotion.spatialSheetSpring(
+                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+            ),
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD,
             label = "miniBarOffsetY"
         )
 
@@ -1357,33 +1468,59 @@ internal fun MainAppScaffold(
                         translationY = miniBarOffsetYState.value
                     }
             ) {
-                playerError?.let { error ->
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp)
-                    )
+                val activeError = playerError?.takeIf { it.isNotBlank() && it != dismissedPlayerError }
+                AnimatedVisibility(
+                    visible = activeError != null,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                ) {
+                    activeError?.let { errorText ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = conceptSheetContainerColor(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .softCardClickable(shape = RoundedCornerShape(14.dp)) {
+                                    dismissedPlayerError = errorText
+                                }
+                        ) {
+                            Text(
+                                text = "$errorText（轻触关闭）",
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
 
-                // 控制条进出播放页及抽屉弹窗：统一纳入 !isMainSubSheetOpen，采用 spatialSheetSpring 丝滑升降渐隐，彻底杜绝退出抽屉时的生硬跳变
+                // 控制条进出播放页/评论页/音效页及抽屉弹窗：统一纳入 !showCommentsScreen 与 !isMainSubSheetOpen，临界阻尼零过冲丝滑升降
                 val isMiniBarVisibleOnScreen = currentSong != null &&
                     !showNowPlaying &&
                     !showCommentsScreen &&
                     !showViperEffectOverlay &&
                     !isMainSubSheetOpen
                 AnimatedVisibility(
-                    visible = currentSong != null && !showNowPlaying && !showViperEffectOverlay && !isMainSubSheetOpen,
-                    enter = slideInVertically(
-                        initialOffsetY = { (it * 0.85f).toInt() },
-                        animationSpec = ConceptMotion.spatialSheetSpring()
-                    ) + fadeIn(tween(durationMillis = 280, easing = ConceptMotion.GentleSpatialEnterEasing)),
-                    exit = slideOutVertically(
-                        targetOffsetY = { (it * 0.85f).toInt() },
-                        animationSpec = tween(durationMillis = 250, easing = ConceptMotion.GentleSpatialExitEasing)
-                    ) + fadeOut(tween(durationMillis = 200, easing = ConceptMotion.GentleSpatialExitEasing))
+                    visible = isMiniBarVisibleOnScreen,
+                    enter = if (reducedMotion) {
+                        fadeIn(tween(100))
+                    } else {
+                        slideInVertically(
+                            initialOffsetY = { (it * 0.85f).toInt() },
+                            animationSpec = ConceptMotion.spatialSheetSpring()
+                        ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(tween(90))
+                    } else {
+                        slideOutVertically(
+                            targetOffsetY = { (it * 0.85f).toInt() },
+                            animationSpec = tween(durationMillis = 230, easing = ConceptMotion.GentleSpatialExitEasing)
+                        ) + fadeOut(tween(durationMillis = 180, easing = ConceptMotion.GentleSpatialExitEasing))
+                    }
                 ) {
                     IsolatedMiniPlayerBarHost(
                         viewModel = musicPlayerViewModel,
@@ -1478,14 +1615,6 @@ private fun MainHomeTabsStage(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .graphicsLayer {
-                val blurX = computeMainTabMotionBlurPx(
-                    progress = tabProgress.value,
-                    velocity = tabProgress.velocity,
-                    density = this.density
-                )
-                applyDirectionalMotionBlur(blurX = blurX, blurY = blurX * 0.08f)
-            }
     ) {
         if (renderDiscover) {
             Box(

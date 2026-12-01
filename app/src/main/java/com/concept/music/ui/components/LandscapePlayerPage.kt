@@ -26,6 +26,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -281,6 +283,27 @@ internal fun LandscapePlayerPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
+                val landCoverSwipeScope = rememberCoroutineScope()
+                val landCoverDragX = remember {
+                    Animatable(
+                        initialValue = 0f,
+                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                    )
+                }
+                val landDensity = LocalDensity.current
+                val landHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                val landSwipeThresholdPx = remember(landDensity) { with(landDensity) { 64.dp.toPx() } }
+                val landSwipeMaxPx = remember(landDensity) { with(landDensity) { 104.dp.toPx() } }
+                LaunchedEffect(song.id) {
+                    if (abs(landCoverDragX.value) > 0.1f) {
+                        landCoverDragX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                            )
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -289,15 +312,80 @@ internal fun LandscapePlayerPage(
                         .padding(top = 2.dp, bottom = 4.dp)
                         .pointerInput(song.id) {
                             detectTapGestures(
-                                onDoubleTap = { onToggleFavorite() },
+                                onDoubleTap = {
+                                    landHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    onToggleFavorite()
+                                },
                                 onLongPress = { onLongPressCover() }
+                            )
+                        }
+                        .pointerInput(song.id, landSwipeThresholdPx, landSwipeMaxPx) {
+                            var rawDx = 0f
+                            var crossed = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    rawDx = 0f
+                                    crossed = false
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    rawDx += dragAmount * 0.72f
+                                    val dampened = (landSwipeMaxPx * kotlin.math.tanh((rawDx / landSwipeMaxPx).toDouble())).toFloat()
+                                    val nowCrossed = abs(dampened) >= landSwipeThresholdPx
+                                    if (nowCrossed && !crossed) {
+                                        crossed = true
+                                        landHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    } else if (!nowCrossed) {
+                                        crossed = false
+                                    }
+                                    landCoverSwipeScope.launch { landCoverDragX.snapTo(dampened) }
+                                },
+                                onDragCancel = {
+                                    rawDx = 0f
+                                    crossed = false
+                                    landCoverSwipeScope.launch {
+                                        landCoverDragX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    val finalDx = landCoverDragX.value
+                                    rawDx = 0f
+                                    crossed = false
+                                    if (finalDx < -landSwipeThresholdPx) {
+                                        onNext()
+                                    } else if (finalDx > landSwipeThresholdPx) {
+                                        onPrevious()
+                                    }
+                                    landCoverSwipeScope.launch {
+                                        landCoverDragX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                            )
+                                        )
+                                    }
+                                }
                             )
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     BoxWithConstraints(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val dx = landCoverDragX.value
+                                translationX = dx
+                                rotationZ = (dx / 40f).coerceIn(-6f, 6f)
+                                val s = (1f - (abs(dx) / 2400f)).coerceIn(0.95f, 1f)
+                                scaleX = s
+                                scaleY = s
+                            }
                     ) {
                         val coverSide = if (isTabletLandscape) {
                             minOf(maxWidth * 0.76f, maxHeight * 0.92f).coerceIn(160.dp, 304.dp)
@@ -518,7 +606,14 @@ internal fun LandscapePlayerPage(
                     positionProvider = lyricPositionProvider
                 )
 
-                if (timeline.isEmpty) {
+                Crossfade(
+                    targetState = timeline.isEmpty,
+                    animationSpec = tween(durationMillis = 200),
+                    modifier = Modifier.fillMaxSize(),
+                    label = "landscapeLyricEmptyCrossfade"
+                ) { isLandLyricEmpty ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                if (isLandLyricEmpty) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -636,7 +731,9 @@ internal fun LandscapePlayerPage(
                                 start = alignLayout.listStartPaddingDp.dp,
                                 end = alignLayout.listEndPaddingDp.dp
                             )
-                            .graphicsLayer { alpha = 0.99f }
+                            .graphicsLayer {
+                                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                            }
                             .drawWithContent {
                                 drawContent()
                                 val fadeH = (size.height * 0.14f).coerceIn(24.dp.toPx(), 64.dp.toPx())
@@ -885,6 +982,7 @@ internal fun LandscapePlayerPage(
                                         color = activePrimaryColor,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
@@ -903,28 +1001,35 @@ internal fun LandscapePlayerPage(
                                         .height(1.5.dp)
                                         .background(Brush.horizontalGradient(listOf(Color.Transparent, activePrimaryColor.copy(alpha = 0.65f))))
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = activePrimaryColor.copy(alpha = 0.28f),
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                                        .heightIn(min = 42.dp)
+                                        .softClickable(pressScale = 0.90f) {
                                             isUserScrubbing = false
                                             if (targetTimelineItem != null) {
                                                 seekToTimelineItem(targetTimelineItem)
                                             }
                                         }
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = activePrimaryColor.copy(alpha = 0.28f)
                                     ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                                        Text("播放", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                            Text("播放", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+                }
                 }
             }
         }
@@ -935,7 +1040,7 @@ internal fun LandscapePlayerPage(
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .size(36.dp)
+                .size(44.dp)
                 .softClickable(pressScale = 0.82f, onClick = onExitLandscape),
             contentAlignment = Alignment.Center
         ) {
@@ -953,7 +1058,7 @@ internal fun LandscapePlayerPage(
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .softClickable(
                         pressScale = 0.82f,
                         onClick = { showBgPickerMenu = !showBgPickerMenu }
@@ -1008,7 +1113,7 @@ internal fun LandscapePlayerPage(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(bottom = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedVisibility(
@@ -1018,7 +1123,7 @@ internal fun LandscapePlayerPage(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(42.dp)
                         .softClickable(pressScale = 0.82f, onClick = onToggleTranslation),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1032,6 +1137,7 @@ internal fun LandscapePlayerPage(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .padding(bottom = 5.dp)
                                 .size(width = 10.dp, height = 2.dp)
                                 .clip(CircleShape)
                                 .background(activePrimaryColor)
@@ -1047,7 +1153,7 @@ internal fun LandscapePlayerPage(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(42.dp)
                         .softClickable(pressScale = 0.82f, onClick = onTogglePhonetic),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1061,6 +1167,7 @@ internal fun LandscapePlayerPage(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .padding(bottom = 5.dp)
                                 .size(width = 10.dp, height = 2.dp)
                                 .clip(CircleShape)
                                 .background(activePrimaryColor)
@@ -1071,7 +1178,7 @@ internal fun LandscapePlayerPage(
 
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(42.dp)
                     .softClickable(pressScale = 0.82f, onClick = onOpenLyricSettings),
                 contentAlignment = Alignment.Center
             ) {

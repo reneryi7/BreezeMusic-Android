@@ -5,8 +5,11 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -315,32 +318,51 @@ fun CarCockpitRoot(
             onOpenQrLogin = { showQrLogin = true }
         )
 
-        // 右侧悬浮毛玻璃音源 / 待播队列抽屉（当更上层座舱模态卡片开启时，通过 LocalGlobalOverlayCoversNavContent 抑制抽屉子页局部 BackHandler）
+        // 右侧悬浮毛玻璃音源 / 待播队列抽屉：缓存 lastActiveDrawer 彻底修复关闭时退场动画被截断闪灭的缺陷
+        var lastActiveDrawer by remember { mutableStateOf<CarDrawerType?>(null) }
+        if (activeDrawer != null) {
+            lastActiveDrawer = activeDrawer
+        }
+        val carReducedMotion = LocalReducedMotionEnabled.current
         val isHigherCarOverlayOpen = showQrLogin || showQualityPicker || showMinimalSettings || showCabinAcoustic
         AnimatedVisibility(
             visible = activeDrawer != null,
-            enter = fadeIn() + slideInHorizontally { it / 3 },
-            exit = fadeOut() + slideOutHorizontally { it / 3 }
+            enter = if (carReducedMotion) {
+                fadeIn(tween(90))
+            } else {
+                slideInHorizontally(
+                    initialOffsetX = { it },
+                    animationSpec = tween(durationMillis = 280, easing = ConceptMotion.SpatialSilkDecelerate)
+                ) + fadeIn(tween(durationMillis = 200, easing = ConceptMotion.EmphasizedDecelerate))
+            },
+            exit = if (carReducedMotion) {
+                fadeOut(tween(80))
+            } else {
+                slideOutHorizontally(
+                    targetOffsetX = { it },
+                    animationSpec = tween(durationMillis = 220, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(tween(durationMillis = 170, easing = ConceptMotion.GentleSpatialExitEasing))
+            }
         ) {
-            val currentDrawer = activeDrawer ?: return@AnimatedVisibility
+            val currentDrawer = activeDrawer ?: lastActiveDrawer ?: return@AnimatedVisibility
             CompositionLocalProvider(
                 LocalGlobalOverlayCoversNavContent provides isHigherCarOverlayOpen
             ) {
                 CarSourceGlassDrawer(
-                drawerType = currentDrawer,
-                layoutSpec = layoutSpec,
-                renderCaps = renderCaps,
-                accentPrimary = accentPrimary,
-                accentSecondary = accentSecondary,
-                playerViewModel = musicPlayerViewModel,
-                homeViewModel = homeViewModel,
-                libraryViewModel = libraryViewModel,
-                searchViewModel = searchViewModel,
-                onSwitchDrawer = { activeDrawer = it },
-                onPlaySongAndClose = { song, queue, isFm ->
-                    musicPlayerViewModel.playSong(song, queue, isPersonalFm = isFm)
-                    activeDrawer = null
-                },
+                    drawerType = currentDrawer,
+                    layoutSpec = layoutSpec,
+                    renderCaps = renderCaps,
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    playerViewModel = musicPlayerViewModel,
+                    homeViewModel = homeViewModel,
+                    libraryViewModel = libraryViewModel,
+                    searchViewModel = searchViewModel,
+                    onSwitchDrawer = { activeDrawer = it },
+                    onPlaySongAndClose = { song, queue, isFm ->
+                        musicPlayerViewModel.playSong(song, queue, isPersonalFm = isFm)
+                        activeDrawer = null
+                    },
                     onPlayNextSong = { song ->
                         musicPlayerViewModel.playNext(song)
                         Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
@@ -350,8 +372,21 @@ fun CarCockpitRoot(
             }
         }
 
+        val carModalEnter = if (carReducedMotion) {
+            fadeIn(tween(90))
+        } else {
+            fadeIn(tween(190, easing = ConceptMotion.EmphasizedDecelerate)) +
+                scaleIn(initialScale = 0.96f, animationSpec = tween(220, easing = ConceptMotion.SpatialSilkDecelerate))
+        }
+        val carModalExit = if (carReducedMotion) {
+            fadeOut(tween(80))
+        } else {
+            fadeOut(tween(150, easing = ConceptMotion.GentleSpatialExitEasing)) +
+                scaleOut(targetScale = 0.97f, animationSpec = tween(160, easing = ConceptMotion.GentleSpatialExitEasing))
+        }
+
         // 64-bit 俯视车厢皇帝位声学卡片
-        AnimatedVisibility(visible = showCabinAcoustic, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = showCabinAcoustic, enter = carModalEnter, exit = carModalExit) {
             CarCabinAcousticOverlayCard(
                 renderCaps = renderCaps,
                 accentColor = accentPrimary,
@@ -360,7 +395,7 @@ fun CarCockpitRoot(
         }
 
         // 极简座舱设置卡
-        AnimatedVisibility(visible = showMinimalSettings, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = showMinimalSettings, enter = carModalEnter, exit = carModalExit) {
             CarMinimalSettingsOverlay(
                 playerViewModel = musicPlayerViewModel,
                 libraryViewModel = libraryViewModel,
@@ -374,7 +409,7 @@ fun CarCockpitRoot(
         }
 
         // 快捷音质切换弹窗（点击封面旁音质微章直达）
-        AnimatedVisibility(visible = showQualityPicker, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = showQualityPicker, enter = carModalEnter, exit = carModalExit) {
             CarQuickQualityOverlay(
                 currentQuality = playerState.preferredQuality,
                 onSelectQuality = { q ->
@@ -386,7 +421,7 @@ fun CarCockpitRoot(
         }
 
         // 大屏双扫码登录浮层（酷狗扫码 + QQ 扫码）
-        AnimatedVisibility(visible = showQrLogin, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = showQrLogin, enter = carModalEnter, exit = carModalExit) {
             CarQrLoginOverlay(
                 libraryViewModel = libraryViewModel,
                 onDismiss = { showQrLogin = false }

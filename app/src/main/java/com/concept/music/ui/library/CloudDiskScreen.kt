@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +57,9 @@ import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
@@ -187,6 +190,8 @@ fun CloudDiskScreen(
         displayedItems.map { it.toSong() }
     }
 
+    val isCloudTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+
     ConceptStageBackground(
         modifier = Modifier
             .fillMaxSize()
@@ -195,6 +200,9 @@ fun CloudDiskScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isCloudTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Column {
@@ -296,21 +304,36 @@ fun CloudDiskScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             },
             bottomBar = {
-                AnimatedVisibility(
+                ConceptSoftFloatingVisibility(
                     visible = selectionMode,
-                    enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                    exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-                ) {
+                    slideOffsetYDp = 32.dp
+                ) { progressProvider ->
                     val selectedItems = remember(summary.songs, selectedKvIds) {
                         summary.songs.filter { it.kvId in selectedKvIds }
                     }
-                    Surface(
-                        color = if (isDark) Color(0xFF131B2A).copy(alpha = 0.97f) else Color.White.copy(alpha = 0.97f),
-                        shadowElevation = 12.dp,
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .conceptSoftPopupShadow(
+                                cornerRadius = 24.dp,
+                                isDark = isDark,
+                                ambientAlphaMultiplier = 0.85f,
+                                progressProvider = progressProvider
+                            )
                     ) {
+                        Surface(
+                            color = if (isDark) Color(0xFF131B2A) else Color.White,
+                            shadowElevation = 0.dp,
+                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                                }
+                        ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -361,6 +384,7 @@ fun CloudDiskScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

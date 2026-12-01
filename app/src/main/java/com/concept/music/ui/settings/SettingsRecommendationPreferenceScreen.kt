@@ -1,6 +1,7 @@
 package com.concept.music.ui.settings
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -404,77 +406,90 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val activeList = if (blacklistTab == 0) prefState.blacklistedSongs else prefState.blacklistedSingers
-            if (activeList.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (blacklistTab == 0) "暂无已屏蔽的推荐歌曲" else "暂无已屏蔽的推荐歌手",
-                        fontSize = 12.2.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
-                    )
-                }
-            } else {
-                val visibleList = if (blacklistExpanded) activeList else activeList.take(6)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    visibleList.forEach { entry ->
+            AnimatedContent(
+                targetState = blacklistTab,
+                transitionSpec = {
+                    conceptCategoryContentTransition(if (targetState > initialState) 1 else -1)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clipToBounds(),
+                label = "blacklistTabTransition"
+            ) { activeBlacklistTab ->
+                val activeList = if (activeBlacklistTab == 0) prefState.blacklistedSongs else prefState.blacklistedSingers
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (activeList.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                            Text(
+                                text = if (activeBlacklistTab == 0) "暂无已屏蔽的推荐歌曲" else "暂无已屏蔽的推荐歌手",
+                                fontSize = 12.2.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                            )
+                        }
+                    } else {
+                        val visibleList = if (blacklistExpanded) activeList else activeList.take(6)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            visibleList.forEach { entry ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = if (entry.label == "singer") Icons.Rounded.PersonOff else Icons.Rounded.MusicOff,
-                                        contentDescription = null,
-                                        tint = ConceptCoralAccent.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(9.dp))
-                                    Text(
-                                        text = entry.name.ifBlank { entry.key },
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (entry.label == "singer") Icons.Rounded.PersonOff else Icons.Rounded.MusicOff,
+                                                contentDescription = null,
+                                                tint = ConceptCoralAccent.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(9.dp))
+                                            Text(
+                                                text = entry.name.ifBlank { entry.key },
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        ConceptTonalActionButton(
+                                            text = "恢复推荐",
+                                            accentColor = ConceptPrimary,
+                                            onClick = { onRemoveBlacklist(entry) }
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                        }
+                        if (activeList.size > 6) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
                                 ConceptTonalActionButton(
-                                    text = "恢复推荐",
+                                    text = if (blacklistExpanded) "收起列表" else "展开全部 ${activeList.size} 项",
                                     accentColor = ConceptPrimary,
-                                    onClick = { onRemoveBlacklist(entry) }
+                                    onClick = { onBlacklistExpandedChange(!blacklistExpanded) }
                                 )
                             }
                         }
-                    }
-                }
-                if (activeList.size > 6) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        ConceptTonalActionButton(
-                            text = if (blacklistExpanded) "收起列表" else "展开全部 ${activeList.size} 项",
-                            accentColor = ConceptPrimary,
-                            onClick = { onBlacklistExpandedChange(!blacklistExpanded) }
-                        )
                     }
                 }
             }

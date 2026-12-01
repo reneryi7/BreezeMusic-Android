@@ -134,7 +134,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.readableOnDarkSurface
@@ -303,8 +302,13 @@ internal fun CometTailProgressBar(
     onDragCancel: () -> Unit = onDragEnd
 ) {
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    val shouldAnimateComet = isPlaying && animateEffect && isScreenVisible
-    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val cometHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val shouldAnimateComet = isPlaying && animateEffect && isScreenVisible && !isReducedMotion
+    val currentOnDragStart by rememberUpdatedState { frac: Float ->
+        cometHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        onDragStart(frac)
+    }
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
@@ -388,6 +392,7 @@ internal fun CometTailProgressBar(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                 )
             }
@@ -613,6 +618,7 @@ internal fun AnimatedPlayModeButton(
         label = "playModeSpin"
     )
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
+    val modeHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     Box(
         modifier = Modifier
@@ -621,6 +627,7 @@ internal fun AnimatedPlayModeButton(
             .softClickable(
                 pressScale = 0.84f,
                 onClick = {
+                    modeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     clickCount++
                     onClick()
                 }
@@ -823,6 +830,7 @@ internal fun AnimatedPlayPauseCenterButton(
     isPlaying: Boolean,
     accentPrimary: Color = ConceptPrimary,
     accentSecondary: Color = ConceptCyanAccent,
+    isRenderActive: Boolean = true,
     onClick: () -> Unit
 ) {
     val morphProgress by animateFloatAsState(
@@ -831,8 +839,11 @@ internal fun AnimatedPlayPauseCenterButton(
         label = "playPauseMorph"
     )
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
+    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
+    val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val shouldAnimateAura = isPlaying && isRenderActive && isScreenVisible && !isReducedMotion
 
-    val auraScale: Float = if (isPlaying) {
+    val auraScale: Float = if (shouldAnimateAura) {
         val infiniteTransition = rememberInfiniteTransition(label = "playButtonAura")
         val animatedAura by infiniteTransition.animateFloat(
             initialValue = 1.0f,

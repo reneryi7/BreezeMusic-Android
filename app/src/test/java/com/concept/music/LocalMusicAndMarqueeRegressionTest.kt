@@ -385,16 +385,26 @@ class LocalMusicAndMarqueeRegressionTest {
         assertFalse("应彻底删除 local_folder_tags", localTabSrc.contains("local_folder_tags"))
         assertFalse("应彻底删除 localFolderTagId 状态", localAndCloudSrc.contains("localFolderTagId"))
 
-        // 3. 一级 Tag 切换虚化仅作用在歌曲/列表项，不作用于外层容器；并支持二级页平滑过渡
+        // 3. 一级 Tag 切换采用统一零模糊轻转场并严格限定在 Tag 栏下方内容区；并支持二级页平滑过渡
         assertTrue(
-            "LocalMusicTabContent.kt 应使用局部 rememberCategorySwitchGraphicModifier",
+            "LocalMusicTabContent.kt 应使用局部零模糊 rememberCategorySwitchGraphicModifier",
             localTabSrc.contains("rememberCategorySwitchGraphicModifier(") &&
                 localTabSrc.contains("selectedIndex = primaryTab.ordinal") &&
-                localTabSrc.contains("applyMotionBlur = true")
+                localTabSrc.contains("applyMotionBlur = false")
+        )
+        assertTrue(
+            "LocalMusicTabContent.kt 应通过 categoryL2SwipeHost 将手势隔离在 Tag 栏下方内容区",
+            localTabSrc.contains("rememberCategoryL2SwipeController()") &&
+                localTabSrc.contains(".categoryL2SwipeHost(")
         )
         assertFalse(
-            "LocalMusicTabContent.kt 外层不可再整页挂载 horizontalCategorySwipe 导致顶卡虚化",
+            "LocalMusicTabContent.kt 外层不可再整页挂载 horizontalCategorySwipe 导致顶卡偏移",
             localTabSrc.contains(".horizontalCategorySwipe(")
+        )
+        val localComponentsSrc = readProjectSource("ui/library/LocalMusicComponents.kt")
+        assertTrue(
+            "LocalMusicComponents.kt 应委托统一 ConceptAnchoredPopup 软影锚点浮窗",
+            localComponentsSrc.contains("ConceptAnchoredPopup(")
         )
         assertTrue(
             "LocalMusicTabContent.kt 应使用 AnimatedContent 为二级钻取页提供过渡动画",
@@ -444,7 +454,10 @@ class LocalMusicAndMarqueeRegressionTest {
         val shortcutCallIdx = librarySrc.indexOf("DynamicDownloadQueueShortcutButton(")
         val searchIconIdx = librarySrc.indexOf("Icons.Rounded.Search")
         assertTrue("动态下载入口应位于我的页顶栏搜索图标左侧", shortcutCallIdx in 1 until searchIconIdx)
-        assertTrue("MainActivity 应注册 download_queue 路由", mainActivitySrc.contains("composable(\"download_queue\")"))
+        assertTrue(
+            "MainActivity 应注册 download_queue 路由",
+            mainActivitySrc.contains("spatialComposable(\"download_queue\")") || mainActivitySrc.contains("composable(\"download_queue\")")
+        )
     }
 
     // =========================================================================

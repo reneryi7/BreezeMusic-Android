@@ -200,7 +200,10 @@ internal fun CarSourceGlassDrawer(
 
                 AnimatedContent(
                     targetState = drawerType,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        fadeIn(androidx.compose.animation.core.tween(180)) togetherWith
+                            fadeOut(androidx.compose.animation.core.tween(120))
+                    },
                     modifier = Modifier.weight(1f),
                     label = "carDrawerContent"
                 ) { activeType ->
@@ -541,7 +544,16 @@ private fun CarMyLibraryDrawerContent(
             }
         }
 
-        when (subView) {
+        androidx.compose.animation.Crossfade(
+            targetState = subView,
+            animationSpec = androidx.compose.animation.core.tween(durationMillis = 180),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "carLibrarySubViewCrossfade"
+        ) { activeSubView ->
+        Column(modifier = Modifier.fillMaxSize()) {
+        when (activeSubView) {
             CarLibrarySubView.ROOT -> {
                 // 顶部 2×2 四大直达光源大卡片（我喜欢 / 音乐云盘 / 本地 U 盘 / 最近播放）
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -707,6 +719,8 @@ private fun CarMyLibraryDrawerContent(
                     }
                 }
             }
+        }
+        }
         }
     }
 }

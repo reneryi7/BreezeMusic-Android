@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,8 +53,11 @@ import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
+import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.rememberCategoryL2SwipeController
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -309,12 +313,17 @@ fun ArtistDetailScreen(
             ?: albums.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
     }
 
+    val isArtistTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+
     ConceptStageBackground(modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
+                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                        isScrolled = isArtistTopBarScrolled
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -348,6 +357,7 @@ fun ArtistDetailScreen(
                             )
                         }
                     }
+                    }
                 }
             ) { innerPadding ->
                 val displayedArtistSongs by rememberProgressiveSongList(
@@ -360,13 +370,19 @@ fun ArtistDetailScreen(
                 val latestFilteredArtistSongs by rememberUpdatedState(filteredSongs)
                 val curArtistPlayingId = currentSong?.id
                 val curArtistPlayingHash = currentSong?.hash.orEmpty()
-                val artistSongsAnimMod = rememberCategorySwitchGraphicModifier(
-                    selectedIndex = selectedTab * 10 + (if (sortMethod == "new") 1 else 0)
-                )
-                val artistAlbumsAnimMod = rememberCategorySwitchGraphicModifier(
+                val artistTabContentAnimMod = rememberCategorySwitchGraphicModifier(
                     selectedIndex = selectedTab,
                     applyMotionBlur = false
                 )
+                val artistSortAnimMod = rememberCategorySwitchGraphicModifier(
+                    selectedIndex = if (sortMethod == "new") 1 else 0,
+                    applyMotionBlur = false
+                )
+                val artistL2SwipeController = rememberCategoryL2SwipeController()
+                val artistReducedMotion = LocalReducedMotionEnabled.current
+                val singlePaneL2ItemMod = artistL2SwipeController
+                    .l2ContentVisualModifier(artistReducedMotion)
+                    .then(artistTabContentAnimMod)
                 val showScrollToTop by remember(selectedTab, filteredSongs.size) {
                     derivedStateOf {
                         selectedTab == 0 && (
@@ -586,7 +602,11 @@ fun ArtistDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                             )
 
-                            Box(modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clipToBounds()
+                            ) {
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier
@@ -595,7 +615,8 @@ fun ArtistDetailScreen(
                                             currentIndex = selectedTab,
                                             itemCount = 3,
                                             onSelectIndex = { selectedTab = it }
-                                        ),
+                                        )
+                                        .then(artistTabContentAnimMod),
                                     contentPadding = PaddingValues(bottom = 112.dp)
                                 ) {
                                     if (loading && songs.isEmpty() && albums.isEmpty()) {
@@ -641,7 +662,7 @@ fun ArtistDetailScreen(
                                                 key = { idx, s -> "${s.id}_${s.hash}_$idx" },
                                                 contentType = { _, _ -> "song_row" }
                                             ) { index, song ->
-                                                Box(modifier = artistSongsAnimMod) {
+                                                Box(modifier = artistSortAnimMod) {
                                                     SongItemRow(
                                                         song = song,
                                                         orderIndex = index + 1,
@@ -723,7 +744,8 @@ fun ArtistDetailScreen(
                                     } else Modifier
                                 )
                                 .fillMaxSize()
-                                .horizontalCategorySwipe(
+                                .categoryL2SwipeHost(
+                                    controller = artistL2SwipeController,
                                     currentIndex = selectedTab,
                                     itemCount = 3,
                                     onSelectIndex = { selectedTab = it }
@@ -859,7 +881,8 @@ fun ArtistDetailScreen(
                                     )
                                     HorizontalDivider(
                                         thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                        modifier = artistL2SwipeController.markL1BoundaryBottom()
                                     )
                                 }
                             }
@@ -888,19 +911,21 @@ fun ArtistDetailScreen(
                             when (selectedTab) {
                                 0 -> {
                                     item(key = "artist_songs_toolbar", contentType = "artist_songs_toolbar") {
-                                        ArtistSongsToolbarSection(
-                                            selectedTab = selectedTab,
-                                            songSearchQuery = songSearchQuery,
-                                            onSongSearchQueryChange = { songSearchQuery = it },
-                                            filteredSongs = filteredSongs,
-                                            sortMethod = sortMethod,
-                                            onPlayAll = {
-                                                if (filteredSongs.isNotEmpty()) {
-                                                    onSongClick(filteredSongs.first(), filteredSongs)
-                                                }
-                                            },
-                                            onSelectSort = { reloadSongsBySort(it) }
-                                        )
+                                        Box(modifier = singlePaneL2ItemMod) {
+                                            ArtistSongsToolbarSection(
+                                                selectedTab = selectedTab,
+                                                songSearchQuery = songSearchQuery,
+                                                onSongSearchQueryChange = { songSearchQuery = it },
+                                                filteredSongs = filteredSongs,
+                                                sortMethod = sortMethod,
+                                                onPlayAll = {
+                                                    if (filteredSongs.isNotEmpty()) {
+                                                        onSongClick(filteredSongs.first(), filteredSongs)
+                                                    }
+                                                },
+                                                onSelectSort = { reloadSongsBySort(it) }
+                                            )
+                                        }
                                     }
 
                                     if (songsLoading) {
@@ -919,6 +944,7 @@ fun ArtistDetailScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .then(singlePaneL2ItemMod)
                                                     .padding(vertical = 48.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -934,7 +960,7 @@ fun ArtistDetailScreen(
                                             key = { idx, s -> "${s.id}_${s.hash}_$idx" },
                                             contentType = { _, _ -> "song_row" }
                                         ) { index, song ->
-                                            Box(modifier = artistSongsAnimMod) {
+                                            Box(modifier = singlePaneL2ItemMod.then(artistSortAnimMod)) {
                                                 SongItemRow(
                                                     song = song,
                                                     orderIndex = index + 1,
@@ -953,6 +979,7 @@ fun ArtistDetailScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .then(singlePaneL2ItemMod)
                                                     .padding(vertical = 48.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -972,6 +999,7 @@ fun ArtistDetailScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .then(singlePaneL2ItemMod)
                                                     .padding(horizontal = 8.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
@@ -994,21 +1022,25 @@ fun ArtistDetailScreen(
                                             key = { idx, alb -> "art_alb_${alb.id}_$idx" },
                                             contentType = { _, _ -> "album_row" }
                                         ) { _, albumItem ->
-                                            ArtistAlbumRow(
-                                                album = albumItem,
-                                                onClick = { onAlbumClick(albumItem.id) }
-                                            )
+                                            Box(modifier = singlePaneL2ItemMod) {
+                                                ArtistAlbumRow(
+                                                    album = albumItem,
+                                                    onClick = { onAlbumClick(albumItem.id) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
                                 2 -> {
                                     item {
-                                        ArtistEncyclopediaSection(
-                                            selectedTab = selectedTab,
-                                            artist = artist,
-                                            songs = songs
-                                        )
+                                        Box(modifier = singlePaneL2ItemMod) {
+                                            ArtistEncyclopediaSection(
+                                                selectedTab = selectedTab,
+                                                artist = artist,
+                                                songs = songs
+                                            )
+                                        }
                                     }
                                 }
                             }

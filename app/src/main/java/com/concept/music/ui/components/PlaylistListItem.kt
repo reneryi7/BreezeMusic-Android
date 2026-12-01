@@ -1,6 +1,6 @@
 package com.concept.music.ui.components
 
-import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.softRowClickable
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -51,7 +51,7 @@ fun PlaylistListItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .softClickable(onClick = onClick)
+            .softRowClickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier

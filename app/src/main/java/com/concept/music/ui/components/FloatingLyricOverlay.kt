@@ -143,19 +143,19 @@ fun FloatingLyricOverlay(
 
     val hudAlpha by animateFloatAsState(
         targetValue = if (showHudControls && !state.floatingCapsuleLocked) 1f else 0f,
-        animationSpec = ConceptMotion.floatingPopupSpring(),
+        animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
         label = "desktopHudAlpha"
     )
 
     val settingsHeightDp by animateDpAsState(
         targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 86.dp else 0.dp,
-        animationSpec = ConceptMotion.floatingPopupSpring(),
+        animationSpec = ConceptMotion.spatialSheetSpring(),
         label = "desktopSettingsExpandHeight"
     )
 
     val settingsAlpha by animateFloatAsState(
         targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 1f else 0f,
-        animationSpec = ConceptMotion.floatingPopupSpring(),
+        animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
         label = "desktopSettingsAlpha"
     )
 
@@ -192,12 +192,12 @@ fun FloatingLyricOverlay(
         visible = state.floatingCapsuleEnabled && !state.systemOverlayActive && song != null,
         enter = scaleIn(
             initialScale = 0.94f,
-            animationSpec = ConceptMotion.expressiveSpring()
+            animationSpec = ConceptMotion.floatingPopupSpring()
         ) + fadeIn(tween(180, easing = ConceptMotion.EmphasizedDecelerate)),
         exit = scaleOut(
-            targetScale = 0.94f,
-            animationSpec = ConceptMotion.spatialSheetSpring()
-        ) + fadeOut(tween(150, easing = ConceptMotion.EmphasizedAccelerate)),
+            targetScale = 0.95f,
+            animationSpec = tween(160, easing = ConceptMotion.GentleSpatialExitEasing)
+        ) + fadeOut(tween(140, easing = ConceptMotion.EmphasizedAccelerate)),
         modifier = modifier
     ) {
         val lines = lyricData.lines

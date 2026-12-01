@@ -85,6 +85,7 @@ import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
 import androidx.compose.ui.graphics.FilterQuality
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptAnchoredPopup
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.viewmodel.PersonalFmDislikeUndoToken
 import com.concept.music.ui.components.FloatingScrollToTopButton
@@ -168,9 +169,15 @@ fun DailyRecommendScreen(
         parseDailyHistoryOptionLabels(selectedDailyHistory, today).third
     }
 
+    val dailyListState = rememberLazyListState()
+    val isDailyTopBarScrolled by remember { derivedStateOf { dailyListState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isDailyTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Text(
@@ -218,10 +225,10 @@ fun DailyRecommendScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             },
             containerColor = Color.Transparent
         ) { padding ->
-            val dailyListState = rememberLazyListState()
             val dailyScope = rememberCoroutineScope()
             val displayedDailySongs by rememberProgressiveSongList(
                 sourceSongs = dailySongs,
@@ -679,44 +686,14 @@ private fun DailyHistoryDateSelectorButton(
     var isClosing by remember { mutableStateOf(false) }
     var isSelectingTransition by remember { mutableStateOf(false) }
     var displaySelectedKey by remember { mutableStateOf(activeKey) }
-    val popupProgress = remember { Animatable(0f) }
 
     LaunchedEffect(activeKey, showPopup) {
+        if (showPopup) {
+            isSelectingTransition = false
+        }
         if (!showPopup) {
             displaySelectedKey = activeKey
-        }
-    }
-
-    val closePopupAnimated: () -> Unit = remember(scope) {
-        {
-            if (showPopup && !isClosing) {
-                isClosing = true
-                scope.launch {
-                    popupProgress.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = 175,
-                            easing = ConceptMotion.GentleSpatialExitEasing
-                        )
-                    )
-                    showPopup = false
-                    isClosing = false
-                    isSelectingTransition = false
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(showPopup) {
-        if (showPopup) {
-            isClosing = false
             isSelectingTransition = false
-            displaySelectedKey = activeKey
-            popupProgress.snapTo(0f)
-            popupProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = ConceptMotion.floatingPopupSpring()
-            )
         }
     }
 
@@ -742,11 +719,7 @@ private fun DailyHistoryDateSelectorButton(
                 .width(120.dp)
                 .height(34.dp)
                 .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                    if (showPopup) {
-                        closePopupAnimated()
-                    } else {
-                        showPopup = true
-                    }
+                    showPopup = !showPopup
                 }
         ) {
             Row(
@@ -799,118 +772,104 @@ private fun DailyHistoryDateSelectorButton(
             }
         }
 
-        if (showPopup) {
-            val popupOffsetYPx = with(density) { 40.dp.roundToPx() }
-            Popup(
-                alignment = Alignment.TopEnd,
-                offset = IntOffset(0, popupOffsetYPx),
-                onDismissRequest = { closePopupAnimated() },
-                properties = PopupProperties(focusable = true)
-            ) {
-                val rowHeight = 38.dp
-                val selectedIdx = options.indexOfFirst { it.entry?.historyName == displaySelectedKey }.coerceAtLeast(0)
-                val highlightOffsetY by animateDpAsState(
-                    targetValue = rowHeight * selectedIdx,
-                    animationSpec = ConceptMotion.expressiveSpring(),
-                    label = "dailyHistoryHighlightSlide"
-                )
+        ConceptAnchoredPopup(
+            expanded = showPopup,
+            onDismissRequest = {
+                showPopup = false
+                isSelectingTransition = false
+            },
+            width = 164.dp,
+            alignment = Alignment.TopEnd,
+            anchorOffsetX = (-4).dp,
+            anchorOffsetY = 40.dp,
+            transformOrigin = TransformOrigin(0.92f, 0.04f),
+            cornerRadius = 18.dp,
+            onClosingStateChanged = { isClosing = it }
+        ) { requestAnimatedDismiss ->
+            val rowHeight = 38.dp
+            val selectedIdx = options.indexOfFirst { it.entry?.historyName == displaySelectedKey }.coerceAtLeast(0)
+            val highlightOffsetY by animateDpAsState(
+                targetValue = rowHeight * selectedIdx,
+                animationSpec = ConceptMotion.expressiveSpring(),
+                label = "dailyHistoryHighlightSlide"
+            )
 
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = conceptSheetContainerColor().copy(alpha = 0.98f),
-                    shadowElevation = 18.dp,
-                    modifier = Modifier
-                        .padding(end = 4.dp)
-                        .width(164.dp)
-                        .graphicsLayer {
-                            val rawP = popupProgress.value
-                            val clampedP = rawP.coerceIn(0f, 1f)
-                            val s = (0.84f + 0.16f * rawP).coerceIn(0.76f, 1.04f)
-                            scaleX = s
-                            scaleY = s
-                            translationY = (1f - rawP) * -10.dp.toPx()
-                            alpha = (clampedP * 1.12f).coerceIn(0f, 1f)
-                            transformOrigin = TransformOrigin(0.92f, 0f)
-                        }
-                ) {
-                    Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
                         modifier = Modifier
+                            .offset(y = highlightOffsetY)
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    ) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            Box(
+                            .height(rowHeight)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConceptCoralAccent.copy(alpha = 0.14f))
+                    )
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        options.forEach { option ->
+                            val optKey = option.entry?.historyName
+                            val isSelected = optKey == displaySelectedKey
+                            val primaryColor by animateColorAsState(
+                                targetValue = if (isSelected) ConceptCoralAccent else MaterialTheme.colorScheme.onSurface,
+                                animationSpec = tween(180),
+                                label = "dailyHistDateColor_${optKey ?: "today"}"
+                            )
+                            val tagColor by animateColorAsState(
+                                targetValue = if (isSelected) ConceptCoralAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(180),
+                                label = "dailyHistTagColor_${optKey ?: "today"}"
+                            )
+                            Row(
                                 modifier = Modifier
-                                    .offset(y = highlightOffsetY)
                                     .fillMaxWidth()
                                     .height(rowHeight)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(ConceptCoralAccent.copy(alpha = 0.14f))
-                            )
-
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                options.forEach { option ->
-                                    val optKey = option.entry?.historyName
-                                    val isSelected = optKey == displaySelectedKey
-                                    val primaryColor by animateColorAsState(
-                                        targetValue = if (isSelected) ConceptCoralAccent else MaterialTheme.colorScheme.onSurface,
-                                        animationSpec = tween(180),
-                                        label = "dailyHistDateColor_${optKey ?: "today"}"
-                                    )
-                                    val tagColor by animateColorAsState(
-                                        targetValue = if (isSelected) ConceptCoralAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        animationSpec = tween(180),
-                                        label = "dailyHistTagColor_${optKey ?: "today"}"
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(rowHeight)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .softClickable(
-                                                enabled = !isClosing && !isSelectingTransition,
-                                                pressScale = 0.97f
-                                            ) {
-                                                if (isSelectingTransition || isClosing) return@softClickable
-                                                isSelectingTransition = true
-                                                val changed = optKey != displaySelectedKey
-                                                if (changed) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    displaySelectedKey = optKey
-                                                    onSelectDailyHistory(option.entry)
-                                                }
-                                                scope.launch {
-                                                    delay(if (changed) 195L else 80L)
-                                                    closePopupAnimated()
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    .softClickable(
+                                        enabled = !isClosing && !isSelectingTransition,
+                                        pressScale = 0.97f
                                     ) {
-                                        Text(
-                                            text = option.dateText,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            color = primaryColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (option.tagText.isNotEmpty()) {
-                                            Text(
-                                                text = option.tagText,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                ),
-                                                color = tagColor,
-                                                maxLines = 1
-                                            )
+                                        if (isSelectingTransition || isClosing) return@softClickable
+                                        isSelectingTransition = true
+                                        val changed = optKey != displaySelectedKey
+                                        if (changed) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            displaySelectedKey = optKey
+                                            onSelectDailyHistory(option.entry)
+                                        }
+                                        scope.launch {
+                                            delay(if (changed) 195L else 80L)
+                                            requestAnimatedDismiss(null)
                                         }
                                     }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = option.dateText,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = primaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (option.tagText.isNotEmpty()) {
+                                    Text(
+                                        text = option.tagText,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        ),
+                                        color = tagColor,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }

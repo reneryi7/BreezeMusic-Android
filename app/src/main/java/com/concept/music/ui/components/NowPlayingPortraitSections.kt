@@ -137,7 +137,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
@@ -245,6 +244,20 @@ internal fun CoverPlayerPageContent(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // 1. 封面大舞台（扩大点击触发进入歌词范围至整个中央舞台区域）
+        val coverSwipeDensity = LocalDensity.current
+        val coverSwipeHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        val coverSwipeThresholdPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 64.dp.toPx() } }
+        val coverSwipeMaxPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 110.dp.toPx() } }
+        LaunchedEffect(song.id) {
+            if (abs(coverDragX.value) > 0.1f) {
+                coverDragX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = ConceptMotion.gentleBounceSpring(
+                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                    )
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -252,44 +265,62 @@ internal fun CoverPlayerPageContent(
                 .pointerInput(song.id, isFavorite) {
                     detectTapGestures(
                         onTap = { onOpenLyricView() },
-                        onDoubleTap = { onTriggerDoubleTapHeart() },
+                        onDoubleTap = {
+                            coverSwipeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            onTriggerDoubleTapHeart()
+                        },
                         onLongPress = { onLongPressCover() }
                     )
                 }
-                .pointerInput(song.id) {
+                .pointerInput(song.id, coverSwipeThresholdPx, coverSwipeMaxPx) {
+                    var rawDragDx = 0f
+                    var crossedThreshold = false
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            rawDragDx = 0f
+                            crossedThreshold = false
+                        },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
+                            rawDragDx += dragAmount * 0.72f
+                            val dampened = (coverSwipeMaxPx * kotlin.math.tanh((rawDragDx / coverSwipeMaxPx).toDouble())).toFloat()
+                            val nowCrossed = abs(dampened) >= coverSwipeThresholdPx
+                            if (nowCrossed && !crossedThreshold) {
+                                crossedThreshold = true
+                                coverSwipeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            } else if (!nowCrossed) {
+                                crossedThreshold = false
+                            }
                             coverSwipeScope.launch {
-                                coverDragX.snapTo(
-                                    (coverDragX.value + dragAmount * 0.68f).coerceIn(-210f, 210f)
-                                )
+                                coverDragX.snapTo(dampened)
                             }
                         },
                         onDragCancel = {
+                            rawDragDx = 0f
+                            crossedThreshold = false
                             coverSwipeScope.launch {
                                 coverDragX.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.74f,
-                                        stiffness = Spring.StiffnessMediumLow
+                                    animationSpec = ConceptMotion.gentleBounceSpring(
+                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                                     )
                                 )
                             }
                         },
                         onDragEnd = {
                             val finalDx = coverDragX.value
-                            if (finalDx < -82f) {
+                            rawDragDx = 0f
+                            crossedThreshold = false
+                            if (finalDx < -coverSwipeThresholdPx) {
                                 onNext()
-                            } else if (finalDx > 82f) {
+                            } else if (finalDx > coverSwipeThresholdPx) {
                                 onPrevious()
                             }
                             coverSwipeScope.launch {
                                 coverDragX.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.74f,
-                                        stiffness = Spring.StiffnessMediumLow
+                                    animationSpec = ConceptMotion.gentleBounceSpring(
+                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                                     )
                                 )
                             }
@@ -370,13 +401,13 @@ internal fun CoverPlayerPageContent(
             }
 
             // 右侧三按钮恒定锚定在封面舞台右下角（第1：收藏，第2：添加到歌单，第3：歌词海报），紧邻下方固定三行预览歌词区
-            val sideBtnBoxSize = if (isLargeScreen) 48.dp else 38.dp
+            val sideBtnBoxSize = if (isLargeScreen) 48.dp else 44.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(bottom = if (isLargeScreen) 8.dp else 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isLargeScreen) 12.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isLargeScreen) 10.dp else 4.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -388,7 +419,10 @@ internal fun CoverPlayerPageContent(
                         }
                         .softClickable(
                             pressScale = 0.82f,
-                            onClick = onToggleFavorite
+                            onClick = {
+                                coverSwipeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                onToggleFavorite()
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1113,6 +1147,7 @@ private fun PlayerControlsSection(
                 isPlaying = isPlaying,
                 accentPrimary = accentPrimary,
                 accentSecondary = accentSecondary,
+                isRenderActive = isRenderActive,
                 onClick = onTogglePlay
             )
 

@@ -80,6 +80,8 @@ import com.concept.music.ui.components.ArtworkSaveResult
 import com.concept.music.ui.components.BatchSongDownloadDialog
 import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
 import com.concept.music.ui.components.ConceptListDragReorderState
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.CoverSquareCropDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.FloatingScrollToTopButton
@@ -98,6 +100,7 @@ import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
+import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
@@ -476,12 +479,19 @@ fun PlaylistDetailScreen(
         viewModel.openLibrarySection(section)
     }
 
+    val isPlaylistTopBarScrolled by remember {
+        derivedStateOf { listState.canScrollBackward }
+    }
+
     ConceptStageBackground(modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
+                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                        isScrolled = isPlaylistTopBarScrolled
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -676,6 +686,7 @@ fun PlaylistDetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             ) { innerPadding ->
@@ -1278,25 +1289,40 @@ fun PlaylistDetailScreen(
             }
 
             // 底部常驻悬浮多选操作条（随滚动常驻可见，自动避让迷你播放栏，一步完成播放/下一首/加歌单/移出）
-            AnimatedVisibility(
+            ConceptSoftFloatingVisibility(
                 visible = isMultiSelectMode && !isInlineReorderMode,
-                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+                slideOffsetYDp = 24.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 90.dp)
-            ) {
+            ) { progressProvider ->
                 val chosenSongs = remember(filteredAndSortedSongs, selectedSongIds) {
                     filteredAndSortedSongs.filter { selectedSongIds.contains(it.selectionKey()) }
                 }
                 val hasSelection = chosenSongs.isNotEmpty()
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = conceptSheetContainerColor().copy(alpha = 0.96f),
-                    shadowElevation = 14.dp,
-                    modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                val dockDark = LocalIsDarkTheme.current
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .conceptSoftPopupShadow(
+                            cornerRadius = 24.dp,
+                            isDark = dockDark,
+                            ambientAlphaMultiplier = 0.92f,
+                            progressProvider = progressProvider
+                        )
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = conceptSheetContainerColor(),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                            }
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1364,6 +1390,7 @@ fun PlaylistDetailScreen(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -1523,20 +1550,20 @@ fun PlaylistDetailScreen(
         )
     }
 
-    // 单曲更多操作备用 BottomSheet
+    // 单曲更多操作备用抽屉（统一迁移至零抖动 ConceptAdaptiveBottomSheetContainer）
     if (selectedSongForMenu != null) {
         val targetSong = selectedSongForMenu!!
-        ModalBottomSheet(
-            onDismissRequest = { selectedSongForMenu = null },
+        ConceptAdaptiveBottomSheetContainer(
+            onDismiss = { selectedSongForMenu = null },
+            zIndex = 92f,
+            wrapContentHeight = true,
             containerColor = conceptSheetContainerColor(),
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
+            showDragHandle = true
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
                 Row(
                     modifier = Modifier

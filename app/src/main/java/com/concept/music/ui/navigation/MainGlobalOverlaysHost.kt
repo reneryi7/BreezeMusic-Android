@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,7 +81,7 @@ import com.concept.music.ui.library.PlaylistOrderSortSheet
 import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
-import com.concept.music.ui.theme.applyDirectionalMotionBlur
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
@@ -101,7 +102,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     onLaunchManualLyricPicker: (Song) -> Unit
 ) {
     val context = LocalContext.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     var showNowPlaying by overlayState.showNowPlayingState
+    var nowPlayingDismissedByGesture by overlayState.nowPlayingDismissedByGestureState
     var nowPlayingInnerBackInterceptor by overlayState.nowPlayingInnerBackInterceptorState
     var showGlobalQueueSheet by overlayState.showGlobalQueueSheetState
     var showCommentsScreen by overlayState.showCommentsScreenState
@@ -210,23 +213,43 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             }
         }
 
-        // 沉浸式全屏 Edge-to-Edge 播放器（100% 满屏宽度零缩放 + 450ms/390ms 无过冲柔顺曲线，彻底杜绝进出抖动与四周白边）
+        // 沉浸式全屏 Edge-to-Edge 播放器（方案 1A L2 统一 380ms/310ms 零过冲曲线；手势下拉滑出时自动跳过二次退场彻底根治闪回）
+        LaunchedEffect(showNowPlaying) {
+            if (showNowPlaying) {
+                nowPlayingDismissedByGesture = false
+            }
+        }
         AnimatedVisibility(
             visible = showNowPlaying && currentSong != null,
-            enter = slideInVertically(
-                initialOffsetY = { it },
-                animationSpec = tween(durationMillis = 450, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutVertically(
-                targetOffsetY = { it },
-                animationSpec = tween(durationMillis = 390, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(tween(durationMillis = 320, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (reducedMotion) {
+                fadeIn(tween(100))
+            } else {
+                slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
+                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+            },
+            exit = when {
+                nowPlayingDismissedByGesture -> ExitTransition.None
+                reducedMotion -> fadeOut(tween(90))
+                else -> slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+            }
         ) {
             IsolatedNowPlayingHost(
                 musicPlayerViewModel = musicPlayerViewModel,
                 libraryViewModel = libraryViewModel,
                 isVisibleOnScreen = isNowPlayingVisibleOnScreen,
                 onDismiss = {
+                    nowPlayingDismissedByGesture = false
+                    showNowPlaying = false
+                    reopenNowPlayingAtBackStackId = null
+                    reopenNowPlayingSameRouteEntryId = null
+                },
+                onDismissByGesture = {
+                    nowPlayingDismissedByGesture = true
                     showNowPlaying = false
                     reopenNowPlayingAtBackStackId = null
                     reopenNowPlayingSameRouteEntryId = null
@@ -248,34 +271,51 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（440ms/380ms 满屏柔顺侧滑，无缩放露白）
+        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（与设置入口 NavHost L1 100% 统一：350ms/300ms 纯净视差侧滑）
         AnimatedVisibility(
             visible = showViperEffectOverlay,
-            enter = slideInHorizontally(
-                initialOffsetX = { it },
-                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutHorizontally(
-                targetOffsetX = { it },
-                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (reducedMotion) {
+                fadeIn(tween(90))
+            } else {
+                slideInHorizontally(
+                    initialOffsetX = { it },
+                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else {
+                slideOutHorizontally(
+                    targetOffsetX = { it },
+                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            }
         ) {
             ViperSoundEffectScreen(
-                onBack = { showViperEffectOverlay = false }
+                onBack = { showViperEffectOverlay = false },
+                isBackHandlerEnabled = showViperEffectOverlay
             )
         }
 
-        // 独立全屏评论浮层（440ms/380ms 满屏柔顺滑入滑出，无缩放露白）
+        // 独立全屏评论浮层（方案 1A L2 统一 380ms/310ms 满屏柔顺滑入滑出，退场期自动释放 BackHandler）
         AnimatedVisibility(
             visible = showCommentsScreen,
-            enter = slideInVertically(
-                initialOffsetY = { it },
-                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutVertically(
-                targetOffsetY = { it },
-                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (reducedMotion) {
+                fadeIn(tween(100))
+            } else {
+                slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
+                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else {
+                slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+            }
         ) {
             val playerUiState by musicPlayerViewModel.uiState.collectAsState()
             val accountSnapshot by VipManager.accounts.state.collectAsState()
@@ -289,6 +329,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 hasMore = playerUiState.commentsHasMore,
                 currentUserAvatar = userAvatar,
                 currentUserId = accountSnapshot.currentId.orEmpty(),
+                isBackHandlerEnabled = showCommentsScreen,
                 onBack = {
                     showCommentsScreen = false
                     musicPlayerViewModel.closeCommentsForTargetSong()
@@ -310,7 +351,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 独立歌单 / 专辑评论浮层（缓存最近目标确保 380ms 退场滑出动画完整播放）
+        // 独立歌单 / 专辑评论浮层（缓存最近目标确保退场滑出动画完整播放，退场期自动释放 BackHandler）
         var lastResourceCommentTarget by remember { mutableStateOf<ResourceCommentOverlayTarget?>(null) }
         LaunchedEffect(activeResourceCommentTarget) {
             if (activeResourceCommentTarget != null) {
@@ -319,14 +360,22 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         }
         AnimatedVisibility(
             visible = activeResourceCommentTarget != null,
-            enter = slideInVertically(
-                initialOffsetY = { it },
-                animationSpec = tween(durationMillis = 440, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(tween(durationMillis = 360, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutVertically(
-                targetOffsetY = { it },
-                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(tween(durationMillis = 300, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (reducedMotion) {
+                fadeIn(tween(100))
+            } else {
+                slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
+                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else {
+                slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
+                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+            }
         ) {
             val target = activeResourceCommentTarget ?: lastResourceCommentTarget
             if (target != null) {
@@ -336,6 +385,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     resourceTitle = target.title,
                     resourceSubtitle = target.subtitle,
                     resourceCoverUrl = target.coverUrl,
+                    isBackHandlerEnabled = activeResourceCommentTarget != null,
                     onBack = { activeResourceCommentTarget = null }
                 )
             }
@@ -725,6 +775,7 @@ private fun IsolatedNowPlayingHost(
     libraryViewModel: LibraryViewModel,
     isVisibleOnScreen: Boolean = true,
     onDismiss: () -> Unit,
+    onDismissByGesture: () -> Unit = onDismiss,
     onAddToPlaylist: (Song) -> Unit,
     onOpenComments: () -> Unit,
     onOpenViperEffectPage: () -> Unit,
@@ -827,6 +878,7 @@ private fun IsolatedNowPlayingHost(
         onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) },
         songDetail = playerUiState.songDetail,
         onDismiss = onDismiss,
+        onDismissByGesture = onDismissByGesture,
         onTogglePlay = { musicPlayerViewModel.togglePlayPause() },
         onPrevious = { musicPlayerViewModel.skipToPrevious() },
         onNext = { musicPlayerViewModel.skipToNext() },

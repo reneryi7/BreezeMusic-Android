@@ -15,6 +15,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -300,9 +304,24 @@ fun SettingsScreen(
         else -> "定时未开启"
     }
 
+    val masterListState = rememberLazyListState()
+    val detailListState = rememberLazyListState()
+    val isSettingsTopBarScrolled by remember(isMasterDetail, activeCategoryName, showChangelogSubPage, showDownloadHistorySubPage) {
+        derivedStateOf {
+            if (!isMasterDetail && activeCategoryName == null && !showChangelogSubPage && !showDownloadHistorySubPage) {
+                masterListState.canScrollBackward
+            } else {
+                detailListState.canScrollBackward || (isMasterDetail && masterListState.canScrollBackward)
+            }
+        }
+    }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isSettingsTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Text(
@@ -342,6 +361,7 @@ fun SettingsScreen(
                         containerColor = Color.Transparent
                     )
                 )
+                }
             },
             containerColor = Color.Transparent
         ) { innerPadding ->
@@ -353,6 +373,7 @@ fun SettingsScreen(
 
             val renderMasterMenuList: @Composable (Modifier, SettingsCategory?) -> Unit = { listMod, highlightedCat ->
                 LazyColumn(
+                    state = masterListState,
                     modifier = listMod,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
@@ -539,6 +560,7 @@ fun SettingsScreen(
 
             val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage ->
                 LazyColumn(
+                    state = detailListState,
                     modifier = detailMod,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
@@ -576,8 +598,7 @@ fun SettingsScreen(
                                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .clickable {
+                                                        .softCardClickable(shape = RoundedCornerShape(14.dp)) {
                                                             ThemeManager.setThemeMode(context, mode)
                                                             Toast.makeText(context, "已切换主题：${mode.label}", Toast.LENGTH_SHORT).show()
                                                         }
@@ -591,7 +612,7 @@ fun SettingsScreen(
                                                         Box(
                                                             modifier = Modifier
                                                                 .size(36.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clip(RoundedCornerShape(8.dp))
                                                                 .background(previewBrush)
                                                         )
                                                         Spacer(modifier = Modifier.width(12.dp))
@@ -1533,16 +1554,22 @@ fun SettingsScreen(
                     )
 
                     val detailTransitionState = Triple(effectiveMasterDetailCategory, showChangelogSubPage, showDownloadHistorySubPage)
+                    val settingsReducedMotion = LocalReducedMotionEnabled.current
                     AnimatedContent(
                         targetState = detailTransitionState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                         transitionSpec = {
-                            (fadeIn(tween(220, easing = ConceptMotion.EmphasizedDecelerate)) +
-                                androidx.compose.animation.scaleIn(initialScale = 0.975f, animationSpec = ConceptMotion.spatialPageSpring())) togetherWith
-                                (fadeOut(tween(180, easing = ConceptMotion.EmphasizedAccelerate)) +
-                                    androidx.compose.animation.scaleOut(targetScale = 0.975f, animationSpec = ConceptMotion.spatialPageSpring()))
+                            ContentTransform(
+                                targetContentEnter = fadeIn(
+                                    tween(if (settingsReducedMotion) 90 else 190, delayMillis = if (settingsReducedMotion) 0 else 25, easing = ConceptMotion.EmphasizedDecelerate)
+                                ),
+                                initialContentExit = fadeOut(
+                                    tween(if (settingsReducedMotion) 80 else 110, easing = ConceptMotion.EmphasizedAccelerate)
+                                ),
+                                sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                            )
                         },
                         label = "MasterDetailRightPaneTransition"
                     ) { (cat, isChangelogPage, isDownloadHistoryPage) ->
@@ -1556,66 +1583,50 @@ fun SettingsScreen(
                 }
             } else {
                 val subPageTransitionState = Triple(activeCategory, showChangelogSubPage, showDownloadHistorySubPage)
-                var lastSubPageDepth by remember { mutableIntStateOf(0) }
-                val subPageBlurPulse = remember { androidx.compose.animation.core.Animatable(0f) }
-                LaunchedEffect(subPageTransitionState) {
-                    val curDepth = when {
-                        subPageTransitionState.second || subPageTransitionState.third -> 2
-                        subPageTransitionState.first != null -> 1
-                        else -> 0
-                    }
-                    if (curDepth != lastSubPageDepth) {
-                        lastSubPageDepth = curDepth
-                        subPageBlurPulse.snapTo(1f)
-                        subPageBlurPulse.animateTo(0f, ConceptMotion.spatialPageSpring())
-                    }
-                }
+                val settingsReducedMotion = LocalReducedMotionEnabled.current
 
                 AnimatedContent(
                     targetState = subPageTransitionState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .graphicsLayer {
-                            val b = subPageBlurPulse.value.coerceIn(0f, 1f) * 12f * density
-                            applyDirectionalMotionBlur(blurX = b, blurY = b * 0.08f)
-                        },
+                        .padding(innerPadding),
                     transitionSpec = {
                         fun depth(state: Triple<SettingsCategory?, Boolean, Boolean>): Int = when {
                             state.second || state.third -> 2
                             state.first != null -> 1
                             else -> 0
                         }
-                        if (depth(targetState) > depth(initialState)) {
-                            (slideInHorizontally(
-                                initialOffsetX = { fullWidth -> (fullWidth * 0.32f).toInt() },
-                                animationSpec = ConceptMotion.spatialPageSpring()
-                            ) + androidx.compose.animation.scaleIn(
-                                initialScale = 0.968f,
-                                animationSpec = ConceptMotion.spatialPageSpring()
-                            ) + fadeIn(tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate))) togetherWith
-                                (slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.11f).toInt() },
+                        if (settingsReducedMotion) {
+                            ContentTransform(
+                                targetContentEnter = fadeIn(tween(90)),
+                                initialContentExit = fadeOut(tween(80)),
+                                sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                            )
+                        } else if (depth(targetState) > depth(initialState)) {
+                            // 方案 1A L3 纯净共享轴 X（0 模糊、临界阻尼零过冲、36dp 轻滑 + 非对称防重影淡变）
+                            ContentTransform(
+                                targetContentEnter = slideInHorizontally(
+                                    initialOffsetX = { fullWidth -> (fullWidth / 9).coerceAtMost(108) },
                                     animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + androidx.compose.animation.scaleOut(
-                                    targetScale = 0.975f,
+                                ) + fadeIn(tween(durationMillis = 190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                                initialContentExit = slideOutHorizontally(
+                                    targetOffsetX = { fullWidth -> -(fullWidth / 12).coerceAtMost(72) },
                                     animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeOut(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedAccelerate)))
+                                ) + fadeOut(tween(durationMillis = 100, easing = ConceptMotion.EmphasizedAccelerate)),
+                                sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                            )
                         } else {
-                            (slideInHorizontally(
-                                initialOffsetX = { fullWidth -> -(fullWidth * 0.11f).toInt() },
-                                animationSpec = ConceptMotion.spatialPageSpring()
-                            ) + androidx.compose.animation.scaleIn(
-                                initialScale = 0.975f,
-                                animationSpec = ConceptMotion.spatialPageSpring()
-                            ) + fadeIn(tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate))) togetherWith
-                                (slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> (fullWidth * 0.32f).toInt() },
+                            ContentTransform(
+                                targetContentEnter = slideInHorizontally(
+                                    initialOffsetX = { fullWidth -> -(fullWidth / 12).coerceAtMost(72) },
                                     animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + androidx.compose.animation.scaleOut(
-                                    targetScale = 0.968f,
+                                ) + fadeIn(tween(durationMillis = 190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                                initialContentExit = slideOutHorizontally(
+                                    targetOffsetX = { fullWidth -> (fullWidth / 9).coerceAtMost(108) },
                                     animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeOut(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedAccelerate)))
+                                ) + fadeOut(tween(durationMillis = 100, easing = ConceptMotion.EmphasizedAccelerate)),
+                                sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                            )
                         }
                     },
                     label = "SettingsSubPageTransition"

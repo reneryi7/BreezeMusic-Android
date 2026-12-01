@@ -39,47 +39,55 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 全局统一分层弹性物理动效规范中心 (Material 3 Expressive Motion & Apple Music 物理曲线体系)：
- * - 空间转场弹簧 (Spatial Springs)：用于页面推入/弹出、同平面主页面左右滑动、底部抽屉滑入滑出，兼具丝滑柔和与适度弹性灵动感；
- * - 分类内容与悬浮窗弹簧 (Category & Floating Springs)：用于分类标题下方内容同平面弹性切换、播放页及全局悬浮窗口灵动绽放弹出；
- * - 灵动微交互弹簧 (Expressive Micro Springs)：用于按钮按压回弹、底部导航胶囊滑动、红心点亮、封面缩放、3D 叠卡归位，赋予指尖生命力；
- * - 方向性运动虚化引擎 (Directional Motion Blur)：在 120Hz RenderNode 绘制阶段按水平/垂直运动速度动态施加高斯方向虚化，静止帧自动归零释放开销。
+ * 全局统一分层物理动效规范中心（零过冲临界阻尼体系 · 120fps 纯净锐利渲染）：
+ * - 空间转场与抽屉弹簧 (Spatial Springs)：全面采用临界阻尼 (`Spring.DampingRatioNoBouncy = 1.0f`) 与亚像素收敛阈值，
+ *   消除一切末尾过冲抖动、果冻拉伸与末帧硬跳，到达最佳位置即丝滑稳停；
+ * - 分类内容与悬浮窗弹簧 (Category & Floating Springs)：统一临界阻尼轻盈落位，自然克制不用力过猛；
+ * - 微交互弹簧 (Micro Springs)：仅用于胶囊指示条、红心收藏等极轻量小元素，赋予温润指尖回弹；
+ * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)：开启时自动退化为极轻纯淡入淡出。
  */
 object ConceptMotion {
-    // 独立页面与二级菜单卡片转场弹簧：平滑柔顺且带温润微弹性回落 (~0.84 阻尼比)
-    const val SPATIAL_PAGE_DAMPING = 0.84f
-    const val SPATIAL_PAGE_STIFFNESS = 310f
+    // 归一化 0f..1f 进度的亚像素收敛阈值（2K 屏 1440px/2200px 抽屉跨度下末帧残差均 < 0.5px，彻底杜绝末帧硬跳）
+    const val NORMALIZED_VISIBILITY_THRESHOLD = 0.0002f
+    // 像素域位移动画的亚像素收敛阈值
+    const val PIXEL_VISIBILITY_THRESHOLD = 0.5f
 
-    // 底部抽屉弹窗灵动弹簧：沿用播放队列抽屉丝滑初速，加入恰到好处的弹性灵动感 (~0.81 阻尼比)
-    const val SPATIAL_SHEET_DAMPING = 0.81f
-    const val SPATIAL_SHEET_STIFFNESS = 335f
+    // 独立页面与二级子页切换弹簧：临界阻尼零过冲，干脆舒展
+    const val SPATIAL_PAGE_DAMPING = Spring.DampingRatioNoBouncy
+    const val SPATIAL_PAGE_STIFFNESS = 420f
 
-    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：临界阻尼零过冲（0px 越界回弹与边缝暴露），高刚度丝滑归位
+    // 底部抽屉面板升降弹簧：临界阻尼零过冲（丝滑弹出到最佳位置即停，无多余回弹抖动）
+    const val SPATIAL_SHEET_DAMPING = Spring.DampingRatioNoBouncy
+    const val SPATIAL_SHEET_STIFFNESS = 440f
+
+    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：临界阻尼零过冲（0px 越界回弹与边缝暴露）
     const val COPLANAR_TAB_DAMPING = Spring.DampingRatioNoBouncy
     const val COPLANAR_TAB_STIFFNESS = 460f
 
-    // 分类标题下方内容同平面切换弹簧：富有弹性的横向切入与归位
-    const val CATEGORY_CONTENT_DAMPING = 0.77f
-    const val CATEGORY_CONTENT_STIFFNESS = 340f
+    // 分类标题下方内容同平面切换弹簧：临界阻尼零过冲，自然克制不晃眼
+    const val CATEGORY_CONTENT_DAMPING = Spring.DampingRatioNoBouncy
+    const val CATEGORY_CONTENT_STIFFNESS = 480f
 
-    // 播放页及全局悬浮窗口弹出弹簧：灵动 Q 弹的缩放绽放感
-    const val FLOATING_POPUP_DAMPING = 0.74f
-    const val FLOATING_POPUP_STIFFNESS = 370f
+    // 居中悬浮窗口与锚点小弹窗绽放弹簧：临界阻尼零过冲，利落定格
+    const val FLOATING_POPUP_DAMPING = Spring.DampingRatioNoBouncy
+    const val FLOATING_POPUP_STIFFNESS = 760f
 
-    const val EXPRESSIVE_MICRO_DAMPING = 0.75f
-    const val EXPRESSIVE_MICRO_STIFFNESS = 290f
+    // 轻量微交互（胶囊滑块、图标形变、红心收藏）保留克制温润弹性
+    const val EXPRESSIVE_MICRO_DAMPING = 0.88f
+    const val EXPRESSIVE_MICRO_STIFFNESS = 420f
 
-    const val GENTLE_BOUNCE_DAMPING = 0.82f
-    const val GENTLE_BOUNCE_STIFFNESS = 240f
+    // 手势松手归位弹簧：临界阻尼零过冲平滑回位
+    const val GENTLE_BOUNCE_DAMPING = Spring.DampingRatioNoBouncy
+    const val GENTLE_BOUNCE_STIFFNESS = 520f
 
-    /** 页面路由推入/返回与设置二级菜单卡片切换弹簧（平滑柔和 + 适度弹性） */
+    /** 页面路由推入/返回与设置二级子页切换弹簧（临界阻尼零过冲） */
     fun <T> spatialPageSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = SPATIAL_PAGE_DAMPING,
         stiffness = SPATIAL_PAGE_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 底部抽屉面板升降灵动弹簧（丝滑弹出 + 柔和弹性定格，底部锚定不露白） */
+    /** 底部抽屉面板升降弹簧（临界阻尼零过冲，丝滑到达即停） */
     fun <T> spatialSheetSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = SPATIAL_SHEET_DAMPING,
         stiffness = SPATIAL_SHEET_STIFFNESS,
@@ -93,28 +101,28 @@ object ConceptMotion {
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 分类标题下方内容同平面弹性切换弹簧 */
+    /** 分类标题下方内容同平面切换弹簧（临界阻尼零过冲） */
     fun <T> categoryContentSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = CATEGORY_CONTENT_DAMPING,
         stiffness = CATEGORY_CONTENT_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 悬浮窗口 / 模态卡片弹性绽放弹出弹簧 */
+    /** 悬浮窗口 / 模态卡片 / 锚点浮窗零过冲绽放弹簧 */
     fun <T> floatingPopupSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = FLOATING_POPUP_DAMPING,
         stiffness = FLOATING_POPUP_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 图标形变、胶囊滑块、红心收藏、封面呼吸缩放等温润微交互弹簧 */
+    /** 图标形变、胶囊滑块、红心收藏等克制微交互弹簧 */
     fun <T> expressiveSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = EXPRESSIVE_MICRO_DAMPING,
         stiffness = EXPRESSIVE_MICRO_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 松手柔和回落弹簧（用于卡片/按钮释放、手势阻尼恢复） */
+    /** 松手归位弹簧（临界阻尼零过冲，用于手势拖拽取消恢复） */
     fun <T> gentleBounceSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = GENTLE_BOUNCE_DAMPING,
         stiffness = GENTLE_BOUNCE_STIFFNESS,
@@ -124,28 +132,31 @@ object ConceptMotion {
     /** 按下瞬间柔和收敛弹簧 */
     fun <T> softPressSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 340f,
+        stiffness = 460f,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 松手温润弹性恢复弹簧 */
+    /** 松手柔和恢复弹簧（近临界克制回正，无生硬回弹） */
     fun <T> softReleaseSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = 0.76f,
-        stiffness = 280f,
+        dampingRatio = 0.94f,
+        stiffness = 420f,
         visibilityThreshold = visibilityThreshold
     )
+
+    /** 120Hz 高定长尾丝滑减速曲线（用于页面视差推入、沉浸页升起） */
+    val SpatialSilkDecelerate = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
     /** 丝滑入场减速曲线（舒展柔和、前快后慢） */
     val GentleSpatialEnterEasing = CubicBezierEasing(0.18f, 0.92f, 0.24f, 1.0f)
 
-    /** 丝滑退场平滑曲线（自然收拢、干脆柔和） */
-    val GentleSpatialExitEasing = CubicBezierEasing(0.28f, 0.08f, 0.26f, 1.0f)
+    /** 丝滑退场平滑曲线（自然收拢、干脆利落） */
+    val GentleSpatialExitEasing = CubicBezierEasing(0.30f, 0.0f, 0.26f, 1.0f)
 
     /** M3 Emphasized Decelerate 曲线（入场透明度与色彩展开） */
-    val EmphasizedDecelerate = CubicBezierEasing(0.08f, 0.78f, 0.16f, 1.0f)
+    val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.70f, 0.10f, 1.0f)
 
     /** M3 Emphasized Accelerate 曲线（退场收敛） */
-    val EmphasizedAccelerate = CubicBezierEasing(0.30f, 0.0f, 0.72f, 0.22f)
+    val EmphasizedAccelerate = CubicBezierEasing(0.30f, 0.0f, 0.80f, 0.15f)
 
     /** 120Hz 柔和滚动推进曲线（用于逐字歌词黄金焦点平滑滚动） */
     val LyricSmoothScrollEasing = CubicBezierEasing(0.22f, 0.90f, 0.28f, 1.0f)
@@ -215,16 +226,13 @@ class ConceptOverlaySheetScope internal constructor(
 val LocalGlobalOverlayCoversNavContent = compositionLocalOf { false }
 
 /**
- * 通用自研玻璃拟态浮层与弹性弹窗动画宿主容器 (ConceptAnimatedOverlaySheet)：
- * - 完整复刻播放页「播放队列抽屉 (QueueBottomSheet)」丝滑柔和的底层架构：
- *   1. 零独立 DialogWindow 创建开销，消除打开/关闭首帧卡顿；
- *   2. 所有动画进度与手势位移 100% 延迟至 `Modifier.graphicsLayer` GPU 绘制阶段读取，过渡全程 0 次内容重组；
- *   3. 闭环退场动画 (`triggerAnimatedDismiss`)，点击遮罩、返回键或关闭按钮时先完整播放丝滑退出动画再卸载；
- *   4. 支持 `onDismissStart` 回调，在退出动画启动瞬间立即通知外层宿主（如悬浮播放条与底部导航栏）同步开启丝滑回显动画；
- * - 升级弹性灵动物理表现：
- *   - 竖屏抽屉模式 (`!isLandscape`)：采用 `ConceptMotion.spatialSheetSpring()` 弹性升起；当弹簧产生轻微过冲 (`rawP > 1f`) 时，
- *     以底部中心 `TransformOrigin(0.5f, 1.0f)` 转化为轻微纵向弹性舒展，底部边缘 100% 贴合屏幕底边绝不露白；并支持向上轻拉弹性阻尼与向下跟手关闭；
- *   - 悬浮弹窗模式 (`isLandscape = true`)：采用 `ConceptMotion.floatingPopupSpring()` 从 `0.86f -> 1.0f` 弹性缩放绽放 + 微上浮 + 运动虚化渐显。
+ * 通用自研零抖动浮层与抽屉动画宿主容器 (ConceptAnimatedOverlaySheet)：
+ * - 零独立 DialogWindow 创建开销，消除打开/关闭首帧卡顿；
+ * - 所有动画进度与手势位移 100% 延迟至 `Modifier.graphicsLayer` GPU 绘制阶段读取，过渡全程 0 次内容重组；
+ * - 全面采用临界阻尼弹簧 (`Spring.DampingRatioNoBouncy = 1.0f`) + 亚像素收敛阈值 (`0.00025f` / `0.5f px`)：
+ *   - 竖屏抽屉 (`!isLandscape`)：纯单调丝滑升起至最佳位置即稳停，彻底去除过冲拉伸抖动与横向缩放露缝；
+ *   - 居中浮窗 (`isLandscape = true`)：零过冲轻绽放 (`0.94f -> 1.0f`) + 微上浮 + 提前收敛透明度，彻底去除运动虚化跳变；
+ *   - 跟手下拉：向下跟手、向上零负位移拉伸；取消回弹临界阻尼稳停；超阈值关闭单一路衔接离屏，遮罩与面板严丝合缝。
  */
 @Composable
 fun ConceptAnimatedOverlaySheet(
@@ -240,11 +248,23 @@ fun ConceptAnimatedOverlaySheet(
     content: @Composable ConceptOverlaySheetScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(0f) }
-    val dragOffsetY = remember { Animatable(0f) }
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val progress = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+    val dragOffsetY = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
+    }
+    var panelHeightPx by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
-    val triggerAnimatedDismiss: () -> Unit = remember(scope, onDismiss, onDismissStart, isLandscape) {
+    val triggerAnimatedDismiss: () -> Unit = remember(scope, onDismiss, onDismissStart, isLandscape, reducedMotion) {
         {
             if (!isDismissing) {
                 isDismissing = true
@@ -253,7 +273,11 @@ fun ConceptAnimatedOverlaySheet(
                     progress.animateTo(
                         targetValue = 0f,
                         animationSpec = tween(
-                            durationMillis = if (isLandscape) 250 else 310,
+                            durationMillis = when {
+                                reducedMotion -> 90
+                                isLandscape -> 190
+                                else -> 240
+                            },
                             easing = ConceptMotion.GentleSpatialExitEasing
                         )
                     )
@@ -263,17 +287,26 @@ fun ConceptAnimatedOverlaySheet(
         }
     }
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, reducedMotion) {
         if (visible && !isDismissing) {
-            if (isLandscape) {
+            if (reducedMotion) {
                 progress.animateTo(
                     targetValue = 1f,
-                    animationSpec = ConceptMotion.floatingPopupSpring()
+                    animationSpec = tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
+                )
+            } else if (isLandscape) {
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = ConceptMotion.floatingPopupSpring(
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    )
                 )
             } else {
                 progress.animateTo(
                     targetValue = 1f,
-                    animationSpec = ConceptMotion.spatialSheetSpring()
+                    animationSpec = ConceptMotion.spatialSheetSpring(
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    )
                 )
             }
         } else if (!visible && !isDismissing) {
@@ -282,7 +315,11 @@ fun ConceptAnimatedOverlaySheet(
             progress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(
-                    durationMillis = if (isLandscape) 250 else 310,
+                    durationMillis = when {
+                        reducedMotion -> 90
+                        isLandscape -> 190
+                        else -> 240
+                    },
                     easing = ConceptMotion.GentleSpatialExitEasing
                 )
             )
@@ -295,18 +332,14 @@ fun ConceptAnimatedOverlaySheet(
         triggerAnimatedDismiss()
     }
 
-    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, onDismissStart) {
+    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, onDismissStart, reducedMotion) {
         ConceptOverlaySheetScope(
             requestDismiss = triggerAnimatedDismiss,
             onDragDelta = { delta ->
                 if (!isLandscape && !isDismissing) {
                     val current = dragOffsetY.value
-                    // 向下拉动 0.92f 跟手，向上轻拉施加 0.18f 柔性橡皮筋阻尼以体现弹性灵动感
-                    val next = if (current + delta >= 0f) {
-                        (current + delta * 0.92f).coerceAtMost(2400f)
-                    } else {
-                        (current + delta * 0.18f).coerceAtLeast(-36f)
-                    }
+                    // 向下跟手下拉；向上到达顶部即严格贴停于 0f，不制造多余的负向拉伸抖动
+                    val next = (current + delta * 0.94f).coerceIn(0f, 2400f)
                     if (next != current) {
                         scope.launch { dragOffsetY.snapTo(next) }
                     }
@@ -318,33 +351,33 @@ fun ConceptAnimatedOverlaySheet(
                         isDismissing = true
                         onDismissStart()
                         scope.launch {
-                            coroutineScope {
-                                launch {
-                                    dragOffsetY.animateTo(
-                                        targetValue = dragOffsetY.value + 1100f,
-                                        animationSpec = tween(
-                                            durationMillis = 280,
-                                            easing = ConceptMotion.GentleSpatialExitEasing
-                                        )
-                                    )
-                                }
-                                launch {
-                                    progress.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(
-                                            durationMillis = 280,
-                                            easing = ConceptMotion.GentleSpatialExitEasing
-                                        )
-                                    )
-                                }
+                            // 将当前拖拽位移折算回单一路 progress，平滑衔接离屏（彻底消除双倍位移冲出与遮罩脱节）
+                            val effectiveH = panelHeightPx.takeIf { it > 80f } ?: 1200f
+                            val remainingProgress = (progress.value.coerceIn(0f, 1f) - (dragOffsetY.value / effectiveH))
+                                .coerceIn(0.02f, 1f)
+                            progress.snapTo(remainingProgress)
+                            dragOffsetY.snapTo(0f)
+                            val exitDuration = if (reducedMotion) {
+                                80
+                            } else {
+                                (230f * remainingProgress).toInt().coerceIn(120, 230)
                             }
+                            progress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = exitDuration,
+                                    easing = ConceptMotion.GentleSpatialExitEasing
+                                )
+                            )
                             onDismiss()
                         }
                     } else {
                         scope.launch {
                             dragOffsetY.animateTo(
                                 targetValue = 0f,
-                                animationSpec = ConceptMotion.gentleBounceSpring()
+                                animationSpec = ConceptMotion.gentleBounceSpring(
+                                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                )
                             )
                         }
                     }
@@ -355,7 +388,9 @@ fun ConceptAnimatedOverlaySheet(
                     scope.launch {
                         dragOffsetY.animateTo(
                             targetValue = 0f,
-                            animationSpec = ConceptMotion.gentleBounceSpring()
+                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                            )
                         )
                     }
                 }
@@ -376,7 +411,8 @@ fun ConceptAnimatedOverlaySheet(
                 .fillMaxSize()
                 .graphicsLayer {
                     val p = progress.value.coerceIn(0f, 1f)
-                    val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / 1300f).coerceIn(0f, 0.70f)
+                    val effectiveH = panelHeightPx.takeIf { it > 80f } ?: 1200f
+                    val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f)
                     alpha = (p * (1f - dragDecay)).coerceIn(0f, 1f)
                 }
                 .background(Color.Black.copy(alpha = scrimAlpha))
@@ -387,36 +423,29 @@ fun ConceptAnimatedOverlaySheet(
                 )
         )
 
-        // 面板主体容器（绘制阶段执行弹性弹簧升降/缩放与跟手拖拽位移，0 重组）
+        // 面板主体容器（绘制阶段执行临界阻尼零过冲升降/轻绽放与跟手拖拽位移，0 重组）
         Box(
             contentAlignment = contentAlignment,
             modifier = Modifier.graphicsLayer {
-                val rawP = progress.value
-                val clampedP = rawP.coerceIn(0f, 1f)
-                val rawDragY = dragOffsetY.value
+                val clampedP = progress.value.coerceIn(0f, 1f)
+                val positiveDragY = dragOffsetY.value.coerceAtLeast(0f)
+                if (size.height > 80f) {
+                    panelHeightPx = size.height
+                }
                 if (isLandscape) {
-                    // 悬浮窗口弹性绽放弹出：允许 rawP 产生 ~1.03f 的柔和弹簧过冲回弹
-                    val s = (0.86f + 0.14f * rawP).coerceIn(0.75f, 1.05f)
+                    val s = if (reducedMotion) 1f else (0.94f + 0.06f * clampedP)
                     scaleX = s
                     scaleY = s
-                    translationY = (1f - rawP) * 26f * density
-                    alpha = (clampedP * 1.15f).coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(0.5f, 0.54f)
-                    val blurStrength = ((1f - clampedP) * 8f * density).coerceIn(0f, 10f)
-                    applyDirectionalMotionBlur(blurX = blurStrength * 0.6f, blurY = blurStrength)
+                    translationY = if (reducedMotion) 0f else (1f - clampedP) * 16f * density
+                    alpha = (clampedP * 1.45f).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(0.5f, 0.52f)
                 } else {
                     val fullH = size.height.takeIf { it > 80f } ?: (500f * density)
-                    val overshoot = (rawP - 1f).coerceAtLeast(0f)
-                    val enterOffsetY = (1f - clampedP) * fullH
-                    val positiveDragY = rawDragY.coerceAtLeast(0f)
-                    val negativePullStretch = (-rawDragY).coerceAtLeast(0f) / fullH.coerceAtLeast(320f)
+                    val enterOffsetY = if (reducedMotion) 0f else (1f - clampedP) * fullH
                     translationY = enterOffsetY + positiveDragY
-                    val dragScale = (1f - (positiveDragY / 3200f)).coerceIn(0.94f, 1f)
-                    val baseScaleX = (0.955f + 0.045f * clampedP) * (1f - overshoot * 0.08f)
-                    val baseScaleY = (0.955f + 0.045f * clampedP) * (1f + overshoot * 0.36f + negativePullStretch * 0.35f)
-                    scaleX = (baseScaleX * dragScale).coerceIn(0.90f, 1.04f)
-                    scaleY = (baseScaleY * dragScale).coerceIn(0.90f, 1.06f)
-                    alpha = (0.18f + 0.82f * clampedP).coerceIn(0f, 1f)
+                    scaleX = 1f
+                    scaleY = 1f
+                    alpha = if (reducedMotion) clampedP else (0.35f + 0.65f * clampedP).coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin(0.5f, 1.0f)
                 }
             }

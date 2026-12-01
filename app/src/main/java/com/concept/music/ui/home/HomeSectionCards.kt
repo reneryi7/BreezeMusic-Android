@@ -105,6 +105,7 @@ import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
+import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
@@ -113,6 +114,7 @@ import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -276,7 +278,7 @@ internal fun NewSongExpressSectionCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(40.dp)
                         .softClickable(
                             enabled = !loading,
                             onClick = {
@@ -378,7 +380,18 @@ internal fun NewSongExpressSectionCard(
             },
             label = "newSongPeriodTransition"
         ) { _ ->
-            if (loading && songs.isEmpty()) {
+            val newSongPhase = when {
+                loading && songs.isEmpty() -> 0
+                songs.isEmpty() -> 1
+                else -> 2
+            }
+            Crossfade(
+                targetState = newSongPhase,
+                animationSpec = tween(durationMillis = 200),
+                label = "homeNewSongsPhaseCrossfade"
+            ) { phase ->
+            when (phase) {
+            0 -> {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -387,7 +400,8 @@ internal fun NewSongExpressSectionCard(
                 ) {
                     CircularProgressIndicator(color = violetAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
                 }
-            } else if (songs.isEmpty()) {
+            }
+            1 -> {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -396,7 +410,8 @@ internal fun NewSongExpressSectionCard(
                 ) {
                     Text("正在同步近期发行新歌...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
-            } else {
+            }
+            else -> {
                 val columns = remember(songs) { songs.take(18).chunked(3) }
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(22.dp),
@@ -422,7 +437,7 @@ internal fun NewSongExpressSectionCard(
                                         if (isThisPlaying) violetAccent.copy(alpha = 0.10f)
                                         else Color.Transparent
                                     )
-                                    .softClickable { onPlaySong(song) }
+                                    .softRowClickable { onPlaySong(song) }
                                     .padding(vertical = 7.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -498,15 +513,16 @@ internal fun NewSongExpressSectionCard(
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val rowGoldAccent = conceptGoldAccentColor()
                                         if (song.isHiRes) {
-                                            BadgeTag(text = "Hi-Res", color = VipGold)
+                                            BadgeTag(text = "Hi-Res", color = rowGoldAccent)
                                             Spacer(modifier = Modifier.width(4.dp))
                                         } else if (song.isLossless) {
                                             BadgeTag(text = "SQ", color = ConceptPrimary)
                                             Spacer(modifier = Modifier.width(4.dp))
                                         }
                                         if (song.isVip) {
-                                            BadgeTag(text = "VIP", color = VipGold)
+                                            BadgeTag(text = "VIP", color = rowGoldAccent)
                                             Spacer(modifier = Modifier.width(4.dp))
                                         }
                                         Text(
@@ -523,10 +539,10 @@ internal fun NewSongExpressSectionCard(
 
                                 Spacer(modifier = Modifier.width(4.dp))
 
-                                // 右侧改为独立可交互的「更多操作」按钮（点击行即播放，点击右侧按钮弹出歌曲操作面板）
+                                // 右侧改为独立可交互的「更多操作」按钮（44dp 舒适触控热区，视觉图标不变）
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .softClickable { onSongMoreClick(song) },
                                     contentAlignment = Alignment.Center
@@ -551,6 +567,8 @@ internal fun NewSongExpressSectionCard(
                     }
                 }
                 }
+            }
+            }
             }
         }
     }
@@ -659,21 +677,29 @@ internal fun FmChannelCardView(
                 )
             }
 
-            FilledIconButton(
-                onClick = onPlayFmChannel,
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = categoryAccent),
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(10.dp)
-                    .size(34.dp)
-                    .shadow(4.dp, CircleShape)
+                    .padding(4.dp)
+                    .size(44.dp)
+                    .softClickable(pressScale = 0.88f, onClick = onPlayFmChannel)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "播放电台",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .shadow(4.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(categoryAccent)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "播放电台",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 

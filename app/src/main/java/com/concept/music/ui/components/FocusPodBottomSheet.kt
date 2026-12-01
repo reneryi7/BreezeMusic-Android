@@ -32,6 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -276,6 +277,8 @@ fun FocusPodBottomSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            var isDraggingAmbientSlider by remember { mutableStateOf(false) }
+
             AnimatedContent(
                 targetState = selectedSection,
                 transitionSpec = {
@@ -284,9 +287,11 @@ fun FocusPodBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    .clipToBounds()
                     .horizontalCategorySwipe(
                         currentIndex = selectedSection,
                         itemCount = 2,
+                        enabled = !isDraggingAmbientSlider,
                         onSelectIndex = { selectedSection = it }
                     ),
                 label = "focusPodSectionTransition"
@@ -680,7 +685,13 @@ fun FocusPodBottomSheet(
                                     }
                                     Slider(
                                         value = lvl,
-                                        onValueChange = { AmbientSoundManager.setChannelLevel(channel, it) },
+                                        onValueChange = {
+                                            isDraggingAmbientSlider = true
+                                            AmbientSoundManager.setChannelLevel(channel, it)
+                                        },
+                                        onValueChangeFinished = {
+                                            isDraggingAmbientSlider = false
+                                        },
                                         valueRange = 0f..1f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = podAccent,

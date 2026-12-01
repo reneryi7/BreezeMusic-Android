@@ -293,11 +293,14 @@ fun SongItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 3.dp)
             ) {
-                if (song.isLocalSong) {
+                // 单行徽章硬上限 ≤ 2，保持歌曲副标题开阔清爽
+                var badgeCount = 0
+                if (song.isLocalSong && badgeCount < 2) {
                     BadgeTag(text = "本地", color = conceptCyanAccentColor())
                     Spacer(modifier = Modifier.width(4.dp))
+                    badgeCount++
                 }
-                if (qualityLabel.isNotEmpty()) {
+                if (qualityLabel.isNotEmpty() && badgeCount < 2) {
                     val qColor = when {
                         qualityLabel == "Hi-Res" -> goldTagColor
                         song.isLocalSong && song.isLossless -> conceptCyanAccentColor()
@@ -306,8 +309,9 @@ fun SongItemRow(
                     }
                     BadgeTag(text = qualityLabel, color = qColor)
                     Spacer(modifier = Modifier.width(4.dp))
+                    badgeCount++
                 }
-                if (song.isVip) {
+                if (song.isVip && badgeCount < 2) {
                     BadgeTag(text = "VIP", color = goldTagColor)
                     Spacer(modifier = Modifier.width(4.dp))
                 }
@@ -331,7 +335,7 @@ fun SongItemRow(
         if (onMoreClick != null && !isReorderMode) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(44.dp)
                     .softClickable(onClick = onMoreClick),
                 contentAlignment = Alignment.Center
             ) {
@@ -352,7 +356,8 @@ fun PlayingAudioWaveIndicator(
     isPlaying: Boolean = true
 ) {
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    val effectiveAnimating = isPlaying && isLifecycleStarted
+    val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val effectiveAnimating = isPlaying && isLifecycleStarted && !reducedMotion
     val bar1: Float
     val bar2: Float
     val bar3: Float

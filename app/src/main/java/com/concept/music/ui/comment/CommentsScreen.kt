@@ -39,6 +39,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
@@ -78,6 +80,8 @@ import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
 import com.concept.music.data.vip.VipManager
 import androidx.compose.ui.graphics.FilterQuality
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.smoothFastScrollToItem
 import kotlinx.coroutines.flow.first
@@ -87,6 +91,7 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.VipGold
+import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
@@ -121,6 +126,7 @@ fun CommentsScreen(
     enableFloorDetail: Boolean = true,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
+    isBackHandlerEnabled: Boolean = true,
     onBack: () -> Unit,
     onTabSelected: (String) -> Unit = {},
     onLoadMore: () -> Unit = {},
@@ -163,7 +169,7 @@ fun CommentsScreen(
     }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
 
-    BackHandler {
+    BackHandler(enabled = isBackHandlerEnabled) {
         when {
             previewImageUrl != null -> previewImageUrl = null
             activeConversationChain != null -> activeConversationChainRaw = null
@@ -206,25 +212,33 @@ fun CommentsScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 4 }
     }
 
-    // 主评论层柔和视差压暗动画（保持 1.0f 满幅不内缩，杜绝边缘露白；加长至 400ms 柔顺过渡）
-    val mainLayerScale = 1f
-    val mainLayerAlpha by animateFloatAsState(
-        targetValue = if (activeFloorCommentId != null) 0.48f else 1f,
-        animationSpec = tween(durationMillis = 400, easing = ConceptMotion.GentleSpatialEnterEasing),
-        label = "mainCommentLayerAlpha"
+    // 方案 1A 真实暗幕压暗（彻底告别旧版 alpha = 0.48f 导致底层播放页透出的缺陷）
+    val commentReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val mainLayerScrimAlphaState = animateFloatAsState(
+        targetValue = if (activeFloorCommentId != null) (if (isDark) 0.34f else 0.18f) else 0f,
+        animationSpec = tween(durationMillis = if (commentReducedMotion) 80 else 280, easing = ConceptMotion.EmphasizedDecelerate),
+        label = "mainCommentLayerScrim"
+    )
+    val floorLayerScrimAlphaState = animateFloatAsState(
+        targetValue = if (activeConversationChain != null) (if (isDark) 0.34f else 0.18f) else 0f,
+        animationSpec = tween(durationMillis = if (commentReducedMotion) 80 else 280, easing = ConceptMotion.EmphasizedDecelerate),
+        label = "floorCommentLayerScrim"
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 第一层：主评论列表页（常驻底层，保持滚动状态与流畅视差）
+        // 第一层：主评论列表页（常驻底层，保持不透明舞台底色 + 真实黑色暗幕压暗）
         ConceptStageBackground(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = mainLayerScale
-                    scaleY = mainLayerScale
-                    alpha = mainLayerAlpha
+                .drawWithContent {
+                    drawContent()
+                    val scrim = mainLayerScrimAlphaState.value
+                    if (scrim > 0.005f) {
+                        drawRect(color = Color.Black.copy(alpha = scrim))
+                    }
                 }
         ) {
+            val isCommentsTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
@@ -232,6 +246,9 @@ fun CommentsScreen(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
+                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                        isScrolled = isCommentsTopBarScrolled
+                    ) {
                     TopAppBar(
                         modifier = Modifier.statusBarsPadding(),
                         windowInsets = WindowInsets(0, 0, 0, 0),
@@ -340,8 +357,9 @@ fun CommentsScreen(
                                 )
                             }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                     )
+                    }
                 },
                 bottomBar = {
                     CommentComposerBottomBar(
@@ -459,20 +477,40 @@ fun CommentsScreen(
                             )
                         }
 
-                        if (loading && comments.isEmpty()) {
+                        AnimatedContent(
+                            targetState = currentType,
+                            transitionSpec = {
+                                conceptCategoryContentTransition(if (targetState == "new") 1 else -1)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clipToBounds(),
+                            label = "commentsSortTabTransition"
+                        ) { _ ->
+                        val commentListPhase = when {
+                            loading && comments.isEmpty() -> 0
+                            errorMessage != null && comments.isEmpty() -> 1
+                            comments.isEmpty() -> 2
+                            else -> 3
+                        }
+                        Crossfade(
+                            targetState = commentListPhase,
+                            animationSpec = tween(durationMillis = 200),
+                            label = "commentsPhaseCrossfade"
+                        ) { phase ->
+                        when (phase) {
+                        0 -> {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .weight(1f),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(color = ConceptPrimary, modifier = Modifier.size(36.dp))
                             }
-                        } else if (errorMessage != null && comments.isEmpty()) {
+                        }
+                        1 -> {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .weight(1f),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(
@@ -487,7 +525,7 @@ fun CommentsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Text(
-                                        text = errorMessage,
+                                        text = errorMessage ?: "加载失败",
                                         style = MaterialTheme.typography.bodyMedium.copy(color = subText),
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                     )
@@ -500,11 +538,10 @@ fun CommentsScreen(
                                     }
                                 }
                             }
-                        } else if (comments.isEmpty()) {
+                        }
+                        2 -> {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .weight(1f),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -521,12 +558,11 @@ fun CommentsScreen(
                                     )
                                 }
                             }
-                        } else {
+                        }
+                        else -> {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .weight(1f),
+                                modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -612,32 +648,51 @@ fun CommentsScreen(
                                 }
                             }
                         }
+                        }
+                        }
+                        }
                     }
 
-                    AnimatedVisibility(
+                    ConceptSoftFloatingVisibility(
                         visible = showScrollToTop,
-                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.75f, animationSpec = ConceptMotion.expressiveSpring()),
-                        exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.75f, animationSpec = ConceptMotion.spatialPageSpring()),
+                        slideOffsetYDp = 14.dp,
+                        initialScale = 0.84f,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 18.dp, bottom = 18.dp)
-                    ) {
-                        Surface(
-                            onClick = {
-                                coroutineScope.launch { listState.smoothFastScrollToItem(0) }
-                            },
-                            shape = CircleShape,
-                            color = ConceptPrimary.copy(alpha = 0.92f),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VerticalAlignTop,
-                                    contentDescription = "返回顶部",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                    ) { progressProvider ->
+                        val scrollBtnDark = LocalIsDarkTheme.current
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .conceptSoftPopupShadow(
+                                    cornerRadius = 21.dp,
+                                    isDark = scrollBtnDark,
+                                    ambientAlphaMultiplier = 0.92f,
+                                    progressProvider = progressProvider
                                 )
+                        ) {
+                            Surface(
+                                onClick = {
+                                    coroutineScope.launch { listState.smoothFastScrollToItem(0) }
+                                },
+                                shape = CircleShape,
+                                color = ConceptPrimary,
+                                shadowElevation = 0.dp,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .graphicsLayer {
+                                        alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerticalAlignTop,
+                                        contentDescription = "返回顶部",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -645,59 +700,91 @@ fun CommentsScreen(
             }
         }
 
-        // 第二层：独立楼中楼全部回复详情页（430ms/370ms 柔和舒展右侧滑入/滑出过渡）
+        // 第二层：独立楼中楼全部回复详情页（方案 1A L1 统一 350ms/300ms 纯净视差侧滑）
         AnimatedVisibility(
             visible = activeFloorCommentId != null,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(10f),
-            enter = slideInHorizontally(
-                initialOffsetX = { fullWidth -> fullWidth },
-                animationSpec = tween(durationMillis = 430, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(animationSpec = tween(durationMillis = 340, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutHorizontally(
-                targetOffsetX = { fullWidth -> fullWidth },
-                animationSpec = tween(durationMillis = 370, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(animationSpec = tween(durationMillis = 280, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (commentReducedMotion) {
+                fadeIn(tween(90))
+            } else {
+                slideInHorizontally(
+                    initialOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            },
+            exit = if (commentReducedMotion) {
+                fadeOut(tween(80))
+            } else {
+                slideOutHorizontally(
+                    targetOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            }
         ) {
             val floorComment = activeFloorRootComment ?: lastOpenedFloorComment
             if (floorComment != null) {
-                CommentFloorDetailScreen(
-                    song = song,
-                    rootComment = floorComment,
-                    currentUserAvatar = currentUserAvatar,
-                    currentUserId = currentUserId,
-                    onBack = { activeFloorCommentId = null },
-                    onOpenConversationChain = { chain -> activeConversationChainRaw = chain },
-                    onSyncReplyCount = { actualCnt, latestReplies ->
-                        onSyncReplyCount(floorComment.id, actualCnt, latestReplies)
-                    },
-                    onPostReply = { content, replyToId, replyToUser, onResult ->
-                        onPostComment(content, replyToId ?: floorComment.id, replyToUser ?: floorComment.userName, onResult)
-                    },
-                    onLikeComment = onLikeComment,
-                    onDeleteComment = onDeleteComment,
-                    onPreviewImage = { previewImageUrl = it }
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent {
+                            drawContent()
+                            val scrim = floorLayerScrimAlphaState.value
+                            if (scrim > 0.005f) {
+                                drawRect(color = Color.Black.copy(alpha = scrim))
+                            }
+                        }
+                ) {
+                    CommentFloorDetailScreen(
+                        song = song,
+                        rootComment = floorComment,
+                        currentUserAvatar = currentUserAvatar,
+                        currentUserId = currentUserId,
+                        onBack = { activeFloorCommentId = null },
+                        onOpenConversationChain = { chain -> activeConversationChainRaw = chain },
+                        onSyncReplyCount = { actualCnt, latestReplies ->
+                            onSyncReplyCount(floorComment.id, actualCnt, latestReplies)
+                        },
+                        onPostReply = { content, replyToId, replyToUser, onResult ->
+                            onPostComment(content, replyToId ?: floorComment.id, replyToUser ?: floorComment.userName, onResult)
+                        },
+                        onLikeComment = onLikeComment,
+                        onDeleteComment = onDeleteComment,
+                        onPreviewImage = { previewImageUrl = it }
+                    )
+                }
             }
         }
 
-        // 第三层：超过四级评论点击「查看对话」进入的完整多级评论对话界面（430ms/370ms 柔和滑入/滑出）
+        // 第三层：多级评论对话界面（缓存 lastConversationChain 彻底修复退场瞬闪 Bug，统一 350ms/300ms 视差侧滑）
+        var lastConversationChain by remember { mutableStateOf<CommentConversationChain?>(null) }
+        if (activeConversationChain != null) {
+            lastConversationChain = activeConversationChain
+        }
         AnimatedVisibility(
             visible = activeConversationChain != null,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(20f),
-            enter = slideInHorizontally(
-                initialOffsetX = { fullWidth -> fullWidth },
-                animationSpec = tween(durationMillis = 430, easing = ConceptMotion.GentleSpatialEnterEasing)
-            ) + fadeIn(animationSpec = tween(durationMillis = 340, easing = ConceptMotion.GentleSpatialEnterEasing)),
-            exit = slideOutHorizontally(
-                targetOffsetX = { fullWidth -> fullWidth },
-                animationSpec = tween(durationMillis = 370, easing = ConceptMotion.GentleSpatialExitEasing)
-            ) + fadeOut(animationSpec = tween(durationMillis = 280, easing = ConceptMotion.GentleSpatialExitEasing))
+            enter = if (commentReducedMotion) {
+                fadeIn(tween(90))
+            } else {
+                slideInHorizontally(
+                    initialOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            },
+            exit = if (commentReducedMotion) {
+                fadeOut(tween(80))
+            } else {
+                slideOutHorizontally(
+                    targetOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
+                )
+            }
         ) {
-            val chain = activeConversationChain
+            val chain = activeConversationChain ?: lastConversationChain
             if (chain != null) {
                 CommentConversationDetailScreen(
                     song = song,

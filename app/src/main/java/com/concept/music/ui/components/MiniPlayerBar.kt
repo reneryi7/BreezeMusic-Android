@@ -48,6 +48,7 @@ import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.softCardClickable
@@ -108,13 +109,19 @@ fun MiniPlayerBar(
     val goldColor = if (isDark) VipGold else Color(0xFFC47F00)
 
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    val effectiveMiniPlaying = isPlaying && isLifecycleStarted && isVisibleOnScreen
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val effectiveMiniPlaying = isPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion
     val scope = rememberCoroutineScope()
     val rotationAnim = remember { Animatable(0f) }
     var wasMiniVinylPlaying by remember { mutableStateOf(effectiveMiniPlaying) }
-    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetX = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
+    }
 
-    LaunchedEffect(effectiveMiniPlaying, isPlaying) {
+    LaunchedEffect(effectiveMiniPlaying, isPlaying, reducedMotion) {
         if (effectiveMiniPlaying) {
             wasMiniVinylPlaying = true
             while (isActive) {
@@ -123,7 +130,7 @@ fun MiniPlayerBar(
                     animationSpec = tween(durationMillis = 16000, easing = LinearEasing)
                 )
             }
-        } else if (wasMiniVinylPlaying && !isPlaying && isVisibleOnScreen) {
+        } else if (wasMiniVinylPlaying && !isPlaying && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
             rotationAnim.animateTo(
                 targetValue = rotationAnim.value + 14f,
@@ -134,16 +141,33 @@ fun MiniPlayerBar(
         }
     }
 
-    val swipeThreshold = 82f
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val swipeThreshold = remember(density) { with(density) { 64.dp.toPx() } }
+    val swipePreviewThreshold = remember(density) { with(density) { 20.dp.toPx() } }
+    val maxDragPx = remember(density) { with(density) { 112.dp.toPx() } }
+
+    // 切歌兜底复位：若外部切歌导致 pointerInput 重建，自动确保位移归零绝不卡死
+    LaunchedEffect(currentSong.id) {
+        if (abs(dragOffsetX.value) > 0.1f) {
+            dragOffsetX.animateTo(
+                targetValue = 0f,
+                animationSpec = ConceptMotion.gentleBounceSpring(
+                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                )
+            )
+        }
+    }
+
     // 使用 derivedStateOf 将连续像素偏移离散化为 5 个区间状态 (-2, -1, 0, 1, 2)，手指横滑全程 0 次不必要重组
-    val swipeStage by remember {
+    val swipeStage by remember(swipeThreshold, swipePreviewThreshold) {
         derivedStateOf {
             val dx = dragOffsetX.value
             when {
                 dx <= -swipeThreshold -> -2
-                dx < -28f -> -1
+                dx < -swipePreviewThreshold -> -1
                 dx >= swipeThreshold -> 2
-                dx > 28f -> 1
+                dx > swipePreviewThreshold -> 1
                 else -> 0
             }
         }
@@ -152,20 +176,16 @@ fun MiniPlayerBar(
     val isSwipingPrev = swipeStage > 0
     val willTriggerSwitch = abs(swipeStage) == 2
 
-    val barScale by animateFloatAsState(
-        targetValue = if (willTriggerSwitch) 0.985f else 1f,
-        animationSpec = ConceptMotion.gentleBounceSpring(),
-        label = "miniBarSwipeScale"
-    )
+    LaunchedEffect(willTriggerSwitch) {
+        if (willTriggerSwitch) {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .graphicsLayer {
-                scaleX = barScale
-                scaleY = barScale
-            },
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
@@ -181,10 +201,13 @@ fun MiniPlayerBar(
                 )
                 .fillMaxWidth()
                 .height(58.dp)
-                .pointerInput(currentSong.id) {
+                .pointerInput(currentSong.id, swipeThreshold, maxDragPx) {
+                    var rawDx = 0f
                     detectHorizontalDragGestures(
+                        onDragStart = { rawDx = 0f },
                         onDragEnd = {
                             val finalOffset = dragOffsetX.value
+                            rawDx = 0f
                             when {
                                 finalOffset <= -swipeThreshold -> onNextClick()
                                 finalOffset >= swipeThreshold -> onPreviousClick()
@@ -192,19 +215,29 @@ fun MiniPlayerBar(
                             scope.launch {
                                 dragOffsetX.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = ConceptMotion.gentleBounceSpring()
+                                    animationSpec = ConceptMotion.gentleBounceSpring(
+                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                    )
                                 )
                             }
                         },
                         onDragCancel = {
+                            rawDx = 0f
                             scope.launch {
-                                dragOffsetX.animateTo(0f, ConceptMotion.gentleBounceSpring())
+                                dragOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = ConceptMotion.gentleBounceSpring(
+                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                    )
+                                )
                             }
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
+                            rawDx += dragAmount
+                            val dampened = (maxDragPx * kotlin.math.tanh((rawDx / maxDragPx).toDouble())).toFloat()
                             scope.launch {
-                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount).coerceIn(-210f, 210f))
+                                dragOffsetX.snapTo(dampened)
                             }
                         }
                     )
@@ -355,10 +388,10 @@ fun MiniPlayerBar(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                // 右侧双按钮区：圆润饱满播放/暂停与圆润播放队列按钮
+                // 右侧双按钮区：圆润饱满播放/暂停与圆润播放队列按钮（44dp 舒适触控热区，视觉图标尺寸不变）
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     MiniPlayerPlayProgressButton(
                         isPlaying = isPlaying,
@@ -370,28 +403,33 @@ fun MiniPlayerBar(
                         onTogglePlay = onTogglePlay
                     )
 
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isDark) Color.White.copy(alpha = 0.10f) else ConceptPrimary.copy(alpha = 0.11f),
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .softClickable(
                                 pressScale = 0.88f,
                                 pressAlpha = 0.80f,
                                 onClick = onQueueClick
                             )
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            val iconTint = if (isDark) Color.White.copy(alpha = 0.90f) else ConceptPrimary
-                            Canvas(modifier = Modifier.size(18.dp)) {
-                                val w = size.width
-                                val h = size.height
-                                val stroke = 2.1.dp.toPx()
-                                drawLine(iconTint, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.80f, h * 0.26f), stroke, StrokeCap.Round)
-                                drawLine(iconTint, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.62f, h * 0.50f), stroke, StrokeCap.Round)
-                                drawLine(iconTint, Offset(w * 0.16f, h * 0.74f), Offset(w * 0.48f, h * 0.74f), stroke, StrokeCap.Round)
-                                drawCircle(ConceptCyanAccent, radius = 2.6.dp.toPx(), center = Offset(w * 0.72f, h * 0.74f))
-                                drawLine(ConceptCyanAccent, Offset(w * 0.80f, h * 0.74f), Offset(w * 0.80f, h * 0.40f), stroke * 0.9f, StrokeCap.Round)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isDark) Color.White.copy(alpha = 0.10f) else ConceptPrimary.copy(alpha = 0.11f),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                val iconTint = if (isDark) Color.White.copy(alpha = 0.90f) else ConceptPrimary
+                                Canvas(modifier = Modifier.size(18.dp)) {
+                                    val w = size.width
+                                    val h = size.height
+                                    val stroke = 2.1.dp.toPx()
+                                    drawLine(iconTint, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.80f, h * 0.26f), stroke, StrokeCap.Round)
+                                    drawLine(iconTint, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.62f, h * 0.50f), stroke, StrokeCap.Round)
+                                    drawLine(iconTint, Offset(w * 0.16f, h * 0.74f), Offset(w * 0.48f, h * 0.74f), stroke, StrokeCap.Round)
+                                    drawCircle(ConceptCyanAccent, radius = 2.6.dp.toPx(), center = Offset(w * 0.72f, h * 0.74f))
+                                    drawLine(ConceptCyanAccent, Offset(w * 0.80f, h * 0.74f), Offset(w * 0.80f, h * 0.40f), stroke * 0.9f, StrokeCap.Round)
+                                }
                             }
                         }
                     }
@@ -412,24 +450,22 @@ private fun MiniPlayerPlayProgressButton(
     onTogglePlay: () -> Unit
 ) {
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    var sampledPositionMs by remember { mutableLongStateOf(positionProvider()) }
+    // 延迟至 drawBehind 阶段读取进度状态，播放中 5Hz 采样零重组开销
+    val sampledPositionMsState = remember { mutableLongStateOf(positionProvider()) }
     LaunchedEffect(initialPositionMs) {
-        sampledPositionMs = positionProvider()
+        sampledPositionMsState.longValue = positionProvider()
     }
     LaunchedEffect(isPlaying, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
         if (isPlaying && isLifecycleStarted && isVisibleOnScreen) {
             while (isActive) {
-                sampledPositionMs = positionProvider()
+                sampledPositionMsState.longValue = positionProvider()
                 kotlinx.coroutines.delay(200L)
             }
         } else if (isVisibleOnScreen) {
-            sampledPositionMs = positionProvider()
+            sampledPositionMsState.longValue = positionProvider()
         }
     }
 
-    val progressFraction = if (durationMs > 0L) {
-        (sampledPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
     val playPauseMorph by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
         animationSpec = ConceptMotion.expressiveSpring(),
@@ -441,7 +477,7 @@ private fun MiniPlayerPlayProgressButton(
 
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(44.dp)
             .softClickable(
                 pressScale = 0.88f,
                 pressAlpha = 0.85f,
@@ -449,6 +485,10 @@ private fun MiniPlayerPlayProgressButton(
             ),
         contentAlignment = Alignment.Center
     ) {
+        Box(
+            modifier = Modifier.size(40.dp),
+            contentAlignment = Alignment.Center
+        ) {
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
@@ -461,6 +501,9 @@ private fun MiniPlayerPlayProgressButton(
                         listOf(ConceptPrimary, ConceptCyanAccent, ConceptPrimary)
                     )
                     onDrawBehind {
+                        val progressFraction = if (durationMs > 0L) {
+                            (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
                         drawCircle(
                             color = trackColor,
                             style = trackStroke
@@ -491,6 +534,7 @@ private fun MiniPlayerPlayProgressButton(
                     color = Color.White
                 )
             }
+        }
         }
     }
 }

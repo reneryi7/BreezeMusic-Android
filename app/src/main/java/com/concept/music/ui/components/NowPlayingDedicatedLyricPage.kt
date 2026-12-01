@@ -135,7 +135,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.readableOnDarkSurface
@@ -257,7 +256,14 @@ internal fun RedesignedDedicatedLyricPage(
                     onClick = onReturnToCover
                 )
         ) {
-            if (timeline.isEmpty) {
+            Crossfade(
+                targetState = timeline.isEmpty,
+                animationSpec = tween(durationMillis = 200),
+                modifier = Modifier.fillMaxSize(),
+                label = "dedicatedLyricEmptyCrossfade"
+            ) { isLyricEmpty ->
+            Box(modifier = Modifier.fillMaxSize()) {
+            if (isLyricEmpty) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -378,6 +384,34 @@ internal fun RedesignedDedicatedLyricPage(
                         .align(Alignment.Center)
                         .then(if (isLargeScreen) Modifier.widthIn(max = 560.dp) else Modifier)
                         .fillMaxSize()
+                        .graphicsLayer {
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val fadeH = (size.height * 0.12f).coerceIn(28.dp.toPx(), 72.dp.toPx())
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    1.0f to Color.Black,
+                                    startY = 0f,
+                                    endY = fadeH
+                                ),
+                                size = Size(size.width, fadeH),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Black,
+                                    1.0f to Color.Transparent,
+                                    startY = (size.height - fadeH).coerceAtLeast(0f),
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(0f, (size.height - fadeH).coerceAtLeast(0f)),
+                                size = Size(size.width, fadeH),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            )
+                        }
                         .pointerInput(onReturnToCover) {
                             detectTapGestures(onTap = { onReturnToCover() })
                         }
@@ -617,6 +651,7 @@ internal fun RedesignedDedicatedLyricPage(
                                     color = activePrimaryColor,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                                 )
                             }
@@ -651,39 +686,46 @@ internal fun RedesignedDedicatedLyricPage(
                                         )
                                     )
                             )
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = activePrimaryColor.copy(alpha = 0.28f),
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                                    .heightIn(min = 42.dp)
+                                    .softClickable(pressScale = 0.90f) {
                                         isUserScrubbing = false
                                         if (targetTimelineItem != null) {
                                             seekToTimelineItem(targetTimelineItem)
                                         }
                                     }
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = activePrimaryColor.copy(alpha = 0.28f)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "跳转播放",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        text = "播放",
-                                        color = Color.White,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "跳转播放",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text(
+                                            text = "播放",
+                                            color = Color.White,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+            }
             }
 
             // 手机端：保持屏幕右侧偏下黄金拇指区竖向按钮组；平板端：统一整合进下方居中紧凑控播栏，避免按钮散落与遮挡右侧空白点击返回区

@@ -106,6 +106,7 @@ fun ResourceCommentsScreen(
     resourceTitle: String,
     resourceSubtitle: String = "",
     resourceCoverUrl: String = "",
+    isBackHandlerEnabled: Boolean = true,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -178,6 +179,7 @@ fun ResourceCommentsScreen(
         enableFloorDetail = false,
         errorMessage = errorMsg,
         onRetry = { loadPage(targetPage = 1, reset = true) },
+        isBackHandlerEnabled = isBackHandlerEnabled,
         onBack = onBack,
         onTabSelected = { newType ->
             if (commentType != newType) {

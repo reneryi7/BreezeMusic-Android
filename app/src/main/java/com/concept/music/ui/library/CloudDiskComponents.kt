@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +57,9 @@ import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
@@ -93,7 +96,8 @@ internal fun CloudDiskTabContent(
     onLogin: () -> Unit = {},
     onPlaySong: (Song, List<Song>) -> Unit,
     onAddNextPlay: (Song) -> Unit = {},
-    onOpenSongActions: ((Song) -> Unit)? = null
+    onOpenSongActions: ((Song) -> Unit)? = null,
+    onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -118,6 +122,14 @@ internal fun CloudDiskTabContent(
 
     val listState = rememberLazyListState()
     val pullRefreshState = rememberPullToRefreshState()
+    LaunchedEffect(listState, isLoggedIn) {
+        if (!isLoggedIn) {
+            onTopScrolledChanged(false)
+        } else {
+            snapshotFlow { listState.canScrollBackward }
+                .collect { onTopScrolledChanged(it) }
+        }
+    }
 
     LaunchedEffect(isLoggedIn) {
         if (isLoggedIn) {
@@ -474,21 +486,34 @@ internal fun CloudDiskTabContent(
         }
 
         // 批量操作底部浮动栏
-        AnimatedVisibility(
+        ConceptSoftFloatingVisibility(
             visible = selectionMode,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            slideOffsetYDp = 32.dp,
             modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
+        ) { progressProvider ->
             val selectedItems = remember(summary.songs, selectedKvIds) {
                 summary.songs.filter { it.kvId in selectedKvIds }
             }
-            Surface(
-                color = if (isDark) Color(0xFF131B2A).copy(alpha = 0.97f) else Color.White.copy(alpha = 0.97f),
-                shadowElevation = 12.dp,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .conceptSoftPopupShadow(
+                        cornerRadius = 24.dp,
+                        isDark = isDark,
+                        ambientAlphaMultiplier = 0.85f,
+                        progressProvider = progressProvider
+                    )
             ) {
+                Surface(
+                    color = if (isDark) Color(0xFF131B2A) else Color.White,
+                    shadowElevation = 0.dp,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                        }
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -535,6 +560,7 @@ internal fun CloudDiskTabContent(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -996,45 +1022,58 @@ internal fun CloudSongRowCard(
                             modifier = Modifier.size(19.dp)
                         )
                     }
-                    DropdownMenu(
+                    com.concept.music.ui.components.ConceptAnchoredPopup(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("下一首播放") },
-                            leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayNext()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("添加到歌单") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist()
-                            }
-                        )
-                        if (onMoreActions != null) {
-                            DropdownMenuItem(
-                                text = { Text("更多歌曲详情") },
-                                leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                        onDismissRequest = { menuExpanded = false },
+                        width = 178.dp,
+                        alignment = Alignment.TopEnd,
+                        anchorOffsetY = 38.dp,
+                        cornerRadius = 18.dp
+                    ) { requestAnimatedDismiss ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                text = "下一首播放",
+                                icon = Icons.Rounded.QueuePlayNext,
                                 onClick = {
-                                    menuExpanded = false
-                                    onMoreActions()
+                                    requestAnimatedDismiss { onPlayNext() }
+                                }
+                            )
+                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                text = "添加到歌单",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                onClick = {
+                                    requestAnimatedDismiss { onAddToPlaylist() }
+                                }
+                            )
+                            if (onMoreActions != null) {
+                                com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                    text = "更多歌曲详情",
+                                    icon = Icons.Rounded.Info,
+                                    onClick = {
+                                        requestAnimatedDismiss { onMoreActions() }
+                                    }
+                                )
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                            )
+                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                text = "从云盘永久删除",
+                                icon = Icons.Rounded.DeleteOutline,
+                                tint = ConceptCoralAccent,
+                                iconTint = ConceptCoralAccent,
+                                onClick = {
+                                    requestAnimatedDismiss { onDelete() }
                                 }
                             )
                         }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("从云盘永久删除", color = ConceptCoralAccent, fontWeight = FontWeight.Bold) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = ConceptCoralAccent) },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            }
-                        )
                     }
                 }
             }

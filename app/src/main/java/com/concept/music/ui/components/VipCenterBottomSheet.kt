@@ -68,11 +68,17 @@ fun VipCenterScreen(
     onRefresh: () -> Unit,
     onLogin: () -> Unit
 ) {
+    val vipScrollState = rememberScrollState()
+    val isVipTopBarScrolled by remember { derivedStateOf { vipScrollState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isVipTopBarScrolled
+                ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -122,6 +128,7 @@ fun VipCenterScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             Box(
@@ -143,7 +150,7 @@ fun VipCenterScreen(
                         .widthIn(max = if (vipAdaptive.useTwoPaneDetailLayout) 1140.dp else 760.dp)
                         .fillMaxSize()
                         .padding(horizontal = if (vipAdaptive.useTwoPaneDetailLayout) 24.dp else 16.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(vipScrollState)
                         .navigationBarsPadding()
                         .padding(top = 6.dp, bottom = 80.dp)
                 )
@@ -166,6 +173,11 @@ fun VipCenterBottomSheet(
 ) {
     val vipAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val useCenteredVipPanel = vipAdaptive.isLargeScreenDevice && vipAdaptive.isLandscapeWindow
+    val vipSheetShape = if (useCenteredVipPanel) {
+        RoundedCornerShape(26.dp)
+    } else {
+        RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    }
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
         onDismissStart = onDismissStart,
@@ -173,13 +185,23 @@ fun VipCenterBottomSheet(
         zIndex = 88f
     ) {
         Surface(
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = vipSheetShape,
             color = conceptSheetContainerColor(),
             contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = 24.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+            modifier = if (useCenteredVipPanel) {
+                Modifier
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.84f)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+            }
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(

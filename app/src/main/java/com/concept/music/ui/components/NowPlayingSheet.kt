@@ -137,7 +137,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.conceptSheetSpringEntrance
 import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
@@ -300,6 +299,7 @@ fun NowPlayingSheet(
     climaxUnlockedForCurrentSong: Boolean = false,
     accompanyModeEnabled: Boolean = false,
     onDismiss: () -> Unit,
+    onDismissByGesture: () -> Unit = onDismiss,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -627,13 +627,19 @@ fun NowPlayingSheet(
     SystemBarAppearanceEffect(forceDarkBars = true)
 
     val sheetDragScope = rememberCoroutineScope()
-    val verticalDragAnim = remember { Animatable(0f) }
+    val verticalDragAnim = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
+    }
+    val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
 
-    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页或熄屏时自动挂起旋转循环
+    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页或熄屏、开启减弱动态效果时自动挂起旋转循环
     val rotationAnim = remember(song.id) { Animatable(0f) }
     var wasVinylPlaying by remember(song.id) { mutableStateOf(isPlaying) }
-    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL
-    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, song.id, coverStyle) {
+    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && !playerReducedMotion && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL
+    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, playerReducedMotion, song.id, coverStyle) {
         if (coverStyle == CoverStyle.VINYL) {
             if (shouldSpinVinyl) {
                 wasVinylPlaying = true
@@ -950,10 +956,11 @@ fun NowPlayingSheet(
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                val dismissDragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(showLyricView, dismissSlideTargetPx) {
+                        .pointerInput(showLyricView, dismissSlideTargetPx, dismissDragThresholdPx) {
                             detectVerticalDragGestures(
                                 onVerticalDrag = { change, dragAmount ->
                                     if (dragAmount > 0f || verticalDragAnim.value > 0f) {
@@ -969,25 +976,29 @@ fun NowPlayingSheet(
                                     sheetDragScope.launch {
                                         verticalDragAnim.animateTo(
                                             targetValue = 0f,
-                                            animationSpec = ConceptMotion.gentleBounceSpring()
+                                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                            )
                                         )
                                     }
                                 },
                                 onDragEnd = {
-                                    if (verticalDragAnim.value > 145f) {
+                                    if (verticalDragAnim.value > dismissDragThresholdPx) {
                                         sheetDragScope.launch {
                                             verticalDragAnim.animateTo(
                                                 targetValue = dismissSlideTargetPx,
-                                                animationSpec = tween(durationMillis = 340, easing = ConceptMotion.GentleSpatialExitEasing)
+                                                animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
                                             )
-                                            onDismiss()
-                                            verticalDragAnim.snapTo(0f)
+                                            // 严禁调用 snapTo(0f)，直接通知宿主页以 ExitTransition.None 卸载，彻底消除末尾闪回与二次下滑
+                                            onDismissByGesture()
                                         }
                                     } else {
                                         sheetDragScope.launch {
                                             verticalDragAnim.animateTo(
                                                 targetValue = 0f,
-                                                animationSpec = ConceptMotion.gentleBounceSpring()
+                                                animationSpec = ConceptMotion.gentleBounceSpring(
+                                                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                )
                                             )
                                         }
                                     }
@@ -1050,7 +1061,67 @@ fun NowPlayingSheet(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .pointerInput(showLyricView, dismissSlideTargetPx, dismissDragThresholdPx) {
+                            if (showLyricView) return@pointerInput
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var totalX = 0f
+                                var totalY = 0f
+                                var lockedVertical = false
+                                var aborted = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    val delta = change.position - change.previousPosition
+                                    if (!lockedVertical) {
+                                        if (change.isConsumed) {
+                                            aborted = true
+                                            break
+                                        }
+                                        totalX += delta.x
+                                        totalY += delta.y
+                                        if (abs(totalX) > touchSlop && abs(totalX) >= abs(totalY) * 0.85f) {
+                                            aborted = true
+                                            break
+                                        }
+                                        if (totalY > touchSlop && totalY > abs(totalX) * 1.3f) {
+                                            lockedVertical = true
+                                        }
+                                    }
+                                    if (lockedVertical) {
+                                        change.consume()
+                                        sheetDragScope.launch {
+                                            verticalDragAnim.snapTo(
+                                                (verticalDragAnim.value + delta.y * 0.90f).coerceAtLeast(0f)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (lockedVertical && !aborted) {
+                                    if (verticalDragAnim.value > dismissDragThresholdPx) {
+                                        sheetDragScope.launch {
+                                            verticalDragAnim.animateTo(
+                                                targetValue = dismissSlideTargetPx,
+                                                animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
+                                            )
+                                            onDismissByGesture()
+                                        }
+                                    } else {
+                                        sheetDragScope.launch {
+                                            verticalDragAnim.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = ConceptMotion.gentleBounceSpring(
+                                                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
                     label = "coverVsLyricStage"
                 ) { isLyricPage ->
                     if (!isLyricPage) {
@@ -1454,14 +1525,14 @@ private fun RedesignedTopHeaderBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (isLargeScreen) 44.dp else 36.dp),
+                .heightIn(min = 44.dp),
             contentAlignment = Alignment.Center
         ) {
             IconButton(
                 onClick = onBackOrDismiss,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .size(if (isLargeScreen) 44.dp else 36.dp)
+                    .size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1523,7 +1594,7 @@ private fun RedesignedTopHeaderBar(
                 onClick = onShareClick,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .size(if (isLargeScreen) 44.dp else 36.dp)
+                    .size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Share,
@@ -1700,6 +1771,7 @@ private fun RedesignedTopHeaderBar(
                             color = ConceptPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }

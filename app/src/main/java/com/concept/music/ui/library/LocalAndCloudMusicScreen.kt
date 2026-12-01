@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -235,11 +236,15 @@ fun LocalAndCloudMusicScreen(
     val isLocalSelecting = activeTab == LocalCloudDefaultTab.LOCAL && localSelectionMode
     val isCloudSelecting = activeTab == LocalCloudDefaultTab.CLOUD && cloudSelectionMode
     val isAnySelecting = isLocalSelecting || isCloudSelecting
+    var isLocalCloudTopBarScrolled by remember { mutableStateOf(false) }
 
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                ConceptScrollAwareTopBarContainer(
+                    isScrolled = isLocalCloudTopBarScrolled
+                ) {
                 TopAppBar(
                     navigationIcon = {
                         IconButton(
@@ -362,75 +367,106 @@ fun LocalAndCloudMusicScreen(
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                                DropdownMenu(
+                                com.concept.music.ui.components.ConceptAnchoredPopup(
                                     expanded = showMoreMenu,
                                     onDismissRequest = { showMoreMenu = false },
-                                    modifier = Modifier.background(conceptSheetContainerColor(), RoundedCornerShape(18.dp))
-                                ) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = cyanAccent, modifier = Modifier.size(19.dp)) },
-                                        text = { Text("选择音乐文件夹导入", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            launchFolderPickerWithPermissionCheck("music")
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = ConceptPrimary, modifier = Modifier.size(19.dp)) },
-                                        text = { Text("导入独立歌词目录 (.lrc/.krc)", fontSize = 13.5.sp) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            launchFolderPickerWithPermissionCheck("lyric")
-                                        }
-                                    )
-                                    if (localFolders.isNotEmpty()) {
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(19.dp)) },
-                                            text = { Text("重新扫描全部本地目录", fontSize = 13.5.sp) },
+                                    width = 248.dp,
+                                    alignment = Alignment.TopEnd,
+                                    anchorOffsetY = 44.dp,
+                                    cornerRadius = 18.dp
+                                ) { requestAnimatedDismiss ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                            text = "选择音乐文件夹导入",
+                                            icon = Icons.Rounded.CreateNewFolder,
+                                            iconTint = cyanAccent,
                                             onClick = {
-                                                showMoreMenu = false
-                                                viewModel.rescanAllLocalMusic { _, msg ->
-                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                }
+                                                requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("music") }
                                             }
                                         )
-                                    }
-
-                                    if (activeTab == LocalCloudDefaultTab.CLOUD && isLoggedIn) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                        if (cloudSummary.songs.isNotEmpty()) {
-                                            DropdownMenuItem(
-                                                leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(19.dp)) },
-                                                text = { Text("批量管理云盘曲目", fontSize = 13.5.sp) },
+                                        com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                            text = "导入独立歌词目录 (.lrc/.krc)",
+                                            icon = Icons.Rounded.Lyrics,
+                                            iconTint = ConceptPrimary,
+                                            onClick = {
+                                                requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("lyric") }
+                                            }
+                                        )
+                                        if (localFolders.isNotEmpty()) {
+                                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                text = "重新扫描全部本地目录",
+                                                icon = Icons.Rounded.Refresh,
                                                 onClick = {
-                                                    showMoreMenu = false
-                                                    cloudSelectionMode = true
-                                                    cloudSelectedKvIds = emptySet()
+                                                    requestAnimatedDismiss {
+                                                        viewModel.rescanAllLocalMusic { _, msg ->
+                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
                                                 }
                                             )
                                         }
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = cyanAccent, modifier = Modifier.size(19.dp)) },
-                                            text = { Text(if (cloudLoading) "云盘同步中..." else "刷新音乐云盘", fontSize = 13.5.sp) },
-                                            enabled = !cloudLoading,
-                                            onClick = {
-                                                showMoreMenu = false
-                                                viewModel.loadCloudDisk(force = true)
+
+                                        if (activeTab == LocalCloudDefaultTab.CLOUD && isLoggedIn) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                            )
+                                            if (cloudSummary.songs.isNotEmpty()) {
+                                                com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                    text = "批量管理云盘曲目",
+                                                    icon = Icons.Rounded.Checklist,
+                                                    onClick = {
+                                                        requestAnimatedDismiss {
+                                                            cloudSelectionMode = true
+                                                            cloudSelectedKvIds = emptySet()
+                                                        }
+                                                    }
+                                                )
                                             }
+                                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                text = if (cloudLoading) "云盘同步中..." else "刷新音乐云盘",
+                                                icon = Icons.Rounded.CloudSync,
+                                                iconTint = cyanAccent,
+                                                enabled = !cloudLoading,
+                                                onClick = {
+                                                    requestAnimatedDismiss { viewModel.loadCloudDisk(force = true) }
+                                                }
+                                            )
+                                        }
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                                         )
-                                    }
 
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                                    val nextDefaultTab = if (defaultTab == LocalCloudDefaultTab.LOCAL) {
-                                        LocalCloudDefaultTab.CLOUD
-                                    } else {
-                                        LocalCloudDefaultTab.LOCAL
-                                    }
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null, tint = ConceptCoralAccent, modifier = Modifier.size(19.dp)) },
-                                        text = {
-                                            Column {
+                                        val nextDefaultTab = if (defaultTab == LocalCloudDefaultTab.LOCAL) {
+                                            LocalCloudDefaultTab.CLOUD
+                                        } else {
+                                            LocalCloudDefaultTab.LOCAL
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .softClickable(pressScale = 0.97f, pressAlpha = 0.85f) {
+                                                    requestAnimatedDismiss {
+                                                        viewModel.setLocalCloudDefaultTab(nextDefaultTab)
+                                                        Toast.makeText(context, "已将默认显示页设为「${nextDefaultTab.label}」", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = ConceptCoralAccent, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text("默认显示页：${defaultTab.label}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                                 Text(
                                                     text = "点击切换为默认打开「${nextDefaultTab.label}」",
@@ -438,25 +474,34 @@ fun LocalAndCloudMusicScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                        },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            viewModel.setLocalCloudDefaultTab(nextDefaultTab)
-                                            Toast.makeText(context, "已将默认显示页设为「${nextDefaultTab.label}」", Toast.LENGTH_SHORT).show()
                                         }
-                                    )
 
-                                    DropdownMenuItem(
-                                        leadingIcon = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .softClickable(pressScale = 0.97f, pressAlpha = 0.85f) {
+                                                    val next = !onlineLyricFallback
+                                                    requestAnimatedDismiss {
+                                                        viewModel.setLocalOnlineLyricFallback(next)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (next) "已开启本地缺歌词联网兜底匹配" else "已关闭联网歌词兜底，仅读本地歌词",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Icon(
                                                 imageVector = if (onlineLyricFallback) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                                 contentDescription = null,
                                                 tint = if (onlineLyricFallback) ConceptMintAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(18.dp)
                                             )
-                                        },
-                                        text = {
-                                            Column {
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text("缺歌词时自动联网匹配", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                                 Text(
                                                     text = if (onlineLyricFallback) "已开启（优先本地/内嵌歌词）" else "已关闭（仅使用本地歌词）",
@@ -464,24 +509,15 @@ fun LocalAndCloudMusicScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                        },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            val next = !onlineLyricFallback
-                                            viewModel.setLocalOnlineLyricFallback(next)
-                                            Toast.makeText(
-                                                context,
-                                                if (next) "已开启本地缺歌词联网兜底匹配" else "已关闭联网歌词兜底，仅读本地歌词",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             Column(
@@ -546,7 +582,8 @@ fun LocalAndCloudMusicScreen(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .clipToBounds(),
                     label = "localVsCloudPageTransition"
                 ) { tab ->
                     when (tab) {
@@ -625,7 +662,8 @@ fun LocalAndCloudMusicScreen(
                                 },
                                 onPlaySong = onPlaySong,
                                 onAddNextPlay = onAddNextPlay,
-                                onOpenSongActions = onOpenSongActions
+                                onOpenSongActions = onOpenSongActions,
+                                onTopScrolledChanged = { isLocalCloudTopBarScrolled = it }
                             )
                         }
 
@@ -643,7 +681,8 @@ fun LocalAndCloudMusicScreen(
                                 onLogin = onLogin,
                                 onPlaySong = onPlaySong,
                                 onAddNextPlay = onAddNextPlay,
-                                onOpenSongActions = onOpenSongActions
+                                onOpenSongActions = onOpenSongActions,
+                                onTopScrolledChanged = { isLocalCloudTopBarScrolled = it }
                             )
                         }
                     }

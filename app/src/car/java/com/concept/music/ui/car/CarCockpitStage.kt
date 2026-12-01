@@ -116,40 +116,113 @@ internal fun CarCockpitStage(
     onQuickStartFm: () -> Unit,
     onOpenQrLogin: () -> Unit
 ) {
-    if (isNightEyeCareMode) {
-        CarNightEyeCareStage(
-            song = playerState.currentSong,
-            isPlaying = playerState.isPlaying,
-            lyricData = playerState.currentLyric,
-            currentLyricIndex = playerState.currentLyricIndex,
-            onExitNightEyeCare = onToggleNightEyeCare,
-            onTogglePlay = onTogglePlay,
-            onPrevious = onPrevious,
-            onNext = onNext
-        )
-        return
+    val stageMode = when {
+        isNightEyeCareMode -> 0
+        playerState.currentSong == null -> 1
+        else -> 2
     }
+    androidx.compose.animation.Crossfade(
+        targetState = stageMode,
+        animationSpec = tween(durationMillis = 220),
+        label = "carCockpitStageCrossfade"
+    ) { mode ->
+        when (mode) {
+            0 -> {
+                CarNightEyeCareStage(
+                    song = playerState.currentSong,
+                    isPlaying = playerState.isPlaying,
+                    lyricData = playerState.currentLyric,
+                    currentLyricIndex = playerState.currentLyricIndex,
+                    onExitNightEyeCare = onToggleNightEyeCare,
+                    onTogglePlay = onTogglePlay,
+                    onPrevious = onPrevious,
+                    onNext = onNext
+                )
+            }
+            1 -> {
+                CarWelcomeEmptyStage(
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    onQuickStartFm = onQuickStartFm,
+                    onOpenDrawer = onOpenDrawer,
+                    onOpenQrLogin = onOpenQrLogin,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+            else -> {
+                val currentSong = playerState.currentSong ?: return@Crossfade
+                CarCockpitActiveMainStage(
+                    currentSong = currentSong,
+                    layoutSpec = layoutSpec,
+                    renderCaps = renderCaps,
+                    playerState = playerState,
+                    smoothPositionProvider = smoothPositionProvider,
+                    isFavorite = isFavorite,
+                    cabinMode = cabinMode,
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    isDrawerOpen = isDrawerOpen,
+                    activeDrawer = activeDrawer,
+                    onToggleNightEyeCare = onToggleNightEyeCare,
+                    onTogglePlay = onTogglePlay,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onSeekTo = onSeekTo,
+                    onSeekToLyricLine = onSeekToLyricLine,
+                    onToggleFavorite = onToggleFavorite,
+                    onDislikeFmSong = onDislikeFmSong,
+                    onToggleCoverStyle = onToggleCoverStyle,
+                    onToggleTranslation = onToggleTranslation,
+                    onTogglePhonetic = onTogglePhonetic,
+                    onOpenQualityPicker = onOpenQualityPicker,
+                    onOpenCabinAcoustic = onOpenCabinAcoustic,
+                    onOpenSettings = onOpenSettings,
+                    onOpenDrawer = onOpenDrawer
+                )
+            }
+        }
+    }
+}
 
-    val currentSong = playerState.currentSong
-    if (currentSong == null) {
-        CarWelcomeEmptyStage(
-            accentPrimary = accentPrimary,
-            accentSecondary = accentSecondary,
-            onQuickStartFm = onQuickStartFm,
-            onOpenDrawer = onOpenDrawer,
-            onOpenQrLogin = onOpenQrLogin,
-            onOpenSettings = onOpenSettings
-        )
-        return
-    }
+@Composable
+private fun CarCockpitActiveMainStage(
+    currentSong: Song,
+    layoutSpec: CarCockpitLayoutSpec,
+    renderCaps: CarRenderCapabilities,
+    playerState: PlayerUiState,
+    smoothPositionProvider: () -> Long,
+    isFavorite: Boolean,
+    cabinMode: CarCabinAcousticMode,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    isDrawerOpen: Boolean,
+    activeDrawer: CarDrawerType?,
+    onToggleNightEyeCare: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSeekToLyricLine: (Int) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDislikeFmSong: () -> Unit,
+    onToggleCoverStyle: () -> Unit,
+    onToggleTranslation: () -> Unit,
+    onTogglePhonetic: () -> Unit,
+    onOpenQualityPicker: () -> Unit,
+    onOpenCabinAcoustic: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDrawer: (CarDrawerType) -> Unit
+) {
 
     val isStarted = rememberIsLifecycleStarted()
+    val carReducedMotion = LocalReducedMotionEnabled.current
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playerState.isPlaying, playerState.coverStyle, isStarted, renderCaps.enableAnimatedBackground) {
+    LaunchedEffect(playerState.isPlaying, playerState.coverStyle, isStarted, renderCaps.enableAnimatedBackground, carReducedMotion) {
         if (playerState.isPlaying &&
             playerState.coverStyle == CoverStyle.VINYL &&
             isStarted &&
-            renderCaps.enableAnimatedBackground
+            renderCaps.enableAnimatedBackground &&
+            !carReducedMotion
         ) {
             var lastNanos = 0L
             val rawIntervalNanos = if (renderCaps.backgroundMaxFps > 0) (1_000_000_000L / renderCaps.backgroundMaxFps) else 33_333_333L
@@ -220,15 +293,20 @@ internal fun CarCockpitStage(
                             .padding(end = 22.dp)
                     )
 
-                    // 右区 55%：光学景深巨幕 KRC 逐字提词器 + 右边缘悬浮音源胶囊条
+                    // 右区 55%：光学景深巨幕 KRC 逐字提词器 + 右边缘悬浮音源胶囊条（临界阻尼 1.0f 零回弹）
                     val lyricRecedeScale by animateFloatAsState(
-                        targetValue = if (isDrawerOpen) 0.94f else 1f,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                        targetValue = if (isDrawerOpen && !carReducedMotion) 0.94f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = ConceptMotion.SPATIAL_PAGE_STIFFNESS,
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                        ),
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
                         label = "carLyricRecedeScale"
                     )
                     val lyricRecedeAlpha by animateFloatAsState(
                         targetValue = if (isDrawerOpen) 0.20f else 1f,
-                        animationSpec = tween(260),
+                        animationSpec = tween(220, easing = ConceptMotion.EmphasizedDecelerate),
                         label = "carLyricRecedeAlpha"
                     )
                     Row(

@@ -184,8 +184,7 @@ internal fun AboutAppSectionContent(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { openExternalUrl(context, ProjectLinks.GITHUB_REPO_URL) }
+                            .softCardClickable(shape = RoundedCornerShape(16.dp)) { openExternalUrl(context, ProjectLinks.GITHUB_REPO_URL) }
                     ) {
                         Row(
                             modifier = Modifier
@@ -238,8 +237,7 @@ internal fun AboutAppSectionContent(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
+                                        .softCardClickable(shape = CircleShape) {
                                             if (copyTextToClipboard(context, "项目仓库地址", ProjectLinks.GITHUB_REPO_URL)) {
                                                 Toast.makeText(context, "已复制仓库链接", Toast.LENGTH_SHORT).show()
                                             }
@@ -269,8 +267,7 @@ internal fun AboutAppSectionContent(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onOpenChangelog)
+                            .softCardClickable(shape = RoundedCornerShape(16.dp), onClick = onOpenChangelog)
                     ) {
                         Row(
                             modifier = Modifier
@@ -639,8 +636,7 @@ internal fun ChangelogVersionAccordionCard(
         shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onToggleExpand)
+            .softCardClickable(shape = RoundedCornerShape(22.dp), onClick = onToggleExpand)
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(

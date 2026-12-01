@@ -43,6 +43,7 @@ fun CreatePlaylistDialog(
             contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = 24.dp,
             modifier = modifier
+                .imePadding()
                 .fillMaxWidth(0.88f)
                 .widthIn(max = 400.dp)
                 .wrapContentHeight()

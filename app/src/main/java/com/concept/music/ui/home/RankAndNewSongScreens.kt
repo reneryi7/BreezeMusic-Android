@@ -42,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -192,10 +193,16 @@ fun RankDetailScreen(
         base
     }
 
+    val rankListState = rememberLazyListState()
+    val isRankTopBarScrolled by remember { derivedStateOf { rankListState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isRankTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Text(
@@ -250,12 +257,12 @@ fun RankDetailScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             val currentQuickIndex = remember(quickSwitchRanks, currentRank) {
                 quickSwitchRanks.indexOfFirst { it.rankId == currentRank.rankId }.coerceAtLeast(0)
             }
-            val rankListState = rememberLazyListState()
             val displayedRankSongs by rememberProgressiveSongList(
                 sourceSongs = filteredSongs,
                 listState = rankListState,
@@ -279,6 +286,10 @@ fun RankDetailScreen(
                 }
             }
             val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+            val rankSwitchAnimMod = rememberCategorySwitchGraphicModifier(
+                selectedIndex = currentQuickIndex,
+                applyMotionBlur = false
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -416,11 +427,17 @@ fun RankDetailScreen(
                         }
                     }
 
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clipToBounds()
+                    ) {
                     LazyColumn(
                         state = rankListState,
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxSize()
+                            .then(rankSwitchAnimMod),
                         contentPadding = PaddingValues(bottom = 112.dp)
                     ) {
                         item {
@@ -490,82 +507,79 @@ fun RankDetailScreen(
                             }
                         }
                     }
+                    }
                 }
             } else {
-            LazyColumn(
-                state = rankListState,
+            Column(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxSize()
-                    .horizontalCategorySwipe(
-                        currentIndex = currentQuickIndex,
-                        itemCount = quickSwitchRanks.size,
-                        onSelectIndex = { nextIdx ->
-                            quickSwitchRanks.getOrNull(nextIdx)?.let { nextRank ->
-                                selectedRankId = nextRank.rankId
-                            }
-                        }
-                    ),
-                contentPadding = PaddingValues(bottom = 112.dp)
             ) {
-                // 1. 开放式横向榜单快选条（无胶囊外壳，底部彩色滑动指示横条 + 触屏左右滑动联动）
+                // L1 固定横向榜单快选条（支持动态边缘淡出与居中滚屏，绝不随 L2 手势晃动）
                 if (quickSwitchRanks.size > 1) {
-                    item {
-                        val quickRankTabs = remember(quickSwitchRanks) {
-                            quickSwitchRanks.map { item ->
-                                ConceptCategoryTabItem(
-                                    key = item.rankId.toString(),
-                                    label = item.rankName,
-                                    accentColor = rankAccentColor(item)
-                                )
-                            }
-                        }
-                        val quickScrollState = rememberScrollState()
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(quickScrollState)
-                                    .padding(horizontal = 16.dp)
-                            ) {
-                                ConceptSlidingCategoryTabs(
-                                    tabs = quickRankTabs,
-                                    selectedKey = currentRank.rankId.toString(),
-                                    onSelectTab = { key ->
-                                        key.toIntOrNull()?.let { selectedRankId = it }
-                                    },
-                                    itemSpacing = 20.dp,
-                                    fontSize = 13.5.sp,
-                                    indicatorWidth = 20.dp,
-                                    fillWidth = false
-                                )
-                            }
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    val quickRankTabs = remember(quickSwitchRanks) {
+                        quickSwitchRanks.map { item ->
+                            ConceptCategoryTabItem(
+                                key = item.rankId.toString(),
+                                label = item.rankName,
+                                accentColor = rankAccentColor(item)
                             )
                         }
                     }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ConceptSlidingCategoryTabs(
+                            tabs = quickRankTabs,
+                            selectedKey = currentRank.rankId.toString(),
+                            onSelectTab = { key ->
+                                key.toIntOrNull()?.let { selectedRankId = it }
+                            },
+                            itemSpacing = 20.dp,
+                            fontSize = 13.5.sp,
+                            indicatorWidth = 20.dp,
+                            fillWidth = true,
+                            scrollable = true,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        )
+                    }
                 }
 
-                // 2. 开放式无框榜单头部（去除卡片包裹，采用大视野氛围排版 + 灵动切换动画）
-                item {
-                    AnimatedContent(
-                        targetState = currentRank,
-                        transitionSpec = {
-                            val initIdx = quickSwitchRanks.indexOfFirst { it.rankId == initialState.rankId }.coerceAtLeast(0)
-                            val tgtIdx = quickSwitchRanks.indexOfFirst { it.rankId == targetState.rankId }.coerceAtLeast(0)
-                            conceptCategoryContentTransition(if (tgtIdx >= initIdx) 1 else -1)
-                        },
-                        label = "rankHeaderTransition"
-                    ) { activeRank ->
-                        val activeAccent = rankAccentColor(activeRank)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                // L2 严格裁切的内容视口：榜单头部与曲目列表作为整体统一步调轻盈切页（零双重位移）
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                ) {
+                    LazyColumn(
+                        state = rankListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalCategorySwipe(
+                                currentIndex = currentQuickIndex,
+                                itemCount = quickSwitchRanks.size,
+                                onSelectIndex = { nextIdx ->
+                                    quickSwitchRanks.getOrNull(nextIdx)?.let { nextRank ->
+                                        selectedRankId = nextRank.rankId
+                                    }
+                                }
+                            )
+                            .then(rankSwitchAnimMod),
+                        contentPadding = PaddingValues(bottom = 112.dp)
+                    ) {
+                        // 1. 开放式无框榜单头部（随 L2 整体同步轻移，去除嵌套二次位移）
+                        item {
+                            val activeRank = currentRank
+                            val activeAccent = accentColor
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .size(96.dp)
@@ -653,7 +667,6 @@ fun RankDetailScreen(
                                 }
                             }
                         }
-                    }
                 }
 
                 // 3. 极简榜内搜索栏
@@ -747,6 +760,8 @@ fun RankDetailScreen(
                             onMoreClick = { onSongMoreClick(song) }
                         )
                     }
+                }
+            }
                 }
             }
             }
@@ -943,7 +958,7 @@ internal fun RankGridPickerSheet(
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
-            // 固定 460.dp 高度 + skipPartiallyExpanded = true + 左右滑动切换分类 + 灵动 3D 分类过渡
+            // 固定 460.dp L2 内容视口 + 左右滑动切换分类（手势挂载于外层 L2 裁切容器，切页顺滑不中断）
             val catIndex = categories.indexOf(selectedCategory).coerceAtLeast(0)
             AnimatedContent(
                 targetState = selectedCategory,
@@ -952,6 +967,17 @@ internal fun RankGridPickerSheet(
                     val tgtIdx = categories.indexOf(targetState).coerceAtLeast(0)
                     conceptCategoryContentTransition(if (tgtIdx >= initIdx) 1 else -1)
                 },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(460.dp)
+                    .clipToBounds()
+                    .horizontalCategorySwipe(
+                        currentIndex = catIndex,
+                        itemCount = categories.size,
+                        onSelectIndex = { nextIdx ->
+                            categories.getOrNull(nextIdx)?.let { selectedCategory = it }
+                        }
+                    ),
                 label = "rankSheetCategoryTransition"
             ) { activeCat ->
                 val catRanks = remember(ranks, activeCat) {
@@ -960,16 +986,7 @@ internal fun RankGridPickerSheet(
                 }
                 val rows = remember(catRanks) { catRanks.chunked(2) }
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(460.dp)
-                        .horizontalCategorySwipe(
-                            currentIndex = catIndex,
-                            itemCount = categories.size,
-                            onSelectIndex = { nextIdx ->
-                                categories.getOrNull(nextIdx)?.let { selectedCategory = it }
-                            }
-                        ),
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
@@ -983,10 +1000,7 @@ internal fun RankGridPickerSheet(
                                 val itemAccent = rankAccentColor(item)
                                 val selectedScale by animateFloatAsState(
                                     targetValue = if (isSelected) 1.02f else 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.72f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    ),
+                                    animationSpec = ConceptMotion.categoryContentSpring(),
                                     label = "rankItemSelectScale_${item.rankId}"
                                 )
                                 val baseCardBg = conceptElevatedSurfaceColor()

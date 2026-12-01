@@ -1400,7 +1400,11 @@ class ExtendedFeaturesAndAuditRegressionTest {
         val selectorBody = src.substring(selectorIdx, (selectorIdx + 7500).coerceAtMost(src.length))
         assertTrue("历史日期按钮必须使用固定宽度防止切换日期位移", selectorBody.contains(".width(120.dp)"))
         assertTrue("历史日期弹窗必须锁死 TopEnd 右上角锚点", selectorBody.contains("alignment = Alignment.TopEnd"))
-        assertTrue("历史日期弹窗必须使用固定宽度", selectorBody.contains(".width(164.dp)"))
+        assertTrue(
+            "历史日期弹窗必须使用统一软影容器与固定 164.dp 宽度",
+            selectorBody.contains("ConceptAnchoredPopup(") &&
+                (selectorBody.contains("width = 164.dp") || selectorBody.contains(".width(164.dp)"))
+        )
         assertFalse("历史日期切换不应再使用会随宽度偏移的 DropdownMenu", selectorBody.contains("DropdownMenu("))
     }
 }

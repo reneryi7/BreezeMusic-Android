@@ -87,7 +87,9 @@ import androidx.compose.ui.graphics.FilterQuality
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.viewmodel.PersonalFmDislikeUndoToken
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.components.SongItemRow
@@ -201,17 +203,10 @@ private fun FmSleeveVinylStage(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
-    val reducedMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
-    }
+    val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsLifecycleStarted()
+    val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
 
     var displayedCoverUrl by remember { mutableStateOf(coverUrl) }
     var displayedKey by remember { mutableStateOf(songKey) }
@@ -238,10 +233,11 @@ private fun FmSleeveVinylStage(
         isSwapping = false
     }
 
-    // 连续相位旋转积分器（9.5s/圈 = 37.8947°/s），暂停或换碟时精确驻留当前角度，零帧循环耗电
+    // 连续相位旋转积分器（9.5s/圈 = 37.8947°/s），暂停、退后台、全屏浮层遮挡或减弱动态效果时自动停转零耗电
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, isSwapping, reducedMotion) {
-        if (!isPlaying || isSwapping || reducedMotion) return@LaunchedEffect
+    val shouldSpinFmVinyl = isPlaying && !isSwapping && !reducedMotion && isLifecycleStarted && !isCoveredByOverlay
+    LaunchedEffect(shouldSpinFmVinyl) {
+        if (!shouldSpinFmVinyl) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -644,7 +640,7 @@ internal fun PersonalFmPlayerCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(40.dp)
                                 .softClickable(
                                     enabled = !isRefreshing,
                                     pressScale = 0.88f,
@@ -720,7 +716,7 @@ internal fun PersonalFmPlayerCard(
                             )
                         }
 
-                        // 右下：与封套底边齐平的极简 3 键区（不喜欢 / 主播放暂停 / 下一首）
+                        // 右下：与封套底边齐平的极简 3 键区（不喜欢 / 主播放暂停 / 下一首；42dp 舒适触控热区，视觉圆形尺寸保持克制）
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -729,26 +725,32 @@ internal fun PersonalFmPlayerCard(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.09f else 0.055f))
+                                    .size(42.dp)
                                     .softClickable(
                                         enabled = activeSong != null,
                                         pressScale = 0.88f,
                                         onClick = { showInlineDislikeChoices = true }
                                     )
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.HeartBroken,
-                                    contentDescription = "不喜欢当前推荐",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.09f else 0.055f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.HeartBroken,
+                                        contentDescription = "不喜欢当前推荐",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 FilledIconButton(
                                     onClick = onTogglePlayPause,
@@ -775,20 +777,26 @@ internal fun PersonalFmPlayerCard(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(modeAccent.copy(alpha = if (isDark) 0.14f else 0.10f))
+                                        .size(42.dp)
                                         .softClickable(
                                             pressScale = 0.88f,
                                             onClick = onSkipNext
                                         )
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SkipNext,
-                                        contentDescription = "下一首",
-                                        tint = modeAccent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(modeAccent.copy(alpha = if (isDark) 0.14f else 0.10f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SkipNext,
+                                            contentDescription = "下一首",
+                                            tint = modeAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -797,21 +805,34 @@ internal fun PersonalFmPlayerCard(
             }
 
             // 零高度抖动全宽负反馈覆层条（点击右下「不喜欢」原地丝滑浮现，不挤压右侧、不拉高卡片）
-            AnimatedVisibility(
+            ConceptSoftFloatingVisibility(
                 visible = showInlineDislikeChoices && activeSong != null,
-                enter = fadeIn(tween(180)) + slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
-                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+                slideOffsetYDp = 16.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = palette.sheetBg.copy(alpha = 0.96f),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth()
+            ) { progressProvider ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .conceptSoftPopupShadow(
+                            cornerRadius = 18.dp,
+                            isDark = isDark,
+                            ambientAlphaMultiplier = 0.85f,
+                            progressProvider = progressProvider
+                        )
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.sheetBg.copy(alpha = 1f),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                            }
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -908,6 +929,7 @@ internal fun PersonalFmPlayerCard(
                             )
                         }
                     }
+                }
                 }
             }
         }

@@ -196,11 +196,12 @@ fun SongDownloadDialog(
                     ).forEach { quality ->
                         val isAvailable = quality in availableQualities
                         val isSelected = selectedQuality == quality
+                        val dlGoldAccent = com.concept.music.ui.theme.conceptGoldAccentColor()
                         val (titleText, descText, badgeColor) = when (quality) {
                             AudioQuality.HI_RES -> Triple(
                                 "Hi-Res 高解析度无损",
                                 if (enrichedSong.hashHiRes.isNotBlank()) "24bit / 96kHz FLAC · 概念版母带音质" else "优先请求 Hi-Res，若无则自动降级 SQ 无损",
-                                VipGold
+                                dlGoldAccent
                             )
                             AudioQuality.LOSSLESS -> Triple(
                                 "SQ 无损音质 (FLAC)",
@@ -231,6 +232,7 @@ fun SongDownloadDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -267,7 +269,10 @@ fun SongDownloadDialog(
                                     Text(
                                         text = descText,
                                         fontSize = 11.sp,
-                                        color = textSecondary
+                                        color = textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.heightIn(min = 16.dp)
                                     )
                                 }
                             }

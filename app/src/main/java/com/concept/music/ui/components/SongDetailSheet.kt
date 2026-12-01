@@ -178,7 +178,9 @@ fun SongDetailSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(13.dp)
                     ) {
                         val isHiResActive = liveDetail.audioQuality.startsWith("Hi-Res")
@@ -190,9 +192,11 @@ fun SongDetailSheet(
                             DetailRow(label = "音频时长", value = liveDetail.song.durationFormatted, isDark = isDark)
                         }
                         DetailRow(label = "所属专辑", value = liveDetail.albumName, isDark = isDark)
-                        if (liveDetail.publishTime.isNotBlank() && liveDetail.publishTime != "未知日期") {
-                            DetailRow(label = "发行时间", value = liveDetail.publishTime, isDark = isDark)
-                        }
+                        DetailRow(
+                            label = "发行时间",
+                            value = liveDetail.publishTime.takeIf { it.isNotBlank() && it != "未知日期" } ?: "—",
+                            isDark = isDark
+                        )
                         DetailRow(label = "唱片公司", value = liveDetail.company, isDark = isDark)
 
                         Row(

@@ -494,15 +494,22 @@ internal fun LandscapeBottomControlDock(
                     )
                 }
 
+                val favHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(42.dp)
                         .graphicsLayer {
                             val s = favScaleState.value
                             scaleX = s
                             scaleY = s
                         }
-                        .softClickable(pressScale = 0.78f, onClick = onToggleFavorite),
+                        .softClickable(
+                            pressScale = 0.78f,
+                            onClick = {
+                                favHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                onToggleFavorite()
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     PlumpHeartCanvasIcon(
@@ -612,17 +619,24 @@ private fun LandscapeCompactControlRow(
         label = "landPlayMorph"
     )
 
+    val landDockHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp),
+            .height(44.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .softClickable(pressScale = 0.84f, onClick = onCyclePlayMode),
+                .size(44.dp)
+                .softClickable(
+                    pressScale = 0.84f,
+                    onClick = {
+                        landDockHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        onCyclePlayMode()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
@@ -677,7 +691,7 @@ private fun LandscapeCompactControlRow(
 
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(44.dp)
                 .graphicsLayer { translationX = prevNudge.value }
                 .softClickable(
                     pressScale = 0.84f,
@@ -712,31 +726,37 @@ private fun LandscapeCompactControlRow(
 
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            lerp(accentPrimary, Color.White, 0.12f),
-                            accentPrimary,
-                            lerp(accentPrimary, accentSecondary, 0.68f)
-                        )
-                    )
-                )
+                .size(44.dp)
                 .softClickable(pressScale = 0.86f, onClick = onTogglePlay),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.size(17.dp)) {
-                drawContinuousPlayPauseMorph(
-                    morphProgress = morphProgressState.value,
-                    color = Color.White
-                )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                lerp(accentPrimary, Color.White, 0.12f),
+                                accentPrimary,
+                                lerp(accentPrimary, accentSecondary, 0.68f)
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(17.dp)) {
+                    drawContinuousPlayPauseMorph(
+                        morphProgress = morphProgressState.value,
+                        color = Color.White
+                    )
+                }
             }
         }
 
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(44.dp)
                 .graphicsLayer { translationX = nextNudge.value }
                 .softClickable(
                     pressScale = 0.84f,
@@ -769,7 +789,7 @@ private fun LandscapeCompactControlRow(
 
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(44.dp)
                 .softClickable(pressScale = 0.84f, onClick = onOpenQueue),
             contentAlignment = Alignment.Center
         ) {

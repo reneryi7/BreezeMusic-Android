@@ -62,6 +62,7 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.*
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptAnchoredPopup
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.*
@@ -745,150 +746,115 @@ internal data class FilterPopupOption(
 )
 
 /**
- * 紧凑无框丝滑灵动弹性绽放小浮窗：
- * - 锚定在对应按钮正下方弹出，按内容类型精确控制宽度消除右侧冗余留白；
- * - 无边框设计，使用 `ConceptMotion.floatingPopupSpring()` 驱动 GPU `graphicsLayer` 绽放缩放与渐显。
+ * 紧凑无框丝滑零抖动锚点小浮窗（统一委托至 `ConceptAnchoredPopup` 双层柔和软影宿主）：
+ * - 锚定在对应按钮正下方弹出，精确控制宽度且四边阴影 0 裁切、0 爆闪；
+ * - 无论点击选中、外部点空还是外部状态切走，均完整执行平滑收起动画并同步通知箭头回转。
  */
 @Composable
 internal fun LocalFilterFloatingPopup(
+    expanded: Boolean,
     title: String,
     popupWidth: Dp,
     items: List<FilterPopupOption>,
     onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onClosingStateChanged: (Boolean) -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(0f) }
-    var closing by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(Unit) {
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = ConceptMotion.floatingPopupSpring()
-        )
-    }
-
-    val animateDismiss: (() -> Unit) -> Unit = { after ->
-        if (!closing) {
-            closing = true
-            scope.launch {
-                progress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 155, easing = ConceptMotion.GentleSpatialExitEasing)
-                )
-                after()
-            }
-        }
-    }
-
-    val yOffsetPx = with(density) { 40.dp.roundToPx() }
-    Popup(
+    ConceptAnchoredPopup(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        width = popupWidth,
         alignment = Alignment.TopEnd,
-        offset = IntOffset(0, yOffsetPx),
-        onDismissRequest = { animateDismiss(onDismiss) },
-        properties = PopupProperties(focusable = true)
-    ) {
-        val surfaceBg = conceptSheetContainerColor().copy(alpha = 0.98f)
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = surfaceBg,
-            shadowElevation = 18.dp,
+        anchorOffsetY = 40.dp,
+        transformOrigin = TransformOrigin(0.86f, 0.04f),
+        cornerRadius = 18.dp,
+        onClosingStateChanged = onClosingStateChanged
+    ) { requestAnimatedDismiss ->
+        Column(
             modifier = Modifier
-                .width(popupWidth)
-                .graphicsLayer {
-                    val raw = progress.value
-                    val clamped = raw.coerceIn(0f, 1f)
-                    val s = (0.84f + 0.16f * raw).coerceIn(0.76f, 1.05f)
-                    scaleX = s
-                    scaleY = s
-                    alpha = (clamped * 1.15f).coerceIn(0f, 1f)
-                    translationY = (1f - raw) * (-12f * density.density)
-                    transformOrigin = TransformOrigin(0.86f, 0f)
-                }
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+            Text(
+                text = title,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
 
-                items.forEach { opt ->
-                    val rowBg = if (opt.selected) {
-                        opt.accentColor.copy(alpha = if (isDark) 0.20f else 0.13f)
-                    } else {
-                        Color.Transparent
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = rowBg,
+            items.forEach { opt ->
+                val rowBg = if (opt.selected) {
+                    opt.accentColor.copy(alpha = if (isDark) 0.20f else 0.13f)
+                } else {
+                    Color.Transparent
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = rowBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                            if (!opt.selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            requestAnimatedDismiss { onSelect(opt.key) }
+                        }
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                animateDismiss { onSelect(opt.key) }
-                            }
+                            .padding(horizontal = 9.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 9.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (opt.selected) opt.accentColor
-                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                                        )
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (opt.selected) opt.accentColor
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = opt.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (opt.selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (opt.selected) opt.accentColor else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (opt.count != null) {
                                 Text(
-                                    text = opt.label,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (opt.selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (opt.selected) opt.accentColor else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    text = opt.count.toString(),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (opt.selected) opt.accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                                 )
                             }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (opt.count != null) {
-                                    Text(
-                                        text = opt.count.toString(),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (opt.selected) opt.accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                    )
-                                }
-                                if (opt.selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "已选中",
-                                        tint = opt.accentColor,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
+                            if (opt.selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已选中",
+                                    tint = opt.accentColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
                         }
                     }

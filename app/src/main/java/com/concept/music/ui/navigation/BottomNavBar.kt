@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,12 +62,19 @@ fun BottomNavBar(
     val isFloatingCapsule = adaptiveInfo.isLargeScreenDevice
 
     val selectedIndex = if (currentRoute == Screen.Library.route) 1 else 0
-    val slideProgress by animateFloatAsState(
+    val navHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val slideProgressState = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
         visibilityThreshold = 0.001f,
         label = "bottomNavSlideProgress"
     )
+    val navigateWithHaptic: (String) -> Unit = { route ->
+        if (route != currentRoute) {
+            navHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        }
+        onNavigate(route)
+    }
 
     if (isFloatingCapsule) {
         // 平板竖屏或分屏窗口：将「发现 / 我的」悬浮胶囊导航栏放置于屏幕左侧垂直居中（仅保留发现与我的，无多余按钮）
@@ -122,10 +130,10 @@ fun BottomNavBar(
                     VerticalFloatingNavInteractiveContent(
                         maxHeight = maxHeight,
                         selectedIndex = selectedIndex,
-                        slideProgress = slideProgress,
+                        slideProgressState = slideProgressState,
                         isDark = isDark,
                         pillBaseHeight = 62.dp,
-                        onNavigate = onNavigate
+                        onNavigate = navigateWithHaptic
                     )
                 }
             }
@@ -161,10 +169,10 @@ fun BottomNavBar(
                     BottomNavInteractiveContent(
                         maxWidth = maxWidth,
                         selectedIndex = selectedIndex,
-                        slideProgress = slideProgress,
+                        slideProgressState = slideProgressState,
                         isDark = isDark,
                         pillBaseWidth = 108.dp,
-                        onNavigate = onNavigate
+                        onNavigate = navigateWithHaptic
                     )
                 }
             }
@@ -177,32 +185,30 @@ fun BottomNavBar(
 private fun VerticalFloatingNavInteractiveContent(
     maxHeight: androidx.compose.ui.unit.Dp,
     selectedIndex: Int,
-    slideProgress: Float,
+    slideProgressState: androidx.compose.runtime.State<Float>,
     isDark: Boolean,
     pillBaseHeight: androidx.compose.ui.unit.Dp,
     onNavigate: (String) -> Unit
 ) {
     val tabCount = bottomNavScreens.size.coerceAtLeast(1)
     val tabSlotHeight = maxHeight / tabCount
-    val midStretch = sin(slideProgress.coerceIn(0f, 1f) * PI.toFloat())
-    val dynamicPillHeight = pillBaseHeight + (10.dp * midStretch)
-    val currentSlotCenterY = tabSlotHeight * (slideProgress + 0.5f)
-    val pillOffsetY = (currentSlotCenterY - dynamicPillHeight / 2).coerceAtLeast(0.dp)
 
-    val pillBrush = if (isDark) {
-        Brush.verticalGradient(
-            listOf(
-                ConceptPrimary.copy(alpha = 0.24f),
-                ConceptCyanAccent.copy(alpha = 0.18f)
+    val pillBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    ConceptPrimary.copy(alpha = 0.24f),
+                    ConceptCyanAccent.copy(alpha = 0.18f)
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                ConceptPrimary.copy(alpha = 0.16f),
-                ConceptCyanAccent.copy(alpha = 0.12f)
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    ConceptPrimary.copy(alpha = 0.16f),
+                    ConceptCyanAccent.copy(alpha = 0.12f)
+                )
             )
-        )
+        }
     }
     val pillBorderColor = if (isDark) {
         ConceptPrimary.copy(alpha = 0.35f)
@@ -210,13 +216,18 @@ private fun VerticalFloatingNavInteractiveContent(
         ConceptPrimary.copy(alpha = 0.24f)
     }
 
+    // 延迟至 Canvas 绘制阶段读取 slideProgressState.value，120Hz 滑块移动全程 0 次重组
     Canvas(
         modifier = Modifier.fillMaxSize()
     ) {
+        val slideProgress = slideProgressState.value
+        val midStretch = sin(slideProgress.coerceIn(0f, 1f) * PI.toFloat())
+        val dynamicPillHeightPx = (pillBaseHeight + (10.dp * midStretch)).toPx()
+        val currentSlotCenterYPx = (tabSlotHeight * (slideProgress + 0.5f)).toPx()
         val pillW = size.width
-        val pillH = dynamicPillHeight.toPx().coerceAtMost(size.height)
+        val pillH = dynamicPillHeightPx.coerceAtMost(size.height)
         val leftX = 0f
-        val topY = pillOffsetY.toPx().coerceIn(0f, (size.height - pillH).coerceAtLeast(0f))
+        val topY = (currentSlotCenterYPx - pillH / 2f).coerceIn(0f, (size.height - pillH).coerceAtLeast(0f))
         val radius = CornerRadius(pillW / 2f, pillW / 2f)
         drawRoundRect(
             brush = pillBrush,
@@ -308,33 +319,30 @@ private fun VerticalFloatingNavInteractiveContent(
 private fun BottomNavInteractiveContent(
     maxWidth: androidx.compose.ui.unit.Dp,
     selectedIndex: Int,
-    slideProgress: Float,
+    slideProgressState: androidx.compose.runtime.State<Float>,
     isDark: Boolean,
     pillBaseWidth: androidx.compose.ui.unit.Dp,
     onNavigate: (String) -> Unit
 ) {
     val tabCount = bottomNavScreens.size.coerceAtLeast(1)
     val tabSlotWidth = maxWidth / tabCount
-    // 左右滑动途中产生轻微流体水滴横向拉伸感
-    val midStretch = sin(slideProgress.coerceIn(0f, 1f) * PI.toFloat())
-    val dynamicPillWidth = pillBaseWidth + (18.dp * midStretch)
-    val currentSlotCenter = tabSlotWidth * (slideProgress + 0.5f)
-    val pillOffsetX = (currentSlotCenter - dynamicPillWidth / 2).coerceAtLeast(0.dp)
 
-    val pillBrush = if (isDark) {
-        Brush.horizontalGradient(
-            listOf(
-                ConceptPrimary.copy(alpha = 0.24f),
-                ConceptCyanAccent.copy(alpha = 0.18f)
+    val pillBrush = remember(isDark) {
+        if (isDark) {
+            Brush.horizontalGradient(
+                listOf(
+                    ConceptPrimary.copy(alpha = 0.24f),
+                    ConceptCyanAccent.copy(alpha = 0.18f)
+                )
             )
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(
-                ConceptPrimary.copy(alpha = 0.16f),
-                ConceptCyanAccent.copy(alpha = 0.12f)
+        } else {
+            Brush.horizontalGradient(
+                listOf(
+                    ConceptPrimary.copy(alpha = 0.16f),
+                    ConceptCyanAccent.copy(alpha = 0.12f)
+                )
             )
-        )
+        }
     }
     val pillBorderColor = if (isDark) {
         ConceptPrimary.copy(alpha = 0.35f)
@@ -342,13 +350,17 @@ private fun BottomNavInteractiveContent(
         ConceptPrimary.copy(alpha = 0.24f)
     }
 
-    // 底层左右滑动流体胶囊指示器（采用 Canvas 渲染阶段直绘，彻底消除 120Hz 滑动时的 Layout 重排抖动）
+    // 底层左右滑动流体胶囊指示器（延迟至 Canvas 绘制阶段读取 slideProgressState.value，彻底消除 120Hz 重组与 Layout 重排抖动）
     Canvas(
         modifier = Modifier.fillMaxSize()
     ) {
-        val pillW = dynamicPillWidth.toPx().coerceAtMost(size.width)
+        val slideProgress = slideProgressState.value
+        val midStretch = sin(slideProgress.coerceIn(0f, 1f) * PI.toFloat())
+        val dynamicPillWidthPx = (pillBaseWidth + (18.dp * midStretch)).toPx()
+        val currentSlotCenterPx = (tabSlotWidth * (slideProgress + 0.5f)).toPx()
+        val pillW = dynamicPillWidthPx.coerceAtMost(size.width)
         val pillH = 40.dp.toPx()
-        val leftX = pillOffsetX.toPx().coerceIn(0f, (size.width - pillW).coerceAtLeast(0f))
+        val leftX = (currentSlotCenterPx - pillW / 2f).coerceIn(0f, (size.width - pillW).coerceAtLeast(0f))
         val topY = (size.height - pillH) / 2f
         val radius = CornerRadius(pillH / 2f, pillH / 2f)
         drawRoundRect(

@@ -211,6 +211,8 @@ fun CommentFloorDetailScreen(
         }
     }
 
+    val isFloorTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
@@ -219,6 +221,9 @@ fun CommentFloorDetailScreen(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isFloorTopBarScrolled
+                ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -254,6 +259,7 @@ fun CommentFloorDetailScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             },
             bottomBar = {
                 CommentComposerBottomBar(
@@ -499,6 +505,9 @@ internal fun CommentConversationDetailScreen(
         conversation.dialogueList + localAppendedReplies.filter { it.first.id !in baseIds }
     }
 
+    val convListState = rememberLazyListState()
+    val isConvTopBarScrolled by remember { derivedStateOf { convListState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
@@ -507,6 +516,9 @@ internal fun CommentConversationDetailScreen(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isConvTopBarScrolled
+                ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -540,6 +552,7 @@ internal fun CommentConversationDetailScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             },
             bottomBar = {
                 CommentComposerBottomBar(
@@ -594,6 +607,7 @@ internal fun CommentConversationDetailScreen(
             }
         ) { innerPadding ->
             LazyColumn(
+                state = convListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),

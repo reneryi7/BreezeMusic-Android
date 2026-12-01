@@ -35,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -229,10 +230,16 @@ fun RadioScreen(
         radioCategoryAccentColor(currentChannel.category)
     }
 
+    val radioListState = rememberLazyListState()
+    val isRadioTopBarScrolled by remember { derivedStateOf { radioListState.canScrollBackward } }
+
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isRadioTopBarScrolled
+                ) {
                 TopAppBar(
                     title = {
                         Text(
@@ -292,10 +299,10 @@ fun RadioScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
+                }
             }
         ) { innerPadding ->
             val currentCatIdx = categories.indexOf(selectedCategory).coerceAtLeast(0)
-            val radioListState = rememberLazyListState()
             val radioAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
             val displayedRadioSongs by rememberProgressiveSongList(
                 sourceSongs = stationSongs,
@@ -323,17 +330,7 @@ fun RadioScreen(
                 state = radioListState,
                 modifier = Modifier
                     .widthIn(max = 920.dp)
-                    .fillMaxSize()
-                    .horizontalCategorySwipe(
-                        currentIndex = currentCatIdx,
-                        itemCount = categories.size,
-                        onSelectIndex = { nextIdx ->
-                            categories.getOrNull(nextIdx)?.let { cat ->
-                                selectedCategory = cat
-                                showAllStationsGrid = true
-                            }
-                        }
-                    ),
+                    .fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -604,21 +601,14 @@ fun RadioScreen(
                             visible = showAllStationsGrid,
                             enter = expandVertically(
                                 expandFrom = Alignment.Top,
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                            ) + scaleIn(
-                                initialScale = 0.94f,
-                                transformOrigin = TransformOrigin(0.5f, 0f),
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                            ) + fadeIn(animationSpec = tween(220)),
+                                animationSpec = ConceptMotion.spatialSheetSpring()
+                            ) + fadeIn(animationSpec = tween(200, easing = ConceptMotion.EmphasizedDecelerate)),
                             exit = shrinkVertically(
                                 shrinkTowards = Alignment.Top,
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                            ) + scaleOut(
-                                targetScale = 0.94f,
-                                transformOrigin = TransformOrigin(0.5f, 0f),
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                            ) + fadeOut(animationSpec = tween(180))
+                                animationSpec = ConceptMotion.spatialSheetSpring()
+                            ) + fadeOut(animationSpec = tween(150, easing = ConceptMotion.EmphasizedAccelerate))
                         ) {
+                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类，绝不波及顶部调频黑胶舱、Tag 栏与下方曲目列表
                             AnimatedContent(
                                 targetState = selectedCategory,
                                 transitionSpec = {
@@ -626,6 +616,18 @@ fun RadioScreen(
                                     val tgtIdx = categories.indexOf(targetState).coerceAtLeast(0)
                                     conceptCategoryContentTransition(if (tgtIdx >= initIdx) 1 else -1)
                                 },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                                    .horizontalCategorySwipe(
+                                        currentIndex = currentCatIdx,
+                                        itemCount = categories.size,
+                                        onSelectIndex = { nextIdx ->
+                                            categories.getOrNull(nextIdx)?.let { cat ->
+                                                selectedCategory = cat
+                                            }
+                                        }
+                                    ),
                                 label = "radioCategoryGridTransition"
                             ) { activeCat ->
                                 val catStations = remember(fmChannels, activeCat) {

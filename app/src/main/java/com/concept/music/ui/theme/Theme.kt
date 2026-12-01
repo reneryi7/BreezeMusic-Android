@@ -281,6 +281,85 @@ object ThemeManager {
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
 
 /**
+ * 全局系统「移除动画 / 减弱动态效果」感知（读取 `Settings.Global.ANIMATOR_DURATION_SCALE == 0f` 并随前后台切换实时刷新）
+ */
+val LocalReducedMotionEnabled = staticCompositionLocalOf { false }
+
+@Composable
+fun rememberIsReducedMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    fun queryReduced(): Boolean = runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+
+    var reduced by androidx.compose.runtime.remember(context) {
+        androidx.compose.runtime.mutableStateOf(queryReduced())
+    }
+    DisposableEffect(lifecycle, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                reduced = queryReduced()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return reduced
+}
+
+/**
+ * 零重组滚动感知顶栏分隔容器（全站二级页统一标杆）：
+ * - 列表位于顶部时完全透明无缝融入舞台背景；
+ * - 滚动离开顶部后在绘制阶段平滑浮现主题半透明底托与底部 0.5dp 极细分隔线，避免列表内容与顶栏生硬切割。
+ */
+@Composable
+fun ConceptScrollAwareTopBarContainer(
+    isScrolled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val baseSurface = if (isDark) ConceptBackgroundDark else ConceptBackgroundLight
+    val dividerColor = if (isDark) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        ConceptPrimary.copy(alpha = 0.10f)
+    }
+    val progressState = animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = ConceptMotion.EmphasizedDecelerate),
+        label = "scrollAwareTopBarAlpha"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithCache {
+                val dividerH = 0.6.dp.toPx()
+                onDrawBehind {
+                    val p = progressState.value.coerceIn(0f, 1f)
+                    if (p > 0.005f) {
+                        val bgAlpha = if (isDark) 0.90f * p else 0.94f * p
+                        drawRect(color = baseSurface.copy(alpha = bgAlpha))
+                        drawRect(
+                            color = dividerColor.copy(alpha = dividerColor.alpha * p),
+                            topLeft = Offset(0f, size.height - dividerH),
+                            size = Size(size.width, dividerH)
+                        )
+                    }
+                }
+            }
+    ) {
+        content()
+    }
+}
+
+/**
  * 感知当前宿主 Activity 是否处于前台可见状态 (`Lifecycle.State.STARTED` 及以上)：
  * 当用户切至后台或锁屏熄屏 (`ON_STOP`) 时自动返回 `false`，挂起所有 UI 层的 120Hz VSYNC 帧循环、
  * 唱针旋转、流光着色器、进度采样与硬件方向传感器，实现后台 0 UI 功耗。
@@ -584,8 +663,10 @@ fun ConceptMusicTheme(
     }
 
     val adaptiveInfo = currentConceptAdaptiveInfo()
+    val reducedMotionEnabled = rememberIsReducedMotionEnabled()
     CompositionLocalProvider(
         LocalIsDarkTheme provides isDark,
+        LocalReducedMotionEnabled provides reducedMotionEnabled,
         LocalConceptAdaptiveInfo provides adaptiveInfo,
         androidx.compose.material3.LocalContentColor provides colorScheme.onSurface
     ) {
