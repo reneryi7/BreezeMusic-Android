@@ -2763,5 +2763,17 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt"
         ).readText(Charsets.UTF_8)
         assertTrue("RadioScreen 应采用零跳变 GPU 裁剪折叠容器", radioCode.contains("RadioSmoothCollapsibleContainer"))
+        assertFalse(
+            "RadioScreen AnimatedContent 不得在 .clipToBounds() 外侧放置 padding(top = 10.dp) 导致第一行选中卡片上边缘截断",
+            radioCode.contains(".padding(top = 10.dp)\r\n                                    .clipToBounds()") ||
+                radioCode.contains(".padding(top = 10.dp)\n                                    .clipToBounds()")
+        )
+        assertTrue(
+            "RadioScreen 折叠容器应支持 horizontalBleed 并在裁剪框内侧为选中 1.02x 缩放卡片预留四边缓冲",
+            radioCode.contains("horizontalBleed = gridBleedH") &&
+                radioCode.contains("start = gridBleedH") &&
+                radioCode.contains("top = 10.dp") &&
+                radioCode.contains("bottom = 6.dp")
+        )
     }
 }

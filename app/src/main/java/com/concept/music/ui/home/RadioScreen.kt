@@ -48,6 +48,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -603,10 +604,14 @@ fun RadioScreen(
                             )
                         }
 
+                        val gridBleedH = 6.dp
                         RadioSmoothCollapsibleContainer(
-                            expanded = showAllStationsGrid
+                            expanded = showAllStationsGrid,
+                            horizontalBleed = gridBleedH
                         ) {
-                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类；顶部 10dp 间距随裁剪高度一并连续归零，杜绝末帧跳变
+                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类；
+                            // 顶部 10dp、底部 6dp 与左右 6dp 安全缓冲全部置于 .clipToBounds() 内侧，
+                            // 既随折叠高度一并连续归零杜绝末帧跳变，又彻底避免选中态 1.02x 缩放卡片在首行/末行/左右边缘被裁切。
                             AnimatedContent(
                                 targetState = selectedCategory,
                                 transitionSpec = {
@@ -616,7 +621,6 @@ fun RadioScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 10.dp)
                                     .clipToBounds()
                                     .horizontalCategorySwipe(
                                         currentIndex = currentCatIdx,
@@ -634,7 +638,17 @@ fun RadioScreen(
                                     else fmChannels.filter { (it.category.ifBlank { "推荐电台" }) == activeCat }
                                 }
                                 val stationRows = remember(catStations) { catStations.chunked(2) }
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = gridBleedH,
+                                            end = gridBleedH,
+                                            top = 10.dp,
+                                            bottom = 6.dp
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     stationRows.forEachIndexed { rowIdx, pair ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -784,11 +798,14 @@ fun RadioScreen(
  * 电台矩阵零跳变单次测量 GPU 裁剪折叠容器：
  * - 展开/收起全程仅按固定子约束测量内部电台卡片，绝不向子卡片传递动态缩小的 maxHeight 引发逐帧重排；
  * - 对外高度 `(fullH * progress).roundToInt()` 连续平滑收至 `0px` 后才卸载子树，配合外层 0 `spacedBy`，
- *   彻底杜绝末帧 10dp 突跳与下方漫游列表抖动。
+ *   彻底杜绝末帧 10dp 突跳与下方漫游列表抖动；
+ * - 通过 `horizontalBleed` 将内层裁剪画布在 `LazyColumn` 横向边距内向外对称延展（对外仍上报原始父宽），
+ *   配合内部网格等量水平 padding，使选中卡片 `1.02x` 缩放时四边完整不裁切且与上方 Hero 卡片严格齐平。
  */
 @Composable
 private fun RadioSmoothCollapsibleContainer(
     expanded: Boolean,
+    horizontalBleed: Dp = 0.dp,
     content: @Composable () -> Unit
 ) {
     val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
@@ -832,22 +849,55 @@ private fun RadioSmoothCollapsibleContainer(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clipToBounds()
             .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                val p = progress.value.coerceIn(0f, 1f)
-                val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
-                layout(placeable.width, visibleHeight) {
-                    val shiftY = if (reducedMotion) 0 else -((1f - p) * 16.dp.toPx()).roundToInt()
-                    placeable.placeRelative(0, shiftY)
+                val bleedPx = horizontalBleed.roundToPx().coerceAtLeast(0)
+                val childMaxWidth = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth + bleedPx * 2
+                } else {
+                    constraints.maxWidth
+                }
+                val childMinWidth = if (constraints.hasBoundedWidth) {
+                    childMaxWidth
+                } else {
+                    (constraints.minWidth + bleedPx * 2).coerceAtLeast(0)
+                }
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minWidth = childMinWidth,
+                        maxWidth = childMaxWidth,
+                        minHeight = 0
+                    )
+                )
+                val reportedWidth = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    (placeable.width - bleedPx * 2).coerceAtLeast(0)
+                }
+                layout(reportedWidth, placeable.height) {
+                    placeable.placeRelative(-bleedPx, 0)
                 }
             }
-            .graphicsLayer {
-                val p = progress.value.coerceIn(0f, 1f)
-                alpha = if (reducedMotion) p else (p * 1.35f).coerceIn(0f, 1f)
-            }
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    val p = progress.value.coerceIn(0f, 1f)
+                    val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
+                    layout(placeable.width, visibleHeight) {
+                        val shiftY = if (reducedMotion) 0 else -((1f - p) * 16.dp.toPx()).roundToInt()
+                        placeable.placeRelative(0, shiftY)
+                    }
+                }
+                .graphicsLayer {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    alpha = if (reducedMotion) p else (p * 1.35f).coerceIn(0f, 1f)
+                }
+        ) {
+            content()
+        }
     }
 }
 
