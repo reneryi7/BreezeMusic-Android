@@ -383,7 +383,7 @@ private fun PlaylistSortPopupButton(
                                             onSortModeChange(mode)
                                         }
                                         scope.launch {
-                                            delay(if (changed) 225L else 85L)
+                                            delay(if (changed) 145L else 45L)
                                             requestAnimatedDismiss(null)
                                         }
                                     }

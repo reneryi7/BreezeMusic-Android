@@ -22,6 +22,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -47,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1603,28 +1606,44 @@ fun SettingsScreen(
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
                         } else if (depth(targetState) > depth(initialState)) {
-                            // 方案 1A L3 纯净共享轴 X（0 模糊、临界阻尼零过冲、36dp 轻滑 + 非对称防重影淡变）
+                            // M3 Expressive 轻盈融合推入（中短距位移 + 0.955→1.0 柔和缩放 + 丝滑交叠淡变）
                             ContentTransform(
                                 targetContentEnter = slideInHorizontally(
-                                    initialOffsetX = { fullWidth -> (fullWidth / 9).coerceAtMost(108) },
-                                    animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeIn(tween(durationMillis = 190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                                    initialOffsetX = { fullWidth -> (fullWidth * 0.30f).toInt() },
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + scaleIn(
+                                    initialScale = 0.955f,
+                                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + fadeIn(tween(durationMillis = 270, delayMillis = 30, easing = ConceptMotion.EmphasizedDecelerate)),
                                 initialContentExit = slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> -(fullWidth / 12).coerceAtMost(72) },
-                                    animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeOut(tween(durationMillis = 100, easing = ConceptMotion.EmphasizedAccelerate)),
+                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + scaleOut(
+                                    targetScale = 0.965f,
+                                    transformOrigin = TransformOrigin(0.35f, 0.5f),
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + fadeOut(tween(durationMillis = 190, easing = ConceptMotion.EmphasizedAccelerate)),
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
                         } else {
                             ContentTransform(
                                 targetContentEnter = slideInHorizontally(
-                                    initialOffsetX = { fullWidth -> -(fullWidth / 12).coerceAtMost(72) },
-                                    animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeIn(tween(durationMillis = 190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                                    initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + scaleIn(
+                                    initialScale = 0.965f,
+                                    transformOrigin = TransformOrigin(0.35f, 0.5f),
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + fadeIn(tween(durationMillis = 240, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
                                 initialContentExit = slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> (fullWidth / 9).coerceAtMost(108) },
-                                    animationSpec = ConceptMotion.spatialPageSpring()
-                                ) + fadeOut(tween(durationMillis = 100, easing = ConceptMotion.EmphasizedAccelerate)),
+                                    targetOffsetX = { fullWidth -> (fullWidth * 0.30f).toInt() },
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + scaleOut(
+                                    targetScale = 0.955f,
+                                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                ) + fadeOut(tween(durationMillis = 190, easing = ConceptMotion.EmphasizedAccelerate)),
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
                         }

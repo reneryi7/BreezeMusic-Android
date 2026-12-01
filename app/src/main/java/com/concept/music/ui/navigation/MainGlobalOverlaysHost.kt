@@ -271,24 +271,32 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（与设置入口 NavHost L1 100% 统一：350ms/300ms 纯净视差侧滑）
+        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（与 NavHost 独立页 100% 统一：M3 Expressive 420ms/360ms 轻盈融合推入）
         AnimatedVisibility(
             visible = showViperEffectOverlay,
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
                 slideInHorizontally(
-                    initialOffsetX = { it },
-                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    initialOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleIn(
+                    initialScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeIn(tween(durationMillis = 300, delayMillis = 35, easing = ConceptMotion.EmphasizedDecelerate))
             },
             exit = if (reducedMotion) {
                 fadeOut(tween(90))
             } else {
                 slideOutHorizontally(
-                    targetOffsetX = { it },
-                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    targetOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleOut(
+                    targetScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeOut(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedAccelerate))
             }
         ) {
             ViperSoundEffectScreen(

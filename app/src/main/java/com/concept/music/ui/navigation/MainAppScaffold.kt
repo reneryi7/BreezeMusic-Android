@@ -258,23 +258,22 @@ internal data class ResourceCommentOverlayTarget(
 )
 
 /**
- * 方案 1A「纯净视差景深流」页面级零重组视差框架：
- * - 前景入场时在页面左缘外侧绘制 12dp 极轻渐变投影，营造实体叠层质感，100% 保持文字与画面锐利零模糊；
- * - 底页退居次层 (`PostExit`) 时自动叠加柔和暗幕 Scrim（浅色 14% / 深色 28%），返回时同步丝滑淡退；
- * - 静止态 (`Visible`) 下完全零绘制开销。
+ * M3 Expressive 轻盈融合页面级景深框架：
+ * - 底页退居次层 (`PostExit`) 时自动叠加极轻柔和暗幕 Scrim（浅色 8% / 深色 18%），返回时同步丝滑淡退；
+ * - 轻盈融合模式下默认关闭生硬竖直硬边投影，静止态 (`Visible`) 下完全零绘制开销。
  */
 @OptIn(androidx.compose.animation.ExperimentalAnimationApi::class)
 @Composable
 private fun AnimatedContentScope.ConceptSpatialPageFrame(
-    enableEdgeShadow: Boolean = true,
+    enableEdgeShadow: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
     val reducedMotion = LocalReducedMotionEnabled.current
-    val targetScrim = if (isDark) 0.28f else 0.14f
+    val targetScrim = if (isDark) 0.18f else 0.08f
     val scrimAlphaState = transition.animateFloat(
         transitionSpec = {
-            tween(durationMillis = if (reducedMotion) 90 else 280, easing = ConceptMotion.EmphasizedDecelerate)
+            tween(durationMillis = if (reducedMotion) 90 else 340, easing = ConceptMotion.EmphasizedDecelerate)
         },
         label = "spatialPageScrimAlpha"
     ) { state ->
@@ -282,7 +281,7 @@ private fun AnimatedContentScope.ConceptSpatialPageFrame(
     }
     val edgeShadowAlphaState = transition.animateFloat(
         transitionSpec = {
-            tween(durationMillis = if (reducedMotion) 80 else 260, easing = ConceptMotion.EmphasizedDecelerate)
+            tween(durationMillis = if (reducedMotion) 80 else 280, easing = ConceptMotion.EmphasizedDecelerate)
         },
         label = "spatialPageEdgeShadowAlpha"
     ) { state ->
@@ -322,7 +321,7 @@ private fun AnimatedContentScope.ConceptSpatialPageFrame(
 
 private fun NavGraphBuilder.spatialComposable(
     route: String,
-    enableEdgeShadow: Boolean = true,
+    enableEdgeShadow: Boolean = false,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
 ) {
     composable(route = route) { backStackEntry ->
@@ -977,52 +976,84 @@ internal fun MainAppScaffold(
                     when {
                         reducedMotion -> fadeIn(tween(90))
                         isLargeScreen -> slideInHorizontally(
-                            initialOffsetX = { fullWidth -> (fullWidth * 0.20f).toInt().coerceAtMost(300) },
-                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                        ) + fadeIn(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedDecelerate))
+                            initialOffsetX = { fullWidth -> (fullWidth * 0.22f).toInt().coerceAtMost(320) },
+                            animationSpec = tween(durationMillis = 400, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleIn(
+                            initialScale = 0.96f,
+                            transformOrigin = TransformOrigin(0.80f, 0.5f),
+                            animationSpec = tween(durationMillis = 400, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeIn(tween(durationMillis = 280, delayMillis = 30, easing = ConceptMotion.EmphasizedDecelerate))
                         else -> slideInHorizontally(
-                            initialOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
-                        )
+                            initialOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleIn(
+                            initialScale = 0.95f,
+                            transformOrigin = TransformOrigin(0.82f, 0.5f),
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeIn(tween(durationMillis = 300, delayMillis = 35, easing = ConceptMotion.EmphasizedDecelerate))
                     }
                 },
                 exitTransition = {
                     when {
                         reducedMotion -> fadeOut(tween(90))
                         isLargeScreen -> slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt().coerceAtMost(120) },
-                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                        ) + fadeOut(tween(durationMillis = 160, easing = ConceptMotion.EmphasizedAccelerate))
+                            targetOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt().coerceAtMost(150) },
+                            animationSpec = tween(durationMillis = 400, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleOut(
+                            targetScale = 0.97f,
+                            transformOrigin = TransformOrigin(0.35f, 0.5f),
+                            animationSpec = tween(durationMillis = 400, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeOut(tween(durationMillis = 200, easing = ConceptMotion.EmphasizedAccelerate))
                         else -> slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
-                            animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
-                        )
+                            targetOffsetX = { fullWidth -> -(fullWidth * 0.14f).toInt() },
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleOut(
+                            targetScale = 0.96f,
+                            transformOrigin = TransformOrigin(0.35f, 0.5f),
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeOut(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedAccelerate))
                     }
                 },
                 popEnterTransition = {
                     when {
                         reducedMotion -> fadeIn(tween(90))
                         isLargeScreen -> slideInHorizontally(
-                            initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt().coerceAtMost(120) },
-                            animationSpec = tween(durationMillis = 270, easing = ConceptMotion.SpatialSilkDecelerate)
-                        ) + fadeIn(tween(durationMillis = 200, easing = ConceptMotion.EmphasizedDecelerate))
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.10f).toInt().coerceAtMost(150) },
+                            animationSpec = tween(durationMillis = 340, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleIn(
+                            initialScale = 0.97f,
+                            transformOrigin = TransformOrigin(0.35f, 0.5f),
+                            animationSpec = tween(durationMillis = 340, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeIn(tween(durationMillis = 240, delayMillis = 20, easing = ConceptMotion.EmphasizedDecelerate))
                         else -> slideInHorizontally(
-                            initialOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
-                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                        )
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.14f).toInt() },
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleIn(
+                            initialScale = 0.96f,
+                            transformOrigin = TransformOrigin(0.35f, 0.5f),
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeIn(tween(durationMillis = 260, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate))
                     }
                 },
                 popExitTransition = {
                     when {
                         reducedMotion -> fadeOut(tween(90))
                         isLargeScreen -> slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> (fullWidth * 0.20f).toInt().coerceAtMost(300) },
-                            animationSpec = tween(durationMillis = 270, easing = ConceptMotion.SpatialSilkDecelerate)
-                        ) + fadeOut(tween(durationMillis = 170, easing = ConceptMotion.EmphasizedAccelerate))
+                            targetOffsetX = { fullWidth -> (fullWidth * 0.22f).toInt().coerceAtMost(320) },
+                            animationSpec = tween(durationMillis = 340, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleOut(
+                            targetScale = 0.96f,
+                            transformOrigin = TransformOrigin(0.80f, 0.5f),
+                            animationSpec = tween(durationMillis = 340, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeOut(tween(durationMillis = 190, easing = ConceptMotion.EmphasizedAccelerate))
                         else -> slideOutHorizontally(
-                            targetOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                        )
+                            targetOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + scaleOut(
+                            targetScale = 0.95f,
+                            transformOrigin = TransformOrigin(0.82f, 0.5f),
+                            animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) + fadeOut(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedAccelerate))
                     }
                 }
             ) {

@@ -12,6 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -239,10 +241,9 @@ internal fun LocalMusicTabContent(
     val rootListState = rememberLazyListState()
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
 
-    // 严格 L2 隔离：零模糊轻盈横移 + 仅在 Tag 栏下方内容区响应左右轻滑（≤ 14.dp 软反馈），绝不波及顶部 Hero 卡与一级 Tag 栏
+    // 严格 L2 隔离：轻柔相位包络微虚化横移 + 仅在 Tag 栏下方内容区响应左右轻滑，绝不波及顶部 Hero 卡与一级 Tag 栏
     val tabSwitchAnimMod = rememberCategorySwitchGraphicModifier(
-        selectedIndex = primaryTab.ordinal,
-        applyMotionBlur = false
+        selectedIndex = primaryTab.ordinal
     )
     val localL2SwipeController = rememberCategoryL2SwipeController()
     val localReducedMotion = LocalReducedMotionEnabled.current
@@ -251,7 +252,7 @@ internal fun LocalMusicTabContent(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        // 顶层与二级钻取页面统一采用方案 1A L3 纯净共享轴 X（0 模糊、临界阻尼零过冲、36dp 轻滑），并完整保留顶层列表滚动位置
+        // 顶层与二级钻取页面统一采用 M3 Expressive 轻盈融合推入（中短距位移 + 0.955→1.0 柔和缩放 + 丝滑交叠淡变），并完整保留顶层列表滚动位置
         AnimatedContent(
             targetState = drillDown,
             contentKey = { target -> target?.stableKey ?: "local_root_page" },
@@ -266,29 +267,49 @@ internal fun LocalMusicTabContent(
                     )
                     enteringDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> (fullWidth / 9).coerceAtMost(108) } +
-                            fadeIn(animationSpec = tween(190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) { fullWidth -> (fullWidth * 0.30f).toInt() } +
+                            scaleIn(
+                                initialScale = 0.955f,
+                                transformOrigin = TransformOrigin(0.82f, 0.5f),
+                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                            ) +
+                            fadeIn(animationSpec = tween(270, delayMillis = 30, easing = ConceptMotion.EmphasizedDecelerate)),
                         initialContentExit = slideOutHorizontally(
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> -(fullWidth / 12).coerceAtMost(72) } +
-                            fadeOut(animationSpec = tween(100, easing = ConceptMotion.EmphasizedAccelerate)),
+                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
+                            scaleOut(
+                                targetScale = 0.965f,
+                                transformOrigin = TransformOrigin(0.35f, 0.5f),
+                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                            ) +
+                            fadeOut(animationSpec = tween(190, easing = ConceptMotion.EmphasizedAccelerate)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     exitingDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> -(fullWidth / 12).coerceAtMost(72) } +
-                            fadeIn(animationSpec = tween(190, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
+                            scaleIn(
+                                initialScale = 0.965f,
+                                transformOrigin = TransformOrigin(0.35f, 0.5f),
+                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                            ) +
+                            fadeIn(animationSpec = tween(240, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
                         initialContentExit = slideOutHorizontally(
-                            animationSpec = ConceptMotion.spatialPageSpring()
-                        ) { fullWidth -> (fullWidth / 9).coerceAtMost(108) } +
-                            fadeOut(animationSpec = tween(100, easing = ConceptMotion.EmphasizedAccelerate)),
+                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                        ) { fullWidth -> (fullWidth * 0.30f).toInt() } +
+                            scaleOut(
+                                targetScale = 0.955f,
+                                transformOrigin = TransformOrigin(0.82f, 0.5f),
+                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                            ) +
+                            fadeOut(animationSpec = tween(190, easing = ConceptMotion.EmphasizedAccelerate)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     else -> ContentTransform(
-                        targetContentEnter = fadeIn(animationSpec = tween(180)),
-                        initialContentExit = fadeOut(animationSpec = tween(110)),
+                        targetContentEnter = fadeIn(animationSpec = tween(220)),
+                        initialContentExit = fadeOut(animationSpec = tween(140)),
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                 }

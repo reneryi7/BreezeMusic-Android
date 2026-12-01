@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -700,7 +701,7 @@ fun CommentsScreen(
             }
         }
 
-        // 第二层：独立楼中楼全部回复详情页（方案 1A L1 统一 350ms/300ms 纯净视差侧滑）
+        // 第二层：独立楼中楼全部回复详情页（统一 M3 Expressive 420ms/360ms 轻盈融合推入）
         AnimatedVisibility(
             visible = activeFloorCommentId != null,
             modifier = Modifier
@@ -710,17 +711,25 @@ fun CommentsScreen(
                 fadeIn(tween(90))
             } else {
                 slideInHorizontally(
-                    initialOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    initialOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleIn(
+                    initialScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeIn(tween(durationMillis = 300, delayMillis = 35, easing = ConceptMotion.EmphasizedDecelerate))
             },
             exit = if (commentReducedMotion) {
                 fadeOut(tween(80))
             } else {
                 slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    targetOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleOut(
+                    targetScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeOut(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedAccelerate))
             }
         ) {
             val floorComment = activeFloorRootComment ?: lastOpenedFloorComment
@@ -757,7 +766,7 @@ fun CommentsScreen(
             }
         }
 
-        // 第三层：多级评论对话界面（缓存 lastConversationChain 彻底修复退场瞬闪 Bug，统一 350ms/300ms 视差侧滑）
+        // 第三层：多级评论对话界面（缓存 lastConversationChain 彻底修复退场瞬闪 Bug，统一 M3 Expressive 420ms/360ms 轻盈融合推入）
         var lastConversationChain by remember { mutableStateOf<CommentConversationChain?>(null) }
         if (activeConversationChain != null) {
             lastConversationChain = activeConversationChain
@@ -771,17 +780,25 @@ fun CommentsScreen(
                 fadeIn(tween(90))
             } else {
                 slideInHorizontally(
-                    initialOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = tween(durationMillis = 350, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    initialOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleIn(
+                    initialScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeIn(tween(durationMillis = 300, delayMillis = 35, easing = ConceptMotion.EmphasizedDecelerate))
             },
             exit = if (commentReducedMotion) {
                 fadeOut(tween(80))
             } else {
                 slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = tween(durationMillis = 300, easing = ConceptMotion.SpatialSilkDecelerate)
-                )
+                    targetOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + scaleOut(
+                    targetScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.82f, 0.5f),
+                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                ) + fadeOut(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedAccelerate))
             }
         ) {
             val chain = activeConversationChain ?: lastConversationChain

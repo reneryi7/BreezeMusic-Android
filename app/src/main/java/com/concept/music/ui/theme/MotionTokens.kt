@@ -52,9 +52,15 @@ object ConceptMotion {
     // 像素域位移动画的亚像素收敛阈值
     const val PIXEL_VISIBILITY_THRESHOLD = 0.5f
 
-    // 独立页面与二级子页切换弹簧：临界阻尼零过冲，干脆舒展
+    // 独立页面与二级子页切换弹簧：临界阻尼零过冲，舒展丝滑
     const val SPATIAL_PAGE_DAMPING = Spring.DampingRatioNoBouncy
-    const val SPATIAL_PAGE_STIFFNESS = 420f
+    const val SPATIAL_PAGE_STIFFNESS = 340f
+
+    // 独立页与页内二级页（M3 Expressive 轻盈融合推入）统一节奏时长
+    const val PAGE_ENTER_DURATION_MS = 420
+    const val PAGE_EXIT_DURATION_MS = 360
+    const val SUBPAGE_ENTER_DURATION_MS = 380
+    const val SUBPAGE_EXIT_DURATION_MS = 340
 
     // 底部抽屉面板升降弹簧：临界阻尼零过冲（丝滑弹出到最佳位置即停，无多余回弹抖动）
     const val SPATIAL_SHEET_DAMPING = Spring.DampingRatioNoBouncy
@@ -64,13 +70,17 @@ object ConceptMotion {
     const val COPLANAR_TAB_DAMPING = Spring.DampingRatioNoBouncy
     const val COPLANAR_TAB_STIFFNESS = 460f
 
-    // 分类标题下方内容同平面切换弹簧：临界阻尼零过冲，自然克制不晃眼
+    // 分类标题下方内容同平面切换弹簧：临界阻尼零过冲，时长较旧版拉长 ~19%，更柔顺舒展
     const val CATEGORY_CONTENT_DAMPING = Spring.DampingRatioNoBouncy
-    const val CATEGORY_CONTENT_STIFFNESS = 480f
+    const val CATEGORY_CONTENT_STIFFNESS = 340f
 
-    // 居中悬浮窗口与锚点小弹窗绽放弹簧：临界阻尼零过冲，利落定格
+    // 居中悬浮窗口/底部悬浮条零过冲绽放弹簧
     const val FLOATING_POPUP_DAMPING = Spring.DampingRatioNoBouncy
     const val FLOATING_POPUP_STIFFNESS = 760f
+
+    // 锚点小弹窗灵动绽放弹簧（温润微弹：阻尼 0.71f、刚度 350f，0.86 → ~1.02 → 1.0 轻盈落位）
+    const val ANCHORED_POPUP_DAMPING = 0.71f
+    const val ANCHORED_POPUP_STIFFNESS = 350f
 
     // 轻量微交互（胶囊滑块、图标形变、红心收藏）保留克制温润弹性
     const val EXPRESSIVE_MICRO_DAMPING = 0.88f
@@ -101,17 +111,24 @@ object ConceptMotion {
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 分类标题下方内容同平面切换弹簧（临界阻尼零过冲） */
+    /** 分类标题下方内容同平面切换弹簧（临界阻尼零过冲，舒展柔顺） */
     fun <T> categoryContentSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = CATEGORY_CONTENT_DAMPING,
         stiffness = CATEGORY_CONTENT_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 悬浮窗口 / 模态卡片 / 锚点浮窗零过冲绽放弹簧 */
+    /** 居中悬浮窗口 / 底部悬浮条零过冲绽放弹簧 */
     fun <T> floatingPopupSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = FLOATING_POPUP_DAMPING,
         stiffness = FLOATING_POPUP_STIFFNESS,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    /** 全站锚点小弹窗灵动微弹绽放弹簧（日推历史、歌单排序、本地音质/排序及右上角锚点菜单） */
+    fun <T> anchoredPopupSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = ANCHORED_POPUP_DAMPING,
+        stiffness = ANCHORED_POPUP_STIFFNESS,
         visibilityThreshold = visibilityThreshold
     )
 
@@ -143,8 +160,11 @@ object ConceptMotion {
         visibilityThreshold = visibilityThreshold
     )
 
-    /** 120Hz 高定长尾丝滑减速曲线（用于页面视差推入、沉浸页升起） */
+    /** 120Hz 高定长尾丝滑减速曲线（用于沉浸页垂直升起等场景） */
     val SpatialSilkDecelerate = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+
+    /** M3 Expressive 轻盈融合页面转场曲线：起步柔缓（天然吸收目标页首帧布局耗时，无瞬移感），中段流畅加速，尾段超长丝滑减速 */
+    val ExpressivePageEasing = CubicBezierEasing(0.18f, 0.12f, 0.12f, 1.0f)
 
     /** 丝滑入场减速曲线（舒展柔和、前快后慢） */
     val GentleSpatialEnterEasing = CubicBezierEasing(0.18f, 0.92f, 0.24f, 1.0f)
@@ -160,6 +180,24 @@ object ConceptMotion {
 
     /** 120Hz 柔和滚动推进曲线（用于逐字歌词黄金焦点平滑滚动） */
     val LyricSmoothScrollEasing = CubicBezierEasing(0.22f, 0.90f, 0.28f, 1.0f)
+}
+
+/**
+ * 分类 L2 内容切换轻柔相位包络水平微虚化计算器（Android 12+ GPU RenderEffect）：
+ * - 仅在进度 `0.01f..0.85f` 区间按 `sin(normalized * π)` 包络平滑起伏，峰值克制在 `maxBlurDp`（默认 `5.0.dp`）；
+ * - 落地前最后 15%（`>= 0.85f`）提前严格归零并释放 RenderEffect，既柔化切换流动感，又杜绝糊屏与末帧锐度跳变。
+ */
+internal fun computeSoftCategoryBlurPx(
+    progress: Float,
+    density: Float,
+    maxBlurDp: Float = 5.0f
+): Float {
+    val p = progress.coerceIn(0f, 1f)
+    if (p <= 0.01f || p >= 0.85f) return 0f
+    val normalized = (p / 0.85f).coerceIn(0f, 1f)
+    val envelope = kotlin.math.sin(normalized * kotlin.math.PI.toFloat()).coerceIn(0f, 1f)
+    val blurPx = envelope * maxBlurDp * density
+    return if (blurPx < 0.55f) 0f else blurPx.coerceAtMost(16f)
 }
 
 /**

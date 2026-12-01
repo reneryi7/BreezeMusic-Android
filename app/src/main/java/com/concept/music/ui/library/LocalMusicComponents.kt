@@ -802,7 +802,9 @@ internal fun LocalFilterFloatingPopup(
                             if (!opt.selected) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                            requestAnimatedDismiss { onSelect(opt.key) }
+                            // 立即生效选中状态，同时顺滑收起浮窗，彻底消除等关闭动画播完才切换的延迟感
+                            onSelect(opt.key)
+                            requestAnimatedDismiss(null)
                         }
                 ) {
                     Row(

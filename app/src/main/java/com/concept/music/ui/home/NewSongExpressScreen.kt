@@ -105,7 +105,8 @@ private data class IndexedNewSong(
 
 private data class DateSongGroup(
     val date: String,
-    val indexedSongs: List<IndexedNewSong>
+    val indexedSongs: List<IndexedNewSong>,
+    val songPairs: List<List<IndexedNewSong>>
 )
 
 /**
@@ -194,16 +195,11 @@ fun NewSongExpressScreen(
             val periodKeys = remember { NEW_SONG_PERIOD_TABS.map { it.key } }
             val curPeriodIdx = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0)
             val newSongScope = rememberCoroutineScope()
-            val progressiveSongs by rememberProgressiveSongList(
-                sourceSongs = songs,
-                listState = newSongListState,
-                resetKey = selectedPeriod,
-                initialBatchSize = 15,
-                microBatchSize = 10
-            )
-            val dateGroups = remember(progressiveSongs, endDay) {
+            // 歌曲已拆回真正惰性 LazyColumn items()，直接基于全量 songs 一次性分组预计算，
+            // 彻底消除旧版每 96ms 追加微批次导致华语首日整块非惰性 Column 反复重算卡顿转场的顽疾
+            val dateGroups = remember(songs, endDay) {
                 var orderCounter = 1
-                progressiveSongs.groupBy { it.publishDate.ifBlank { endDay.toString() } }
+                songs.groupBy { it.publishDate.ifBlank { endDay.toString() } }
                     .map { (date, list) ->
                         val indexed = list.map { song ->
                             val displaySong = if (song.publishDate.isNotBlank()) {
@@ -217,7 +213,11 @@ fun NewSongExpressScreen(
                                 displaySong = displaySong
                             )
                         }
-                        DateSongGroup(date = date, indexedSongs = indexed)
+                        DateSongGroup(
+                            date = date,
+                            indexedSongs = indexed,
+                            songPairs = indexed.chunked(2)
+                        )
                     }
             }
             val latestFullSongs by rememberUpdatedState(songs)
@@ -236,8 +236,7 @@ fun NewSongExpressScreen(
             ) {
             val nsAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
             val periodSwitchAnimMod = rememberCategorySwitchGraphicModifier(
-                selectedIndex = curPeriodIdx,
-                applyMotionBlur = false
+                selectedIndex = curPeriodIdx
             )
             Column(modifier = Modifier.fillMaxSize()) {
                 // L1 固定极简五维语种导航栏（与 L2 内容区严格隔离，绝不随左右切页手势晃动）
@@ -283,6 +282,7 @@ fun NewSongExpressScreen(
                             .horizontalCategorySwipe(
                                 currentIndex = curPeriodIdx,
                                 itemCount = periodKeys.size,
+                                enableSwitchSoftBlur = false,
                                 onSelectIndex = { nextIdx ->
                                     periodKeys.getOrNull(nextIdx)?.let { key ->
                                         viewModel.selectNewSongPeriod(key, forceRefresh = false)
@@ -440,54 +440,25 @@ fun NewSongExpressScreen(
                         }
                     }
 
-                    item(key = "ns_group_songs_$pubDate", contentType = "date_song_group") {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !isCollapsed,
-                            enter = expandVertically(
-                                animationSpec = ConceptMotion.spatialPageSpring(),
-                                expandFrom = Alignment.Top
-                            ) + fadeIn(
-                                animationSpec = tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate)
-                            ),
-                            exit = shrinkVertically(
-                                animationSpec = ConceptMotion.spatialPageSpring(),
-                                shrinkTowards = Alignment.Top
-                            ) + fadeOut(
-                                animationSpec = tween(durationMillis = 180, easing = ConceptMotion.EmphasizedAccelerate)
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                            ) {
-                                if (nsAdaptive.useTwoColumnSongOrCardGrid) {
-                                    val pairs = remember(group.indexedSongs) { group.indexedSongs.chunked(2) }
-                                    pairs.forEach { pair ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            pair.forEach { item ->
-                                                val rawSong = item.rawSong
-                                                Box(modifier = Modifier.weight(1f)) {
-                                                    SongItemRow(
-                                                        song = item.displaySong,
-                                                        orderIndex = item.orderIndex,
-                                                        isPlaying = curPlayingId != null && (curPlayingId == rawSong.id || (curPlayingHash.isNotEmpty() && curPlayingHash.equals(rawSong.hash, ignoreCase = true))),
-                                                        onClick = { onSongClick(rawSong, latestFullSongs) },
-                                                        onMoreClick = { onSongMoreClick(rawSong) }
-                                                    )
-                                                }
-                                            }
-                                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                } else {
-                                    group.indexedSongs.forEach { item ->
+                    // 拆回真正惰性 LazyColumn items()：华语单日数十首新歌也仅组合测量首屏可见 ~10 行，
+                    // 彻底根治华语进页卡顿；折叠/展开由箭头旋转、文案淡变与 animateItemPlacement 平滑衔接
+                    if (!isCollapsed) {
+                        if (nsAdaptive.useTwoColumnSongOrCardGrid) {
+                            itemsIndexed(
+                                items = group.songPairs,
+                                key = { pairIdx, pair -> "ns_pair_${selectedPeriod}_${pubDate}_${pair.first().rawSong.id}_$pairIdx" },
+                                contentType = { _, _ -> "ns_song_pair_row" }
+                            ) { _, pair ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
+                                        .padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    pair.forEach { item ->
                                         val rawSong = item.rawSong
-                                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        Box(modifier = Modifier.weight(1f)) {
                                             SongItemRow(
                                                 song = item.displaySong,
                                                 orderIndex = item.orderIndex,
@@ -497,6 +468,29 @@ fun NewSongExpressScreen(
                                             )
                                         }
                                     }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = group.indexedSongs,
+                                key = { _, item -> "ns_song_${selectedPeriod}_${pubDate}_${item.rawSong.id}_${item.orderIndex}" },
+                                contentType = { _, _ -> "ns_song_row" }
+                            ) { _, item ->
+                                val rawSong = item.rawSong
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    SongItemRow(
+                                        song = item.displaySong,
+                                        orderIndex = item.orderIndex,
+                                        isPlaying = curPlayingId != null && (curPlayingId == rawSong.id || (curPlayingHash.isNotEmpty() && curPlayingHash.equals(rawSong.hash, ignoreCase = true))),
+                                        onClick = { onSongClick(rawSong, latestFullSongs) },
+                                        onMoreClick = { onSongMoreClick(rawSong) }
+                                    )
                                 }
                             }
                         }

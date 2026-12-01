@@ -287,8 +287,7 @@ fun RankDetailScreen(
             }
             val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
             val rankSwitchAnimMod = rememberCategorySwitchGraphicModifier(
-                selectedIndex = currentQuickIndex,
-                applyMotionBlur = false
+                selectedIndex = currentQuickIndex
             )
             Box(
                 modifier = Modifier
@@ -561,6 +560,7 @@ fun RankDetailScreen(
                             .horizontalCategorySwipe(
                                 currentIndex = currentQuickIndex,
                                 itemCount = quickSwitchRanks.size,
+                                enableSwitchSoftBlur = false,
                                 onSelectIndex = { nextIdx ->
                                     quickSwitchRanks.getOrNull(nextIdx)?.let { nextRank ->
                                         selectedRankId = nextRank.rankId

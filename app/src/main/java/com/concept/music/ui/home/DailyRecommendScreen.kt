@@ -841,7 +841,7 @@ private fun DailyHistoryDateSelectorButton(
                                             onSelectDailyHistory(option.entry)
                                         }
                                         scope.launch {
-                                            delay(if (changed) 195L else 80L)
+                                            delay(if (changed) 130L else 45L)
                                             requestAnimatedDismiss(null)
                                         }
                                     }

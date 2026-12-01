@@ -4,6 +4,8 @@ import android.graphics.BlurMaskFilter
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,12 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -192,8 +197,10 @@ fun Modifier.conceptSoftPopupShadow(
  * 全站统一无边框锚点轻浮窗宿主 (`ConceptAnchoredPopup`)：
  * - 外层 `Popup` 自动预留透明阴影缓冲安全区 (`24dp / 16dp / 32dp`) 并反向补偿 `IntOffset`，
  *   保证可视面板与触发按钮 0px 精准对齐、四边阴影 0 像素裁切；
- * - 内置完整展开/收起闭环状态机：无论内部选择关闭还是外部置 `expanded = false`，均完整播放平滑收起动画；
- * - 临界阻尼 `floatingPopupSpring(0.00025f)` 零过冲轻绽放，彻底告别末帧抖动与阴影突兀爆闪。
+ * - 灵动微弹绽放：`ConceptMotion.anchoredPopupSpring()` 驱动锚点缩放 `0.86 → ~1.02 → 1.0` 与轻浮落位，
+ *   配合 `withFrameNanos` 首帧对齐，彻底杜绝独立 Popup 窗口创建期间前半段动画被抢跑吃掉的问题；
+ * - 即时跟手双向可打断状态机：关闭开始瞬间即同步通知 `onDismissRequest()` 与箭头回转，同时释放焦点避免吞点击，
+ *   支持收起途中立刻点击相邻按钮或重新点开并从当前进度无缝折返。
  */
 @Composable
 fun ConceptAnchoredPopup(
@@ -216,6 +223,7 @@ fun ConceptAnchoredPopup(
 
     var mounted by remember { mutableStateOf(expanded) }
     var isClosing by remember { mutableStateOf(false) }
+    var activeAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val progress = remember {
         Animatable(
             initialValue = 0f,
@@ -223,54 +231,85 @@ fun ConceptAnchoredPopup(
         )
     }
 
+    // 同步挂载：expanded 变 true 当帧即挂载 Popup，减少一帧调度延迟
+    if (expanded && !mounted) {
+        mounted = true
+    }
+
+    val latestOnDismissRequest by rememberUpdatedState(onDismissRequest)
+    val latestOnClosingStateChanged by rememberUpdatedState(onClosingStateChanged)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeAnimJob?.cancel()
+            activeAnimJob = null
+        }
+    }
+
     val runAnimatedClose: (notifyDismiss: Boolean, afterClosed: (() -> Unit)?) -> Unit = remember(
         scope,
-        onDismissRequest,
-        onClosingStateChanged,
         reducedMotion
     ) {
         { notifyDismiss, afterClosed ->
-            if (mounted && !isClosing) {
+            if (!mounted) {
+                if (notifyDismiss) latestOnDismissRequest()
+                afterClosed?.invoke()
+            } else if (!isClosing) {
                 isClosing = true
-                onClosingStateChanged(true)
-                scope.launch {
+                latestOnClosingStateChanged(true)
+                if (notifyDismiss) {
+                    latestOnDismissRequest()
+                }
+                activeAnimJob?.cancel()
+                activeAnimJob = scope.launch {
+                    val currentP = progress.value.coerceIn(0f, 1f)
+                    val closeDuration = if (reducedMotion) {
+                        85
+                    } else {
+                        (200f * currentP).roundToInt().coerceIn(115, 200)
+                    }
                     progress.animateTo(
                         targetValue = 0f,
                         animationSpec = tween(
-                            durationMillis = if (reducedMotion) 75 else 150,
-                            easing = ConceptMotion.EmphasizedAccelerate
+                            durationMillis = closeDuration,
+                            easing = ConceptMotion.GentleSpatialExitEasing
                         )
                     )
                     mounted = false
                     isClosing = false
-                    onClosingStateChanged(false)
-                    if (notifyDismiss) {
-                        onDismissRequest()
-                    }
+                    latestOnClosingStateChanged(false)
                     afterClosed?.invoke()
                 }
             }
         }
     }
 
-    LaunchedEffect(expanded) {
+    LaunchedEffect(expanded, reducedMotion) {
         if (expanded) {
+            activeAnimJob?.cancel()
             mounted = true
             isClosing = false
-            onClosingStateChanged(false)
-            progress.snapTo(0f)
-            if (reducedMotion) {
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 85, easing = ConceptMotion.EmphasizedDecelerate)
-                )
-            } else {
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = ConceptMotion.floatingPopupSpring(
-                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            latestOnClosingStateChanged(false)
+            val wasClosed = progress.value <= 0.01f
+            activeAnimJob = scope.launch {
+                if (wasClosed) {
+                    progress.snapTo(0f)
+                    // 等待独立 Popup 窗口完成首帧挂载后再启播弹簧，确保完整呈现 0.86 → 1.02 → 1.0 灵动绽放
+                    withFrameNanos { }
+                }
+                if (reducedMotion) {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 95, easing = ConceptMotion.EmphasizedDecelerate)
                     )
-                )
+                } else {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = ConceptMotion.anchoredPopupSpring(
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                        )
+                    )
+                }
             }
         } else if (mounted && !isClosing) {
             runAnimatedClose(false, null)
@@ -280,8 +319,8 @@ fun ConceptAnchoredPopup(
     if (!mounted) return
 
     val padHorizontal = 24.dp
-    val padTop = 16.dp
-    val padBottom = 32.dp
+    val padTop = 10.dp
+    val padBottom = 30.dp
     val padHPx = with(density) { padHorizontal.roundToPx() }
     val padTopPx = with(density) { padTop.roundToPx() }
     val baseOffsetXPx = with(density) { anchorOffsetX.roundToPx() }
@@ -301,27 +340,45 @@ fun ConceptAnchoredPopup(
         alignment = alignment,
         offset = IntOffset(compensatedOffsetX, compensatedOffsetY),
         onDismissRequest = { runAnimatedClose(true, null) },
-        properties = PopupProperties(focusable = true)
+        properties = PopupProperties(
+            focusable = !isClosing,
+            dismissOnBackPress = !isClosing,
+            dismissOnClickOutside = !isClosing
+        )
     ) {
-        // 透明安全缓冲层：为双层柔和软影提供充裕画布，四边 0 像素硬裁切
+        // 透明安全缓冲层：为双层柔和软影与微弹缩放提供充裕画布，四边 0 像素硬裁切；
+        // 点击透明缓冲区域（含与触发按钮底缘交叠区）时主动触发关闭，彻底杜绝透明边距吞点击导致的「开关不跟手」
         Box(
-            modifier = Modifier.padding(
-                start = padHorizontal,
-                end = padHorizontal,
-                top = padTop,
-                bottom = padBottom
-            )
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = !isClosing,
+                    onClick = { runAnimatedClose(true, null) }
+                )
+                .padding(
+                    start = padHorizontal,
+                    end = padHorizontal,
+                    top = padTop,
+                    bottom = padBottom
+                )
         ) {
             // 空间变换与自绘软影层（不设置 alpha，杜绝 CompositingStrategy.Auto 离屏吞噬阴影）
             Box(
                 modifier = Modifier
                     .width(width)
                     .graphicsLayer {
-                        val clampedP = progress.value.coerceIn(0f, 1f)
-                        val s = if (reducedMotion) 1f else (0.92f + 0.08f * clampedP)
+                        val rawP = progress.value
+                        val clampedP = rawP.coerceIn(0f, 1f)
+                        val overshoot = (rawP - 1f).coerceAtLeast(0f)
+                        val s = if (reducedMotion) {
+                            1f
+                        } else {
+                            (0.86f + 0.14f * clampedP + overshoot * 0.45f).coerceIn(0.82f, 1.035f)
+                        }
                         scaleX = s
                         scaleY = s
-                        translationY = if (reducedMotion) 0f else (1f - clampedP) * -6.dp.toPx()
+                        translationY = if (reducedMotion) 0f else (1f - rawP) * -10.dp.toPx()
                         this.transformOrigin = transformOrigin
                     }
                     .conceptSoftPopupShadow(
@@ -330,7 +387,7 @@ fun ConceptAnchoredPopup(
                         progressProvider = { progress.value.coerceIn(0f, 1f) }
                     )
             ) {
-                // 不透明主体面板层（shadowElevation = 0.dp，独立平滑淡入，0 爆闪 0 透底）
+                // 不透明主体面板层（shadowElevation = 0.dp，消费本体空白处点击防止穿透到外层透明关闭区）
                 Surface(
                     shape = RoundedCornerShape(cornerRadius),
                     color = containerColor,
@@ -338,8 +395,13 @@ fun ConceptAnchoredPopup(
                     shadowElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                         .graphicsLayer {
-                            alpha = (progress.value.coerceIn(0f, 1f) * 1.45f).coerceIn(0f, 1f)
+                            alpha = (progress.value.coerceIn(0f, 1f) * 1.65f).coerceIn(0f, 1f)
                         }
                 ) {
                     content { afterClosed ->

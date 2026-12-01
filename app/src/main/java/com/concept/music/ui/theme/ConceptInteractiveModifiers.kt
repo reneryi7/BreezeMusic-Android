@@ -394,10 +394,11 @@ fun Modifier.softCardClickable(
 }
 
 /**
- * 全站统一克制水平分类内容切换过渡动画（方案 4A）：
- * - 严格沿水平轴轻移（入场 `min(fullWidth / 10, 108px)`，退场 `min(fullWidth / 12, 84px)`），彻底告别大幅飞入；
- * - 采用临界阻尼 `ConceptMotion.categoryContentSpring()` 零过冲落位；
- * - 采用非对称防重影交叉淡变（退 90ms 快速清空，进延迟 25ms 后 180ms 清晰落位）；
+ * 全站统一柔滑水平分类内容切换过渡动画（L2 内容视口专属）：
+ * - 严格沿水平轴舒展滑移（入场 `min(fullWidth * 13%, 140px)`，退场 `min(fullWidth * 10%, 104px)`），
+ *   叠加 `0.985f ↔ 1.0f` 极微景深呼吸，柔和不生硬；
+ * - 采用加长 ~18% 的临界阻尼 `ConceptMotion.categoryContentSpring()` 零过冲落位；
+ * - 采用更舒缓的防重影交叉淡变（退 `130ms`，进延迟 `25ms` 后 `220ms` 柔和浮现）；
  * - `SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })` 避免在 `LazyColumn` 内引发高度震荡。
  */
 fun conceptCategoryContentTransition(direction: Int): ContentTransform {
@@ -405,20 +406,28 @@ fun conceptCategoryContentTransition(direction: Int): ContentTransform {
     return ContentTransform(
         targetContentEnter = slideInHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> dir * (fullWidth / 10).coerceAtMost(108) } +
+        ) { fullWidth -> dir * (fullWidth * 0.13f).toInt().coerceAtMost(140) } +
+            scaleIn(
+                initialScale = 0.985f,
+                animationSpec = ConceptMotion.categoryContentSpring()
+            ) +
             fadeIn(
                 animationSpec = tween(
-                    durationMillis = 180,
+                    durationMillis = 220,
                     delayMillis = 25,
                     easing = ConceptMotion.EmphasizedDecelerate
                 )
             ),
         initialContentExit = slideOutHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> -dir * (fullWidth / 12).coerceAtMost(84) } +
+        ) { fullWidth -> -dir * (fullWidth * 0.10f).toInt().coerceAtMost(104) } +
+            scaleOut(
+                targetScale = 0.985f,
+                animationSpec = ConceptMotion.categoryContentSpring()
+            ) +
             fadeOut(
                 animationSpec = tween(
-                    durationMillis = 90,
+                    durationMillis = 130,
                     easing = ConceptMotion.EmphasizedAccelerate
                 )
             ),
@@ -430,16 +439,17 @@ fun conceptCategoryContentTransition(direction: Int): ContentTransform {
 }
 
 /**
- * 全站统一同平面列表内容轻量化 GPU 水平切换修饰符（方案 4A，0 运动模糊、临界阻尼零过冲）：
- * - 与 `conceptCategoryContentTransition` 严格保持完全一致的克制位移上限（`min(fullW * 10%, 34.dp)`）、
- *   临界阻尼配速与轻柔淡显 (`0.58f -> 1f`)；
- * - 严格 0 模糊，确保 120Hz 高刷下列表文字与封面 100% 锐利清晰；
- * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)。
+ * 全站统一同平面列表内容柔滑 GPU 水平切换修饰符（仅作用于 L2 内容视口，时长 +18%）：
+ * - 与 `conceptCategoryContentTransition` 保持一致的舒展位移（`min(fullW * 13%, 46.dp)`）、
+ *   `0.985f -> 1.0f` 极微景深呼吸与柔和淡显 (`0.46f -> 1.0f`)；
+ * - 搭载轻柔相位包络水平微虚化 (`computeSoftCategoryBlurPx`，峰值 `5.0.dp`，落地前 15% 提前归零释放 RenderEffect)，
+ *   既柔化快速切页流动感，又绝不糊屏或触发末帧清晰度跳变；
+ * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)，车机端与开启减弱动效时自动零模糊退化。
  */
 @Composable
 fun rememberCategorySwitchGraphicModifier(
     selectedIndex: Int,
-    @Suppress("UNUSED_PARAMETER") applyMotionBlur: Boolean = false
+    applyMotionBlur: Boolean = true
 ): Modifier {
     val reducedMotion = LocalReducedMotionEnabled.current
     var prevIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -465,7 +475,7 @@ fun rememberCategorySwitchGraphicModifier(
             if (reducedMotion) {
                 anim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
+                    animationSpec = tween(durationMillis = 85, easing = ConceptMotion.EmphasizedDecelerate)
                 )
             } else {
                 anim.animateTo(
@@ -484,29 +494,38 @@ fun rememberCategorySwitchGraphicModifier(
         val inv = 1f - clampedP
         if (inv > 0.001f) {
             val fullW = size.width.takeIf { it > 0f } ?: (360f * density)
-            val maxShiftPx = minOf(fullW * 0.10f, 34f * density)
+            val maxShiftPx = minOf(fullW * 0.13f, 46f * density)
             translationX = if (reducedMotion) 0f else currentDir * inv * maxShiftPx
             translationY = 0f
-            scaleX = 1f
-            scaleY = 1f
-            alpha = (0.58f + 0.42f * clampedP).coerceIn(0f, 1f)
+            val breathScale = if (reducedMotion) 1f else (0.985f + 0.015f * clampedP)
+            scaleX = breathScale
+            scaleY = breathScale
+            alpha = (0.46f + 0.54f * clampedP).coerceIn(0f, 1f)
             transformOrigin = TransformOrigin.Center
+            val blurX = if (!reducedMotion && applyMotionBlur && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                computeSoftCategoryBlurPx(progress = clampedP, density = density, maxBlurDp = 5.0f)
+            } else {
+                0f
+            }
+            applyDirectionalMotionBlur(blurX = blurX, blurY = if (blurX > 0f) 0.5f else 0f)
         } else {
             translationX = 0f
             translationY = 0f
             scaleX = 1f
             scaleY = 1f
             alpha = 1f
+            applyDirectionalMotionBlur(blurX = 0f, blurY = 0f)
         }
     }
 }
 
 /**
- * 分类 Tag 栏正下方 L2 内容区专属轻手势左右切换修饰符（方案 4A）：
+ * 分类 Tag 栏正下方 L2 内容区专属轻手势左右切换修饰符：
  * - 【作用域铁律】：仅允许挂载在分类 Tag 栏正下方、带 `clipToBounds()` 的内容视口容器上，严禁包裹页面顶栏或 Tag 栏；
- * - 彻底移除历史 28px 强模糊脉冲 (`switchBlurPulse`)，点击 Tag 时绝不触发整屏糊屏；
- * - 拖动反馈收敛为上限 `14.dp` 的克制非线性微阻尼，松手通过临界阻尼零过冲平滑归位，自然不用力过猛；
- * - 滑动触发阈值改为密度自适应 `72.dp`（兼容传入自定义阈值）。
+ * - 切页时可选施加轻柔相位包络水平微虚化（`enableSwitchSoftBlur`，峰值 `4.5.dp`、落地前 15% 提前归零释放 RenderEffect），
+ *   与 `rememberCategorySwitchGraphicModifier` 共享同一视觉语言，避免历史 28px 强糊屏问题；
+ * - 拖动反馈保持上限 `16.dp` 的柔和非线性微阻尼，松手通过临界阻尼零过冲平滑归位；
+ * - 滑动触发阈值密度自适应 `72.dp`（兼容传入自定义阈值）。
  */
 fun Modifier.horizontalCategorySwipe(
     currentIndex: Int,
@@ -514,6 +533,7 @@ fun Modifier.horizontalCategorySwipe(
     totalCount: Int = itemCount,
     swipeThresholdPx: Float = -1f,
     enabled: Boolean = true,
+    enableSwitchSoftBlur: Boolean = true,
     onSelectIndex: (Int) -> Unit,
     onSwipeRightAtStart: (() -> Unit)? = null,
     onSwipeBackAtFirst: (() -> Unit)? = onSwipeRightAtStart
@@ -528,7 +548,7 @@ fun Modifier.horizontalCategorySwipe(
     val effectiveThresholdPx = remember(swipeThresholdPx, density) {
         if (swipeThresholdPx > 0f) swipeThresholdPx else with(density) { 72.dp.toPx() }
     }
-    val maxFeedbackPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val maxFeedbackPx = remember(density) { with(density) { 16.dp.toPx() } }
     val touchSlopPx = remember(density) { with(density) { 10.dp.toPx() } }
     val scope = rememberCoroutineScope()
     val dragFeedbackX = remember {
@@ -537,11 +557,41 @@ fun Modifier.horizontalCategorySwipe(
             visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
         )
     }
+    var prevObservedIdx by remember { mutableIntStateOf(currentIndex) }
+    val softBlurProgress = remember {
+        Animatable(
+            initialValue = 1f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+
+    LaunchedEffect(currentIndex, enableSwitchSoftBlur, reducedMotion) {
+        if (currentIndex != prevObservedIdx) {
+            prevObservedIdx = currentIndex
+            if (enableSwitchSoftBlur && !reducedMotion && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                softBlurProgress.snapTo(0f)
+                softBlurProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = ConceptMotion.categoryContentSpring(
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    )
+                )
+            } else {
+                softBlurProgress.snapTo(1f)
+            }
+        }
+    }
 
     this
         .graphicsLayer {
             val dx = dragFeedbackX.value
             translationX = if (!reducedMotion && abs(dx) > 0.35f) dx else 0f
+            val blurX = if (enableSwitchSoftBlur && !reducedMotion && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                computeSoftCategoryBlurPx(progress = softBlurProgress.value, density = this.density, maxBlurDp = 4.5f)
+            } else {
+                0f
+            }
+            applyDirectionalMotionBlur(blurX = blurX, blurY = if (blurX > 0f) 0.5f else 0f)
         }
         .pointerInput(effectiveThresholdPx, maxFeedbackPx) {
             var totalDx = 0f

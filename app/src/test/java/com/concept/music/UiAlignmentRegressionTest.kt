@@ -1742,7 +1742,8 @@ class UiAlignmentRegressionTest {
 
         val interactiveModifiersCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/ConceptInteractiveModifiers.kt").readText(Charsets.UTF_8)
         assertTrue("分类标题下方内容切换应使用 categoryContentSpring", interactiveModifiersCode.contains("categoryContentSpring("))
-        assertFalse("分类内容切换与滑动修饰符不应再挂载 applyDirectionalMotionBlur 运动虚化", interactiveModifiersCode.contains("applyDirectionalMotionBlur("))
+        assertTrue("分类 L2 内容切换应采用轻柔相位包络微虚化 computeSoftCategoryBlurPx", interactiveModifiersCode.contains("computeSoftCategoryBlurPx("))
+        assertFalse("不应再残留历史 28px 强模糊脉冲 switchBlurPulse", interactiveModifiersCode.contains("switchBlurPulse"))
 
         // 4. 验证全局抽屉与悬浮窗统一使用零重组 ConceptAnimatedOverlaySheet 弹性架构
         val sheetsToVerify = listOf(
@@ -2718,5 +2719,49 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailComponents.kt"
         ).readText(Charsets.UTF_8)
         assertFalse("ArtistDetailComponents 应清理旧死代码 tabAnimMod", artistComponentsCode.contains("tabAnimMod"))
+
+        // 4. 锚点小弹窗灵动微弹弹簧 + 相位包络分类微虚化 + 新歌真惰性 + 电台零跳变折叠 + 底栏零震动契约验收
+        val anchoredSpec = androidx.compose.animation.core.FloatSpringSpec(
+            dampingRatio = com.concept.music.ui.theme.ConceptMotion.ANCHORED_POPUP_DAMPING,
+            stiffness = com.concept.music.ui.theme.ConceptMotion.ANCHORED_POPUP_STIFFNESS,
+            visibilityThreshold = threshold
+        )
+        val anchoredDurMs = anchoredSpec.getDurationNanos(0f, 1f, 0f) / 1_000_000L
+        assertTrue("anchoredPopupSpring 时长应舒展灵动: ${anchoredDurMs}ms", anchoredDurMs in 260L..850L)
+        var maxAnchoredVal = 0f
+        var at = 0L
+        val anchoredDurNanos = anchoredSpec.getDurationNanos(0f, 1f, 0f)
+        while (at <= anchoredDurNanos) {
+            val v = anchoredSpec.getValueFromNanos(at, 0f, 1f, 0f)
+            if (v > maxAnchoredVal) maxAnchoredVal = v
+            at += stepNanos
+        }
+        assertTrue("anchoredPopupSpring 应具备克制灵动微弹过冲 (1.02..1.08), 实际=$maxAnchoredVal", maxAnchoredVal in 1.02f..1.08f)
+
+        // 相位包络微虚化在起点、落点前 15% 必须严格归零，中段轻柔不糊屏
+        assertEquals(0f, com.concept.music.ui.theme.computeSoftCategoryBlurPx(0f, 3f), 0.001f)
+        val midBlur = com.concept.music.ui.theme.computeSoftCategoryBlurPx(0.425f, 3f)
+        assertTrue("分类切换中段应产生轻柔水平微虚化 (3..16px), 实际=$midBlur", midBlur in 3f..16f)
+        assertEquals(0f, com.concept.music.ui.theme.computeSoftCategoryBlurPx(0.85f, 3f), 0.001f)
+        assertEquals(0f, com.concept.music.ui.theme.computeSoftCategoryBlurPx(0.95f, 3f), 0.001f)
+
+        val bottomNavCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/navigation/BottomNavBar.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("BottomNavBar 切换不应触发多余震动反馈", bottomNavCode.contains("performHapticFeedback"))
+
+        val newSongCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/home/NewSongExpressScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue("NewSongExpressScreen 应使用真惰性 itemsIndexed 渲染新歌行", newSongCode.contains("itemsIndexed("))
+        assertFalse("NewSongExpressScreen 不应把单日全部歌曲塞进单个非惰性 ns_group_songs_ item", newSongCode.contains("ns_group_songs_"))
+
+        val radioCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue("RadioScreen 应采用零跳变 GPU 裁剪折叠容器", radioCode.contains("RadioSmoothCollapsibleContainer"))
     }
 }

@@ -39,9 +39,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +55,7 @@ import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.PlayingAudioWaveIndicator
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.components.SongItemRow
@@ -308,8 +312,8 @@ fun RadioScreen(
                 sourceSongs = stationSongs,
                 listState = radioListState,
                 resetKey = selectedChannelId,
-                initialBatchSize = 12,
-                microBatchSize = 8
+                initialBatchSize = 20,
+                microBatchSize = 15
             )
             val latestStationSongs by rememberUpdatedState(stationSongs)
             val curRadioPlayingId = currentSong?.id
@@ -335,7 +339,7 @@ fun RadioScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 1. 顶部沉浸式 FM 调频广播舱（唯一操作中心：播放全部 + 换一批 + +20首）
-                item {
+                item(key = "radio_tuner_hero", contentType = "radio_tuner_hero") {
                     val tunerBrush = if (isDark) {
                         Brush.linearGradient(
                             listOf(
@@ -393,11 +397,13 @@ fun RadioScreen(
                                             )
                                     )
                                     val cover = currentChannel.coverUrl.ifBlank { stationSongs.firstOrNull()?.coverUrl.orEmpty() }
-                                    if (cover.isNotBlank()) {
+                                    val tunerCoverModel = rememberOptimizedAsyncImageModel(rawUrl = cover, sizePx = 200, targetCdnSize = "240")
+                                    if (tunerCoverModel != null) {
                                         AsyncImage(
-                                            model = cover,
+                                            model = tunerCoverModel,
                                             contentDescription = currentChannel.name,
                                             contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Low,
                                             modifier = Modifier
                                                 .size(60.dp)
                                                 .graphicsLayer {
@@ -566,9 +572,9 @@ fun RadioScreen(
                     }
                 }
 
-                // 2. 分段式电台分类栏 + 平滑折叠电台矩阵
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 2. 分段式电台分类栏 + 零跳变 GPU 裁剪折叠电台矩阵（去除 spacedBy 卸载突跳与逐帧卡片重测）
+                item(key = "radio_category_and_grid", contentType = "radio_category_and_grid") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         // 开放式极简电台分类指示栏（无胶囊外壳）
                         Column(modifier = Modifier.fillMaxWidth()) {
                             val radioTabItems = remember(categories) {
@@ -597,18 +603,10 @@ fun RadioScreen(
                             )
                         }
 
-                        AnimatedVisibility(
-                            visible = showAllStationsGrid,
-                            enter = expandVertically(
-                                expandFrom = Alignment.Top,
-                                animationSpec = ConceptMotion.spatialSheetSpring()
-                            ) + fadeIn(animationSpec = tween(200, easing = ConceptMotion.EmphasizedDecelerate)),
-                            exit = shrinkVertically(
-                                shrinkTowards = Alignment.Top,
-                                animationSpec = ConceptMotion.spatialSheetSpring()
-                            ) + fadeOut(animationSpec = tween(150, easing = ConceptMotion.EmphasizedAccelerate))
+                        RadioSmoothCollapsibleContainer(
+                            expanded = showAllStationsGrid
                         ) {
-                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类，绝不波及顶部调频黑胶舱、Tag 栏与下方曲目列表
+                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类；顶部 10dp 间距随裁剪高度一并连续归零，杜绝末帧跳变
                             AnimatedContent(
                                 targetState = selectedCategory,
                                 transitionSpec = {
@@ -618,6 +616,7 @@ fun RadioScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(top = 10.dp)
                                     .clipToBounds()
                                     .horizontalCategorySwipe(
                                         currentIndex = currentCatIdx,
@@ -680,7 +679,7 @@ fun RadioScreen(
                 }
 
                 // 3. 精简后的电台漫游列表头（无重复按钮、无冗余小字）
-                item {
+                item(key = "radio_roam_header", contentType = "radio_roam_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -781,6 +780,77 @@ fun RadioScreen(
     }
 }
 
+/**
+ * 电台矩阵零跳变单次测量 GPU 裁剪折叠容器：
+ * - 展开/收起全程仅按固定子约束测量内部电台卡片，绝不向子卡片传递动态缩小的 maxHeight 引发逐帧重排；
+ * - 对外高度 `(fullH * progress).roundToInt()` 连续平滑收至 `0px` 后才卸载子树，配合外层 0 `spacedBy`，
+ *   彻底杜绝末帧 10dp 突跳与下方漫游列表抖动。
+ */
+@Composable
+private fun RadioSmoothCollapsibleContainer(
+    expanded: Boolean,
+    content: @Composable () -> Unit
+) {
+    val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val progress = remember {
+        Animatable(
+            initialValue = if (expanded) 1f else 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+    var keepMounted by remember { mutableStateOf(expanded) }
+    if (expanded && !keepMounted) {
+        keepMounted = true
+    }
+
+    LaunchedEffect(expanded, reducedMotion) {
+        if (expanded) {
+            keepMounted = true
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
+                } else {
+                    tween(durationMillis = 360, easing = ConceptMotion.ExpressivePageEasing)
+                }
+            )
+        } else if (keepMounted) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedAccelerate)
+                } else {
+                    tween(durationMillis = 320, easing = ConceptMotion.ExpressivePageEasing)
+                }
+            )
+            keepMounted = false
+        }
+    }
+
+    if (!keepMounted && !expanded) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                val p = progress.value.coerceIn(0f, 1f)
+                val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
+                layout(placeable.width, visibleHeight) {
+                    val shiftY = if (reducedMotion) 0 else -((1f - p) * 16.dp.toPx()).roundToInt()
+                    placeable.placeRelative(0, shiftY)
+                }
+            }
+            .graphicsLayer {
+                val p = progress.value.coerceIn(0f, 1f)
+                alpha = if (reducedMotion) p else (p * 1.35f).coerceIn(0f, 1f)
+            }
+    ) {
+        content()
+    }
+}
+
 private fun radioCategoryAccentColor(category: String): Color {
     return when {
         category.contains("年代") || category.contains("语种") -> ConceptCoralAccent
@@ -854,11 +924,13 @@ private fun RadioPlazaGridCard(
                     .clip(RoundedCornerShape(16.dp))
                     .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.85f), ConceptPrimaryDark)))
             ) {
-                if (cover.isNotBlank()) {
+                val cardCoverModel = rememberOptimizedAsyncImageModel(rawUrl = cover, sizePx = 240, targetCdnSize = "240")
+                if (cardCoverModel != null) {
                     AsyncImage(
-                        model = cover,
+                        model = cardCoverModel,
                         contentDescription = channel.name,
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Low,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

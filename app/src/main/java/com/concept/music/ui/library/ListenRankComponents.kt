@@ -90,8 +90,7 @@ internal fun ListenRankContentStage(
     val currentScopeIdx = scopes.indexOf(selectedScope).coerceAtLeast(0)
     // 切换「常听歌曲 / 最常听歌手」维度时，仅轻移下方领奖台与列表，绝不把 Hero 卡及其内部的胶囊按钮本身滑走
     val dimensionSwitchAnimMod = rememberCategorySwitchGraphicModifier(
-        selectedIndex = dimension.ordinal,
-        applyMotionBlur = false
+        selectedIndex = dimension.ordinal
     )
 
     AnimatedContent(

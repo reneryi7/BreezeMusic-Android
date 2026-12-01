@@ -62,19 +62,12 @@ fun BottomNavBar(
     val isFloatingCapsule = adaptiveInfo.isLargeScreenDevice
 
     val selectedIndex = if (currentRoute == Screen.Library.route) 1 else 0
-    val navHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val slideProgressState = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
         visibilityThreshold = 0.001f,
         label = "bottomNavSlideProgress"
     )
-    val navigateWithHaptic: (String) -> Unit = { route ->
-        if (route != currentRoute) {
-            navHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-        }
-        onNavigate(route)
-    }
 
     if (isFloatingCapsule) {
         // 平板竖屏或分屏窗口：将「发现 / 我的」悬浮胶囊导航栏放置于屏幕左侧垂直居中（仅保留发现与我的，无多余按钮）
@@ -133,7 +126,7 @@ fun BottomNavBar(
                         slideProgressState = slideProgressState,
                         isDark = isDark,
                         pillBaseHeight = 62.dp,
-                        onNavigate = navigateWithHaptic
+                        onNavigate = onNavigate
                     )
                 }
             }
@@ -172,7 +165,7 @@ fun BottomNavBar(
                         slideProgressState = slideProgressState,
                         isDark = isDark,
                         pillBaseWidth = 108.dp,
-                        onNavigate = navigateWithHaptic
+                        onNavigate = onNavigate
                     )
                 }
             }

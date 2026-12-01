@@ -371,12 +371,10 @@ fun ArtistDetailScreen(
                 val curArtistPlayingId = currentSong?.id
                 val curArtistPlayingHash = currentSong?.hash.orEmpty()
                 val artistTabContentAnimMod = rememberCategorySwitchGraphicModifier(
-                    selectedIndex = selectedTab,
-                    applyMotionBlur = false
+                    selectedIndex = selectedTab
                 )
                 val artistSortAnimMod = rememberCategorySwitchGraphicModifier(
-                    selectedIndex = if (sortMethod == "new") 1 else 0,
-                    applyMotionBlur = false
+                    selectedIndex = if (sortMethod == "new") 1 else 0
                 )
                 val artistL2SwipeController = rememberCategoryL2SwipeController()
                 val artistReducedMotion = LocalReducedMotionEnabled.current
@@ -614,6 +612,7 @@ fun ArtistDetailScreen(
                                         .horizontalCategorySwipe(
                                             currentIndex = selectedTab,
                                             itemCount = 3,
+                                            enableSwitchSoftBlur = false,
                                             onSelectIndex = { selectedTab = it }
                                         )
                                         .then(artistTabContentAnimMod),
