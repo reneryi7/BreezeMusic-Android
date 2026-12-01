@@ -385,12 +385,11 @@ class LocalMusicAndMarqueeRegressionTest {
         assertFalse("应彻底删除 local_folder_tags", localTabSrc.contains("local_folder_tags"))
         assertFalse("应彻底删除 localFolderTagId 状态", localAndCloudSrc.contains("localFolderTagId"))
 
-        // 3. 一级 Tag 切换采用统一零模糊轻转场并严格限定在 Tag 栏下方内容区；并支持二级页平滑过渡
+        // 3. 一级 Tag 切换采用统一 L2 相位包络柔滑微虚化转场并严格限定在 Tag 栏下方内容区；并支持二级页 M3 Expressive 平滑过渡
         assertTrue(
-            "LocalMusicTabContent.kt 应使用局部零模糊 rememberCategorySwitchGraphicModifier",
+            "LocalMusicTabContent.kt 应使用局部 L2 rememberCategorySwitchGraphicModifier",
             localTabSrc.contains("rememberCategorySwitchGraphicModifier(") &&
-                localTabSrc.contains("selectedIndex = primaryTab.ordinal") &&
-                localTabSrc.contains("applyMotionBlur = false")
+                localTabSrc.contains("selectedIndex = primaryTab.ordinal")
         )
         assertTrue(
             "LocalMusicTabContent.kt 应通过 categoryL2SwipeHost 将手势隔离在 Tag 栏下方内容区",
@@ -407,8 +406,10 @@ class LocalMusicAndMarqueeRegressionTest {
             localComponentsSrc.contains("ConceptAnchoredPopup(")
         )
         assertTrue(
-            "LocalMusicTabContent.kt 应使用 AnimatedContent 为二级钻取页提供过渡动画",
-            localTabSrc.contains("AnimatedContent(") && localTabSrc.contains("ConceptMotion.spatialPageSpring()")
+            "LocalMusicTabContent.kt 应使用 AnimatedContent 为二级钻取页提供 M3 Expressive 过渡动画",
+            localTabSrc.contains("AnimatedContent(") &&
+                localTabSrc.contains("ConceptMotion.ExpressivePageEasing") &&
+                localTabSrc.contains("ConceptMotion.SUBPAGE_ENTER_DURATION_MS")
         )
 
         // 4. 歌曲列表项取消每行独立胶囊外框，统一无框沉浸式设计

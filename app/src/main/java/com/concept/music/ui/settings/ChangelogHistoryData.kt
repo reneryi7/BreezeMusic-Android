@@ -108,6 +108,51 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.5.4",
+        date = "2026-12-01",
+        tag = "正式版 · 全站 M3 Expressive 动效统一、返回栈优先级根治与电台/新歌丝滑打磨",
+        summary = "深度重塑全站交互质感与导航稳定性：彻底修复二级详情页打开播放页时的返回键优先级倒置与连点误退问题；统一全站 M3 Expressive 页面融合转场、临界阻尼零过冲抽屉、双层柔和投影弹簧锚点弹窗（ConceptAnchoredPopup）、严格 L0/L1/L2 分类隔离与相位包络微虚化，并完成 15 项全应用 UI/UX 精修、新歌速递真惰性虚拟化以及电台广场零跳变折叠与选中卡片四边防裁切修复",
+        highlights = listOf(
+            "根治返回键优先级倒置与防连点误退：移除 NavHost 外层冗余 Scaffold 阻塞并引入 LocalGlobalOverlayCoversNavContent，确保全屏播放页与全局浮层严格优先响应返回键；全站二级路由接入 entryId 作用域防连点出栈守卫",
+            "全站 M3 Expressive 动效与临界阻尼抽屉统一：独立页、页内二级页与设置下钻统一轻盈融合滑缩放转场（车机端同步平静模式），全部底部抽屉统一临界阻尼零过冲弹簧消除末帧抖动",
+            "全新 ConceptAnchoredPopup 弹簧锚点弹窗与 L2 相位微虚化：全站筛选/排序/历史弹窗升级双层同步柔影与 0.86→1.02→1.0 灵动绽放并消除开关迟滞；13 个分类页严格执行 L0/L1/L2 隔离并引入落地前 15% 提前归零的柔滑水平微虚化",
+            "15 项全应用精修、新歌真惰性加载与电台广场防裁切修复：完成单轨下滑播放页、软按压反馈、滚动感知顶栏与移除底栏多余震动等 15 项细节打磨；新歌速递改为真惰性 itemsIndexed 消除华语切页卡顿；电台矩阵升级单次测量 GPU 裁剪折叠并修复选中卡片第一行上边缘及四边裁切"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、全站导航返回栈优先级根治与浮层协同",
+                points = listOf(
+                    "将 MainAppScaffold 中包裹 NavHost 的冗余 Scaffold（SubcomposeLayout）替换为轻量 Surface，确保 NavHost 先于 MainGlobalOverlaysHost 注册返回回调，根治二级详情页打开播放页后按返回先退底层页面的倒置缺陷",
+                    "引入 LocalGlobalOverlayCoversNavContent 组合局部状态，在全局播放页、评论页、蝰蛇音效或全局菜单覆盖底层内容时自动抑制搜索、本地/云盘、歌单排序/多选、设置中心、蝰蛇音效与车机抽屉子视图内部 BackHandler 抢占",
+                    "将同路由二次展开播放页状态绑定至精确 NavBackStackEntry.id 并上移返回拦截至 MainGlobalOverlaysHost；全站二级页顶栏返回按钮接入 safePopForEntry/handleSubPageBackForEntry 防止双连点误退多页，同时补齐 NowPlayingSheet 内部弹层返回兜底与评论页退场状态留存"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、M3 Expressive 转场统一、临界阻尼抽屉与弹簧锚点弹窗",
+                points = listOf(
+                    "全站独立页、页内二级子页与设置下钻统一接入 ConceptSpatialPageFrame M3 Expressive 轻盈融合转场（420/360ms 与 380/340ms + 起步柔缓 ExpressivePageEasing），车机端同步匹配克制平静模式",
+                    "全部底部抽屉统一升级为临界阻尼零过冲弹簧（Spring.DampingRatioNoBouncy = 1.0f + 0.0002f 亚像素收敛阈值）并完成剩余 ModalBottomSheet 迁移，彻底消除末帧回弹抖动",
+                    "推出统一锚点悬浮窗体系 ConceptAnchoredPopup 与 ConceptSoftFloatingVisibility，配备 ClipOp.Difference 双层同步柔和投影与 0.86→~1.02→1.0 灵动绽放弹簧，全面覆盖日推历史、歌单排序、本地音质/排序与顶栏菜单，并修复 withFrameNanos 开关迟滞、穿透缓冲关闭与焦点释放"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、L2 分类隔离微虚化与 15 项全应用 UI/UX 体验精修",
+                points = listOf(
+                    "在全站 13 个分类页面严格落实 L0/L1/L2 轻滑与过渡隔离；分类切换时长柔顺拉长 ~18% 并叠加 0.985f 极微景深呼吸与 Android 12+ 相位包络水平微虚化（computeSoftCategoryBlurPx，峰值 4.5–5.0dp，85% 进度提前归零释放 RenderEffect）",
+                    "完整落地 15 项 P0/P1/P2 视觉与交互打磨：单轨跟手 NowPlaying 下滑收起、全站 softRowClickable 轻盈行按压、dp 基准 tanh 迷你播放条与封面阻尼切歌、减弱动画与生命周期暂停门控、42–48dp 触控热区、滚动感知顶栏、离屏渐变歌词边缘淡出、移除底栏多余震动反馈、文字对比度/徽章上限收敛、等宽数字（tnum）、同心圆角与延迟绘制态状态读取"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、新歌速递真惰性虚拟化与电台广场防裁切/零跳变折叠",
+                points = listOf(
+                    "重构 NewSongExpressScreen 将按日分组新歌拆分为真惰性 itemsIndexed，彻底消除切换华语等大列表分类时的首帧布局卡顿",
+                    "将 RadioScreen 电台墙折叠升级为单次测量 GPU 裁剪容器（RadioSmoothCollapsibleContainer）并优化封面缩略图解码，消除收起末帧 10dp 突跳与列表抖动",
+                    "将顶部 10dp、底部 6dp 与配合 horizontalBleed = 6dp 延展的左右 6dp 安全缓冲统一内移至 AnimatedContent 与折叠容器的 .clipToBounds() 内侧，彻底修复电台广场选中卡片（尤其是第一行上边缘及左右/末行边缘）在 1.02x 缩放时被截断的问题，同时保持网格与上方调频舱严格左右齐平"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.3",
         date = "2026-11-30",
         tag = "正式版 · 歌单身份命名空间彻底隔离与底栏主页面 120Hz 水平滑轨重构",

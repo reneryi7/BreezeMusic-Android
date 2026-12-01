@@ -10,6 +10,30 @@
 
 ---
 
+## [1.5.4] - 2026-12-01
+
+### 优化 (Changed)
+- **全站 M3 Expressive 页面转场、临界阻尼抽屉与车机平静动效统一**：
+  - 全站独立路由、页内二级视图与设置下钻页统一收归 `ConceptSpatialPageFrame` M3 Expressive 轻盈融合转场（`420/360ms` 与 `380/340ms` + 起步柔缓 `ExpressivePageEasing` 滑动-微缩放-淡变，配合车机端平静零晕动模式），自然吸收目标页首帧布局耗时。
+  - 全部底部抽屉与面板统一采用临界阻尼零过冲弹簧（`Spring.DampingRatioNoBouncy = 1.0f` + `0.0002f` 亚像素收敛阈值），并完成剩余 `ModalBottomSheet` 迁移，彻底消除末帧回弹抖动。
+- **全新 `ConceptAnchoredPopup` 弹簧锚点弹窗体系与开关响应提速**：
+  - 全站锚点菜单与筛选浮窗（日推历史日期、歌单排序、本地音质/排序、顶栏菜单及悬浮条）统一迁移至 `ConceptAnchoredPopup` / `ConceptSoftFloatingVisibility`，支持 `ClipOp.Difference` 双层同步柔和投影与 `0.86 → ~1.02 → 1.0` 灵动微弹绽放，并修复开关迟滞（`withFrameNanos` 帧同步、穿透缓冲关闭、立即释放焦点与本地筛选即时落位）。
+- **严格 L0 / L1 / L2 分类手势隔离、柔滑相位包络微虚化与 15 项全应用 UI/UX 精修**：
+  - 全站 13 个分类页面严格实施 L0 / L1 / L2 轻滑与过渡隔离；分类内容切换时长柔顺拉长 ~18%，叠加 `0.985f` 极微景深呼吸与 Android 12+ 相位包络水平微虚化（`computeSoftCategoryBlurPx`，峰值 `4.5–5.0dp`，落地前 15% 提前归零释放 `RenderEffect`，柔滑不糊屏）。
+  - 落地 15 项全应用体验打磨：单轨跟手 `NowPlaying` 下滑收起、全站 `softRowClickable` 轻量行按压反馈、基于 dp 的 `tanh` 迷你播放条与封面切歌阻尼、系统「减弱动画」与生命周期暂停门控、42–48dp 触控热区规范、滚动感知顶栏容器、离屏渐变歌词边缘淡出、底栏切换移除多余震动反馈、文字对比度与徽章上限收敛、等宽数字（`tnum`）、同心圆角体系及延迟绘制态读取。
+- **新歌速递日期分组真惰性虚拟化与电台矩阵零跳变 GPU 裁剪折叠**：
+  - 重构 `NewSongExpressScreen` 将每日新歌由单块非惰性容器拆分为真惰性 `itemsIndexed`，消除切换华语等大列表分类时的入场掉帧。
+  - 将 `RadioScreen` 电台墙折叠重构为单次测量 GPU 裁剪容器（`RadioSmoothCollapsibleContainer`），杜绝收起末帧 `10dp` 突跳与下方漫游列表抖动，并同步优化电台封面缩略图解码规格。
+
+### 修复 (Fixed)
+- **修复二级详情页打开全屏播放页及浮层叠加时的返回键优先级倒置与防连点误退**：
+  - 将 `MainAppScaffold` 中包裹 `NavHost` 的冗余 `Scaffold`（`SubcomposeLayout`）替换为轻量 `Surface`，确保 `NavHost` 先于 `MainGlobalOverlaysHost` 注册返回栈拦截；引入 `LocalGlobalOverlayCoversNavContent` 在全局播放页/评论页/蝰蛇音效/全局菜单覆盖底层内容时自动抑制底层路由内部 `BackHandler` 与页内抽屉抢占返回键（覆盖搜索页、本地/云盘、歌单排序/多选、设置中心、蝰蛇音效及车机抽屉子视图）。
+  - 将同路由二次展开播放页状态绑定至精确 `entryId` 并将返回拦截收归 `MainGlobalOverlaysHost`；全站二级路由顶栏返回按钮接入 `entryId` 作用域防抖守卫（`safePopForEntry` / `handleSubPageBackForEntry`），杜绝快速连点多次出栈；完善 `NowPlayingSheet` 内部弹层返回兜底、小组件工作台瞬态浮层清理与 `ResourceCommentsScreen` 退场状态保留。
+- **修复电台广场选中电台卡片四边边缘截断问题**：
+  - 解决 `RadioScreen` 电台矩阵将 `padding(top = 10.dp)` 置于 `AnimatedContent` 的 `.clipToBounds()` 外侧且双层裁剪未给选中态 `1.02x` 缩放预留安全余量，导致第一行选中卡片上边缘明显被截断（及左右/末行边缘被裁切）的缺陷；通过将顶部 `10dp`、底部 `6dp` 内移至裁剪框之内并配合 `RadioSmoothCollapsibleContainer` 的 `horizontalBleed = 6dp` 对称延展与内侧等量水平缓冲，确保所有选中卡片四边完整无裁切且与上方调频舱严格左右齐平。
+
+---
+
 ## [1.5.3] - 2026-11-30
 
 ### 优化 (Changed)
@@ -200,7 +224,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.0...v1.5.1
