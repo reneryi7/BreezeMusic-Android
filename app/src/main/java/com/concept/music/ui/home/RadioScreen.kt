@@ -31,12 +31,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.Song
@@ -650,78 +653,79 @@ fun RadioScreen(
                     }
                 }
 
-                // 2.5 真惰性电台广场双列矩阵（仅渲染可视行，与新歌速递/本地音乐/歌手页同源 L2 流畅横滑与相位微虚化）
-                if (showAllStationsGrid) {
-                    itemsIndexed(
-                        items = stationRows,
-                        key = { rowIdx, pair -> "radio_station_row_${selectedCategory}_${pair.first().id}_$rowIdx" },
-                        contentType = { _, _ -> "radio_station_row" }
-                    ) { rowIdx, pair ->
-                        val rowTopPad = if (rowIdx == 0) 10.dp else 5.dp
-                        val rowBottomPad = if (rowIdx == stationRows.lastIndex) 10.dp else 5.dp
+                // 2.5 平滑 GPU 裁剪可折叠电台广场（恢复丝滑柔和卷帘展开/收起，同时保留单树满屏宽 L2 流畅横滑与四边零裁切）
+                item(key = "radio_plaza_collapsible", contentType = "radio_plaza_collapsible") {
+                    RadioSmoothCollapsibleContainer(
+                        expanded = showAllStationsGrid
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
                                 .clipToBounds()
                                 .then(stationRowL2Mod)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(
                                         start = 16.dp,
                                         end = 16.dp,
-                                        top = rowTopPad,
-                                        bottom = rowBottomPad
+                                        top = 10.dp,
+                                        bottom = 10.dp
                                     ),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                pair.forEachIndexed { colIdx, ch ->
-                                    val globalIdx = rowIdx * 2 + colIdx
-                                    val isCurrent = ch.id == currentChannel.id
-                                    val fb = fallbackCovers.getOrNull(globalIdx % fallbackCovers.size.coerceAtLeast(1)).orEmpty()
-                                    RadioPlazaGridCard(
-                                        channel = ch,
-                                        frequencyText = fmFrequencyLabel(ch.id),
-                                        fallbackCover = fb,
-                                        isSelected = isCurrent,
-                                        onClick = {
-                                            selectedChannelId = ch.id
-                                            showAllStationsGrid = false
-                                        },
-                                        onPlayImmediate = {
-                                            selectedChannelId = ch.id
-                                            showAllStationsGrid = false
-                                            scope.launch {
-                                                val songs = viewModel.getFmChannelSongs(
-                                                    channelId = ch.id,
-                                                    size = 20,
-                                                    forceNextBatch = false
-                                                )
-                                                stationSongs = songs
-                                                if (songs.isNotEmpty()) {
-                                                    onSongClick(songs.first(), songs)
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                                stationRows.forEachIndexed { rowIdx, pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        pair.forEachIndexed { colIdx, ch ->
+                                            val globalIdx = rowIdx * 2 + colIdx
+                                            val isCurrent = ch.id == currentChannel.id
+                                            val fb = fallbackCovers.getOrNull(globalIdx % fallbackCovers.size.coerceAtLeast(1)).orEmpty()
+                                            RadioPlazaGridCard(
+                                                channel = ch,
+                                                frequencyText = fmFrequencyLabel(ch.id),
+                                                fallbackCover = fb,
+                                                isSelected = isCurrent,
+                                                onClick = {
+                                                    selectedChannelId = ch.id
+                                                    showAllStationsGrid = false
+                                                },
+                                                onPlayImmediate = {
+                                                    selectedChannelId = ch.id
+                                                    showAllStationsGrid = false
+                                                    scope.launch {
+                                                        val songs = viewModel.getFmChannelSongs(
+                                                            channelId = ch.id,
+                                                            size = 20,
+                                                            forceNextBatch = false
+                                                        )
+                                                        stationSongs = songs
+                                                        if (songs.isNotEmpty()) {
+                                                            onSongClick(songs.first(), songs)
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // 3. 精简后的电台漫游列表头（无重复按钮、无冗余小字）
+                // 3. 精简后的电台漫游列表头（随上方折叠容器高度自然顺滑位移，不再使用突兀硬弹动画）
                 item(key = "radio_roam_header", contentType = "radio_roam_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
                             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -823,6 +827,111 @@ fun RadioScreen(
                     .padding(end = 18.dp, bottom = 104.dp)
             )
             }
+        }
+    }
+}
+
+/**
+ * 电台广场零跳变单次测量 GPU 裁剪折叠容器：
+ * - 展开/收起全程仅按固定子约束测量内部电台矩阵，绝不向子卡片传递动态缩小的 maxHeight 引发逐帧重排；
+ * - 380ms 展开 / 340ms 收起搭配 ExpressivePageEasing，配合轻柔纵向位移与提前淡变，
+ *   对外高度 `(fullH * progress).roundToInt()` 连续平滑收至 `0px` 后才卸载子树，使下方「漫游列表」自然顺滑跟随。
+ */
+@Composable
+private fun RadioSmoothCollapsibleContainer(
+    expanded: Boolean,
+    horizontalBleed: Dp = 0.dp,
+    content: @Composable () -> Unit
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val progress = remember {
+        Animatable(
+            initialValue = if (expanded) 1f else 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+    var keepMounted by remember { mutableStateOf(expanded) }
+    if (expanded && !keepMounted) {
+        keepMounted = true
+    }
+
+    LaunchedEffect(expanded, reducedMotion) {
+        if (expanded) {
+            keepMounted = true
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
+                } else {
+                    tween(durationMillis = 380, easing = ConceptMotion.ExpressivePageEasing)
+                }
+            )
+        } else if (keepMounted) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedAccelerate)
+                } else {
+                    tween(durationMillis = 340, easing = ConceptMotion.ExpressivePageEasing)
+                }
+            )
+            keepMounted = false
+        }
+    }
+
+    if (!keepMounted && !expanded) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val bleedPx = horizontalBleed.roundToPx().coerceAtLeast(0)
+                val childMaxWidth = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth + bleedPx * 2
+                } else {
+                    constraints.maxWidth
+                }
+                val childMinWidth = if (constraints.hasBoundedWidth) {
+                    childMaxWidth
+                } else {
+                    (constraints.minWidth + bleedPx * 2).coerceAtLeast(0)
+                }
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minWidth = childMinWidth,
+                        maxWidth = childMaxWidth,
+                        minHeight = 0
+                    )
+                )
+                val reportedWidth = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    (placeable.width - bleedPx * 2).coerceAtLeast(0)
+                }
+                layout(reportedWidth, placeable.height) {
+                    placeable.placeRelative(-bleedPx, 0)
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    val p = progress.value.coerceIn(0f, 1f)
+                    val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
+                    layout(placeable.width, visibleHeight) {
+                        val shiftY = if (reducedMotion) 0 else -((1f - p) * 18.dp.toPx()).roundToInt()
+                        placeable.placeRelative(0, shiftY)
+                    }
+                }
+                .graphicsLayer {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    alpha = if (reducedMotion) p else (p * 1.35f).coerceIn(0f, 1f)
+                }
+        ) {
+            content()
         }
     }
 }

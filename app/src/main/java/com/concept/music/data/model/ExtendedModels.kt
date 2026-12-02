@@ -253,6 +253,7 @@ data class CloudUploadTaskItem(
     val totalParts: Int = 0,
     val isInstantUpload: Boolean = false,
     val matchedOfficialTrack: Boolean = false,
+    val localCoverFilePath: String = "",
     val errorMessage: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )

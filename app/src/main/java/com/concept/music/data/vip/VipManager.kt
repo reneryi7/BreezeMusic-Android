@@ -22,6 +22,9 @@ import kotlinx.coroutines.launch
 object VipManager {
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    internal var appContext: Context? = null
+        private set
+
     lateinit var accounts: AccountRepository; private set
     lateinit var auth: AuthRepository; private set
     lateinit var vip: VipRepository; private set
@@ -45,6 +48,7 @@ object VipManager {
     fun initialize(context: Context) {
         if (::accounts.isInitialized) return
         val appCtx = context.applicationContext
+        appContext = appCtx
         val store = EncryptedSessionStore(appCtx)
         val transport = DirectKugouTransport(store::device)
         device = store::device

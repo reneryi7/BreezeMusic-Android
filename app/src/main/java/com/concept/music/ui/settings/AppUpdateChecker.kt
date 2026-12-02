@@ -192,7 +192,7 @@ internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
 
 internal fun requestIgnoreBatteryOptimizations(context: Context) {
     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
-        Toast.makeText(context, "已在权限管理中关闭「后台保活、唤醒锁与 VIP 自动守护」权限，请先在权限管理中开启", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已在权限管理中关闭「息屏唤醒锁与 VIP 自动守护」权限，请先在权限管理中开启", Toast.LENGTH_SHORT).show()
         return
     }
     runCatching {

@@ -335,7 +335,6 @@ suspend fun MusicApiRepository.fetchUserCloudDisk(
                         AudioQuality.HIGH -> es.fileSize320.takeIf { it > 0L } ?: es.fileSize128
                         AudioQuality.STANDARD -> es.fileSize128
                     }
-                    ?: 0L
                 val cleanEsAlbum = cleanResolvedAlbumName(es.album).takeIf { it != "我的音乐云盘" }.orEmpty()
                 val esHasReliableTitleArtist = es.title.isNotBlank() &&
                     es.title != "未知歌曲" &&
@@ -480,25 +479,214 @@ suspend fun MusicApiRepository.fetchAllUserCloudDisk(
 }
 
 /**
- * 后台低优先级静默补全云盘缺失封面与专辑信息（不阻塞列表首屏与滚动）
+ * 校验云盘封面 URL 是否为合法可加载的地址（拦截旧版误把纯数字 albumId 写入 coverUrl 的脏缓存）。
+ */
+internal fun isValidCloudCoverUrl(raw: String?): Boolean {
+    val s = raw?.trim().orEmpty()
+    if (s.isBlank()) return false
+    return s.startsWith("https://", ignoreCase = true) ||
+        s.startsWith("http://", ignoreCase = true) ||
+        s.startsWith("file://", ignoreCase = true) ||
+        s.startsWith("content://", ignoreCase = true)
+}
+
+/**
+ * 本地持久化云盘上传曲目内嵌封面存储（`filesDir/cloud_uploaded_covers/<hash>.jpg`）：
+ * - 酷狗 `/v1/add_files` 本身不接受自定义图片上传，系统文件/本地曲库上传音频若未命中官方曲库 MD5，云端封面为空；
+ * - 上传前将内嵌封面按安全尺寸压缩落盘并以文件 MD5 / 云端 hash 关联，云盘列表与播放页立即还原原文件封面，不受清缓存误删。
+ */
+object CloudUploadedCoverStore {
+    private const val COVER_DIR_NAME = "cloud_uploaded_covers"
+    private const val MAX_COVER_DIMENSION = 640
+
+    private fun sanitizeHashKey(raw: String): String =
+        raw.trim().lowercase(Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
+            .take(64)
+
+    fun saveCoverBytesForKeys(context: android.content.Context, keys: Collection<String>, rawBytes: ByteArray): String {
+        if (rawBytes.isEmpty()) return ""
+        val cleanKeys = keys.map(::sanitizeHashKey).filter { it.isNotBlank() }.distinct()
+        if (cleanKeys.isEmpty()) return ""
+        return runCatching {
+            val coverDir = java.io.File(context.applicationContext.filesDir, COVER_DIR_NAME).apply {
+                if (!exists()) mkdirs()
+            }
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return ""
+            var sampleSize = 1
+            while ((srcW / sampleSize) > MAX_COVER_DIMENSION * 2 || (srcH / sampleSize) > MAX_COVER_DIMENSION * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return ""
+            val finalBmp = try {
+                val maxSide = maxOf(decoded.width, decoded.height)
+                if (maxSide > MAX_COVER_DIMENSION) {
+                    val scale = MAX_COVER_DIMENSION.toFloat() / maxSide.toFloat()
+                    val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    android.graphics.Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+            } catch (_: Throwable) {
+                decoded
+            }
+            val jpegBytes = try {
+                java.io.ByteArrayOutputStream().use { baos ->
+                    finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, baos)
+                    baos.toByteArray()
+                }
+            } finally {
+                finalBmp.recycle()
+            }
+            if (jpegBytes.isEmpty()) return ""
+            var primaryPath = ""
+            cleanKeys.forEachIndexed { index, key ->
+                val outFile = java.io.File(coverDir, "$key.jpg")
+                outFile.writeBytes(jpegBytes)
+                if (index == 0) primaryPath = outFile.absolutePath
+            }
+            primaryPath
+        }.getOrDefault("")
+    }
+
+    fun copyCoverFileForKeys(context: android.content.Context, keys: Collection<String>, sourcePathOrUri: String): String {
+        val clean = sourcePathOrUri.trim().removePrefix("file://")
+        if (clean.isBlank()) return ""
+        val srcFile = java.io.File(clean)
+        if (!srcFile.exists() || srcFile.length() <= 0L) return ""
+        val cleanKeys = keys.map(::sanitizeHashKey).filter { it.isNotBlank() }.distinct()
+        if (cleanKeys.isEmpty()) return ""
+        return runCatching {
+            val coverDir = java.io.File(context.applicationContext.filesDir, COVER_DIR_NAME).apply {
+                if (!exists()) mkdirs()
+            }
+            val bytes = srcFile.readBytes()
+            var primaryPath = ""
+            cleanKeys.forEachIndexed { index, key ->
+                val outFile = java.io.File(coverDir, "$key.jpg")
+                if (outFile.canonicalPath != srcFile.canonicalPath) {
+                    outFile.writeBytes(bytes)
+                }
+                if (index == 0) primaryPath = outFile.absolutePath
+            }
+            primaryPath
+        }.getOrDefault("")
+    }
+
+    fun resolveCoverUriForHash(context: android.content.Context?, hash: String): String {
+        if (context == null) return ""
+        val key = sanitizeHashKey(hash)
+        if (key.isBlank()) return ""
+        val file = java.io.File(java.io.File(context.applicationContext.filesDir, COVER_DIR_NAME), "$key.jpg")
+        return if (file.exists() && file.length() > 0L) "file://${file.absolutePath}" else ""
+    }
+}
+
+/**
+ * 后台低优先级静默补全云盘缺失封面与专辑信息（不阻塞列表首屏与滚动）：
+ * 1. 先通过 `/v2/get_res_privilege/lite` 与 `/kmr/v2/albums` 批量取回真实 HTTPS 封面 URL 与专辑名（严禁误用 albumId）；
+ * 2. 若仍有已知 albumId 但缺封面，查专辑详情取官方高清封面；
+ * 3. 若因本地转码/改标签导致 MD5 未命中官方库，再按「歌手 + 歌名」轻量检索精准匹配封面兜底。
  */
 suspend fun MusicApiRepository.fillMissingCloudDiskCovers(
     items: List<CloudSongItem>,
     maxBatchCount: Int = 40,
     onPatch: suspend (Map<String, Pair<String, String>>) -> Unit
 ) = coroutineScope {
-    val missing = items.filter { it.coverUrl.isBlank() }.take(maxBatchCount)
+    val missing = items.filter { !isValidCloudCoverUrl(it.coverUrl) }.take(maxBatchCount)
     if (missing.isEmpty()) return@coroutineScope
     val gate = Semaphore(4)
     val patches = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     missing.map { target ->
         async {
             gate.withPermit {
-                val (metaAlbum, metaCover) = suspendRunCatching {
-                    resolveSongAlbumMeta(target.toSong())
-                }.getOrDefault("" to "")
-                if (metaCover.isNotBlank() || metaAlbum.isNotBlank()) {
-                    patches[cloudSongDedupKey(target)] = metaCover to metaAlbum
+                val baseSong = target.toSong()
+                var resolvedCover = ""
+                var resolvedAlbum = target.album.trim()
+                var resolvedAlbumId = target.albumId.trim().takeIf { it != "0" }.orEmpty()
+
+                val privSong = suspendRunCatching {
+                    enrichSongsPrivilegeLite(listOf(baseSong)).firstOrNull()
+                }.getOrNull()
+                if (privSong != null) {
+                    if (isValidCloudCoverUrl(privSong.coverUrl)) resolvedCover = privSong.coverUrl
+                    val privAlbum = cleanResolvedAlbumName(privSong.album).takeIf { it != "我的音乐云盘" }.orEmpty()
+                    if (resolvedAlbum.isBlank() && privAlbum.isNotBlank()) resolvedAlbum = privAlbum
+                    if (resolvedAlbumId.isBlank()) resolvedAlbumId = privSong.albumId.trim().takeIf { it != "0" }.orEmpty()
+                }
+
+                if (resolvedCover.isBlank() || resolvedAlbum.isBlank()) {
+                    val albumBatch = suspendRunCatching {
+                        enrichSongsAlbumNamesBatch(listOf(privSong ?: baseSong)).firstOrNull()
+                    }.getOrNull()
+                    if (albumBatch != null) {
+                        if (resolvedCover.isBlank() && isValidCloudCoverUrl(albumBatch.coverUrl)) {
+                            resolvedCover = albumBatch.coverUrl
+                        }
+                        val bAlbum = cleanResolvedAlbumName(albumBatch.album).takeIf { it != "我的音乐云盘" }.orEmpty()
+                        if (resolvedAlbum.isBlank() && bAlbum.isNotBlank()) resolvedAlbum = bAlbum
+                        if (resolvedAlbumId.isBlank()) resolvedAlbumId = albumBatch.albumId.trim().takeIf { it != "0" }.orEmpty()
+                    }
+                }
+
+                if (resolvedCover.isBlank() && resolvedAlbumId.isNotBlank()) {
+                    val detail = suspendRunCatching { albumDetail(resolvedAlbumId) }.getOrNull()
+                    if (detail != null) {
+                        if (isValidCloudCoverUrl(detail.coverUrl)) resolvedCover = detail.coverUrl
+                        val dAlbum = cleanResolvedAlbumName(detail.name)
+                        if (resolvedAlbum.isBlank() && dAlbum.isNotBlank()) resolvedAlbum = dAlbum
+                    }
+                }
+
+                // 兜底：上传的本地音频若因重新编码/修改标签而未命中 MD5 官方库，按「歌手 + 歌名」精确检索封面
+                if (resolvedCover.isBlank()) {
+                    val cleanTitle = extractBaseSongTitle(target.title).ifBlank { target.title.trim() }
+                    val cleanArtist = target.artist.trim().takeIf {
+                        it.isNotBlank() && it != "云盘曲目" && it != "未知歌手"
+                    }.orEmpty()
+                    if (cleanTitle.isNotBlank() && cleanTitle != "未命名云盘曲目" && cleanTitle != "未知歌曲") {
+                        val query = "$cleanArtist $cleanTitle".trim()
+                        val searchHits = suspendRunCatching {
+                            searchSongs(query, page = 1, pageSize = 5).songs
+                        }.getOrDefault(emptyList())
+                        val normTargetTitle = cleanTitle.lowercase(Locale.ROOT)
+                        val normTargetArtist = cleanArtist.lowercase(Locale.ROOT)
+                        val best = searchHits.firstOrNull { cand ->
+                            if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
+                            val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
+                            val titleMatch = cTitle == normTargetTitle ||
+                                (normTargetTitle.length >= 2 && (cTitle.contains(normTargetTitle) || normTargetTitle.contains(cTitle)))
+                            val artistMatch = normTargetArtist.isBlank() ||
+                                cand.artist.lowercase(Locale.ROOT).contains(normTargetArtist) ||
+                                normTargetArtist.contains(cand.artist.lowercase(Locale.ROOT))
+                            titleMatch && artistMatch
+                        } ?: searchHits.firstOrNull { cand ->
+                            if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
+                            val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
+                            cTitle == normTargetTitle
+                        }
+                        if (best != null) {
+                            resolvedCover = best.coverUrl
+                            if (resolvedAlbum.isBlank()) {
+                                resolvedAlbum = cleanResolvedAlbumName(best.album)
+                            }
+                        }
+                    }
+                }
+
+                if (isValidCloudCoverUrl(resolvedCover) || resolvedAlbum.isNotBlank()) {
+                    patches[cloudSongDedupKey(target)] = resolvedCover to resolvedAlbum
                 }
             }
         }

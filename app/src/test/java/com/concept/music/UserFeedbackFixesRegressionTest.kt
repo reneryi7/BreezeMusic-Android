@@ -111,15 +111,15 @@ class UserFeedbackFixesRegressionTest {
 
         val serviceCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "PlaybackService 应提升 AudioTrack PCM 缓冲至 250ms/750ms/4x 防止冷启动音频欠载爆音",
-            serviceCode.contains(".setMinPcmBufferDurationUs(250_000)") &&
-                serviceCode.contains(".setMaxPcmBufferDurationUs(750_000)") &&
-                serviceCode.contains(".setPcmBufferMultiplicationFactor(4)")
+            "PlaybackService 应采用兼顾极速首声与防欠载的 AudioTrack PCM 缓冲窗口 (180ms/500ms/2x)",
+            serviceCode.contains(".setMinPcmBufferDurationUs(180_000)") &&
+                serviceCode.contains(".setMaxPcmBufferDurationUs(500_000)") &&
+                serviceCode.contains(".setPcmBufferMultiplicationFactor(2)")
         )
         assertTrue(
-            "PlaybackService 应放宽起播缓冲至 800ms / 车机 1000ms",
-            serviceCode.contains("if (isStandaloneCar) 1_000 else 800") &&
-                serviceCode.contains("if (isStandaloneCar) 2_500 else 2_000")
+            "PlaybackService 应采用快速起播缓冲 400ms / 车机 1000ms",
+            serviceCode.contains("if (isStandaloneCar) 1_000 else 400") &&
+                serviceCode.contains("if (isStandaloneCar) 2_500 else 1_500")
         )
         assertTrue(
             "PlaybackService onTaskRemoved 在 stopSelf 前应先 pause/stop 促使缓存分片干净落盘",
@@ -128,10 +128,18 @@ class UserFeedbackFixesRegressionTest {
 
         val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "MusicPlayerViewModel 应提供单入口启动续播调度与防爆音淡入机制",
+            "MusicPlayerViewModel 应提供零人工延迟单入口启动续播调度与防爆音微淡入机制",
             vmCode.contains("internal fun scheduleStartupAutoPlayIfEligible()") &&
+                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 0L") &&
                 vmCode.contains("private fun triggerStartupAntiPopFadeIn(") &&
                 vmCode.contains("isStartupAutoResume: Boolean = false")
+        )
+
+        val appCode = File(root, "app/src/main/java/com/concept/music/ConceptMusicApp.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "ConceptMusicApp 应在冷启动 IO 线程并发预热 SimpleCache 与自动续播曲目解析",
+            appCode.contains("prewarmStartupResumeTrack(") &&
+                appCode.contains("AudioCacheManager.getCache(")
         )
 
         val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
@@ -139,6 +147,41 @@ class UserFeedbackFixesRegressionTest {
             "起播后缓存目录大小统计应延后 2.5s 执行以避开起播磁盘 I/O 争抢",
             queueExtCode.contains("delay(2_500L)") && queueExtCode.contains("AudioCacheManager.refreshCacheSize(")
         )
+        assertTrue(
+            "冷启动自动续播应支持单曲快读与全量缓存零网络快播",
+            queueExtCode.contains("saved_current_song_json_") &&
+                queueExtCode.contains("tryBuildFullyCachedStartupResult(")
+        )
+
+        // 账号设备页独立具体活跃时间展示回归校验
+        val accountScreenCode = File(root, "app/src/main/java/com/concept/music/ui/account/AccountScreens.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "AccountsScreen 应通过 formatLoginDeviceActiveTimeLabel 在独立行完整展示具体活跃时间",
+            accountScreenCode.contains("formatLoginDeviceActiveTimeLabel(") &&
+                accountScreenCode.contains("Icons.Rounded.Schedule")
+        )
+        val formattedRemote = com.concept.music.ui.account.formatLoginDeviceActiveTimeLabel(
+            LoginDeviceItem(
+                mid = "dev_1",
+                deviceName = "PC",
+                platform = "Windows",
+                loginTime = "",
+                loginTimestampSec = 1764651000L,
+                isCurrentDevice = false
+            )
+        )
+        assertTrue("远端设备仅有时间戳时也应格式化出具体日期时间: $formattedRemote", formattedRemote.startsWith("最近活跃：202"))
+        val formattedSelf = com.concept.music.ui.account.formatLoginDeviceActiveTimeLabel(
+            LoginDeviceItem(
+                mid = "self_1",
+                deviceName = "Phone",
+                platform = "微风音乐 · 手机版",
+                loginTime = "当前在线",
+                loginTimestampSec = 1764651000L,
+                isCurrentDevice = true
+            )
+        )
+        assertTrue("本机设备应同时显示当前在线与具体时间: $formattedSelf", formattedSelf.contains("当前在线") && formattedSelf.contains("202"))
     }
 
     // ==================== 问题 2：我的页与发现页底部避让悬浮播放条 ====================

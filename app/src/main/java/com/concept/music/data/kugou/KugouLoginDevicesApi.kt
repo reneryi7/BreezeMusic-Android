@@ -411,23 +411,60 @@ internal fun parseLoginDevicesFromResponse(
             osRaw = osRaw,
             clientTypeRaw = clientTypeRaw
         )
-        val loginTimeRaw = obj.longVal("login_time")
-            ?: obj.longVal("last_login_time")
-            ?: obj.longVal("last_active_time")
-            ?: obj.longVal("active_time")
-            ?: obj.longVal("update_time")
-            ?: obj.longVal("create_time")
-            ?: obj.longVal("time")
-            ?: obj.longVal("t")
-            ?: obj.longVal("login_t")
-            ?: 0L
-        val loginTimeSec = if (loginTimeRaw > 10_000_000_000L) loginTimeRaw / 1000L else loginTimeRaw
-        val loginTimeStr = obj.text("login_time_str")
-            ?: obj.text("last_login_time_str")
-            ?: if (loginTimeRaw > 0L) formatEpochSeconds(loginTimeRaw) else ""
+        val rawTimestampCandidates = listOf(
+            "login_time",
+            "last_login_time",
+            "last_active_time",
+            "active_time",
+            "update_time",
+            "online_time",
+            "last_time",
+            "login_ts",
+            "utime",
+            "mtime",
+            "ltime",
+            "create_time",
+            "ctime",
+            "time",
+            "ts",
+            "timestamp",
+            "login_t",
+            "t"
+        )
+        var loginTimeSec = 0L
+        var loginTimeStr = ""
+        for (tsKey in rawTimestampCandidates) {
+            val numeric = obj.longVal(tsKey)
+            if (numeric != null && numeric > 0L) {
+                val sec = if (numeric > 10_000_000_000L) numeric / 1000L else numeric
+                // 仅采信合理纪元时间戳（2000-01-01 ~ 2100-01-01），防止把短数字标志或踢下线令牌误格式化为时间
+                if (sec in 946_684_800L..4_102_444_800L) {
+                    loginTimeSec = sec
+                    loginTimeStr = formatEpochSeconds(sec)
+                    break
+                }
+            }
+            val rawStr = obj.text(tsKey)?.trim().orEmpty()
+            if (rawStr.length >= 10 && (rawStr.contains('-') || rawStr.contains('/')) && rawStr.any { it.isDigit() }) {
+                loginTimeStr = rawStr.replace('/', '-').take(16)
+                break
+            }
+        }
+        if (loginTimeStr.isBlank()) {
+            loginTimeStr = listOf(
+                "login_time_str",
+                "last_login_time_str",
+                "last_active_time_str",
+                "active_time_str",
+                "update_time_str",
+                "login_date",
+                "last_login_date",
+                "time_str"
+            ).firstNotNullOfOrNull { k -> obj.text(k)?.trim()?.takeIf { it.isNotBlank() } }.orEmpty()
+        }
         val tVal = obj.text("t")
             ?: obj.text("login_t")
-            ?: loginTimeRaw.takeIf { it > 0L }?.toString().orEmpty()
+            ?: loginTimeSec.takeIf { it > 0L }?.toString().orEmpty()
         val explicitSelf = selfBucketHint ||
             obj.number("is_cur") == 1 ||
             obj.number("is_current") == 1 ||

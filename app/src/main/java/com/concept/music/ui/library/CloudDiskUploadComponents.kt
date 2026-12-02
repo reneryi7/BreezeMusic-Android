@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.concept.music.data.model.CloudDiskQueryEngine
 import com.concept.music.data.model.CloudUploadStage
@@ -194,19 +196,41 @@ internal fun CloudUploadQueueCard(
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
+                // 展开明细窗口严格限定为 4 首曲目高度，超过 4 首可在窗口内顺畅上下滑动浏览全部上传记录
+                val maxFourRowsViewportHeight = 252.dp
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tasks.take(6).forEach { task ->
-                        CloudUploadTaskRow(
-                            task = task,
-                            cyanAccent = cyanAccent,
-                            isDark = isDark,
-                            onRetry = { onRetryTask(task.taskId) },
-                            onCancel = { onCancelTask(task.taskId) }
-                        )
-                    }
-                    if (tasks.size > 6) {
+                    if (tasks.size <= 4) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            tasks.forEach { task ->
+                                CloudUploadTaskRow(
+                                    task = task,
+                                    cyanAccent = cyanAccent,
+                                    isDark = isDark,
+                                    onRetry = { onRetryTask(task.taskId) },
+                                    onCancel = { onCancelTask(task.taskId) }
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(maxFourRowsViewportHeight),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp)
+                        ) {
+                            items(items = tasks, key = { it.taskId }) { task ->
+                                CloudUploadTaskRow(
+                                    task = task,
+                                    cyanAccent = cyanAccent,
+                                    isDark = isDark,
+                                    onRetry = { onRetryTask(task.taskId) },
+                                    onCancel = { onCancelTask(task.taskId) }
+                                )
+                            }
+                        }
                         Text(
-                            text = "还有 ${tasks.size - 6} 项上传记录…",
+                            text = "共 ${tasks.size} 首 · 可在窗口内上下滑动浏览全部上传记录",
                             fontSize = 11.sp,
                             color = subText,
                             modifier = Modifier.padding(start = 4.dp)
@@ -245,10 +269,17 @@ private fun CloudUploadTaskRow(
         CloudUploadStage.COMPLETED -> if (task.matchedOfficialTrack) "上传完成 · 已匹配曲库" else "上传完成"
         else -> task.stage.label
     }
+    val coverUri = remember(task.localCoverFilePath) {
+        task.localCoverFilePath.trim().takeIf { it.isNotBlank() }?.let { path ->
+            if (path.startsWith("file://") || path.startsWith("content://") || path.startsWith("http")) path
+            else "file://$path"
+        }.orEmpty()
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 54.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.05f else 0.04f))
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -259,6 +290,22 @@ private fun CloudUploadTaskRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (coverUri.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = rememberOptimizedAsyncImageModel(coverUri, sizePx = 96),
+                        contentDescription = task.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -327,7 +374,8 @@ private fun CloudUploadTaskRow(
 }
 
 /**
- * 从「本地音乐」已扫描曲库中多选曲目一键上传至酷狗云盘的沉浸式浮层选择器
+ * 从「本地音乐」已扫描曲库中多选曲目一键上传至酷狗云盘的沉浸式独立顶层弹窗选择器：
+ * 采用独立透明全屏 Dialog 窗口承载，彻底浮于悬浮播放条（MiniPlayerBar）与页面容器之上，确保底部确认上传栏始终清晰可点。
  */
 @Composable
 internal fun LocalTracksCloudUploadPickerSheet(
@@ -366,278 +414,313 @@ internal fun LocalTracksCloudUploadPickerSheet(
 
     val useCompactDialog = isLandscape || adaptive.isLargeScreenDevice
 
-    ConceptAnimatedOverlaySheet(
-        onDismiss = onDismiss,
-        isLandscape = useCompactDialog,
-        zIndex = 92f
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
     ) {
-        Surface(
-            shape = if (useCompactDialog) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = conceptSheetContainerColor(),
-            contentColor = primaryText,
-            shadowElevation = 24.dp,
-            modifier = (if (useCompactDialog) {
-                Modifier
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-                    .widthIn(max = 460.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = (configuration.screenHeightDp * 0.84f).dp)
-            } else {
-                Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = (configuration.screenHeightDp * 0.82f).dp)
-            }).clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+        val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0f)
+        }
+
+        ConceptAnimatedOverlaySheet(
+            onDismiss = onDismiss,
+            isLandscape = useCompactDialog,
+            zIndex = 92f
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
+            Surface(
+                shape = if (useCompactDialog) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = conceptSheetContainerColor(),
+                contentColor = primaryText,
+                shadowElevation = 24.dp,
+                modifier = (if (useCompactDialog) {
+                    Modifier
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .widthIn(max = 480.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 340.dp, max = (configuration.screenHeightDp * 0.84f).dp)
+                } else {
+                    Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 380.dp, max = (configuration.screenHeightDp * 0.84f).dp)
+                }).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
             ) {
-                // 顶部把手与标题栏
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .sheetVerticalDragGesture()
-                        .padding(horizontal = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    if (!useCompactDialog) {
-                        Surface(
-                            modifier = Modifier
-                                .padding(top = 12.dp, bottom = 10.dp)
-                                .width(40.dp)
-                                .height(4.dp),
-                            shape = CircleShape,
-                            color = primaryText.copy(alpha = 0.22f)
-                        ) {}
-                    } else {
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    // 顶部把手与标题栏
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetVerticalDragGesture()
+                            .padding(horizontal = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "从本地曲库上传至云盘",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = primaryText
-                            )
-                            Text(
-                                text = if (selectedTracks.isNotEmpty()) {
-                                    "已选 ${selectedTracks.size} 首 · ${CloudDiskQueryEngine.formatBytes(selectedBytes)}"
-                                } else {
-                                    "仅上传您主动勾选的音频，不影响纯本地歌单隔离"
-                                },
-                                fontSize = 11.5.sp,
-                                color = if (selectedTracks.isNotEmpty()) cyanAccent else subText
-                            )
+                        if (!useCompactDialog) {
+                            Surface(
+                                modifier = Modifier
+                                    .padding(top = 12.dp, bottom = 10.dp)
+                                    .width(40.dp)
+                                    .height(4.dp),
+                                shape = CircleShape,
+                                color = primaryText.copy(alpha = 0.22f)
+                            ) {}
+                        } else {
+                            Spacer(modifier = Modifier.height(14.dp))
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (visibleIds.isNotEmpty()) {
-                                TextButton(
-                                    onClick = {
-                                        selectedIds = if (allVisibleSelected) selectedIds - visibleIds else selectedIds + visibleIds
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "从本地曲库上传至云盘",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryText
+                                )
+                                Text(
+                                    text = if (selectedTracks.isNotEmpty()) {
+                                        "已选 ${selectedTracks.size} 首 · ${CloudDiskQueryEngine.formatBytes(selectedBytes)}"
+                                    } else {
+                                        "共 ${localTracks.size} 首本地曲目 · 勾选后点击底部确认上传"
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                    fontSize = 11.5.sp,
+                                    color = if (selectedTracks.isNotEmpty()) cyanAccent else subText
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (visibleIds.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            selectedIds = if (allVisibleSelected) selectedIds - visibleIds else selectedIds + visibleIds
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (allVisibleSelected) "取消全选" else "全选",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = cyanAccent
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = requestDismiss, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = subText, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            placeholder = { Text("搜索本地歌名、歌手、专辑或格式...", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = cyanAccent, modifier = Modifier.size(19.dp)) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = primaryText.copy(alpha = if (isDark) 0.07f else 0.05f),
+                                unfocusedContainerColor = primaryText.copy(alpha = if (isDark) 0.07f else 0.05f),
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    // 无框沉浸式本地曲目勾选列表（权重自适应填满中间区域，不挤出底部确认栏）
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (filteredTracks.isEmpty()) {
+                            item(key = "picker_empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 40.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = if (allVisibleSelected) "取消全选" else "全选",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cyanAccent
+                                        text = if (localTracks.isEmpty()) "本地音乐曲库暂无已扫描曲目" else "未找到匹配的本地曲目",
+                                        color = subText,
+                                        fontSize = 13.sp
                                     )
                                 }
                             }
-                            IconButton(onClick = requestDismiss, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = subText, modifier = Modifier.size(19.dp))
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        placeholder = { Text("搜索本地歌名、歌手、专辑或格式...", fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = cyanAccent, modifier = Modifier.size(19.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                        } else {
+                            items(items = filteredTracks, key = { "upload_pick_${it.id}" }) { track ->
+                                val isSelected = track.id in selectedIds
+                                val badgeTint = when (track.qualityTier) {
+                                    LocalAudioQualityTier.HI_RES -> goldAccent
+                                    LocalAudioQualityTier.LOSSLESS -> cyanAccent
+                                    LocalAudioQualityTier.LOSSY -> ConceptPrimary
                                 }
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = primaryText.copy(alpha = if (isDark) 0.07f else 0.05f),
-                            unfocusedContainerColor = primaryText.copy(alpha = if (isDark) 0.07f else 0.05f),
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                // 无框沉浸式本地曲目勾选列表
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (filteredTracks.isEmpty()) {
-                        item(key = "picker_empty") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 40.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (localTracks.isEmpty()) "本地音乐曲库暂无已扫描曲目" else "未找到匹配的本地曲目",
-                                    color = subText,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    } else {
-                        items(items = filteredTracks, key = { "upload_pick_${it.id}" }) { track ->
-                            val isSelected = track.id in selectedIds
-                            val badgeTint = when (track.qualityTier) {
-                                LocalAudioQualityTier.HI_RES -> goldAccent
-                                LocalAudioQualityTier.LOSSLESS -> cyanAccent
-                                LocalAudioQualityTier.LOSSY -> ConceptPrimary
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .drawBehind {
-                                        if (isSelected) {
-                                            val r = 14.dp.toPx()
-                                            drawRoundRect(
-                                                color = cyanAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
-                                                cornerRadius = CornerRadius(r, r)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .drawBehind {
+                                            if (isSelected) {
+                                                val r = 14.dp.toPx()
+                                                drawRoundRect(
+                                                    color = cyanAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                                    cornerRadius = CornerRadius(r, r)
+                                                )
+                                            }
+                                        }
+                                        .softClickable(pressScale = 0.985f) {
+                                            selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = if (isSelected) "已选" else "未选",
+                                        tint = if (isSelected) cyanAccent else subText.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (track.coverModelUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = rememberOptimizedAsyncImageModel(track.coverModelUrl, sizePx = 128),
+                                                contentDescription = track.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MusicNote,
+                                                contentDescription = null,
+                                                tint = badgeTint.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
-                                    .softClickable(pressScale = 0.985f) {
-                                        selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                    contentDescription = if (isSelected) "已选" else "未选",
-                                    tint = if (isSelected) cyanAccent else subText.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(21.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (track.coverModelUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = rememberOptimizedAsyncImageModel(track.coverModelUrl, sizePx = 128),
-                                            contentDescription = track.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MusicNote,
-                                            contentDescription = null,
-                                            tint = badgeTint.copy(alpha = 0.78f),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(11.dp))
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = track.title,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = primaryText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        BadgeTag(
-                                            text = if (track.isHiRes) "Hi-Res" else track.format.uppercase(Locale.ROOT),
-                                            color = badgeTint
-                                        )
-                                        val sizeStr = CloudDiskQueryEngine.formatBytes(track.fileSizeBytes)
+                                    Spacer(modifier = Modifier.width(11.dp))
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = "${track.artist.ifBlank { "未知歌手" }} · $sizeStr",
-                                            fontSize = 11.2.sp,
-                                            color = subText,
+                                            text = track.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = primaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            BadgeTag(
+                                                text = if (track.isHiRes) "Hi-Res" else track.format.uppercase(Locale.ROOT),
+                                                color = badgeTint
+                                            )
+                                            val sizeStr = CloudDiskQueryEngine.formatBytes(track.fileSizeBytes)
+                                            Text(
+                                                text = "${track.artist.ifBlank { "未知歌手" }} · $sizeStr",
+                                                fontSize = 11.2.sp,
+                                                color = subText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // 底部确认按钮栏
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = requestDismiss) {
-                        Text("取消", fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(
-                        enabled = selectedTracks.isNotEmpty(),
-                        onClick = {
-                            val chosen = selectedTracks
-                            requestDismiss()
-                            onConfirmUpload(chosen)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = cyanAccent,
-                            contentColor = Color(0xFF061A1F)
-                        ),
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = primaryText.copy(alpha = 0.08f)
+                    )
+
+                    // 独立底部固定确认操作栏（浮于 MiniPlayerBar 之上，始终清晰可点）
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (selectedTracks.isNotEmpty()) "开始上传 (${selectedTracks.size})" else "请选择要上传的曲目",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        if (selectedTracks.isNotEmpty()) {
+                            TextButton(
+                                onClick = { selectedIds = emptySet() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text("清空", fontWeight = FontWeight.SemiBold, color = subText)
+                            }
+                        } else {
+                            TextButton(
+                                onClick = requestDismiss,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text("取消", fontWeight = FontWeight.SemiBold, color = subText)
+                            }
+                        }
+                        Button(
+                            enabled = selectedTracks.isNotEmpty(),
+                            onClick = {
+                                val chosen = selectedTracks
+                                requestDismiss()
+                                onConfirmUpload(chosen)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cyanAccent,
+                                contentColor = Color(0xFF061A1F),
+                                disabledContainerColor = primaryText.copy(alpha = if (isDark) 0.12f else 0.09f),
+                                disabledContentColor = subText.copy(alpha = 0.72f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (selectedTracks.isNotEmpty()) "确认上传 (${selectedTracks.size} 首)" else "请先勾选要上传的曲目",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }

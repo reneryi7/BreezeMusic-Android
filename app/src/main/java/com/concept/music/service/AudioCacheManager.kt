@@ -252,6 +252,21 @@ object AudioCacheManager {
         return "kg_v2_${safeHash}_${safeQuality}_$streamScope"
     }
 
+    /**
+     * 判断指定业务缓存键对应的音频流是否已在本地 SimpleCache 中完整落盘：
+     * 仅在已知完整内容长度且已缓存字节覆盖全长时返回 true，供冷启动自动续播跳过网络 URL 解析实现毫秒级直播。
+     */
+    fun isFullyCached(context: Context, cacheKey: String): Boolean {
+        if (cacheKey.isBlank()) return false
+        return runCatching {
+            val cache = getCache(context.applicationContext)
+            val contentLength = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                cache.getContentMetadata(cacheKey)
+            )
+            contentLength > 0L && cache.getCachedBytes(cacheKey, 0L, contentLength) >= contentLength
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     fun getCache(context: Context): SimpleCache {
         simpleCache?.let { return it }

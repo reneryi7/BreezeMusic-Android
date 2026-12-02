@@ -661,11 +661,6 @@ class SongPlaybackSwitchTest {
         viewModel.setBluetoothLyricOffsetMs(-250L)
         assertTrue(viewModel.uiState.value.bluetoothLyricOffsetEnabled)
         assertEquals(-250L, viewModel.uiState.value.bluetoothLyricOffsetMs)
-
-        viewModel.setKeepPlayingOnTaskRemoved(false)
-        assertFalse(viewModel.uiState.value.keepPlayingOnTaskRemoved)
-        assertFalse(com.concept.music.service.PlaybackService.keepPlayingOnTaskRemovedEnabled)
-        viewModel.setKeepPlayingOnTaskRemoved(true)
     }
 
     @Test

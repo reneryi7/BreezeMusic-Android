@@ -146,7 +146,6 @@ internal fun MusicPlayerViewModel.restoreDefaultCorePermissionsImpl() {
     PlaybackService.updateHandleAudioBecomingNoisy(mutableState.value.pauseOnHeadsetDisconnect)
     syncEffectiveLyricOffsetToBridge()
     updateLyricIndex(currentSmoothPositionMs())
-    PlaybackService.updateKeepPlayingOnTaskRemoved(mutableState.value.keepPlayingOnTaskRemoved)
     PlaybackService.refreshMediaNotificationCustomLayout()
     persistPlaybackStateAsync()
 }
@@ -165,19 +164,7 @@ internal fun MusicPlayerViewModel.setAppPermissionEnabledImpl(type: com.concept.
             syncEffectiveLyricOffsetToBridge()
             updateLyricIndex(currentSmoothPositionMs())
         }
-        com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN -> {
-            val notifAllowed = com.concept.music.service.AppPermissionManager.isPermissionEnabled(
-                com.concept.music.service.AppPermissionType.NOTIFICATION_MEDIA
-            )
-            val effectiveKeep = enabled && notifAllowed && mutableState.value.keepPlayingOnTaskRemoved
-            PlaybackService.updateKeepPlayingOnTaskRemoved(effectiveKeep)
-        }
         com.concept.music.service.AppPermissionType.NOTIFICATION_MEDIA -> {
-            val bgAllowed = com.concept.music.service.AppPermissionManager.isPermissionEnabled(
-                com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN
-            )
-            val effectiveKeep = enabled && bgAllowed && mutableState.value.keepPlayingOnTaskRemoved
-            PlaybackService.updateKeepPlayingOnTaskRemoved(effectiveKeep)
             PlaybackService.refreshMediaNotificationCustomLayout()
         }
         else -> {}
@@ -365,12 +352,6 @@ internal fun MusicPlayerViewModel.setBluetoothLyricOffsetMsImpl(offsetMs: Long) 
     persistPlaybackStateAsync()
 }
 
-internal fun MusicPlayerViewModel.setKeepPlayingOnTaskRemovedImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(keepPlayingOnTaskRemoved = enabled)
-    PlaybackService.updateKeepPlayingOnTaskRemoved(enabled)
-    persistPlaybackStateAsync()
-}
-
 internal fun MusicPlayerViewModel.setAutoPlayOnStartupImpl(enabled: Boolean) {
     mutableState.value = mutableState.value.copy(autoPlayOnStartup = enabled)
     persistPlaybackStateAsync()
@@ -493,7 +474,7 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
         sleepPendingStopAtTrackEnd = stopAfterCurrentSong
     )
 
-    // 生产环境委托 PlaybackService 持有后台定时关闭，Activity 被划掉或销毁后依然精准停播
+    // 生产环境委托 PlaybackService 持有后台定时关闭，息屏或退至后台后依然精准停播
     if (playerOverride == null) {
         PlaybackService.startServiceSleepTimer(minutes, stopAfterCurrentSong)
         return

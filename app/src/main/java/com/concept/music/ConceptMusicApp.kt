@@ -39,6 +39,15 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
         val appCtx = applicationContext
+        val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
+        val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
+        // 启动瞬间并发预热 SimpleCache 索引与冷启动自动续播曲目音源解析，与 Activity 渲染和 Service 绑定完全重叠
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
+            if (autoPlayOnStartup) {
+                runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs) }
+            }
+        }
         // 将音效、桌面歌词与下载等组件的磁盘配置读取全部下沉至后台 IO 线程池，缩短冷启动图标页停留时间；
         // 车机独立包（IS_CAR_FLAVOR）彻底跳过悬浮歌词/下载/白噪音/专注舱初始化，并将 VIP 守护延后 8 秒错峰执行，优先保障点火即播。
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -55,6 +64,66 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 runCatching { FocusPodManager.init(appCtx) }
                 runCatching { VipGuardianManager.init(appCtx) }
             }
+        }
+    }
+
+    private suspend fun prewarmStartupResumeTrack(
+        appCtx: android.content.Context,
+        prefs: android.content.SharedPreferences
+    ) {
+        if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
+                com.concept.music.service.AppPermissionType.NETWORK_ACCESS
+            )
+        ) return
+        val uid = VipManager.accounts.state.value.currentId
+        val userScopeKey = uid ?: "guest"
+        val gson = com.concept.music.data.kugou.KugouSigner.gson
+        val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
+        val song: com.concept.music.data.model.Song = if (!fastSongJson.isNullOrBlank()) {
+            runCatching {
+                gson.fromJson(fastSongJson, com.concept.music.data.model.Song::class.java)?.sanitizeFromJson()
+            }.getOrNull()
+        } else {
+            val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
+                ?: if (uid == null) prefs.getString("saved_queue_json", null) else null
+            if (queueJson.isNullOrBlank() || queueJson.trim() == "[]") null
+            else runCatching {
+                val type = object : com.google.gson.reflect.TypeToken<List<com.concept.music.data.model.Song>>() {}.type
+                val list = gson.fromJson<List<com.concept.music.data.model.Song>>(queueJson, type).orEmpty()
+                val idx = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
+                    .coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                list.getOrNull(idx)?.sanitizeFromJson()
+            }.getOrNull()
+        } ?: return
+
+        if (song.isLocalSong) return
+
+        // 若上次解析的同一曲目完整音频已落盘在 SimpleCache，冷启动可直接走零网络快播，无需预请求网络
+        val cachedSongId = prefs.getString("saved_last_resolved_song_id_$userScopeKey", null)
+        val cachedKey = prefs.getString("saved_last_resolved_cache_key_$userScopeKey", null)
+        if (cachedSongId == song.id && !cachedKey.isNullOrBlank() &&
+            com.concept.music.service.AudioCacheManager.isFullyCached(appCtx, cachedKey)
+        ) {
+            return
+        }
+
+        val savedQualityName = prefs.getString("preferred_quality_v2", com.concept.music.data.model.AudioQuality.HIGH.name)
+            ?: com.concept.music.data.model.AudioQuality.HIGH.name
+        val savedQuality = runCatching { com.concept.music.data.model.AudioQuality.valueOf(savedQualityName) }
+            .getOrDefault(com.concept.music.data.model.AudioQuality.HIGH)
+        val wifiOnlyLossless = prefs.getBoolean("wifi_only_lossless", false)
+        val effectivePref = if (wifiOnlyLossless && savedQuality.ordinal >= com.concept.music.data.model.AudioQuality.LOSSLESS.ordinal) {
+            val isWifi = runCatching {
+                val cm = appCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                    caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            }.getOrDefault(true)
+            if (isWifi) savedQuality else com.concept.music.data.model.AudioQuality.HIGH
+        } else savedQuality
+        val playQuality = if (effectivePref in song.effectiveQualities) effectivePref else song.highestQuality
+        runCatching {
+            VipManager.music.resolvePlayback(song, playQuality, useAccompaniment = false)
         }
     }
 

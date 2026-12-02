@@ -46,8 +46,33 @@ private val ARTIST_NORM_CLEAN_REGEX = Regex("[.\\s·]+")
 
 // ==================== 个人音乐云盘（本地秒开 + 无上限全量流式加载 + 后台静默补封面 + 云端真删） ====================
 
+private fun sanitizeAndOverlayLocalUploadedCovers(summary: CloudDiskSummary): CloudDiskSummary {
+    val appCtx = VipManager.appContext
+    val localTracksSnapshot = runCatching { VipManager.localMusic.tracks.value }.getOrDefault(emptyList())
+    val updatedSongs = summary.songs.map { item ->
+        val validExisting = item.coverUrl.takeIf { isValidCloudCoverUrl(it) }.orEmpty()
+        if (validExisting.isNotBlank()) {
+            if (validExisting == item.coverUrl) item else item.copy(coverUrl = validExisting)
+        } else {
+            val persistedLocalCover = CloudUploadedCoverStore.resolveCoverUriForHash(appCtx, item.hash)
+            val matchedLibraryCover = if (persistedLocalCover.isBlank() && localTracksSnapshot.isNotEmpty()) {
+                val tKey = item.title.trim().lowercase(Locale.ROOT)
+                val aKey = item.artist.trim().takeIf { it != "云盘曲目" && it != "未知歌手" }?.lowercase(Locale.ROOT).orEmpty()
+                localTracksSnapshot.firstOrNull { lt ->
+                    lt.coverModelUrl.isNotBlank() &&
+                        lt.title.trim().equals(tKey, ignoreCase = true) &&
+                        (aKey.isBlank() || lt.artist.trim().equals(aKey, ignoreCase = true))
+                }?.coverModelUrl.orEmpty()
+            } else ""
+            val resolved = persistedLocalCover.ifBlank { matchedLibraryCover }
+            if (resolved != item.coverUrl) item.copy(coverUrl = resolved) else item
+        }
+    }
+    return if (updatedSongs == summary.songs) summary else summary.copy(songs = updatedSongs)
+}
+
 internal fun LibraryViewModel.scheduleCloudDiskCoverEnrichment(uid: String?, items: List<CloudSongItem>) {
-    if (items.none { it.coverUrl.isBlank() }) return
+    if (items.none { !isValidCloudCoverUrl(it.coverUrl) }) return
     cloudDiskCoverFillJob?.cancel()
     cloudDiskCoverFillJob = viewModelScope.launch(Dispatchers.IO) {
         delay(280L)
@@ -60,10 +85,12 @@ internal fun LibraryViewModel.scheduleCloudDiskCoverEnrichment(uid: String?, ite
                 val updatedSongs = cur.songs.map { item ->
                     val key = if (item.kvId > 0L) "kv:${item.kvId}" else "h:${item.hash.lowercase()}"
                     val patch = patches[key]
-                    if (patch != null && (item.coverUrl.isBlank() || item.album.isBlank())) {
+                    val currentValidCover = item.coverUrl.takeIf { isValidCloudCoverUrl(it) }.orEmpty()
+                    val patchValidCover = patch?.first?.takeIf { isValidCloudCoverUrl(it) }.orEmpty()
+                    if (patch != null && ((currentValidCover.isBlank() && patchValidCover.isNotBlank()) || (item.album.isBlank() && patch.second.isNotBlank()))) {
                         changed = true
                         item.copy(
-                            coverUrl = item.coverUrl.ifBlank { patch.first },
+                            coverUrl = currentValidCover.ifBlank { patchValidCover },
                             album = item.album.ifBlank { patch.second }
                         )
                     } else item
@@ -85,7 +112,7 @@ internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
     if (_cloudDiskSummary.value.songs.isEmpty()) {
         val cached = VipManager.discoverCache.getCloudDiskSummary(uid)
         if (cached != null && cached.songs.isNotEmpty()) {
-            _cloudDiskSummary.value = cached
+            _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(cached)
         }
     }
     if (_cloudDiskLoading.value) return
@@ -96,14 +123,15 @@ internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
         suspendRunCatching {
             VipManager.music.fetchAllUserCloudDisk(pageSize = 100, enrichMetadata = true) { partial ->
                 if (accountState.value.currentId == uid) {
-                    _cloudDiskSummary.value = partial
+                    _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(partial)
                 }
             }
         }.onSuccess { full ->
             if (accountState.value.currentId == uid) {
-                _cloudDiskSummary.value = full
-                VipManager.discoverCache.saveCloudDiskSummary(uid, full)
-                scheduleCloudDiskCoverEnrichment(uid, full.songs)
+                val overlaid = sanitizeAndOverlayLocalUploadedCovers(full)
+                _cloudDiskSummary.value = overlaid
+                VipManager.discoverCache.saveCloudDiskSummary(uid, overlaid)
+                scheduleCloudDiskCoverEnrichment(uid, overlaid.songs)
             }
         }
     }
@@ -115,7 +143,11 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
     if (_cloudDiskSummary.value.songs.isEmpty()) {
         val cached = VipManager.discoverCache.getCloudDiskSummary(uid)
         if (cached != null && cached.songs.isNotEmpty()) {
-            _cloudDiskSummary.value = cached
+            val overlaidCached = sanitizeAndOverlayLocalUploadedCovers(cached)
+            _cloudDiskSummary.value = overlaidCached
+            if (!force && !overlaidCached.hasMore && overlaidCached.songs.any { !isValidCloudCoverUrl(it.coverUrl) }) {
+                scheduleCloudDiskCoverEnrichment(uid, overlaidCached.songs)
+            }
         }
     }
     if (!force && _cloudDiskSummary.value.songs.isNotEmpty() && !_cloudDiskSummary.value.hasMore) return
@@ -131,7 +163,7 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
             val result = suspendRunCatching {
                 VipManager.music.fetchAllUserCloudDisk(pageSize = 100, enrichMetadata = true) { partial ->
                     if (accountState.value.currentId == uid) {
-                        _cloudDiskSummary.value = partial
+                        _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(partial)
                         _cloudDiskLoading.value = false
                         _cloudDiskLoadingMore.value = partial.hasMore
                     }
@@ -139,10 +171,11 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
             }
             if (accountState.value.currentId == uid) {
                 result.onSuccess { full ->
-                    _cloudDiskSummary.value = full
+                    val overlaid = sanitizeAndOverlayLocalUploadedCovers(full)
+                    _cloudDiskSummary.value = overlaid
                     _cloudDiskError.value = null
-                    VipManager.discoverCache.saveCloudDiskSummary(uid, full)
-                    scheduleCloudDiskCoverEnrichment(uid, full.songs)
+                    VipManager.discoverCache.saveCloudDiskSummary(uid, overlaid)
+                    scheduleCloudDiskCoverEnrichment(uid, overlaid.songs)
                 }.onFailure { err ->
                     if (_cloudDiskSummary.value.songs.isEmpty()) {
                         _cloudDiskError.value = err.message ?: "加载音乐云盘失败，请检查网络后重试"
@@ -331,9 +364,13 @@ internal fun LibraryViewModel.enqueueCloudUploadFromUrisImpl(
             val title = parsed?.title?.takeIf { it.isNotBlank() }
                 ?: stripKnownAudioFileExtension(rawName).ifBlank { rawName }
             val artist = parsed?.artist?.takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
+            val taskId = "cu_${baseTs}_$idx"
+            val extractedCoverPath = parsed?.coverBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                CloudUploadedCoverStore.saveCoverBytesForKeys(appCtx, listOf("task_$taskId"), bytes)
+            }.orEmpty()
             prepared.add(
                 CloudUploadTaskItem(
-                    taskId = "cu_${baseTs}_$idx",
+                    taskId = taskId,
                     sourceUri = uriStr,
                     fileName = rawName,
                     title = title,
@@ -343,6 +380,7 @@ internal fun LibraryViewModel.enqueueCloudUploadFromUrisImpl(
                     durationMs = parsed?.durationMs ?: 0L,
                     bitrateKbps = parsed?.bitrateKbps ?: 0,
                     stage = CloudUploadStage.QUEUED,
+                    localCoverFilePath = extractedCoverPath,
                     createdAtMs = baseTs + idx
                 )
             )
@@ -409,6 +447,7 @@ internal fun LibraryViewModel.enqueueCloudUploadFromLocalTracksImpl(
             durationMs = t.durationMs,
             bitrateKbps = t.bitrateKbps,
             stage = CloudUploadStage.QUEUED,
+            localCoverFilePath = t.coverFilePath.trim(),
             createdAtMs = baseTs + idx
         )
     }
@@ -544,11 +583,32 @@ private fun LibraryViewModel.ensureCloudUploadQueueRunning(
                         }
                         updateCloudUploadTask(nextTask.taskId) { it.copy(fileSizeBytes = actualSize) }
 
-                        // 前置查重：云盘中已存在相同 MD5 时自动跳过，避免重复占用空间
+                        // 若存在内嵌封面或本地曲库封面，先按 fileMd5 持久化绑定（即使后续触发重复跳过，也能补全云盘封面）
+                        val effectiveCoverPath = nextTask.localCoverFilePath.ifBlank {
+                            runCatching {
+                                LocalAudioMetadataParser.parseFromContentUri(appCtx, uri, nextTask.fileName, actualSize)
+                                    .coverBytes
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?.let { bytes ->
+                                        CloudUploadedCoverStore.saveCoverBytesForKeys(appCtx, listOf(fileMd5), bytes)
+                                    }
+                            }.getOrNull().orEmpty()
+                        }
+                        if (effectiveCoverPath.isNotBlank()) {
+                            CloudUploadedCoverStore.copyCoverFileForKeys(appCtx, listOf(fileMd5), effectiveCoverPath)
+                            if (nextTask.localCoverFilePath.isBlank()) {
+                                updateCloudUploadTask(nextTask.taskId) { it.copy(localCoverFilePath = effectiveCoverPath) }
+                            }
+                        }
+
+                        // 前置查重：云盘中已存在相同 MD5 时自动跳过，避免重复占用空间（若旧记录缺封面则立即回填本地封面）
                         val existingHashes = _cloudDiskSummary.value.songs
                             .map { it.hash.trim().lowercase(Locale.ROOT) }
                             .toHashSet()
                         if (fileMd5 in existingHashes) {
+                            if (effectiveCoverPath.isNotBlank()) {
+                                _cloudDiskSummary.update { sanitizeAndOverlayLocalUploadedCovers(it) }
+                            }
                             updateCloudUploadTask(nextTask.taskId) {
                                 it.copy(
                                     stage = CloudUploadStage.SKIPPED_DUPLICATE,
@@ -590,6 +650,14 @@ private fun LibraryViewModel.ensureCloudUploadQueueRunning(
                                 }
                             }
                         )
+                        // 将原文件内嵌封面同时绑定至 fileMd5 / 服务端返回 hash / hashStd，确保刷新云盘列表后立刻显示封面
+                        if (effectiveCoverPath.isNotBlank()) {
+                            CloudUploadedCoverStore.copyCoverFileForKeys(
+                                appCtx,
+                                listOf(fileMd5, uploadRes.hash, uploadRes.hashStd),
+                                effectiveCoverPath
+                            )
+                        }
                         updateCloudUploadTask(nextTask.taskId) {
                             it.copy(
                                 stage = if (uploadRes.instantUpload) CloudUploadStage.INSTANT_COMPLETED else CloudUploadStage.COMPLETED,

@@ -437,7 +437,7 @@ internal fun MainAppScaffold(
     }
 
     // Android 13+ (API 33+) 首次真正起播音乐时轻量申请 POST_NOTIFICATIONS 运行时权限，
-    // 彻底解决侧载安装默认无通知权限导致系统隐藏媒体卡片、并在各家 ROM 划卡清理时误杀后台播放的问题。
+    // 确保通知栏与锁屏媒体播放控制卡片正常显示。
     val notificationPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -458,7 +458,11 @@ internal fun MainAppScaffold(
         ) {
             return@LaunchedEffect
         }
-        if (com.concept.music.service.BackgroundKeepAliveAdapter.hasPostNotificationsPermission(context)) {
+        val alreadyGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (alreadyGranted) {
             return@LaunchedEffect
         }
         val permPrefs = context.applicationContext.getSharedPreferences(

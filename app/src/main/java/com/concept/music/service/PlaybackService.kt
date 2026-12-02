@@ -192,23 +192,8 @@ class PlaybackService : MediaLibraryService() {
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "breeze_media_playback_channel"
         const val MEDIA_NOTIFICATION_ID = 1001
 
-        @Volatile
-        var lastForegroundStartBlockedAtMs: Long = 0L
-            internal set
-
         /**
-         * 仅在应用处于前台并准备起播音频时调用，确保服务从纯 Bound 态进入 Started 态，
-         * 配合 Media3 自动 `startForeground(mediaPlayback)`，防止主界面划卡解绑后被立即回收。
-         */
-        fun ensurePlaybackServiceStarted(context: Context) {
-            runCatching {
-                val appCtx = context.applicationContext ?: context
-                appCtx.startService(Intent(appCtx, PlaybackService::class.java))
-            }
-        }
-
-        /**
-         * 动态同步「后台保活、唤醒锁与 VIP 自动守护」开关至正在运行的 ExoPlayer WakeMode。
+         * 动态同步「息屏唤醒锁与 VIP 自动守护」开关至正在运行的 ExoPlayer WakeMode。
          */
         fun updateBackgroundGuardianWakeMode(enabled: Boolean) {
             val svc = activeServiceInstance ?: return
@@ -307,9 +292,6 @@ class PlaybackService : MediaLibraryService() {
 
         @Volatile
         var autoPlayOnBluetoothConnectEnabled: Boolean = true
-
-        @Volatile
-        var keepPlayingOnTaskRemovedEnabled: Boolean = true
 
         @Volatile
         var isBluetoothAudioOutputConnected: Boolean = false
@@ -583,10 +565,6 @@ class PlaybackService : MediaLibraryService() {
             autoPlayOnBluetoothConnectEnabled = bluetoothEnabled
         }
 
-        fun updateKeepPlayingOnTaskRemoved(enabled: Boolean) {
-            keepPlayingOnTaskRemovedEnabled = enabled
-        }
-
         fun handleHeadsetKeyEvent(context: Context?, event: KeyEvent?): Boolean {
             if (event == null) return false
             if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)) return false
@@ -805,11 +783,6 @@ class PlaybackService : MediaLibraryService() {
         activeServiceInstance = this
         fallbackAppContext = applicationContext
         ensureMediaNotificationChannel()
-        setListener(object : Listener {
-            override fun onForegroundServiceStartNotAllowedException() {
-                lastForegroundStartBlockedAtMs = System.currentTimeMillis()
-            }
-        })
         com.concept.music.data.vip.VipManager.initialize(applicationContext)
         val isStandaloneCar = com.concept.music.BuildConfig.IS_CAR_FLAVOR
         if (isStandaloneCar) {
@@ -846,19 +819,18 @@ class PlaybackService : MediaLibraryService() {
         autoPlayOnHeadsetConnectEnabled = prefs.getBoolean("auto_play_on_headset_connect", false)
         autoPlayOnWiredConnectEnabled = prefs.getBoolean("auto_play_on_wired_connect", true)
         autoPlayOnBluetoothConnectEnabled = prefs.getBoolean("auto_play_on_bluetooth_connect", true)
-        keepPlayingOnTaskRemovedEnabled = prefs.getBoolean("keep_playing_on_task_removed", true)
 
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 对齐 Media3 稳定硬件 PCM 缓冲窗口 (250ms~750ms, 4× 乘数)：
-        // 在保持音效预设与调音台滑杆低延迟响应的同时，提供足够余量抵御冷启动/蓝牙/高码率 FLAC 瞬时 CPU 抖动，根治 AudioTrack 欠载杂音
+        // 平衡快速出声与硬件防欠载的 PCM 缓冲窗口 (180ms~500ms, 2× 乘数)：
+        // 既为冷启动/蓝牙/高码率 FLAC 提供充足抗抖动余量杜绝杂音，又显著缩短首帧出声预填充延迟
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(250_000)
-            .setMaxPcmBufferDurationUs(750_000)
-            .setPcmBufferMultiplicationFactor(4)
+            .setMinPcmBufferDurationUs(180_000)
+            .setMaxPcmBufferDurationUs(500_000)
+            .setPcmBufferMultiplicationFactor(2)
             .build()
 
         val masteringProcessor = ConceptMasteringAudioProcessor()
@@ -882,8 +854,8 @@ class PlaybackService : MediaLibraryService() {
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
                 /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
-                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_000 else 800,
-                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_500 else 2_000
+                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_000 else 400,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_500 else 1_500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -1051,7 +1023,7 @@ class PlaybackService : MediaLibraryService() {
                         exoPlayer.volume = 1f
                         return
                     }
-                    // 当划卡保活或系统回收 Activity 后 ViewModel 已脱离，由 Service 兜底自动续播下一首
+                    // 当系统回收 Activity 后 ViewModel 已脱离，由 Service 兜底自动续播下一首
                     if (PlaybackCoordinator.onSkipToNextDelegate == null && exoPlayer.playWhenReady) {
                         val r = Runnable {
                             val activeP = player ?: return@Runnable
@@ -1447,7 +1419,7 @@ class PlaybackService : MediaLibraryService() {
     /**
      * 低功耗本机听歌统计检查点定时器：
      * - 仅在真正播放出声时按需调度（达标前按剩余门槛精确唤醒 <= 10s，达标后每 30s 轻量回补时长）；
-     * - 暂停/停止时彻底取消（零唤醒）；熄屏播放期间持续运行，确保息屏听歌与划卡后台续播零漏记。
+     * - 暂停/停止时彻底取消（零唤醒）；息屏播放期间持续运行，确保息屏与后台听歌零漏记。
      */
     private val listenStatsTickRunnable = object : Runnable {
         override fun run() {
@@ -1578,7 +1550,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Media3 1.3.x 兼容实现：退出停服前暂停会话播放器并主动 stop() 促使 CacheDataSink 优雅提交已缓冲音频分片。 */
+    /** 退出停服前暂停会话播放器并主动 stop() 促使 CacheDataSink 优雅提交已缓冲音频分片。 */
     private fun pauseAllPlayersAndStopSelf() {
         val p = player
         runCatching {
@@ -1589,25 +1561,8 @@ class PlaybackService : MediaLibraryService() {
         stopSelf()
     }
 
-    @OptIn(UnstableApi::class)
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = player
-        val canKeepBackground = keepPlayingOnTaskRemovedEnabled &&
-            AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN) &&
-            AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
-        val isActivelyPlayingOrBuffering = p != null && (
-            p.isPlaying ||
-                (p.playWhenReady && p.playbackState != Player.STATE_IDLE) ||
-                PlaybackCoordinator.isResolvingTrackInBackground
-            )
-        if (!canKeepBackground || !isActivelyPlayingOrBuffering) {
-            pauseAllPlayersAndStopSelf()
-            return
-        }
-        // 保持后台播放：不调用 stopSelf()，同步重申媒体前台通知锚定服务优先级
-        mediaSession?.let { activeSession ->
-            runCatching { onUpdateNotification(activeSession, true) }
-        }
+        pauseAllPlayersAndStopSelf()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {

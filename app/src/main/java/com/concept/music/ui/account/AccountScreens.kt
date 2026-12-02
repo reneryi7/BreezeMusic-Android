@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhoneIphone
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TabletMac
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.WifiOff
@@ -434,8 +435,22 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                         )
                                                     }
                                                 }
+                                                if (account.needsLogin) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = "凭证失效",
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Spacer(modifier = Modifier.height(3.dp))
                                             Text(
                                                 text = "酷狗 ID：${account.userId}",
                                                 style = MaterialTheme.typography.bodySmall,
@@ -445,7 +460,7 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                     }
                                     if (account.needsLogin) {
                                         Text(
-                                            text = "当前登录凭证已失效，请重新登录",
+                                            text = "当前登录凭证已失效，请重新登录以恢复同步与会员权益",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.error,
                                             fontWeight = FontWeight.SemiBold
@@ -600,6 +615,9 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                 items = loginDevices,
                                 key = { idx, dev -> "dev_${idx}_${dev.mid}_${dev.t}" }
                             ) { _, device ->
+                                val activeTimeLabel = remember(device.loginTime, device.loginTimestampSec, device.isCurrentDevice) {
+                                    formatLoginDeviceActiveTimeLabel(device)
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
                                     color = cardBg,
@@ -608,13 +626,13 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                                            .padding(horizontal = 14.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(42.dp)
+                                                .size(44.dp)
                                                 .clip(RoundedCornerShape(13.dp))
                                                 .background(
                                                     if (device.isCurrentDevice) ConceptPrimary.copy(alpha = 0.16f) else elevatedBg
@@ -628,7 +646,11 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                 modifier = Modifier.size(22.dp)
                                             )
                                         }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            // 1. 设备名 + 本机标识
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -655,27 +677,70 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                     }
                                                 }
                                             }
-                                            val timeText = device.loginTime.trim().takeIf { it.isNotBlank() }?.let { tStr ->
-                                                if (tStr == "当前在线" || tStr == "近期活跃") tStr else "最近活跃：$tStr"
+                                            // 2. 客户端平台与版本信息行
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = device.platform.ifBlank { "MID: ${device.mid.take(12)}" },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (device.clientVer.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = elevatedBg
+                                                    ) {
+                                                        Text(
+                                                            text = "v${device.clientVer}",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            val sub = listOfNotNull(
-                                                device.platform.takeIf { it.isNotBlank() },
-                                                timeText
-                                            ).joinToString(" · ").ifBlank { "MID: ${device.mid.take(12)}" }
-                                            Text(
-                                                text = sub,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            // 3. 独立最近活跃具体时间行（绝不与平台名混排导致省略号截断）
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = if (device.isCurrentDevice) ConceptPrimary.copy(alpha = 0.85f)
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = activeTimeLabel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontSize = 11.8.sp,
+                                                    fontWeight = if (device.isCurrentDevice) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (device.isCurrentDevice) ConceptPrimary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                         if (!device.isCurrentDevice && device.canKickOut) {
-                                            TextButton(
+                                            FilledTonalButton(
                                                 onClick = { kickingDevice = device },
+                                                shape = RoundedCornerShape(11.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                                    contentColor = MaterialTheme.colorScheme.error
+                                                ),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                             ) {
-                                                Text("下线", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                                                Text("下线", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
@@ -741,6 +806,30 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
             },
             dismissButton = { TextButton(onClick = { kickingDevice = null }) { Text("取消") } }
         )
+    }
+}
+
+internal fun formatLoginDeviceActiveTimeLabel(device: LoginDeviceItem): String {
+    val raw = device.loginTime.trim()
+    val formattedFromEpoch = if (device.loginTimestampSec in 946_684_800L..4_102_444_800L) {
+        runCatching {
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(device.loginTimestampSec * 1000L))
+        }.getOrDefault("")
+    } else ""
+
+    val concreteTime = when {
+        raw.isNotBlank() && raw != "当前在线" && raw != "近期活跃" && raw.any { it.isDigit() } -> raw
+        formattedFromEpoch.isNotBlank() -> formattedFromEpoch
+        else -> ""
+    }
+
+    return when {
+        device.isCurrentDevice && concreteTime.isNotBlank() -> "当前在线 · 最近活跃 $concreteTime"
+        device.isCurrentDevice -> "当前在线"
+        concreteTime.isNotBlank() -> "最近活跃：$concreteTime"
+        raw.isNotBlank() -> "状态：$raw（服务端未返回具体时间）"
+        else -> "状态：在线中（服务端未返回具体时间）"
     }
 }
 

@@ -122,7 +122,7 @@ enum class SettingsCategory(
     ),
     PLAYBACK_CONTROL(
         title = "外设与播放控制",
-        subtitle = "多应用混音 · 耳机线控 · 后台保活"
+        subtitle = "多应用混音 · 耳机线控 · 启动续播"
     ),
     CAR_INTERCONNECT(
         title = "车载互联与座舱声学",
@@ -205,7 +205,6 @@ fun SettingsScreen(
     val bluetoothLyricOffsetEnabled = uiState.bluetoothLyricOffsetEnabled
     val bluetoothLyricOffsetMs = uiState.bluetoothLyricOffsetMs
     val isBluetoothAudioConnected = uiState.isBluetoothAudioConnected
-    val keepPlayingOnTaskRemoved = uiState.keepPlayingOnTaskRemoved
     val autoPlayOnStartup = uiState.autoPlayOnStartup
     val smoothPlayPauseFade = uiState.smoothPlayPauseFade
     val motionOrientationPermissionEnabled = uiState.motionOrientationPermissionEnabled
@@ -228,29 +227,6 @@ fun SettingsScreen(
 
     var batteryWhitelisted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var systemPermissionRefreshTick by remember { mutableIntStateOf(0) }
-    var showKeepAliveGuidanceDialog by remember { mutableStateOf(false) }
-    val settingsNotificationPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        systemPermissionRefreshTick += 1
-        if (granted) {
-            com.concept.music.service.PlaybackService.refreshMediaNotificationCustomLayout()
-            Toast.makeText(context, "已授予系统通知权限，媒体播放卡片与后台保活已就绪", Toast.LENGTH_SHORT).show()
-        } else {
-            com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
-        }
-    }
-    val keepAliveDiagnostics = remember(
-        systemPermissionRefreshTick,
-        keepPlayingOnTaskRemoved,
-        permissionState.backgroundGuardianEnabled,
-        permissionState.notificationMediaEnabled
-    ) {
-        com.concept.music.service.BackgroundKeepAliveAdapter.diagnose(
-            context = context,
-            keepPlayingOnTaskRemoved = keepPlayingOnTaskRemoved
-        )
-    }
     var updateCheckState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
     LaunchedEffect(context) {
         com.concept.music.widget.BreezeWidgetPrefs.init(context)
@@ -1148,7 +1124,7 @@ fun SettingsScreen(
 
                                 item {
                                     SettingsSectionCard(
-                                        title = "播放行为与后台保活",
+                                        title = "播放与启动行为",
                                         icon = Icons.Rounded.Tune
                                     ) {
                                         SettingToggleRow(
@@ -1177,145 +1153,6 @@ fun SettingsScreen(
                                                 viewModel.setMotionOrientationPermissionEnabled(enabled)
                                             }
                                         )
-
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
-
-                                        SettingToggleRow(
-                                            title = "底部任务栏清理后保持后台播放",
-                                            subtitle = "在系统最近任务列表划掉卡片时，保持后台音乐继续播放不中断",
-                                            checked = keepPlayingOnTaskRemoved,
-                                            onCheckedChange = { viewModel.setKeepPlayingOnTaskRemoved(it) }
-                                        )
-
-                                        Spacer(modifier = Modifier.height(12.dp))
-
-                                        val keepAliveCardTint = when (keepAliveDiagnostics.healthLevel) {
-                                            com.concept.music.service.BackgroundKeepAliveHealthLevel.READY -> ConceptMintAccent
-                                            com.concept.music.service.BackgroundKeepAliveHealthLevel.NEEDS_OEM_POLICY_AND_LOCK -> ConceptPrimary
-                                            com.concept.music.service.BackgroundKeepAliveHealthLevel.NEEDS_PERMISSION_OR_TOGGLE -> ConceptAmberAccent
-                                            com.concept.music.service.BackgroundKeepAliveHealthLevel.RESTRICTED_BY_SYSTEM -> ConceptCoralAccent
-                                        }
-                                        val keepAliveRomShort = com.concept.music.service.BackgroundKeepAliveAdapter.shortLabelFor(keepAliveDiagnostics.rom)
-
-                                        Surface(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = keepAliveCardTint.copy(alpha = 0.11f),
-                                            contentColor = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .softCardClickable(
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    onClick = { showKeepAliveGuidanceDialog = true }
-                                                )
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = when (keepAliveDiagnostics.healthLevel) {
-                                                                com.concept.music.service.BackgroundKeepAliveHealthLevel.READY -> Icons.Rounded.VerifiedUser
-                                                                com.concept.music.service.BackgroundKeepAliveHealthLevel.NEEDS_OEM_POLICY_AND_LOCK -> Icons.Rounded.Shield
-                                                                else -> Icons.Rounded.BatteryChargingFull
-                                                            },
-                                                            contentDescription = null,
-                                                            tint = keepAliveCardTint,
-                                                            modifier = Modifier.size(21.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(10.dp))
-                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = "后台播放保活与系统适配",
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    fontSize = 14.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurface
-                                                                )
-                                                                Surface(
-                                                                    shape = RoundedCornerShape(6.dp),
-                                                                    color = keepAliveCardTint.copy(alpha = 0.16f)
-                                                                ) {
-                                                                    Text(
-                                                                        text = keepAliveRomShort,
-                                                                        fontSize = 10.sp,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        color = keepAliveCardTint,
-                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
-                                                                    )
-                                                                }
-                                                            }
-                                                            Text(
-                                                                text = keepAliveDiagnostics.summaryDetail,
-                                                                fontSize = 11.sp,
-                                                                lineHeight = 15.5.sp,
-                                                                color = keepAliveCardTint
-                                                            )
-                                                        }
-                                                    }
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = keepAliveCardTint
-                                                    )
-                                                }
-
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    val notifBadgeTint = if (keepAliveDiagnostics.isNotificationReady) ConceptMintAccent else ConceptAmberAccent
-                                                    val batteryBadgeTint = if (keepAliveDiagnostics.isIgnoringBatteryOptimizations) ConceptMintAccent else ConceptAmberAccent
-                                                    val bgRestrictTint = if (!keepAliveDiagnostics.isBackgroundRestricted) ConceptMintAccent else ConceptCoralAccent
-                                                    listOf(
-                                                        Triple(
-                                                            if (keepAliveDiagnostics.isNotificationReady) "媒体通知已就绪" else "通知权限待开启",
-                                                            notifBadgeTint,
-                                                            keepAliveDiagnostics.isNotificationReady
-                                                        ),
-                                                        Triple(
-                                                            if (keepAliveDiagnostics.isIgnoringBatteryOptimizations) "电池白名单已开" else "电池未加白名单",
-                                                            batteryBadgeTint,
-                                                            keepAliveDiagnostics.isIgnoringBatteryOptimizations
-                                                        ),
-                                                        Triple(
-                                                            if (!keepAliveDiagnostics.isBackgroundRestricted) "后台未受限" else "系统限制后台",
-                                                            bgRestrictTint,
-                                                            !keepAliveDiagnostics.isBackgroundRestricted
-                                                        )
-                                                    ).forEach { (badgeLabel, tint, _) ->
-                                                        Surface(
-                                                            shape = RoundedCornerShape(7.dp),
-                                                            color = tint.copy(alpha = 0.14f)
-                                                        ) {
-                                                            Text(
-                                                                text = badgeLabel,
-                                                                fontSize = 10.5.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = tint,
-                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -1774,39 +1611,6 @@ fun SettingsScreen(
                     }
                 }
             }
-        }
-
-        if (showKeepAliveGuidanceDialog) {
-            BackgroundKeepAliveGuidanceDialog(
-                diagnostics = keepAliveDiagnostics,
-                onRequestNotificationPermission = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        runCatching {
-                            settingsNotificationPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        }.onFailure {
-                            com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
-                        }
-                    } else {
-                        com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
-                    }
-                },
-                onOpenNotificationSettings = {
-                    com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
-                },
-                onRequestBatteryWhitelist = {
-                    com.concept.music.service.BackgroundKeepAliveAdapter.requestIgnoreBatteryOptimizations(context)
-                },
-                onOpenOemBatterySettings = { rom ->
-                    com.concept.music.service.BackgroundKeepAliveAdapter.openOemBatteryStrategySettings(context, rom)
-                },
-                onOpenOemAutoStartSettings = { rom ->
-                    com.concept.music.service.BackgroundKeepAliveAdapter.openOemAutoStartSettings(context, rom)
-                },
-                onOpenAppDetails = {
-                    com.concept.music.service.BackgroundKeepAliveAdapter.openAppDetailsSettings(context)
-                },
-                onDismiss = { showKeepAliveGuidanceDialog = false }
-            )
         }
 
         if (showResetImplicitDialog) {

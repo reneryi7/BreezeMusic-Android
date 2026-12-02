@@ -605,7 +605,7 @@ private fun VipCenterContentBody(
                         checked = autoClaim && com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN),
                         onCheckedChange = { enabled ->
                             if (enabled && !com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN)) {
-                                Toast.makeText(context, "已在权限管理中关闭「后台保活与自动守护」权限，请先在设置中开启", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已在权限管理中关闭「息屏唤醒锁与 VIP 自动守护」权限，请先在设置中开启", Toast.LENGTH_SHORT).show()
                             } else {
                                 onAutoChange(enabled)
                             }

@@ -485,7 +485,6 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedBtLyricOffsetEnabled = prefs.getBoolean("bluetooth_lyric_offset_enabled", false)
     val savedBtLyricOffsetMs = prefs.getLong("bluetooth_lyric_offset_ms", -200L)
         .coerceIn(BLUETOOTH_LYRIC_OFFSET_MIN_MS, BLUETOOTH_LYRIC_OFFSET_MAX_MS)
-    val savedKeepPlayingTaskRemoved = prefs.getBoolean("keep_playing_on_task_removed", true)
 
     PlaybackService.updateAudioFocusMode(savedAudioFocusMode)
     PlaybackService.updateWiredHeadsetControlEnabled(savedWiredHeadsetControl)
@@ -496,7 +495,6 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         wiredEnabled = savedAutoPlayWired,
         bluetoothEnabled = savedAutoPlayBt
     )
-    PlaybackService.updateKeepPlayingOnTaskRemoved(savedKeepPlayingTaskRemoved)
     val savedAutoPlay = prefs.getBoolean("auto_play_on_startup", com.concept.music.BuildConfig.IS_CAR_FLAVOR)
 
     val userScopeKey = currentUser ?: "guest"
@@ -551,7 +549,6 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         bluetoothLyricOffsetEnabled = savedBtLyricOffsetEnabled,
         bluetoothLyricOffsetMs = savedBtLyricOffsetMs,
         isBluetoothAudioConnected = PlaybackService.isBluetoothAudioOutputConnected,
-        keepPlayingOnTaskRemoved = savedKeepPlayingTaskRemoved,
         autoPlayOnStartup = savedAutoPlay,
         activeQueueId = savedActiveQueueId
     )
@@ -563,47 +560,208 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     )
     syncEffectiveLyricOffsetToBridge()
 
-    // 2. 将大型播放队列与最近队列的 JSON 反序列化、歌曲清洗及桌面小组件跨进程 IPC 下沉至 IO 线程池异步执行
+    // 2. 冷启动续播快路径：优先读 <1KB 单曲快照即时回填 currentSong 并立刻拉起续播，
+    //    避免等待整队列与 5 组历史队列 JSON 全量反序列化拖慢首声起播
+    val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
     val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
         ?: if (currentUser == null) prefs.getString("saved_queue_json", null) else null
     val recentQueuesJson = prefs.getString("saved_recent_queues_json_$userScopeKey", null)
         ?: if (currentUser == null) prefs.getString("saved_recent_queues_json", null) else null
+    val hasFastSongJson = !fastSongJson.isNullOrBlank() && fastSongJson.trimStart().startsWith("{")
     val hasQueueJson = !queueJson.isNullOrBlank() && queueJson.trimStart().startsWith("[") && queueJson.trim() != "[]"
     val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
-    if (!hasQueueJson && !hasRecentJson) return
+    if (!hasFastSongJson && !hasQueueJson && !hasRecentJson) return
 
     val restoreTargetUser = currentUser
     val rawSavedIndex = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
     val savedPosMs = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
 
-    viewModelScope.launch(Dispatchers.IO) {
-        fun sanitizePersistedSong(rawSong: Song): Song {
-            val s = rawSong.sanitizeFromJson()
-            // 云盘曲目与本地曲目保持原始音频规格，豁免伪 Hi-Res 清洗
-            if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
-            val realHiRes = s.hashHiRes.isNotBlank() &&
-                !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
-                !s.hashHiRes.equals(s.hash128, ignoreCase = true)
-            if (realHiRes) return s
-            val flacFallback = s.hashFlac.ifBlank { s.hashHiRes }
-            val cleanedQualities = s.effectiveQualities.filter { it != AudioQuality.HI_RES }.let { q ->
-                if (flacFallback.isNotBlank() && AudioQuality.LOSSLESS !in q) q + AudioQuality.LOSSLESS else q
-            }.ifEmpty { listOf(AudioQuality.STANDARD) }
-            return s.copy(
-                hashHiRes = "",
-                hashFlac = flacFallback,
-                isHiRes = false,
-                isLossless = flacFallback.isNotBlank() || (s.isLossless && !s.isHiRes),
-                availableQualities = cleanedQualities
-            )
-        }
+    fun sanitizePersistedSong(rawSong: Song): Song {
+        val s = rawSong.sanitizeFromJson()
+        // 云盘曲目与本地曲目保持原始音频规格，豁免伪 Hi-Res 清洗
+        if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
+        val realHiRes = s.hashHiRes.isNotBlank() &&
+            !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
+            !s.hashHiRes.equals(s.hash128, ignoreCase = true)
+        if (realHiRes) return s
+        val flacFallback = s.hashFlac.ifBlank { s.hashHiRes }
+        val cleanedQualities = s.effectiveQualities.filter { it != AudioQuality.HI_RES }.let { q ->
+            if (flacFallback.isNotBlank() && AudioQuality.LOSSLESS !in q) q + AudioQuality.LOSSLESS else q
+        }.ifEmpty { listOf(AudioQuality.STANDARD) }
+        return s.copy(
+            hashHiRes = "",
+            hashFlac = flacFallback,
+            isHiRes = false,
+            isLossless = flacFallback.isNotBlank() || (s.isLossless && !s.isHiRes),
+            availableQualities = cleanedQualities
+        )
+    }
 
+    var fastAppliedSongId: String? = null
+    if (savedAutoPlay && hasFastSongJson) {
+        val fastSong = runCatching {
+            gson.fromJson(fastSongJson, Song::class.java)?.let { sanitizePersistedSong(it) }
+        }.getOrNull()
+        if (fastSong != null && fastSong.id.isNotBlank()) {
+            fastAppliedSongId = fastSong.id
+            val effectiveFastQuality = fastSong.actualPlayQuality?.takeIf { it in fastSong.effectiveQualities }
+                ?: if (savedQuality in fastSong.effectiveQualities) savedQuality else fastSong.highestQuality
+            updatePositionSnapshot(
+                positionMs = savedPosMs,
+                durationMs = fastSong.durationMs,
+                bufferedPositionMs = 0L,
+                isPlaying = false
+            )
+            mutableState.update { cur ->
+                if (cur.currentSong != null) cur
+                else cur.copy(
+                    currentQualityLabel = if (fastSong.isLocalSong) {
+                        formatLocalQualityCapsule(fastSong)
+                    } else {
+                        effectiveFastQuality.label
+                    },
+                    playlistQueue = listOf(fastSong),
+                    currentIndex = 0,
+                    currentSong = fastSong,
+                    currentPositionMs = savedPosMs,
+                    durationMs = fastSong.durationMs,
+                    songDetail = VipManager.music.songDetail(fastSong)
+                )
+            }
+            scheduleStartupAutoPlayIfEligible()
+        }
+    }
+
+    viewModelScope.launch(Dispatchers.IO) {
         val restoredQueue: List<Song> = if (hasQueueJson) {
             runCatching {
                 val type = object : TypeToken<List<Song>>() {}.type
                 gson.fromJson<List<Song>>(queueJson, type) ?: emptyList()
             }.getOrDefault(emptyList())
         } else emptyList()
+
+        val sanitizedQueue = restoredQueue.map { sanitizePersistedSong(it) }
+        val savedIndex = rawSavedIndex.coerceIn(0, (sanitizedQueue.size - 1).coerceAtLeast(0))
+        val restoredSong = sanitizedQueue.getOrNull(savedIndex)
+
+        if (currentUser != restoreTargetUser) return@launch
+
+        if (fastAppliedSongId != null) {
+            // 快路径已启动续播：静默补齐完整播放队列与索引，不中断正在进行的解析与播放
+            if (sanitizedQueue.isNotEmpty()) {
+                val activeSongNow = mutableState.value.currentSong
+                if (activeSongNow != null && activeSongNow.id == fastAppliedSongId) {
+                    val matchedIdx = sanitizedQueue.indexOfFirst { it.id == fastAppliedSongId }
+                        .takeIf { it >= 0 } ?: savedIndex
+                    val mergedQueue = sanitizedQueue.mapIndexed { i, item ->
+                        if (i == matchedIdx) activeSongNow else item
+                    }
+                    mergedQueue.forEach { queued -> songsByMediaId[mediaId(queued)] = queued }
+                    mutableState.update { cur ->
+                        if (cur.currentSong?.id != fastAppliedSongId) cur
+                        else cur.copy(
+                            playlistQueue = mergedQueue,
+                            currentIndex = matchedIdx
+                        )
+                    }
+                    PlaybackCoordinator.syncQueueSnapshot(mergedQueue, matchedIdx, mutableState.value.playMode.name)
+                }
+            }
+            // 延后 1.2s 再反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
+            if (hasRecentJson) {
+                delay(1_200L)
+                if (currentUser != restoreTargetUser) return@launch
+                val restoredRecentQueues: List<SavedPlayQueue> = runCatching {
+                    val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
+                    gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
+                }.getOrDefault(emptyList())
+                val curSnapshot = mutableState.value
+                val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+                    queue = curSnapshot.playlistQueue,
+                    currentIndex = curSnapshot.currentIndex,
+                    currentActiveId = savedActiveQueueId,
+                    existingRecent = restoredRecentQueues.take(5).map { rq ->
+                        rq.copy(
+                            id = (rq.id as String?) ?: "",
+                            title = (rq.title as String?) ?: "",
+                            songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
+                        )
+                    }
+                )
+                mutableState.update { cur ->
+                    cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
+                }
+            }
+            return@launch
+        }
+
+        // 若在后台恢复完成前用户已手动点歌或切换账号，则放弃覆盖当前活跃播放态
+        if (mutableState.value.currentSong != null || mutableState.value.playlistQueue.isNotEmpty()) {
+            return@launch
+        }
+
+        val effectiveRestoredQuality = if (restoredSong != null) {
+            restoredSong.actualPlayQuality?.takeIf { it in restoredSong.effectiveQualities }
+                ?: if (savedQuality in restoredSong.effectiveQualities) savedQuality else restoredSong.highestQuality
+        } else savedQuality
+        val initialPos = if (restoredSong != null) savedPosMs else 0L
+        val initialDur = restoredSong?.durationMs ?: 0L
+        val detail = restoredSong?.let { VipManager.music.songDetail(it) }
+
+        if (savedAutoPlay && restoredSong != null) {
+            // 升级后首次无单曲快照时：先落定队列与曲目立即触发起播，再延后解析历史队列
+            updatePositionSnapshot(
+                positionMs = initialPos,
+                durationMs = initialDur,
+                bufferedPositionMs = 0L,
+                isPlaying = false
+            )
+            mutableState.update { cur ->
+                if (cur.currentSong != null || cur.playlistQueue.isNotEmpty()) cur
+                else cur.copy(
+                    currentQualityLabel = if (restoredSong.isLocalSong) {
+                        formatLocalQualityCapsule(restoredSong)
+                    } else {
+                        effectiveRestoredQuality.label
+                    },
+                    playlistQueue = sanitizedQueue,
+                    currentIndex = savedIndex,
+                    activeQueueId = savedActiveQueueId,
+                    currentSong = restoredSong,
+                    currentPositionMs = initialPos,
+                    durationMs = initialDur,
+                    songDetail = detail
+                )
+            }
+            withContext(Dispatchers.Main) {
+                scheduleStartupAutoPlayIfEligible()
+            }
+            if (hasRecentJson) {
+                delay(1_200L)
+                if (currentUser != restoreTargetUser) return@launch
+                val restoredRecentQueues: List<SavedPlayQueue> = runCatching {
+                    val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
+                    gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
+                }.getOrDefault(emptyList())
+                val curSnapshot = mutableState.value
+                val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+                    queue = curSnapshot.playlistQueue,
+                    currentIndex = curSnapshot.currentIndex,
+                    currentActiveId = savedActiveQueueId,
+                    existingRecent = restoredRecentQueues.take(5).map { rq ->
+                        rq.copy(
+                            id = (rq.id as String?) ?: "",
+                            title = (rq.title as String?) ?: "",
+                            songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
+                        )
+                    }
+                )
+                mutableState.update { cur ->
+                    cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
+                }
+            }
+            return@launch
+        }
 
         val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
             runCatching {
@@ -612,9 +770,6 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             }.getOrDefault(emptyList())
         } else emptyList()
 
-        val sanitizedQueue = restoredQueue.map { sanitizePersistedSong(it) }
-        val savedIndex = rawSavedIndex.coerceIn(0, (sanitizedQueue.size - 1).coerceAtLeast(0))
-        val restoredSong = sanitizedQueue.getOrNull(savedIndex)
         val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
             queue = sanitizedQueue,
             currentIndex = savedIndex,
@@ -628,18 +783,9 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             }
         )
 
-        // 若在后台恢复完成前用户已手动点歌或切换账号，则放弃覆盖当前活跃播放态
         if (currentUser != restoreTargetUser || mutableState.value.currentSong != null || mutableState.value.playlistQueue.isNotEmpty()) {
             return@launch
         }
-
-        val effectiveRestoredQuality = if (restoredSong != null) {
-            restoredSong.actualPlayQuality?.takeIf { it in restoredSong.effectiveQualities }
-                ?: if (savedQuality in restoredSong.effectiveQualities) savedQuality else restoredSong.highestQuality
-        } else savedQuality
-        val initialPos = if (restoredSong != null) savedPosMs else 0L
-        val initialDur = restoredSong?.durationMs ?: 0L
-        val detail = restoredSong?.let { VipManager.music.songDetail(it) }
 
         updatePositionSnapshot(
             positionMs = initialPos,
@@ -667,40 +813,94 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         }
 
         if (restoredSong != null) {
-            if (savedAutoPlay) {
-                // 开启「启动时自动续播」时，跳过阻塞两首歌的 prewarm 及重复的歌词/小组件/评论请求，
-                // 统一交由单入口 scheduleStartupAutoPlayIfEligible() 错峰 350ms 后由 playSong(isStartupAutoResume=true) 一体化起播。
-                withContext(Dispatchers.Main) {
-                    scheduleStartupAutoPlayIfEligible()
+            loadLyric(restoredSong)
+            if (playerOverride == null && !restoredSong.isLocalSong) {
+                val effectiveWarmQuality = resolveNetworkAwarePreferredQuality(savedQuality)
+                val warmList = buildList {
+                    add(restoredSong)
+                    val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
+                    sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
                 }
-            } else {
-                loadLyric(restoredSong)
-                if (playerOverride == null && !restoredSong.isLocalSong) {
-                    val effectiveWarmQuality = resolveNetworkAwarePreferredQuality(savedQuality)
-                    val warmList = buildList {
-                        add(restoredSong)
-                        val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
-                        sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
-                    }
-                    runCatching { VipManager.music.prewarmSongsPlayback(warmList, effectiveWarmQuality, maxCount = 2) }
-                }
-                pushWidgetSongSnapshot(
-                    song = restoredSong,
-                    queue = sanitizedQueue,
-                    currentIndex = savedIndex,
-                    isPlaying = false,
-                    positionMs = initialPos,
-                    durationMs = initialDur,
-                    clearLyrics = false
-                )
-                if (!restoredSong.isLocalSong) {
-                    // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
-                    delay(450L)
-                    loadComments(isRefresh = true)
-                }
+                runCatching { VipManager.music.prewarmSongsPlayback(warmList, effectiveWarmQuality, maxCount = 2) }
+            }
+            pushWidgetSongSnapshot(
+                song = restoredSong,
+                queue = sanitizedQueue,
+                currentIndex = savedIndex,
+                isPlaying = false,
+                positionMs = initialPos,
+                durationMs = initialDur,
+                clearLyrics = false
+            )
+            if (!restoredSong.isLocalSong) {
+                // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
+                delay(450L)
+                loadComments(isRefresh = true)
             }
         }
     }
+}
+
+internal fun MusicPlayerViewModel.persistLastResolvedStartupTrack(
+    songId: String,
+    url: String,
+    resolvedHash: String,
+    quality: AudioQuality,
+    cacheKey: String,
+    isFreePart: Boolean,
+    bitrateKbps: Int,
+    fileSizeByte: Long,
+    climaxStartMs: Long,
+    climaxEndMs: Long
+) {
+    if (songId.isBlank() || url.isBlank() || cacheKey.isBlank()) return
+    val userScopeKey = currentUser ?: "guest"
+    prefs.edit()
+        .putString("saved_last_resolved_song_id_$userScopeKey", songId)
+        .putString("saved_last_resolved_url_$userScopeKey", url)
+        .putString("saved_last_resolved_hash_$userScopeKey", resolvedHash)
+        .putString("saved_last_resolved_quality_$userScopeKey", quality.name)
+        .putString("saved_last_resolved_cache_key_$userScopeKey", cacheKey)
+        .putBoolean("saved_last_resolved_free_$userScopeKey", isFreePart)
+        .putInt("saved_last_resolved_bitrate_$userScopeKey", bitrateKbps)
+        .putLong("saved_last_resolved_size_$userScopeKey", fileSizeByte)
+        .putLong("saved_last_resolved_climax_start_$userScopeKey", climaxStartMs)
+        .putLong("saved_last_resolved_climax_end_$userScopeKey", climaxEndMs)
+        .apply()
+}
+
+internal fun MusicPlayerViewModel.tryBuildFullyCachedStartupResult(
+    song: Song,
+    preferredQuality: AudioQuality
+): com.concept.music.data.kugou.PlaybackResult? {
+    if (playerOverride != null || song.isLocalSong) return null
+    val userScopeKey = currentUser ?: "guest"
+    val savedId = prefs.getString("saved_last_resolved_song_id_$userScopeKey", null) ?: return null
+    if (savedId != song.id) return null
+    val savedUrl = prefs.getString("saved_last_resolved_url_$userScopeKey", null)
+        ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        ?: return null
+    val savedCacheKey = prefs.getString("saved_last_resolved_cache_key_$userScopeKey", null)
+        ?.takeIf { it.isNotBlank() }
+        ?: return null
+    val savedQualityName = prefs.getString("saved_last_resolved_quality_$userScopeKey", null) ?: return null
+    val savedQuality = runCatching { AudioQuality.valueOf(savedQualityName) }.getOrNull() ?: return null
+    if (savedQuality.ordinal < preferredQuality.ordinal && preferredQuality in song.effectiveQualities) {
+        return null
+    }
+    if (!AudioCacheManager.isFullyCached(getApplication(), savedCacheKey)) {
+        return null
+    }
+    return com.concept.music.data.kugou.PlaybackResult(
+        url = savedUrl,
+        actualQuality = savedQuality,
+        bitrateKbps = prefs.getInt("saved_last_resolved_bitrate_$userScopeKey", song.bitrateKbps),
+        fileSizeByte = prefs.getLong("saved_last_resolved_size_$userScopeKey", song.fileSizeByte),
+        isFreePart = prefs.getBoolean("saved_last_resolved_free_$userScopeKey", false),
+        resolvedHash = prefs.getString("saved_last_resolved_hash_$userScopeKey", null).orEmpty().ifBlank { song.hash },
+        climaxStartMs = prefs.getLong("saved_last_resolved_climax_start_$userScopeKey", song.climaxStartMs),
+        climaxEndMs = prefs.getLong("saved_last_resolved_climax_end_$userScopeKey", song.climaxEndMs)
+    )
 }
 
 internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
@@ -763,8 +963,13 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
         putBoolean("auto_play_on_bluetooth_connect", snapshot.autoPlayOnBluetoothConnect)
         putBoolean("bluetooth_lyric_offset_enabled", snapshot.bluetoothLyricOffsetEnabled)
         putLong("bluetooth_lyric_offset_ms", snapshot.bluetoothLyricOffsetMs)
-        putBoolean("keep_playing_on_task_removed", snapshot.keepPlayingOnTaskRemoved)
         putBoolean("auto_play_on_startup", snapshot.autoPlayOnStartup)
+        val cleanCurSong = snapshot.currentSong?.let { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
+        if (cleanCurSong != null) {
+            putString("saved_current_song_json_$userScopeKey", gson.toJson(cleanCurSong))
+        } else {
+            remove("saved_current_song_json_$userScopeKey")
+        }
         putString("saved_queue_json_$userScopeKey", queueJson)
         putString("saved_recent_queues_json_$userScopeKey", recentJson)
         putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
@@ -945,7 +1150,6 @@ internal fun MusicPlayerViewModel.clearQueueImpl() {
         bluetoothLyricOffsetEnabled = st.bluetoothLyricOffsetEnabled,
         bluetoothLyricOffsetMs = st.bluetoothLyricOffsetMs,
         isBluetoothAudioConnected = st.isBluetoothAudioConnected,
-        keepPlayingOnTaskRemoved = st.keepPlayingOnTaskRemoved,
         autoPlayOnStartup = st.autoPlayOnStartup,
         recentQueues = remainingRecent,
         activeQueueId = ""

@@ -700,6 +700,19 @@ class CloudDiskUploadAndDownloadTest {
         assertTrue(screenSrc.contains("CloudSongRow("))
         assertFalse(screenSrc.contains("CloudQualityFilter"))
         assertFalse(screenSrc.contains("播放全部 ("))
+
+        // 5. 上传选择器独立全屏 Dialog 防遮挡 + 上传明细 4 首固定窗口滑动 + 封面 URL 校验回归契约
+        val uploadCompSrc = resolveMainSource("ui/library/CloudDiskUploadComponents.kt").readText()
+        assertTrue("本地曲库上传选择器应使用独立透明 Dialog 浮于 MiniPlayerBar 之上", uploadCompSrc.contains("Dialog(") && uploadCompSrc.contains("setDimAmount(0f)"))
+        assertTrue("上传队列展开窗口应限定为 4 首高度并支持窗口内滑动", uploadCompSrc.contains("maxFourRowsViewportHeight = 252.dp") && uploadCompSrc.contains("if (tasks.size <= 4)"))
+        assertFalse("上传队列不应再硬截断 take(6) 导致其余记录无法查看", uploadCompSrc.contains("tasks.take(6)"))
+
+        val cloudApiSrc = resolveMainSource("data/kugou/KugouCloudDiskApi.kt").readText()
+        assertTrue("云盘上传应持久化内嵌封面并校验合法封面 URL", cloudApiSrc.contains("object CloudUploadedCoverStore") && cloudApiSrc.contains("fun isValidCloudCoverUrl("))
+        assertFalse("fillMissingCloudDiskCovers 不得再把 resolveSongAlbumMeta 的 albumId 当封面 URL", cloudApiSrc.contains("val (metaAlbum, metaCover) = suspendRunCatching"))
+        assertTrue(isValidCloudCoverUrl("https://imge.kugou.com/stdmusic/150/abc.jpg"))
+        assertTrue(isValidCloudCoverUrl("file:///data/user/0/com.concept.music/files/cloud_uploaded_covers/abc.jpg"))
+        assertFalse("纯数字 albumId 不得被当作合法封面 URL", isValidCloudCoverUrl("12345678"))
     }
 
     private fun resolveMainSource(relativeUnderConceptMusic: String): File {

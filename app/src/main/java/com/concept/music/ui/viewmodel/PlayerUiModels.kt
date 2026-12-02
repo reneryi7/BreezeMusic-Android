@@ -148,7 +148,6 @@ data class PlayerUiState(
     val isBluetoothAudioConnected: Boolean = false,
     val isCarModeActive: Boolean = false,
     val carLyricOffsetMs: Long = -250L,
-    val keepPlayingOnTaskRemoved: Boolean = true,
     val autoPlayOnStartup: Boolean = false,
     val commentTargetSong: Song? = null,
     val comments: List<SongComment> = emptyList(),

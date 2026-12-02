@@ -638,7 +638,7 @@ class ListenSessionTracker(
 
 /**
  * 进程级本机听歌统计唯一协调门面：
- * - 由 `PlaybackService` 的 `ExoPlayer` 直接驱动播放生命周期事件，天然覆盖前台、熄屏、划卡后台续播与 Activity 重建；
+ * - 由 `PlaybackService` 的 `ExoPlayer` 直接驱动播放生命周期事件，天然覆盖前台、息屏后台播放与 Activity 重建；
  * - 由 `MusicPlayerViewModel` 与 `PlaybackCoordinator` 注册完整 `Song` 元数据并透传切音质/伴奏保活与显式重播意图。
  */
 object ListenStatsCoordinator {

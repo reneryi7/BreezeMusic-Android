@@ -48,7 +48,7 @@ enum class AppPermissionType(
         manifestPermissionName = "POST_NOTIFICATIONS · FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         purposeDescription = "用于在系统通知栏与锁屏界面展示当前播放曲目、封面、进度及上下首切歌按钮，并维持 AndroidX Media3 后台音频播放服务稳定运行。",
         privacyCommitment = "仅用于展示实时音乐播放控制器，绝不推送任何商业广告、营销弹窗或无关消息。",
-        disabledImpactDescription = "关闭后将停用通知栏媒体通知扩展，且在清理最近任务卡片后不再保持后台驻留播放。"
+        disabledImpactDescription = "关闭后将停用通知栏媒体控制扩展按钮与锁屏通知栏自定义交互。"
     ),
     SYSTEM_OVERLAY(
         key = "perm_system_overlay",
@@ -88,12 +88,12 @@ enum class AppPermissionType(
     ),
     BACKGROUND_GUARDIAN(
         key = "perm_background_guardian",
-        title = "后台保活、唤醒锁与 VIP 自动守护",
+        title = "息屏唤醒锁与 VIP 自动守护",
         badge = "后台守护",
         manifestPermissionName = "WAKE_LOCK · REQUEST_IGNORE_BATTERY_OPTIMIZATIONS · RECEIVE_BOOT_COMPLETED",
         purposeDescription = "用于在手机息屏状态下保持音频解码不断流，并通过系统 JobScheduler 定时在后台静默完成概念版每日 VIP 签到与权益续期。",
         privacyCommitment = "后台任务仅在满足网络条件时轻量触发概念版 VIP 签到接口，不进行任何无关后台唤醒。",
-        disabledImpactDescription = "关闭后将停用每日自动领 VIP 后台守护任务、关闭划卡后保持后台播放功能，且不发起电池优化白名单请求。"
+        disabledImpactDescription = "关闭后将停用每日自动领 VIP 后台守护任务与息屏网络唤醒锁，且不发起电池优化白名单请求。"
     ),
     MOTION_ORIENTATION(
         key = "perm_motion_orientation",
@@ -443,25 +443,21 @@ object AppPermissionManager {
                 actionButtonLabel = null
             )
             AppPermissionType.NOTIFICATION_MEDIA -> {
-                val postGranted = BackgroundKeepAliveAdapter.hasPostNotificationsPermission(context)
-                val sysEnabled = BackgroundKeepAliveAdapter.areSystemNotificationsEnabled(context)
-                val channelEnabled = BackgroundKeepAliveAdapter.isMediaNotificationChannelEnabled(context)
-                val allOk = postGranted && sysEnabled && channelEnabled
-                val label = when {
-                    !postGranted -> "未授予系统通知权限"
-                    !sysEnabled -> "系统通知总开关已关闭"
-                    !channelEnabled -> "播放控制渠道已关闭"
-                    else -> "系统通知与渠道已就绪"
-                }
-                val actionLabel = if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    "立即授权通知"
-                } else {
-                    "系统通知设置"
-                }
+                val granted = runCatching {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED &&
+                            NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    } else {
+                        NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    }
+                }.getOrDefault(true)
                 SystemPermissionGrantStatus(
-                    statusLabel = label,
-                    isSystemGranted = allOk,
-                    actionButtonLabel = actionLabel
+                    statusLabel = if (granted) "系统通知已允许" else "系统通知未开启",
+                    isSystemGranted = granted,
+                    actionButtonLabel = "系统通知设置"
                 )
             }
             AppPermissionType.SYSTEM_OVERLAY -> {
@@ -523,20 +519,14 @@ object AppPermissionManager {
                 )
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
-                val ignoring = BackgroundKeepAliveAdapter.isIgnoringBatteryOptimizations(context)
-                val restricted = BackgroundKeepAliveAdapter.isSystemBackgroundRestricted(context)
-                val romShort = BackgroundKeepAliveAdapter.shortLabelFor(BackgroundKeepAliveAdapter.detectCurrentRom())
-                val statusLabel = when {
-                    restricted -> "系统已限制后台运行"
-                    ignoring && BackgroundKeepAliveAdapter.isStrictSwipeKillRom(BackgroundKeepAliveAdapter.detectCurrentRom()) ->
-                        "电池白名单已开 · 可核对 $romShort 防杀"
-                    ignoring -> "已加入电池白名单"
-                    else -> "未加入电池白名单"
-                }
+                val ignoring = runCatching {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                }.getOrDefault(false)
                 SystemPermissionGrantStatus(
-                    statusLabel = statusLabel,
-                    isSystemGranted = ignoring && !restricted,
-                    actionButtonLabel = "后台保活适配"
+                    statusLabel = if (ignoring) "已加入电池白名单" else "未加入电池白名单",
+                    isSystemGranted = ignoring,
+                    actionButtonLabel = "电池优化设置"
                 )
             }
             AppPermissionType.MOTION_ORIENTATION -> {
@@ -713,7 +703,7 @@ object AppPermissionManager {
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
                 if (!isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
-                    Toast.makeText(context, "请先开启「后台保活、唤醒锁与 VIP 自动守护」权限开关", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "请先开启「息屏唤醒锁与 VIP 自动守护」权限开关", Toast.LENGTH_SHORT).show()
                     return
                 }
                 runCatching {
