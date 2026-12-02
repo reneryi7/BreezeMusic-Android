@@ -56,6 +56,12 @@ object PlaybackCoordinator {
     @Volatile
     var onExternalCarSongSelectedDelegate: ((resolvedSong: Song, queue: List<Song>, index: Int, isPersonalFm: Boolean) -> Unit)? = null
 
+    @Volatile
+    var isResolvingTrackInBackground: Boolean = false
+        private set
+
+    private val bgResolveGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun adoptCarSelectedSongInBackground(
         context: Context,
         resolvedSong: Song,
@@ -399,7 +405,10 @@ object PlaybackCoordinator {
         }
 
         bgResolveJob?.cancel()
+        val resolveGen = bgResolveGeneration.incrementAndGet()
+        isResolvingTrackInBackground = true
         bgResolveJob = mainScope.launch {
+            try {
             val playbackResult = withContext(Dispatchers.IO) {
                 suspendRunCatching {
                     val reqQ = if (effectiveQuality in targetSong.effectiveQualities) {
@@ -495,6 +504,11 @@ object PlaybackCoordinator {
                     playMode = playMode
                 )
                 PlaybackService.notifyCarAvrcpLyricDataUpdated()
+            }
+            } finally {
+                if (bgResolveGeneration.get() == resolveGen) {
+                    isResolvingTrackInBackground = false
+                }
             }
         }
         return true

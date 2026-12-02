@@ -29,4 +29,6 @@
     <string name="widget_cd_play_pause">播放或暂停</string>
     <string name="widget_cd_next">下一首</string>
     <string name="widget_cd_play_mode">切换播放模式</string>
+    <string name="media_notification_channel_name">音乐播放控制</string>
+    <string name="media_notification_channel_desc">在通知栏、锁屏与流体云展示当前播放歌曲并维持后台播放服务稳定运行</string>
 </resources>

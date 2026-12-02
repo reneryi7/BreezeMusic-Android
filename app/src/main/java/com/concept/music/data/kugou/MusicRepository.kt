@@ -93,8 +93,8 @@ class MusicApiRepository(
     internal val fmChannelCursorMap = ConcurrentHashMap<String, AtomicInteger>()
     internal val fmChannelMetaMap = ConcurrentHashMap<String, FmChannel>()
     internal val fmChannelInitialSongsMap = ConcurrentHashMap<String, List<Song>>()
-    internal val fmChannelPlaylistIdCache = ConcurrentHashMap<String, String>()
-    internal val seenFmChannelHashes = ConcurrentHashMap<String, MutableSet<String>>()
+    internal val fmChannelPlaylistIdCache = ConcurrentHashMap<String, List<String>>()
+    internal val seenFmChannelHashes = ConcurrentHashMap<String, com.concept.music.util.BoundedLruSet<String>>()
     internal val personalFmPoolCursor = AtomicInteger(0)
     internal val seenPersonalFmHashes = com.concept.music.util.BoundedLruSet<String>(600)
     internal val userTasteSeedsCache = java.util.concurrent.CopyOnWriteArrayList<Song>()
@@ -393,6 +393,16 @@ class MusicApiRepository(
         hashes.forEach { raw ->
             val clean = raw.trim().lowercase()
             if (clean.isNotBlank()) seenPersonalFmHashes.add(clean)
+        }
+    }
+
+    fun seedSeenFmChannelSongs(channelId: String, songs: Collection<Song>) {
+        if (channelId.isBlank() || songs.isEmpty()) return
+        val seenSet = seenFmChannelHashes.getOrPut(channelId) {
+            com.concept.music.util.BoundedLruSet(1200)
+        }
+        for (song in songs) {
+            song.fmDeduplicationKeys().forEach { seenSet.add(it) }
         }
     }
 
@@ -722,8 +732,9 @@ class MusicApiRepository(
     suspend fun fmSongs(
     channelId: String = "hot",
     size: Int = 20,
-    forceNextBatch: Boolean = true
-): List<Song> = fmSongsImpl(channelId, size, forceNextBatch)
+    forceNextBatch: Boolean = true,
+    excludeSongs: List<Song> = emptyList()
+): List<Song> = fmSongsImpl(channelId, size, forceNextBatch, excludeSongs)
     fun resolveStandardClientLocalDiffSec(userId: String, rawServerSeconds: Long): Long = resolveStandardClientLocalDiffSecImpl(userId, rawServerSeconds)
     suspend fun userGradeInfo(dSec: Long? = null, diffSec: Long? = null): UserGradeInfo = userGradeInfoImpl(dSec, diffSec)
     suspend fun latestListenSongs(pageSize: Int = 50): List<Song> = latestListenSongsImpl(pageSize)

@@ -948,35 +948,96 @@ internal fun MusicApiRepository.resolveFmCategoryKeywords(channelId: String, met
     }
 }
 
+private val FM_DEDUP_WHITESPACE_REGEX = Regex("""\s+""")
+
 /**
- * 电台歌曲动态流 (修复酷狗 /v1/app_song_list_offset 单次仅返回 5 首歌的问题)：
- * 1. 对数字 fmid 电台一次并发请求 4 个连续 offset 窗口（共 20 首）；
- * 2. 结合当前电台的分类与名称标签（resolveFmCategoryKeywords）自动补齐至完整 20 首且严格匹配电台分类；
- * 3. 维护每个电台独立的已推曲目去重集 seenFmChannelHashes，每次刷新或“继续漫游 +20首”都保证返回 20 首符合该电台分类的全新歌曲！
+ * 抽取电台单曲的全维度去重指纹：
+ * 同时覆盖 id / audioId / albumAudioId / mixSongId / 全档位音质 hash (hash/128/mp3_128/320/flac/hiRes)
+ * 以及归一化「歌名 + 歌手」，彻底消除跨接口与提权前后 hash 变更导致的去重漏网问题。
+ */
+internal fun Song.fmDeduplicationKeys(): List<String> {
+    val keys = ArrayList<String>(10)
+    fun addKey(prefix: String, raw: String) {
+        val clean = raw.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.isNotEmpty() && clean != "0") {
+            keys.add("$prefix:$clean")
+        }
+    }
+    addKey("id", id)
+    if (audioId > 0L) keys.add("aid:$audioId")
+    if (albumAudioId > 0L) keys.add("aaid:$albumAudioId")
+    val cleanMix = mixSongId.trim()
+    if (cleanMix.isNotEmpty() && cleanMix != "0") {
+        keys.add("mix:${cleanMix.lowercase(java.util.Locale.ROOT)}")
+    }
+    addKey("h", hash)
+    addKey("h", hash128)
+    addKey("h", mp3Hash128)
+    addKey("h", hash320)
+    addKey("h", hashFlac)
+    addKey("h", hashHiRes)
+    val normTitle = title.trim().lowercase(java.util.Locale.ROOT).replace(FM_DEDUP_WHITESPACE_REGEX, " ")
+    val normArtist = artist.split('、', '/', ',', '&', '，')
+        .map { it.trim().lowercase(java.util.Locale.ROOT).replace(FM_DEDUP_WHITESPACE_REGEX, " ") }
+        .filter { it.isNotEmpty() && it != "未知歌手" }
+        .sorted()
+        .joinToString(",")
+    if (normTitle.isNotEmpty() && normTitle != "未知歌曲" && normArtist.isNotEmpty()) {
+        keys.add("ta:$normTitle\u0000$normArtist")
+    }
+    return keys
+}
+
+/**
+ * 电台歌曲动态流 (彻底修复电台刷新固定第一首及部分曲目重复问题)：
+ * 1. 全维度指纹去重 + 提权前后双阶段指纹写入，杜绝原始 128k hash 与提权后 Hi-Res/SQ/HQ hash 失配绕过去重；
+ * 2. 主动「换一批 / +20首」严格跳过静态预览曲池 (`fmChannelInitialSongsMap`) 并强制排除当前屏幕曲目 (`excludeSongs`)；
+ * 3. 对数字 fmid 电台采用 `offset = -1` 官方随机游标 + 不重叠滚动偏移窗口与切片轮换，结合最多 5 张主题歌单轮转与多页关键词兜底。
  */
 
 internal suspend fun MusicApiRepository.fmSongsImpl(
     channelId: String = "hot",
     size: Int = 20,
-    forceNextBatch: Boolean = true
+    forceNextBatch: Boolean = true,
+    excludeSongs: List<Song> = emptyList()
 ): List<Song> = coroutineScope {
     val cursor = fmChannelCursorMap.getOrPut(channelId) { AtomicInteger(0) }
     val batchIndex = if (forceNextBatch) cursor.getAndIncrement() else cursor.get()
-    val seenSet = seenFmChannelHashes.getOrPut(channelId) { ConcurrentHashMap.newKeySet() }
-    if (seenSet.size > 500) seenSet.clear()
+    val seenSet = seenFmChannelHashes.getOrPut(channelId) {
+        com.concept.music.util.BoundedLruSet(1200)
+    }
+
+    val hardExcludeKeys = HashSet<String>(excludeSongs.size * 6 + 8)
+    for (ex in excludeSongs) {
+        for (k in ex.fmDeduplicationKeys()) {
+            hardExcludeKeys.add(k)
+            seenSet.add(k)
+        }
+    }
 
     val collected = mutableListOf<Song>()
-    val batchKeys = HashSet<String>()
+    val batchKeys = HashSet<String>(size * 8 + 16)
+    val relaxedPool = mutableListOf<Song>()
+    val relaxedKeys = HashSet<String>(size * 8 + 16)
 
-    fun collectSongs(items: List<Song>) {
+    fun collectSongs(items: List<Song>, allowSeenHistory: Boolean = false) {
         for (s in items) {
-            val key = s.hash.ifBlank { s.id }.lowercase()
-            if (key.isNotBlank() && batchKeys.add(key)) {
-                if (!forceNextBatch || !seenSet.contains(key)) {
-                    collected.add(s)
-                    if (collected.size >= size) break
+            if (collected.size >= size) break
+            if (s.title.isBlank() || s.title == "未知歌曲") continue
+            val keys = s.fmDeduplicationKeys()
+            if (keys.isEmpty()) continue
+            if (keys.any { it in hardExcludeKeys }) continue
+            if (keys.any { it in batchKeys }) continue
+            val alreadySeen = forceNextBatch && keys.any { it in seenSet }
+            if (alreadySeen && !allowSeenHistory) {
+                if (relaxedPool.size < size * 2 && keys.none { it in relaxedKeys }) {
+                    relaxedKeys.addAll(keys)
+                    relaxedPool.add(s)
                 }
+                continue
             }
+            batchKeys.addAll(keys)
+            collected.add(s)
         }
     }
 
@@ -987,22 +1048,29 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
     val stationMeta = fmChannelMetaMap[channelId] ?: defaultFmChannels().firstOrNull { it.id == channelId }
     val fmType = stationMeta?.fmType ?: 2
 
-    // 0. 优先纳入 /v1/rcmd_list 或 /v1/class_fm_song 下发的该电台原生初始曲目池
-    fmChannelInitialSongsMap[channelId]?.let { initialList ->
-        if (initialList.isNotEmpty()) {
-            collectSongs(initialList)
+    // 0. 仅首次开台且无当前排除列表时才纳入 /v1/rcmd_list 或 /v1/class_fm_song 下发的静态预览曲目池；
+    // 主动「换一批 / +20首」完全跳过，彻底避免预览曲第 1 首反复钉死在列表顶部。
+    if (!forceNextBatch && excludeSongs.isEmpty() && batchIndex == 0) {
+        fmChannelInitialSongsMap[channelId]?.let { initialList ->
+            if (initialList.isNotEmpty()) {
+                collectSongs(initialList)
+            }
         }
     }
 
     // 1. 若 channelId 为数字 fmid，调用官方 /v1/app_song_list_offset (module/fm_songs.js)
-    // 同时请求 4 个连续 offset 切片并附加递增时间戳，确保拉取真实电台曲目流
+    // 主动换一批时第 1 切片使用官方随机游标 offset = -1，其余 3 切片使用不重叠滚动偏移窗口并按批次轮换拼接顺序
     if (channelId.all { it.isDigit() } && collected.size < size) {
-        val baseOffset = (batchIndex * 15) % 90
-        val sliceDeferreds = (0 until 4).map { sliceIdx ->
+        val baseOffset = (batchIndex * 20) % 240
+        val sliceOffsets = if (forceNextBatch) {
+            listOf(-1, baseOffset, (baseOffset + 10) % 240, (baseOffset + 20) % 240)
+        } else {
+            listOf(baseOffset, (baseOffset + 5) % 240, (baseOffset + 10) % 240, (baseOffset + 15) % 240)
+        }
+        val sliceDeferreds = sliceOffsets.mapIndexed { sliceIdx, sliceOffset ->
             async {
                 runCatching {
-                    val sliceOffset = baseOffset + sliceIdx * 5
-                    val reqTime = clientTime + sliceIdx
+                    val reqTime = clientTime + sliceIdx + (batchIndex % 17)
                     val fmDataArr = JsonArray().apply {
                         add(JsonObject().apply {
                             addProperty("fmid", channelId)
@@ -1045,38 +1113,50 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
                 }.getOrDefault(emptyList())
             }
         }
-        sliceDeferreds.forEach { def -> collectSongs(def.await()) }
+        val sliceResults = sliceDeferreds.map { it.await() }
+        val rotation = if (sliceResults.isNotEmpty()) batchIndex % sliceResults.size else 0
+        for (i in sliceResults.indices) {
+            collectSongs(sliceResults[(i + rotation) % sliceResults.size])
+            if (collected.size >= size) break
+        }
     }
 
-    // 2. 若官方单次返回不足 20 首，优先匹配与该电台同名的官方精选主题歌单曲库，避免普通关键词搜索混入书名或标题杂曲
+    // 2. 若官方单次返回不足，轮转匹配最多 5 张与该电台同名的官方精选主题歌单曲库
     if (collected.size < size && stationMeta != null && stationMeta.name.isNotBlank()) {
         runCatching {
-            val cachedPid = fmChannelPlaylistIdCache[channelId]
-            val targetPid = if (!cachedPid.isNullOrBlank()) {
-                cachedPid
-            } else {
-                val found = searchPlaylists(stationMeta.name, page = 1, pageSize = 5)
-                    .firstOrNull { it.id.isNotBlank() && it.trackCount >= 15 }?.id.orEmpty()
-                if (found.isNotBlank()) fmChannelPlaylistIdCache[channelId] = found
+            val candidatePids = fmChannelPlaylistIdCache[channelId]?.takeIf { it.isNotEmpty() } ?: run {
+                val found = searchPlaylists(stationMeta.name, page = 1, pageSize = 10)
+                    .filter { it.id.isNotBlank() && it.trackCount >= 15 }
+                    .map { it.id }
+                    .distinct()
+                    .take(5)
+                if (found.isNotEmpty()) fmChannelPlaylistIdCache[channelId] = found
                 found
             }
-            if (targetPid.isNotBlank()) {
-                val plSongs = fetchPlaylistSongsAll(targetPid, session)
-                if (plSongs.isNotEmpty()) {
-                    val shift = (batchIndex * 15) % plSongs.size
-                    collectSongs(plSongs.drop(shift) + plSongs.take(shift))
+            if (candidatePids.isNotEmpty()) {
+                val startPlIdx = batchIndex % candidatePids.size
+                val tryCount = minOf(2, candidatePids.size)
+                for (offsetIdx in 0 until tryCount) {
+                    if (collected.size >= size) break
+                    val targetPid = candidatePids[(startPlIdx + offsetIdx) % candidatePids.size]
+                    val plSongs = fetchPlaylistSongsAll(targetPid, session)
+                    if (plSongs.isNotEmpty()) {
+                        val shift = ((batchIndex + offsetIdx + 1) * 19) % plSongs.size
+                        collectSongs(plSongs.drop(shift) + plSongs.take(shift))
+                    }
                 }
             }
         }
     }
 
-    // 3. 兜底：使用严格匹配该电台分类的关键词池补齐至完整 20 首
+    // 3. 兜底：使用严格匹配该电台分类的关键词池多轮跨页探索补齐至完整 size 首
     val keywordRotations = resolveFmCategoryKeywords(channelId, stationMeta)
     var attempt = 0
-    while (collected.size < size && attempt < 3) {
+    val maxAttempts = minOf(5, keywordRotations.size + 1)
+    while (collected.size < size && attempt < maxAttempts) {
         val kwIndex = (batchIndex + attempt) % keywordRotations.size
         val currentKeyword = keywordRotations[kwIndex]
-        val currentPage = ((batchIndex + attempt) / keywordRotations.size) + 1
+        val currentPage = (((batchIndex + attempt) / keywordRotations.size) % 6) + 1
         val searched = runCatching {
             searchSongs(currentKeyword, page = currentPage, pageSize = 30).songs
         }.getOrDefault(emptyList())
@@ -1084,11 +1164,19 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
         attempt++
     }
 
-    val rawFinal = collected.take(size)
+    // 4. 极端曲库见底兜底：仅放宽历史已看记录，但仍严格死守 hardExcludeKeys（绝不与当前屏幕列表重复）
+    if (collected.size < size && relaxedPool.isNotEmpty()) {
+        collectSongs(relaxedPool, allowSeenHistory = true)
+    }
+
+    val rawFinal = diversifyArtistOrder(collected.take(size))
     val finalSongs = runCatching { enrichSongsPrivilegeLite(rawFinal) }.getOrDefault(rawFinal)
+    // 必须同时写入提权前 (rawFinal) 与提权后 (finalSongs) 的全维度指纹，彻底根治 hash 升级失配漏洞
+    for (s in rawFinal) {
+        s.fmDeduplicationKeys().forEach { seenSet.add(it) }
+    }
     for (s in finalSongs) {
-        val key = s.hash.ifBlank { s.id }.lowercase()
-        if (key.isNotBlank()) seenSet.add(key)
+        s.fmDeduplicationKeys().forEach { seenSet.add(it) }
     }
     finalSongs
 }

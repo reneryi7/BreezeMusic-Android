@@ -830,4 +830,208 @@ class DiscoverRecommendationTest {
         assertTrue("JPKR must contain Korean song within 7-day window", jpkrSongs.any { it.title.contains("Whiplash") })
         assertFalse("JPKR must exclude Japanese song older than 7 days", jpkrSongs.any { it.title.contains("さよーなら") })
     }
+
+    @Test
+    fun fmSongsRefreshDoesNotPinInitialSongEvenAfterHiResPrivilegeHashUpgrade() = runTest {
+        val observedOffsets = mutableListOf<Int>()
+        val rawPool = (1..40).map { i ->
+            val idxStr = i.toString().padStart(2, '0')
+            Triple(
+                "aa0000000000000000000000000000$idxStr",
+                if (i == 1) "牵丝戏" else "中文经典曲目$idxStr",
+                if (i == 1) "银临、Aki阿杰" else "歌手$idxStr"
+            )
+        }
+
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                when (path) {
+                    "/v1/class_fm_song" -> {
+                        val mockClass = """
+                            {
+                                "status": 1,
+                                "data": [
+                                    {
+                                        "fmid": "101",
+                                        "fmname": "中文经典",
+                                        "fmtype": 2,
+                                        "class_name": "年代语种",
+                                        "songs": [
+                                            {
+                                                "hash": "aa000000000000000000000000000001",
+                                                "filename": "银临、Aki阿杰 - 牵丝戏",
+                                                "audio_id": 50001
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        """.trimIndent()
+                        return ApiResponse(JsonParser.parseString(mockClass).asJsonObject)
+                    }
+                    "/v1/app_song_list_offset" -> {
+                        val reqOffset = body?.getAsJsonArray("data")
+                            ?.firstOrNull()?.asJsonObject?.get("offset")?.asInt ?: 0
+                        synchronized(observedOffsets) { observedOffsets.add(reqOffset) }
+                        val startIdx = if (reqOffset < 0) 0 else (reqOffset % rawPool.size)
+                        // 故意在每个切片头部夹带 128k 原始 hash 的《牵丝戏》与不同 hash 但同歌名同歌手的变体，检验彻底去重
+                        val itemsJson = buildList {
+                            add("""{"hash":"aa000000000000000000000000000001","filename":"银临、Aki阿杰 - 牵丝戏","audio_id":50001}""")
+                            add("""{"hash":"bb000000000000000000000000000099","filename":"银临 / Aki阿杰 - 牵丝戏","audio_id":59999}""")
+                            for (step in 0 until 8) {
+                                val (h, title, artist) = rawPool[(startIdx + step) % rawPool.size]
+                                add("""{"hash":"$h","filename":"$artist - $title","audio_id":${50000 + ((startIdx + step) % rawPool.size) + 1}}""")
+                            }
+                        }.joinToString(",")
+                        return ApiResponse(JsonParser.parseString("""{"status":1,"data":[{"songs":[$itemsJson]}]}""").asJsonObject)
+                    }
+                    "/v2/get_res_privilege/lite" -> {
+                        val reqResources = body?.getAsJsonArray("resource")?.toList().orEmpty()
+                        val dataJson = reqResources.mapNotNull { el ->
+                            val rawHash = el.asJsonObject.get("hash")?.asString ?: return@mapNotNull null
+                            val suffix = rawHash.takeLast(2)
+                            val hiResHash = "ff0000000000000000000000000000$suffix"
+                            """
+                            {
+                                "hash": "$rawHash",
+                                "relate_goods": [
+                                    {"hash": "$rawHash", "level": 2, "quality": "128", "info": {"filesize": 3600000, "bitrate": 128}},
+                                    {"hash": "$hiResHash", "level": 6, "quality": "high", "privilege": 10, "status": 0, "publish": 1, "is_publish": 1, "info": {"filesize": 56000000, "bitrate": 2304}}
+                                ]
+                            }
+                            """.trimIndent()
+                        }.joinToString(",")
+                        return ApiResponse(JsonParser.parseString("""{"status":1,"data":[$dataJson]}""").asJsonObject)
+                    }
+                    "/v2/search/song" -> {
+                        val page = query["page"]?.toIntOrNull() ?: 1
+                        val base = 200 + page * 10
+                        val listJson = (1..10).joinToString(",") { k ->
+                            val num = base + k
+                            val h = "cc00000000000000000000000000" + num.toString().padStart(4, '0')
+                            """{"SongName":"搜索兜底经典$num","SingerName":"兜底歌手$num","FileHash":"$h","AudioId":${80000 + num}}"""
+                        }
+                        return ApiResponse(JsonParser.parseString("""{"status":1,"data":{"lists":[$listJson]}}""").asJsonObject)
+                    }
+                }
+                return ApiResponse(JsonParser.parseString("""{"status":1,"data":[]}""").asJsonObject)
+            }
+        }
+
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        repo.fmChannels()
+        val batch1 = repo.fmSongs(channelId = "101", size = 6, forceNextBatch = false)
+        assertEquals(6, batch1.size)
+        val qsx = batch1.firstOrNull { it.title == "牵丝戏" }
+        assertNotNull("首次开台应包含初始预览曲《牵丝戏》", qsx)
+        assertEquals("ff000000000000000000000000000001", qsx?.hash)
+
+        val batch2 = repo.fmSongs(channelId = "101", size = 6, forceNextBatch = true, excludeSongs = batch1)
+        val batch3 = repo.fmSongs(channelId = "101", size = 6, forceNextBatch = true, excludeSongs = batch2)
+        val batch4 = repo.fmSongs(channelId = "101", size = 6, forceNextBatch = true, excludeSongs = batch3)
+
+        assertTrue("主动换一批应请求官方随机游标 offset = -1", observedOffsets.contains(-1))
+        for ((idx, batch) in listOf(batch2, batch3, batch4).withIndex()) {
+            assertEquals("第 ${idx + 2} 批应满额返回 6 首", 6, batch.size)
+            assertFalse("第 ${idx + 2} 批绝不能再次固定出现《牵丝戏》", batch.any { it.title == "牵丝戏" })
+        }
+        val allTitles = (batch1 + batch2 + batch3 + batch4).map { it.title }
+        assertEquals("连续 4 批共 24 首曲目应 100% 不重复", 24, allTitles.toSet().size)
+    }
+
+    @Test
+    fun fmSongsSeedFromDiskCachePreventsDuplicateOnFirstRefresh() = runTest {
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v2/search/song") {
+                    val listJson = (1..12).joinToString(",") { k ->
+                        val suffix = k.toString().padStart(2, '0')
+                        """{"SongName":"经典金曲$suffix","SingerName":"经典歌手$suffix","FileHash":"dd0000000000000000000000000000$suffix","AudioId":${90000 + k}}"""
+                    }
+                    return ApiResponse(JsonParser.parseString("""{"status":1,"data":{"lists":[$listJson]}}""").asJsonObject)
+                }
+                return ApiResponse(JsonParser.parseString("""{"status":1,"data":[]}""").asJsonObject)
+            }
+        }
+
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 模拟冷启动从磁盘缓存水合前 6 首（注意其 hash 已是提权后的 Hi-Res hash）
+        val cachedSongs = (1..6).map { k ->
+            val suffix = k.toString().padStart(2, '0')
+            com.concept.music.data.model.Song(
+                id = "cached_$suffix",
+                hash = "ee0000000000000000000000000000$suffix",
+                hash128 = "dd0000000000000000000000000000$suffix",
+                hashHiRes = "ee0000000000000000000000000000$suffix",
+                title = "经典金曲$suffix",
+                artist = "经典歌手$suffix",
+                audioId = 90000L + k
+            )
+        }
+        repo.seedSeenFmChannelSongs("classics", cachedSongs)
+
+        val refreshed = repo.fmSongs(channelId = "classics", size = 6, forceNextBatch = true)
+        assertEquals(6, refreshed.size)
+        val cachedTitles = cachedSongs.map { it.title }.toSet()
+        assertTrue(
+            "冷启动水合后首次换一批不得重复任何缓存曲目: actual=${refreshed.map { it.title }}",
+            refreshed.none { it.title in cachedTitles }
+        )
+    }
 }

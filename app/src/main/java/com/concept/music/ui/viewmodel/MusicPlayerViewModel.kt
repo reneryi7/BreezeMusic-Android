@@ -23,6 +23,8 @@ import com.concept.music.data.model.SongDetailInfo
 import com.concept.music.data.vip.ListeningGradeManager
 import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AmbientSoundManager
+import com.concept.music.service.AppPermissionManager
+import com.concept.music.service.AppPermissionType
 import com.concept.music.service.AudioCacheManager
 import com.concept.music.service.ConceptMusicWidgetUpdater
 import com.concept.music.service.ListenStatsCoordinator
@@ -730,6 +732,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     player.volume = 1f
                 }
+                if (playerOverride == null && isAppInForeground) {
+                    PlaybackService.ensurePlaybackServiceStarted(getApplication())
+                }
                 player.play()
 
                 val qualityLabel = if (resolvedSong.isLocalSong) {
@@ -904,6 +909,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             if (useSmoothFade && climaxFadeInJob?.isActive != true) {
                 player.volume = 0.22f
+                if (playerOverride == null && isAppInForeground) {
+                    PlaybackService.ensurePlaybackServiceStarted(getApplication())
+                }
                 player.play()
                 playPauseFadeJob = viewModelScope.launch {
                     val steps = 5
@@ -915,6 +923,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } else {
                 player.volume = 1f
+                if (playerOverride == null && isAppInForeground) {
+                    PlaybackService.ensurePlaybackServiceStarted(getApplication())
+                }
                 player.play()
             }
             startProgressUpdates()
@@ -1440,11 +1451,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         persistPlaybackStateAsync()
-        settleCurrentPlaybackSegment(
-            state = "手动停止",
-            clearActiveSong = true,
-            notifySongCompleted = false
-        )
+        val continuingInBackground = PlaybackService.isAppPlaybackActive &&
+            mutableState.value.keepPlayingOnTaskRemoved &&
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN) &&
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
+        if (!continuingInBackground) {
+            settleCurrentPlaybackSegment(
+                state = "手动停止",
+                clearActiveSong = true,
+                notifySongCompleted = false
+            )
+        }
         resolveJob?.cancel()
         lyricJob?.cancel()
         commentsJob?.cancel()

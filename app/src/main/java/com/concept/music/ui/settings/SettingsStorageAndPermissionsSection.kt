@@ -660,6 +660,19 @@ internal fun PermissionsSectionContent(
         }
 
         // 2. 逐项权限公开说明与独立开关卡片（平板端自动隐藏手机专属车载蓝牙项，保持大屏界面纯净）
+        var localPermRefreshTick by remember { mutableIntStateOf(0) }
+        var showKeepAliveGuidance by remember { mutableStateOf(false) }
+        val permNotifLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            localPermRefreshTick += 1
+            if (granted) {
+                com.concept.music.service.PlaybackService.refreshMediaNotificationCustomLayout()
+                Toast.makeText(context, "已授予系统通知权限", Toast.LENGTH_SHORT).show()
+            } else {
+                com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+            }
+        }
         val visiblePermissionTypes = remember {
             AppPermissionType.entries.filter { perm ->
                 !(BuildConfig.IS_TABLET_FLAVOR && perm == AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)
@@ -667,7 +680,7 @@ internal fun PermissionsSectionContent(
         }
         visiblePermissionTypes.forEach { permType ->
             val isEnabled = permissionState.isEnabled(permType)
-            val systemGrant = remember(permType, refreshTick, isEnabled) {
+            val systemGrant = remember(permType, refreshTick, localPermRefreshTick, isEnabled) {
                 AppPermissionManager.querySystemGrantStatus(context, permType)
             }
             PermissionDisclosureCard(
@@ -676,8 +689,62 @@ internal fun PermissionsSectionContent(
                 systemGrant = systemGrant,
                 onCheckedChange = { onTogglePermission(permType, it) },
                 onOpenSystemSetting = {
-                    AppPermissionManager.openSystemPermissionSetting(context, permType)
+                    when (permType) {
+                        AppPermissionType.NOTIFICATION_MEDIA -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !com.concept.music.service.BackgroundKeepAliveAdapter.hasPostNotificationsPermission(context)
+                            ) {
+                                runCatching {
+                                    permNotifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }.onFailure {
+                                    com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+                                }
+                            } else {
+                                com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+                            }
+                        }
+                        AppPermissionType.BACKGROUND_GUARDIAN -> {
+                            showKeepAliveGuidance = true
+                        }
+                        else -> AppPermissionManager.openSystemPermissionSetting(context, permType)
+                    }
                 }
+            )
+        }
+
+        if (showKeepAliveGuidance) {
+            val diag = remember(refreshTick, localPermRefreshTick, permissionState) {
+                com.concept.music.service.BackgroundKeepAliveAdapter.diagnose(context)
+            }
+            BackgroundKeepAliveGuidanceDialog(
+                diagnostics = diag,
+                onRequestNotificationPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        runCatching {
+                            permNotifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }.onFailure {
+                            com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+                        }
+                    } else {
+                        com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+                    }
+                },
+                onOpenNotificationSettings = {
+                    com.concept.music.service.BackgroundKeepAliveAdapter.openMediaNotificationSettings(context)
+                },
+                onRequestBatteryWhitelist = {
+                    com.concept.music.service.BackgroundKeepAliveAdapter.requestIgnoreBatteryOptimizations(context)
+                },
+                onOpenOemBatterySettings = { rom ->
+                    com.concept.music.service.BackgroundKeepAliveAdapter.openOemBatteryStrategySettings(context, rom)
+                },
+                onOpenOemAutoStartSettings = { rom ->
+                    com.concept.music.service.BackgroundKeepAliveAdapter.openOemAutoStartSettings(context, rom)
+                },
+                onOpenAppDetails = {
+                    com.concept.music.service.BackgroundKeepAliveAdapter.openAppDetailsSettings(context)
+                },
+                onDismiss = { showKeepAliveGuidance = false }
             )
         }
     }

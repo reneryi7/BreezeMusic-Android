@@ -436,6 +436,43 @@ internal fun MainAppScaffold(
         derivedStateOf { playerStateHolder.value.error }
     }
 
+    // Android 13+ (API 33+) 首次真正起播音乐时轻量申请 POST_NOTIFICATIONS 运行时权限，
+    // 彻底解决侧载安装默认无通知权限导致系统隐藏媒体卡片、并在各家 ROM 划卡清理时误杀后台播放的问题。
+    val notificationPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            com.concept.music.service.PlaybackService.refreshMediaNotificationCustomLayout()
+        }
+    }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying ||
+            com.concept.music.BuildConfig.IS_CAR_FLAVOR ||
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU
+        ) {
+            return@LaunchedEffect
+        }
+        if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
+                com.concept.music.service.AppPermissionType.NOTIFICATION_MEDIA
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        if (com.concept.music.service.BackgroundKeepAliveAdapter.hasPostNotificationsPermission(context)) {
+            return@LaunchedEffect
+        }
+        val permPrefs = context.applicationContext.getSharedPreferences(
+            "concept_permission_prefs",
+            android.content.Context.MODE_PRIVATE
+        )
+        if (!permPrefs.getBoolean("has_prompted_post_notifications_v1", false)) {
+            permPrefs.edit().putBoolean("has_prompted_post_notifications_v1", true).apply()
+            runCatching {
+                notificationPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     // 将 likedSongs / playlists / followedArtists 下沉至实际消费的叶子作用域订阅，避免冷启动曲库水合触发 MainContent 根级重组
 
     val overlayState = remember { MainOverlayStateHolder() }

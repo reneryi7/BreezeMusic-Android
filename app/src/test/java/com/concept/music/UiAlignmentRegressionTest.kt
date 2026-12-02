@@ -2762,18 +2762,24 @@ class UiAlignmentRegressionTest {
             projectRoot,
             "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt"
         ).readText(Charsets.UTF_8)
-        assertTrue("RadioScreen 应采用零跳变 GPU 裁剪折叠容器", radioCode.contains("RadioSmoothCollapsibleContainer"))
+        assertTrue(
+            "RadioScreen 应接入与本地音乐/歌手页同源的满屏宽 L2 categoryL2SwipeHost 与真惰性电台双列行",
+            radioCode.contains("categoryL2SwipeHost(") &&
+                radioCode.contains("rememberCategorySwitchGraphicModifier(") &&
+                radioCode.contains("markL1BoundaryBottom()") &&
+                radioCode.contains("radio_station_row_")
+        )
         assertFalse(
-            "RadioScreen AnimatedContent 不得在 .clipToBounds() 外侧放置 padding(top = 10.dp) 导致第一行选中卡片上边缘截断",
-            radioCode.contains(".padding(top = 10.dp)\r\n                                    .clipToBounds()") ||
-                radioCode.contains(".padding(top = 10.dp)\n                                    .clipToBounds()")
+            "RadioScreen 不得再把整个电台矩阵塞进非惰性 AnimatedContent 双树重绘导致掉帧",
+            radioCode.contains("AnimatedContent(")
         )
         assertTrue(
-            "RadioScreen 折叠容器应支持 horizontalBleed 并在裁剪框内侧为选中 1.02x 缩放卡片预留四边缓冲",
-            radioCode.contains("horizontalBleed = gridBleedH") &&
-                radioCode.contains("start = gridBleedH") &&
-                radioCode.contains("top = 10.dp") &&
-                radioCode.contains("bottom = 6.dp")
+            "RadioScreen 满屏宽真惰性电台行必须在 .clipToBounds() 内侧为选中 1.02x 卡片保留四边充足安全缓冲",
+            radioCode.contains(".clipToBounds()") &&
+                radioCode.contains("start = 16.dp") &&
+                radioCode.contains("end = 16.dp") &&
+                radioCode.contains("val rowTopPad = if (rowIdx == 0) 10.dp else 5.dp") &&
+                radioCode.contains("val rowBottomPad = if (rowIdx == stationRows.lastIndex) 10.dp else 5.dp")
         )
     }
 }

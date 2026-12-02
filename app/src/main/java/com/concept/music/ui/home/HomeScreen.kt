@@ -1251,8 +1251,13 @@ fun HomeScreen(
                         onClick = {
                             qfmRefreshSpin += 1
                             quickFmLoading = true
+                            val previousBatch = quickFmSongs
                             coroutineScope.launch {
-                                val nextBatch = viewModel.getFmChannelSongs(station.id, forceNextBatch = true)
+                                val nextBatch = viewModel.getFmChannelSongs(
+                                    channelId = station.id,
+                                    forceNextBatch = true,
+                                    excludeSongs = previousBatch
+                                )
                                 if (nextBatch.isNotEmpty()) {
                                     quickFmSongs = nextBatch
                                     Toast.makeText(context, "已为【${station.name}】换一批 ${nextBatch.size} 首新歌", Toast.LENGTH_SHORT).show()
@@ -1277,9 +1282,18 @@ fun HomeScreen(
                         onClick = {
                             if (!quickFmLoadingMore) {
                                 quickFmLoadingMore = true
+                                val existingSnapshot = quickFmSongs
                                 coroutineScope.launch {
-                                    val more = viewModel.getFmChannelSongs(station.id, forceNextBatch = true)
-                                    val merged = (quickFmSongs + more).distinctBy { it.hash.ifBlank { it.id } }
+                                    val more = viewModel.getFmChannelSongs(
+                                        channelId = station.id,
+                                        forceNextBatch = true,
+                                        excludeSongs = existingSnapshot
+                                    )
+                                    val existingIndex = com.concept.music.data.repository.SongIdentityIndex.fromSongs(quickFmSongs)
+                                    val newUnique = more.filterNot { existingIndex.contains(it) }
+                                    val merged = com.concept.music.data.repository.SongIdentityIndex.deduplicateAndMergeFast(
+                                        quickFmSongs + newUnique
+                                    )
                                     val addedCount = (merged.size - quickFmSongs.size).coerceAtLeast(0)
                                     quickFmSongs = merged
                                     quickFmLoadingMore = false

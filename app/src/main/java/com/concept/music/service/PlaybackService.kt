@@ -189,6 +189,42 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC"
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC_LOCK"
         const val ACTION_CAR_BOOT_AUTO_RESUME = "com.concept.music.action.CAR_BOOT_AUTO_RESUME"
+        const val MEDIA_NOTIFICATION_CHANNEL_ID = "breeze_media_playback_channel"
+        const val MEDIA_NOTIFICATION_ID = 1001
+
+        @Volatile
+        var lastForegroundStartBlockedAtMs: Long = 0L
+            internal set
+
+        /**
+         * 仅在应用处于前台并准备起播音频时调用，确保服务从纯 Bound 态进入 Started 态，
+         * 配合 Media3 自动 `startForeground(mediaPlayback)`，防止主界面划卡解绑后被立即回收。
+         */
+        fun ensurePlaybackServiceStarted(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext ?: context
+                appCtx.startService(Intent(appCtx, PlaybackService::class.java))
+            }
+        }
+
+        /**
+         * 动态同步「后台保活、唤醒锁与 VIP 自动守护」开关至正在运行的 ExoPlayer WakeMode。
+         */
+        fun updateBackgroundGuardianWakeMode(enabled: Boolean) {
+            val svc = activeServiceInstance ?: return
+            val effectiveEnabled = com.concept.music.BuildConfig.IS_CAR_FLAVOR || enabled
+            runCatching {
+                val applyAction = {
+                    svc.player?.setWakeMode(if (effectiveEnabled) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
+                }
+                val mainLooper = Looper.getMainLooper()
+                if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                    applyAction()
+                } else {
+                    mainHandler?.post { runCatching { applyAction() } }
+                }
+            }
+        }
 
         val SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC: SessionCommand
             get() = SessionCommand(ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC, Bundle())
@@ -742,11 +778,38 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun ensureMediaNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+            if (nm.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = android.app.NotificationChannel(
+                    MEDIA_NOTIFICATION_CHANNEL_ID,
+                    getString(R.string.media_notification_channel_name),
+                    android.app.NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.media_notification_channel_desc)
+                    setShowBadge(false)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         activeServiceInstance = this
         fallbackAppContext = applicationContext
+        ensureMediaNotificationChannel()
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                lastForegroundStartBlockedAtMs = System.currentTimeMillis()
+            }
+        })
         com.concept.music.data.vip.VipManager.initialize(applicationContext)
         val isStandaloneCar = com.concept.music.BuildConfig.IS_CAR_FLAVOR
         if (isStandaloneCar) {
@@ -827,6 +890,8 @@ class PlaybackService : MediaLibraryService() {
         val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
             .setDataSourceFactory(AudioCacheManager.getDataSourceFactory(this))
 
+        val shouldUseWakeLock = isStandaloneCar ||
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, initialFocusMode == AudioFocusMode.EXCLUSIVE)
@@ -836,9 +901,7 @@ class PlaybackService : MediaLibraryService() {
             .setLoadControl(loadControl)
             .setSeekParameters(SeekParameters.CLOSEST_SYNC)
             .apply {
-                if (isStandaloneCar) {
-                    setWakeMode(C.WAKE_MODE_NETWORK)
-                }
+                setWakeMode(if (shouldUseWakeLock) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
             }
             .build()
         player = exoPlayer
@@ -1054,7 +1117,12 @@ class PlaybackService : MediaLibraryService() {
 
         runCatching {
             @Suppress("DEPRECATION")
-            val stableNotificationProvider = object : DefaultMediaNotificationProvider(applicationContext) {
+            val stableNotificationProvider = object : DefaultMediaNotificationProvider(
+                applicationContext,
+                DefaultMediaNotificationProvider.NotificationIdProvider { MEDIA_NOTIFICATION_ID },
+                MEDIA_NOTIFICATION_CHANNEL_ID,
+                R.string.media_notification_channel_name
+            ) {
                 override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? {
                     if (isCarBluetoothLyricActive()) {
                         val rawItemMeta = player?.currentMediaItem?.mediaMetadata
@@ -1079,7 +1147,7 @@ class PlaybackService : MediaLibraryService() {
                     return super.getNotificationContentText(metadata)
                 }
             }.apply {
-                setSmallIcon(R.drawable.ic_launcher_concept)
+                setSmallIcon(R.drawable.ic_notif_breeze_small)
             }
             setMediaNotificationProvider(stableNotificationProvider)
         }
@@ -1497,14 +1565,47 @@ class PlaybackService : MediaLibraryService() {
         return res
     }
 
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val p = player
+        val keepForeground = startInForegroundRequired ||
+            p?.isPlaying == true ||
+            (p?.playWhenReady == true &&
+                (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY))
+        runCatching {
+            super.onUpdateNotification(session, keepForeground)
+        }
+    }
+
+    /** Media3 1.3.x 兼容实现：退出停服前暂停会话播放器并主动 stop() 促使 CacheDataSink 优雅提交已缓冲音频分片。 */
+    private fun pauseAllPlayersAndStopSelf() {
+        val p = player
+        runCatching {
+            mediaSession?.player?.playWhenReady = false
+            p?.pause()
+            p?.stop()
+        }
+        stopSelf()
+    }
+
+    @OptIn(UnstableApi::class)
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = player
         val canKeepBackground = keepPlayingOnTaskRemovedEnabled &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN) &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
-        if (!canKeepBackground || p == null || (!p.isPlaying && !p.playWhenReady)) {
-            super.onTaskRemoved(rootIntent)
-            stopSelf()
+        val isActivelyPlayingOrBuffering = p != null && (
+            p.isPlaying ||
+                (p.playWhenReady && p.playbackState != Player.STATE_IDLE) ||
+                PlaybackCoordinator.isResolvingTrackInBackground
+            )
+        if (!canKeepBackground || !isActivelyPlayingOrBuffering) {
+            pauseAllPlayersAndStopSelf()
+            return
+        }
+        // 保持后台播放：不调用 stopSelf()，同步重申媒体前台通知锚定服务优先级
+        mediaSession?.let { activeSession ->
+            runCatching { onUpdateNotification(activeSession, true) }
         }
     }
 

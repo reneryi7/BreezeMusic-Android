@@ -306,6 +306,7 @@ class HomeViewModel : ViewModel() {
             val cachedChSongs = cache.getFmChannelSongs(ch.id)
             if (cachedChSongs.isNotEmpty() && fmChannelSongsCache[ch.id].isNullOrEmpty()) {
                 fmChannelSongsCache[ch.id] = cachedChSongs
+                VipManager.music.seedSeenFmChannelSongs(ch.id, cachedChSongs)
             }
         }
     }
@@ -662,15 +663,30 @@ class HomeViewModel : ViewModel() {
 
     fun getCachedFmChannelSongs(channelId: String): List<Song> {
         return fmChannelSongsCache[channelId]?.takeIf { it.isNotEmpty() }
-            ?: VipManager.discoverCache.getFmChannelSongs(channelId)
+            ?: VipManager.discoverCache.getFmChannelSongs(channelId).also { diskSongs ->
+                if (diskSongs.isNotEmpty()) {
+                    fmChannelSongsCache[channelId] = diskSongs
+                    VipManager.music.seedSeenFmChannelSongs(channelId, diskSongs)
+                }
+            }
     }
 
-    suspend fun getFmChannelSongs(channelId: String, size: Int = 20, forceNextBatch: Boolean = true): List<Song> = withContext(Dispatchers.IO) {
-        if (!forceNextBatch && refreshedFmChannelsInSession.contains(channelId)) {
+    suspend fun getFmChannelSongs(
+        channelId: String,
+        size: Int = 20,
+        forceNextBatch: Boolean = true,
+        excludeSongs: List<Song> = emptyList()
+    ): List<Song> = withContext(Dispatchers.IO) {
+        if (!forceNextBatch && excludeSongs.isEmpty() && refreshedFmChannelsInSession.contains(channelId)) {
             val cached = getCachedFmChannelSongs(channelId)
             if (cached.isNotEmpty()) return@withContext cached
         }
-        val fresh = VipManager.music.fmSongs(channelId, size = size, forceNextBatch = true)
+        val fresh = VipManager.music.fmSongs(
+            channelId = channelId,
+            size = size,
+            forceNextBatch = forceNextBatch,
+            excludeSongs = excludeSongs
+        )
         if (fresh.isNotEmpty()) {
             fmChannelSongsCache[channelId] = fresh
             refreshedFmChannelsInSession.add(channelId)

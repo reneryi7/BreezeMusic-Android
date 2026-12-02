@@ -1,24 +1,13 @@
 package com.concept.music.ui.home
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import com.concept.music.ui.theme.ConceptMotion
-import kotlinx.coroutines.isActive
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.ui.graphics.TransformOrigin
-import com.concept.music.ui.theme.conceptCategoryContentTransition
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -42,18 +31,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.Song
+import com.concept.music.data.repository.SongIdentityIndex
 import com.concept.music.ui.components.PlayingAudioWaveIndicator
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
@@ -63,11 +50,13 @@ import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMintAccent
+import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
@@ -75,19 +64,23 @@ import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
-import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.categoryL2SwipeHost
+import com.concept.music.ui.theme.rememberCategoryL2SwipeController
+import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
  * 精选场景电台独立页面 (重构极简概念版风格)：
  * 1. 做减法：删除顶部栏副标题、删除顶部栏与列表头重复的「换一批」按钮、删除冗长分类说明；
  * 2. 调频舱集中操控：支持「播放全部」「换一批」「+20首」三键一体操控；
- * 3. 修复选中电台卡片时的方形阴影透底与明暗色差 Bug（采用 100% 不透明高亮底色 + 精致描边 + 零透底阴影）；
+ * 3. 电台广场与新歌速递/本地音乐/歌手页对齐，采用满屏宽 L2 真惰性双列行 + `categoryL2SwipeHost` +
+ *    `rememberCategorySwitchGraphicModifier`，120fps 流畅横滑零裁切、零双树重绘、零高度突跳；
  * 4. 注入现代多彩点缀美学，不同分类电台呈现差异化点缀色。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RadioScreen(
     viewModel: HomeViewModel,
@@ -136,19 +129,27 @@ fun RadioScreen(
         else fmChannels.filter { (it.category.ifBlank { "推荐电台" }) == selectedCategory }
     }
 
-    var showAllStationsGrid by remember { mutableStateOf(false) }
+    var showAllStationsGrid by remember(initialChannelId) {
+        mutableStateOf(initialChannelId == "all")
+    }
     var stationSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var appending by remember { mutableStateOf(false) }
 
     fun loadStationBatch(channelId: String, append: Boolean = false) {
         scope.launch {
+            val currentSnapshot = stationSongs
             if (append) appending = true else loading = true
-            val batch = viewModel.getFmChannelSongs(channelId, size = 20, forceNextBatch = true)
+            val batch = viewModel.getFmChannelSongs(
+                channelId = channelId,
+                size = 20,
+                forceNextBatch = true,
+                excludeSongs = currentSnapshot
+            )
             if (append) {
-                val existingKeys = stationSongs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
-                val newUnique = batch.filter { existingKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
-                stationSongs = stationSongs + newUnique
+                val existingIndex = SongIdentityIndex.fromSongs(stationSongs)
+                val newUnique = batch.filterNot { existingIndex.contains(it) }
+                stationSongs = SongIdentityIndex.deduplicateAndMergeFast(stationSongs + newUnique)
                 Toast.makeText(
                     context,
                     "已追加 ${newUnique.size} 首「${currentChannel.name}」新曲",
@@ -169,22 +170,31 @@ fun RadioScreen(
             loading = false
         } else {
             loading = true
-            val firstBatch = viewModel.getFmChannelSongs(selectedChannelId, size = 20, forceNextBatch = true)
+            val firstBatch = viewModel.getFmChannelSongs(
+                channelId = selectedChannelId,
+                size = 20,
+                forceNextBatch = false
+            )
             stationSongs = firstBatch
             loading = false
         }
-        // 静默补齐漫游队列：在首屏渲染完成后，后台静默补充 2 批电台曲目并以微批次平滑注入列表
+        // 静默补齐漫游队列：在首屏渲染完成后，后台静默补充 2 批电台曲目并以全维度去重平滑注入列表
         for (extraRound in 1..2) {
             kotlinx.coroutines.delay(320L)
             if (!isActive || stationSongs.size >= 60) break
             val moreBatch = runCatching {
-                viewModel.getFmChannelSongs(selectedChannelId, size = 20, forceNextBatch = true)
+                viewModel.getFmChannelSongs(
+                    channelId = selectedChannelId,
+                    size = 20,
+                    forceNextBatch = true,
+                    excludeSongs = stationSongs
+                )
             }.getOrDefault(emptyList())
             if (moreBatch.isEmpty()) break
-            val existingKeys = stationSongs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
-            val newUnique = moreBatch.filter { existingKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
+            val existingIndex = SongIdentityIndex.fromSongs(stationSongs)
+            val newUnique = moreBatch.filterNot { existingIndex.contains(it) }
             if (newUnique.isNotEmpty()) {
-                stationSongs = stationSongs + newUnique
+                stationSongs = SongIdentityIndex.deduplicateAndMergeFast(stationSongs + newUnique)
             } else {
                 break
             }
@@ -309,6 +319,15 @@ fun RadioScreen(
         ) { innerPadding ->
             val currentCatIdx = categories.indexOf(selectedCategory).coerceAtLeast(0)
             val radioAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+            val radioReducedMotion = LocalReducedMotionEnabled.current
+            val radioL2SwipeController = rememberCategoryL2SwipeController()
+            val radioCategorySwitchMod = rememberCategorySwitchGraphicModifier(
+                selectedIndex = currentCatIdx
+            )
+            val stationRowL2Mod = radioL2SwipeController
+                .l2ContentVisualModifier(radioReducedMotion)
+                .then(radioCategorySwitchMod)
+            val stationRows = remember(filteredStations) { filteredStations.chunked(2) }
             val displayedRadioSongs by rememberProgressiveSongList(
                 sourceSongs = stationSongs,
                 listState = radioListState,
@@ -325,6 +344,15 @@ fun RadioScreen(
                         (radioListState.firstVisibleItemIndex == 2 && radioListState.firstVisibleItemScrollOffset > 100)
                 }
             }
+            var prevObservedCategory by remember { mutableStateOf(selectedCategory) }
+            LaunchedEffect(selectedCategory) {
+                if (selectedCategory != prevObservedCategory) {
+                    prevObservedCategory = selectedCategory
+                    if (showAllStationsGrid && radioListState.firstVisibleItemIndex > 1) {
+                        radioListState.animateScrollToItem(index = 1)
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -335,9 +363,20 @@ fun RadioScreen(
                 state = radioListState,
                 modifier = Modifier
                     .widthIn(max = 920.dp)
-                    .fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .fillMaxSize()
+                    .categoryL2SwipeHost(
+                        controller = radioL2SwipeController,
+                        currentIndex = currentCatIdx,
+                        itemCount = categories.size,
+                        enabled = showAllStationsGrid && categories.size > 1,
+                        onSelectIndex = { nextIdx ->
+                            categories.getOrNull(nextIdx)?.let { cat ->
+                                selectedCategory = cat
+                            }
+                        }
+                    ),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 // 1. 顶部沉浸式 FM 调频广播舱（唯一操作中心：播放全部 + 换一批 + +20首）
                 item(key = "radio_tuner_hero", contentType = "radio_tuner_hero") {
@@ -366,7 +405,9 @@ fun RadioScreen(
                         shape = RoundedCornerShape(26.dp),
                         color = cardBaseColor,
                         shadowElevation = 0.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -573,119 +614,102 @@ fun RadioScreen(
                     }
                 }
 
-                // 2. 分段式电台分类栏 + 零跳变 GPU 裁剪折叠电台矩阵（去除 spacedBy 卸载突跳与逐帧卡片重测）
-                item(key = "radio_category_and_grid", contentType = "radio_category_and_grid") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // 开放式极简电台分类指示栏（无胶囊外壳）
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            val radioTabItems = remember(categories) {
-                                categories.map { cat ->
-                                    ConceptCategoryTabItem(
-                                        key = cat,
-                                        label = cat.removeSuffix("电台"),
-                                        accentColor = radioCategoryAccentColor(cat)
-                                    )
-                                }
+                // 2. 分段式电台分类栏（L1 严格分界线，支持可滚窄屏自适应）
+                item(key = "radio_category_tabs", contentType = "radio_category_tabs") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        val radioTabItems = remember(categories) {
+                            categories.map { cat ->
+                                ConceptCategoryTabItem(
+                                    key = cat,
+                                    label = cat.removeSuffix("电台"),
+                                    accentColor = radioCategoryAccentColor(cat)
+                                )
                             }
-                            ConceptSlidingCategoryTabs(
-                                tabs = radioTabItems,
-                                selectedKey = selectedCategory,
-                                onSelectTab = { cat ->
-                                    selectedCategory = cat
-                                    showAllStationsGrid = true
-                                },
-                                itemSpacing = 24.dp,
-                                fontSize = 14.sp,
-                                indicatorWidth = 18.dp
-                            )
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                            )
                         }
+                        ConceptSlidingCategoryTabs(
+                            tabs = radioTabItems,
+                            selectedKey = selectedCategory,
+                            onSelectTab = { cat ->
+                                selectedCategory = cat
+                                showAllStationsGrid = true
+                            },
+                            itemSpacing = 24.dp,
+                            fontSize = 14.sp,
+                            indicatorWidth = 18.dp,
+                            scrollable = true
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                            modifier = radioL2SwipeController.markL1BoundaryBottom()
+                        )
+                    }
+                }
 
-                        val gridBleedH = 6.dp
-                        RadioSmoothCollapsibleContainer(
-                            expanded = showAllStationsGrid,
-                            horizontalBleed = gridBleedH
+                // 2.5 真惰性电台广场双列矩阵（仅渲染可视行，与新歌速递/本地音乐/歌手页同源 L2 流畅横滑与相位微虚化）
+                if (showAllStationsGrid) {
+                    itemsIndexed(
+                        items = stationRows,
+                        key = { rowIdx, pair -> "radio_station_row_${selectedCategory}_${pair.first().id}_$rowIdx" },
+                        contentType = { _, _ -> "radio_station_row" }
+                    ) { rowIdx, pair ->
+                        val rowTopPad = if (rowIdx == 0) 10.dp else 5.dp
+                        val rowBottomPad = if (rowIdx == stationRows.lastIndex) 10.dp else 5.dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
+                                .clipToBounds()
+                                .then(stationRowL2Mod)
                         ) {
-                            // 严格 L2 隔离：仅电台矩阵视口内支持左右轻滑切换分类；
-                            // 顶部 10dp、底部 6dp 与左右 6dp 安全缓冲全部置于 .clipToBounds() 内侧，
-                            // 既随折叠高度一并连续归零杜绝末帧跳变，又彻底避免选中态 1.02x 缩放卡片在首行/末行/左右边缘被裁切。
-                            AnimatedContent(
-                                targetState = selectedCategory,
-                                transitionSpec = {
-                                    val initIdx = categories.indexOf(initialState).coerceAtLeast(0)
-                                    val tgtIdx = categories.indexOf(targetState).coerceAtLeast(0)
-                                    conceptCategoryContentTransition(if (tgtIdx >= initIdx) 1 else -1)
-                                },
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clipToBounds()
-                                    .horizontalCategorySwipe(
-                                        currentIndex = currentCatIdx,
-                                        itemCount = categories.size,
-                                        onSelectIndex = { nextIdx ->
-                                            categories.getOrNull(nextIdx)?.let { cat ->
-                                                selectedCategory = cat
-                                            }
-                                        }
+                                    .padding(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = rowTopPad,
+                                        bottom = rowBottomPad
                                     ),
-                                label = "radioCategoryGridTransition"
-                            ) { activeCat ->
-                                val catStations = remember(fmChannels, activeCat) {
-                                    if (activeCat == "全部") fmChannels
-                                    else fmChannels.filter { (it.category.ifBlank { "推荐电台" }) == activeCat }
-                                }
-                                val stationRows = remember(catStations) { catStations.chunked(2) }
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            start = gridBleedH,
-                                            end = gridBleedH,
-                                            top = 10.dp,
-                                            bottom = 6.dp
-                                        ),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    stationRows.forEachIndexed { rowIdx, pair ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            pair.forEachIndexed { colIdx, ch ->
-                                                val globalIdx = rowIdx * 2 + colIdx
-                                                val isCurrent = ch.id == currentChannel.id
-                                                val fb = fallbackCovers.getOrNull(globalIdx % fallbackCovers.size.coerceAtLeast(1)).orEmpty()
-                                                RadioPlazaGridCard(
-                                                    channel = ch,
-                                                    frequencyText = fmFrequencyLabel(ch.id),
-                                                    fallbackCover = fb,
-                                                    isSelected = isCurrent,
-                                                    onClick = {
-                                                        selectedChannelId = ch.id
-                                                        showAllStationsGrid = false
-                                                    },
-                                                    onPlayImmediate = {
-                                                        selectedChannelId = ch.id
-                                                        showAllStationsGrid = false
-                                                        scope.launch {
-                                                            val songs = viewModel.getFmChannelSongs(ch.id, size = 20, forceNextBatch = true)
-                                                            stationSongs = songs
-                                                            if (songs.isNotEmpty()) {
-                                                                onSongClick(songs.first(), songs)
-                                                            }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEachIndexed { colIdx, ch ->
+                                    val globalIdx = rowIdx * 2 + colIdx
+                                    val isCurrent = ch.id == currentChannel.id
+                                    val fb = fallbackCovers.getOrNull(globalIdx % fallbackCovers.size.coerceAtLeast(1)).orEmpty()
+                                    RadioPlazaGridCard(
+                                        channel = ch,
+                                        frequencyText = fmFrequencyLabel(ch.id),
+                                        fallbackCover = fb,
+                                        isSelected = isCurrent,
+                                        onClick = {
+                                            selectedChannelId = ch.id
+                                            showAllStationsGrid = false
+                                        },
+                                        onPlayImmediate = {
+                                            selectedChannelId = ch.id
+                                            showAllStationsGrid = false
+                                            scope.launch {
+                                                val songs = viewModel.getFmChannelSongs(
+                                                    channelId = ch.id,
+                                                    size = 20,
+                                                    forceNextBatch = false
                                                 )
+                                                stationSongs = songs
+                                                if (songs.isNotEmpty()) {
+                                                    onSongClick(songs.first(), songs)
+                                                }
                                             }
-                                            if (pair.size == 1) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -697,7 +721,8 @@ fun RadioScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .animateItemPlacement(animationSpec = ConceptMotion.categoryContentSpring())
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -717,7 +742,7 @@ fun RadioScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 36.dp),
+                                .padding(horizontal = 16.dp, vertical = 36.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(color = currentCategoryAccent)
@@ -728,7 +753,7 @@ fun RadioScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 36.dp),
+                                .padding(horizontal = 16.dp, vertical = 36.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text("暂未获取到电台曲目，请点击上方「换一批」", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -742,7 +767,9 @@ fun RadioScreen(
                         contentType = { _, _ -> "song_pair_row" }
                     ) { _, pair ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             pair.forEach { (index, song) ->
@@ -765,13 +792,19 @@ fun RadioScreen(
                         key = { idx, s -> "fm_song_${s.id}_$idx" },
                         contentType = { _, _ -> "song_row" }
                     ) { index, song ->
-                        SongItemRow(
-                            song = song,
-                            orderIndex = index + 1,
-                            isPlaying = curRadioPlayingId != null && (curRadioPlayingId == song.id || (curRadioPlayingHash.isNotEmpty() && curRadioPlayingHash.equals(song.hash, ignoreCase = true))),
-                            onClick = { onSongClick(song, latestStationSongs) },
-                            onMoreClick = { onSongMoreClick(song) }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            SongItemRow(
+                                song = song,
+                                orderIndex = index + 1,
+                                isPlaying = curRadioPlayingId != null && (curRadioPlayingId == song.id || (curRadioPlayingHash.isNotEmpty() && curRadioPlayingHash.equals(song.hash, ignoreCase = true))),
+                                onClick = { onSongClick(song, latestStationSongs) },
+                                onMoreClick = { onSongMoreClick(song) }
+                            )
+                        }
                     }
                 }
             }
@@ -790,113 +823,6 @@ fun RadioScreen(
                     .padding(end = 18.dp, bottom = 104.dp)
             )
             }
-        }
-    }
-}
-
-/**
- * 电台矩阵零跳变单次测量 GPU 裁剪折叠容器：
- * - 展开/收起全程仅按固定子约束测量内部电台卡片，绝不向子卡片传递动态缩小的 maxHeight 引发逐帧重排；
- * - 对外高度 `(fullH * progress).roundToInt()` 连续平滑收至 `0px` 后才卸载子树，配合外层 0 `spacedBy`，
- *   彻底杜绝末帧 10dp 突跳与下方漫游列表抖动；
- * - 通过 `horizontalBleed` 将内层裁剪画布在 `LazyColumn` 横向边距内向外对称延展（对外仍上报原始父宽），
- *   配合内部网格等量水平 padding，使选中卡片 `1.02x` 缩放时四边完整不裁切且与上方 Hero 卡片严格齐平。
- */
-@Composable
-private fun RadioSmoothCollapsibleContainer(
-    expanded: Boolean,
-    horizontalBleed: Dp = 0.dp,
-    content: @Composable () -> Unit
-) {
-    val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    val progress = remember {
-        Animatable(
-            initialValue = if (expanded) 1f else 0f,
-            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-        )
-    }
-    var keepMounted by remember { mutableStateOf(expanded) }
-    if (expanded && !keepMounted) {
-        keepMounted = true
-    }
-
-    LaunchedEffect(expanded, reducedMotion) {
-        if (expanded) {
-            keepMounted = true
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = if (reducedMotion) {
-                    tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
-                } else {
-                    tween(durationMillis = 360, easing = ConceptMotion.ExpressivePageEasing)
-                }
-            )
-        } else if (keepMounted) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = if (reducedMotion) {
-                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedAccelerate)
-                } else {
-                    tween(durationMillis = 320, easing = ConceptMotion.ExpressivePageEasing)
-                }
-            )
-            keepMounted = false
-        }
-    }
-
-    if (!keepMounted && !expanded) return
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val bleedPx = horizontalBleed.roundToPx().coerceAtLeast(0)
-                val childMaxWidth = if (constraints.hasBoundedWidth) {
-                    constraints.maxWidth + bleedPx * 2
-                } else {
-                    constraints.maxWidth
-                }
-                val childMinWidth = if (constraints.hasBoundedWidth) {
-                    childMaxWidth
-                } else {
-                    (constraints.minWidth + bleedPx * 2).coerceAtLeast(0)
-                }
-                val placeable = measurable.measure(
-                    constraints.copy(
-                        minWidth = childMinWidth,
-                        maxWidth = childMaxWidth,
-                        minHeight = 0
-                    )
-                )
-                val reportedWidth = if (constraints.hasBoundedWidth) {
-                    constraints.maxWidth
-                } else {
-                    (placeable.width - bleedPx * 2).coerceAtLeast(0)
-                }
-                layout(reportedWidth, placeable.height) {
-                    placeable.placeRelative(-bleedPx, 0)
-                }
-            }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clipToBounds()
-                .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                    val p = progress.value.coerceIn(0f, 1f)
-                    val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
-                    layout(placeable.width, visibleHeight) {
-                        val shiftY = if (reducedMotion) 0 else -((1f - p) * 16.dp.toPx()).roundToInt()
-                        placeable.placeRelative(0, shiftY)
-                    }
-                }
-                .graphicsLayer {
-                    val p = progress.value.coerceIn(0f, 1f)
-                    alpha = if (reducedMotion) p else (p * 1.35f).coerceIn(0f, 1f)
-                }
-        ) {
-            content()
         }
     }
 }

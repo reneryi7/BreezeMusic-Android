@@ -259,6 +259,7 @@ object AppPermissionManager {
                 }
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
+                runCatching { PlaybackService.updateBackgroundGuardianWakeMode(enabled) }
                 if (!enabled) {
                     if (context != null) {
                         runCatching { VipGuardianManager.setEnabled(context, false) }
@@ -442,21 +443,25 @@ object AppPermissionManager {
                 actionButtonLabel = null
             )
             AppPermissionType.NOTIFICATION_MEDIA -> {
-                val granted = runCatching {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) == PackageManager.PERMISSION_GRANTED &&
-                            NotificationManagerCompat.from(context).areNotificationsEnabled()
-                    } else {
-                        NotificationManagerCompat.from(context).areNotificationsEnabled()
-                    }
-                }.getOrDefault(true)
+                val postGranted = BackgroundKeepAliveAdapter.hasPostNotificationsPermission(context)
+                val sysEnabled = BackgroundKeepAliveAdapter.areSystemNotificationsEnabled(context)
+                val channelEnabled = BackgroundKeepAliveAdapter.isMediaNotificationChannelEnabled(context)
+                val allOk = postGranted && sysEnabled && channelEnabled
+                val label = when {
+                    !postGranted -> "未授予系统通知权限"
+                    !sysEnabled -> "系统通知总开关已关闭"
+                    !channelEnabled -> "播放控制渠道已关闭"
+                    else -> "系统通知与渠道已就绪"
+                }
+                val actionLabel = if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    "立即授权通知"
+                } else {
+                    "系统通知设置"
+                }
                 SystemPermissionGrantStatus(
-                    statusLabel = if (granted) "系统通知已允许" else "系统通知未开启",
-                    isSystemGranted = granted,
-                    actionButtonLabel = "系统通知设置"
+                    statusLabel = label,
+                    isSystemGranted = allOk,
+                    actionButtonLabel = actionLabel
                 )
             }
             AppPermissionType.SYSTEM_OVERLAY -> {
@@ -518,14 +523,20 @@ object AppPermissionManager {
                 )
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
-                val ignoring = runCatching {
-                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
-                }.getOrDefault(false)
+                val ignoring = BackgroundKeepAliveAdapter.isIgnoringBatteryOptimizations(context)
+                val restricted = BackgroundKeepAliveAdapter.isSystemBackgroundRestricted(context)
+                val romShort = BackgroundKeepAliveAdapter.shortLabelFor(BackgroundKeepAliveAdapter.detectCurrentRom())
+                val statusLabel = when {
+                    restricted -> "系统已限制后台运行"
+                    ignoring && BackgroundKeepAliveAdapter.isStrictSwipeKillRom(BackgroundKeepAliveAdapter.detectCurrentRom()) ->
+                        "电池白名单已开 · 可核对 $romShort 防杀"
+                    ignoring -> "已加入电池白名单"
+                    else -> "未加入电池白名单"
+                }
                 SystemPermissionGrantStatus(
-                    statusLabel = if (ignoring) "已加入电池白名单" else "未加入电池白名单",
-                    isSystemGranted = ignoring,
-                    actionButtonLabel = "配置电池优化"
+                    statusLabel = statusLabel,
+                    isSystemGranted = ignoring && !restricted,
+                    actionButtonLabel = "后台保活适配"
                 )
             }
             AppPermissionType.MOTION_ORIENTATION -> {
