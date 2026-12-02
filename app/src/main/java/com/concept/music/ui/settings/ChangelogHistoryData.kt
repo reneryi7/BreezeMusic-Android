@@ -108,6 +108,52 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.5.5",
+        date = "2026-12-03",
+        tag = "正式版 · 云盘全链路上传下载重构、电台真去重与极速冷启动续播",
+        summary = "全面升级个人音乐云盘与核心聆听体验：重塑无边框云盘沉浸界面并完整打通系统文件/本地曲库双源流式上传、内嵌封面提取持久回填、固定 4 曲视口上传队列、同步批量删除与权限管控云盘下载；彻底根治电台刷新重复并升级 L2 满屏跟手横滑与柔顺折叠动效；多维度重构冷启动自动续播流水线显著压低首播等待时长；升级多端在线登录设备 AES 解密与具体最近活跃时间独立展示，并精修我的页底部留白",
+        highlights = listOf(
+            "个人音乐云盘全链路升级：重塑无边框沉浸式云盘界面与悬浮多选底栏，新增系统文件/本地曲库双源 6 步流式分片与秒传上传、CloudUploadedCoverStore 封面落盘回填与三级补齐、固定 4 曲高度可滚动上传队列、30 首分批云端同步删除及受权限管控的云盘曲目下载",
+            "随心听电台彻底去重与丝滑交互：升级有界 LRU 提权前后双阶段指纹去重、随机游标与 5 歌单轮转彻底消除刷新重复；接入满屏宽 categoryL2SwipeHost 真惰性双列横滑，并保留单次测量 GPU 裁剪柔顺收起/展开动效且消除漫游列表标题生硬补间",
+            "冷启动自动续播极速优化：Application 启动 IO 线程并发预热 SimpleCache 与曲目解析，新增 <1KB 单曲轻快照与全量缓存零网络直连快播，收紧首播/AudioTrack 缓冲阈值并将人工延迟降至 0ms 叠加 80ms 防爆音微淡入，显著缩短冷启动首声停顿",
+            "在线登录设备管理与界面精修：支持 /v2/get_dev AES 响应解密、多格式本机 MID 匹配、20018 令牌重试与完整活跃时间戳字段解析，账号页独立行完整展示「最近活跃」具体日期时间；统一我的页/发现页底部安全留白与通知栏单色小图标"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、个人音乐云盘沉浸式重塑与双源上传/删除/下载闭环",
+                points = listOf(
+                    "将云盘曲目卡片重构为无边框沉浸列表行，批量多选收拢至页内工具栏，提供当前可见反选/全选及避让底部迷你播放条的悬浮操作坞",
+                    "实现 6 步流式本地音频上传协议（MD5/曲库匹配、BSS 鉴权、HTTPS 升级 1MB 分片/秒传、AES+RSA 加密 add_files），打通「系统文件」与「本地曲库」双上传入口；本地曲库选择器升级为全屏透明 Dialog 彻底避让悬浮播放条并配固定确认底栏",
+                    "新增 CloudUploadedCoverStore 提取并落盘系统文件内嵌封面与本地曲库封面按 MD5/云端 Hash 自动回填，修复 fillMissingCloudDiskCovers 误用 albumId 覆盖封面并补齐三级在线封面回退；上传队列卡片展开固定 4 首曲目高度可滚动浏览并展示封面缩略图",
+                    "加固云端同步删除（30 首分批、部分失败上报与服务端容量重算），并在「音乐下载与歌词保存」权限管控下支持云盘单曲/批量下载、原 Hash/扩展名保留、三级回退与内嵌封面留存"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、随心听电台彻底去重、L2 惰性横滑与柔顺折叠动效",
+                points = listOf(
+                    "升级电台刷新去重引擎：引入有界 LRU 去重池与提权前后双阶段全维度指纹，主动换一批跳过静态预览曲并强制排除当前屏曲目，叠加 offset=-1 随机游标、5 歌单轮转与冷启动缓存水合预热",
+                    "将电台广场接入满屏宽 categoryL2SwipeHost 真惰性双列横向切换，保留 RadioSmoothCollapsibleContainer 单次测量 GPU 裁剪柔顺收起/展开动效（380ms/340ms + ExpressivePageEasing + -18dp 轻盈位移与四边防裁切），并移除漫游列表标题异常布局补间"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、冷启动自动续播极速提速与播放缓冲调优",
+                points = listOf(
+                    "ConceptMusicApp 启动 IO 线程并发预热 SimpleCache 与自动续播曲目解析，缩短与主界面及播放服务初始化的串行等待；新增 <1KB 当前单曲轻快照与已完整缓存曲目零网络直连快播，完整队列与历史队列后置异步水合",
+                    "收敛 MediaController 连接与队列恢复双路径为单入口去重调度，将启动续播人工延迟降至 0ms、直接绑定控制器并将歌词与桌面小组件刷新移至 player.play() 之后；同步将 CacheDataSink 分片降至 2MB、首播加载缓冲调优至 400ms、AudioTrack 缓冲调优至 180–500ms 并配合约 80ms 防爆音微淡入",
+                    "完善播放服务专用媒体通知渠道、24dp 单色通知小图标 ic_notif_breeze_small、全变体 WAKE_MODE_NETWORK 唤醒锁与 Android 13+ 通知权限运行时引导，并跳过 AudioEffectManager 冗余辅助音效重置"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、账号在线设备增强、具体活跃时间展示与页面留白精修",
+                points = listOf(
+                    "全面增强 KugouLoginDevicesApi：支持 /v2/get_dev AES 加密响应解密、十进制/32位十六进制/MD5/GUID 多格式本机 MID 识别、多套嵌套结构与扩展活跃时间戳字段提取、20018 令牌校验自动重试与真实错误码透传，云端漏返本机时自动补全当前设备卡片",
+                    "优化账号与设备管理页排版，通过 formatLoginDeviceActiveTimeLabel 在带时钟图标的独立行完整展示各设备具体「最近活跃」日期时间（yyyy-MM-dd HH:mm），彻底解决窄行省略号截断问题",
+                    "统一 LibraryScreen 与 HomeScreen 结合系统导航栏高度的底部安全留白（手机 148dp / 大屏 124dp），确保最底部的关注歌手与歌单完整避让底部悬浮播放条，并隐藏歌单末行多余分割线"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.4",
         date = "2026-12-01",
         tag = "正式版 · 全站 M3 Expressive 动效统一、返回栈优先级根治与电台/新歌丝滑打磨",

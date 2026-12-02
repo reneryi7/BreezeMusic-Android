@@ -13,7 +13,7 @@ body:
     attributes:
       label: 客户端版本
       description: 可在「设置 → 关于微风音乐」（或车机版极简设置底部）中查看
-      placeholder: 例如：v1.5.4 (Build 20)
+      placeholder: 例如：v1.5.5 (Build 21)
     validations:
       required: true
 

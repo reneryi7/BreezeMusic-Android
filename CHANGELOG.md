@@ -10,6 +10,37 @@
 
 ---
 
+## [1.5.5] - 2026-12-03
+
+### 新增 (Added)
+- **个人音乐云盘双源流式上传、云端同步删除与权限管控下载**：
+  - 实现 6 步端侧流式音频上传链路（MD5/曲库秒传探测、BSS 鉴权、HTTPS 升级 1MB 分片上传、AES+RSA 加密 `add_files`），打通「系统文件」与「本地曲库」双上传入口；本地曲库选择器承载于全屏透明 `Dialog` 彻底避让底部悬浮播放条并配备固定高对比确认底栏。
+  - 新增可折叠/展开上传队列卡片：条目 ≤ 4 首自然展开，超过 4 首固定为 4 首曲目高度（`252dp`）可滚动窗口，并实时展示单曲封面缩略图与上传进度。
+  - 新增 `CloudUploadedCoverStore`，上传时自动提取并持久化系统文件内嵌封面与本地曲库封面，按文件 MD5 与云端 Hash 自动回填展示。
+  - 支持云盘歌曲 30 首分批云端同步删除（含部分失败上报与服务端空间重算），并在「设置 → 权限管理 → 音乐下载与歌词保存」权限管控下支持云盘单曲/批量下载（保留原云盘 Hash 与格式、三级 URL 回退及 MP3 内嵌封面留存）。
+
+### 优化 (Changed)
+- **个人音乐云盘沉浸式无边框界面重塑**：将旧版方框云盘卡片重构为无边框沉浸式曲目行，把批量多选入口收拢至页内工具栏，提供可见项全选/反选与避让迷你播放条的悬浮操作坞。
+- **冷启动自动续播极速提速与播放缓冲调优**：
+  - `ConceptMusicApp` 在冷启动 IO 线程并发预热 `SimpleCache` 与自动续播曲目解析，与 `MainActivity` / `PlaybackService` 初始化并行重叠；新增 `<1KB` 当前曲目轻快照秒读与全量缓存曲目零网络直连快播（`AudioCacheManager.isFullyCached`），将完整队列与历史队列反序列化错峰后置。
+  - 统一 `MediaController` 连接与队列恢复为单入口去重调度，将启动自动续播人工延迟降至 `0ms`、直连控制器并把歌词与桌面小组件刷新移至 `player.play()` 之后；收紧首播加载缓冲（`400ms`）与 `AudioTrack` 缓冲（`180–500ms`），缩减 `CacheDataSink` 分片至 `2MB` 提升短播缓存落盘率，配合约 `80ms` 防爆音微淡入显著缩短冷启动首声停顿。
+  - 补充播放服务专用媒体通知渠道、24dp 单色通知小图标 `ic_notif_breeze_small`、全变体 `WAKE_MODE_NETWORK` 唤醒锁与 Android 13+ `POST_NOTIFICATIONS` 运行时请求，并跳过 `AudioEffectManager` 冗余辅助音效重置。
+- **随心听电台广场彻底去重与 L2 惰性横滑重构**：
+  - 升级电台刷新去重引擎：引入有界 LRU 去重池与提权前后双阶段全维度指纹，主动换一批跳过静态预览曲并强制排除当前屏曲目，结合 `offset=-1` 随机游标、5 歌单轮转与冷启动缓存水合预热彻底消除高频重复。
+  - 接入满屏宽 `categoryL2SwipeHost` 真惰性双列横滑交互，同时保留 `RadioSmoothCollapsibleContainer` 单次测量 GPU 裁剪柔顺收起/展开动效（`380ms/340ms` + `ExpressivePageEasing` + `-18dp` 位移与四边防裁切），并移除「漫游列表」标题生硬布局补间。
+- **多平台在线登录设备管理与账号页 UI 精修**：
+  - 全面增强 `KugouLoginDevicesApi`：支持 `/v2/get_dev` AES 响应解密、多格式本机 MID 识别、多套嵌套结构与扩展活跃时间戳字段解析、`20018` 令牌校验自动重试、真实错误码透传及云端漏返时本机卡片补全。
+  - 优化 `AccountsScreen` 设备列表排版，在带时钟图标的独立行完整展示具体「最近活跃」日期时间（`yyyy-MM-dd HH:mm`），避免被单行省略号截断。
+
+### 修复 (Fixed)
+- **修复云盘系统文件上传无封面与封面污染缺陷**：修复 `fillMissingCloudDiskCovers()` 误将 `resolveSongAlbumMeta()` 返回的 `albumId` 当作封面地址写入的问题，新增 `isValidCloudCoverUrl()` 过滤脏数据并补齐 `enrichSongsPrivilegeLite → albumDetail → searchSongs` 三级封面回退。
+- **修复「我的」页与发现页底部内容被悬浮播放条遮挡**：统一 `LibraryScreen` 与 `HomeScreen` 结合导航栏高度的底部安全留白（手机 `148dp` / 大屏 `124dp`），确保列表底部关注歌手与歌单完整显示，并通过 `PlaylistListItem.showBottomDivider` 隐藏末行多余分割线。
+
+### 安全 (Security)
+- **云盘分片上传与设备查询传输安全**：云盘 BSS 分片上传强制 HTTPS 升级传输，`/v1/add_files` 与 `/v2/get_dev` 延续端侧 AES/RSA 加密校验；云盘下载严格复用 `AppPermissionType.MUSIC_DOWNLOAD` 权限门控。
+
+---
+
 ## [1.5.4] - 2026-12-01
 
 ### 优化 (Changed)
@@ -224,7 +255,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...HEAD
+[1.5.5]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.1...v1.5.2
