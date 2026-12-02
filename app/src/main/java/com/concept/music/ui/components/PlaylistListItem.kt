@@ -39,6 +39,7 @@ fun PlaylistListItem(
     playlist: Playlist,
     onClick: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onUncollectClick: (() -> Unit)? = null,
+    showBottomDivider: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val accentColor = when {
@@ -159,10 +160,12 @@ fun PlaylistListItem(
             )
         }
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 74.dp, end = 4.dp),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-        )
+        if (showBottomDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 74.dp, end = 4.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+            )
+        }
     }
 }

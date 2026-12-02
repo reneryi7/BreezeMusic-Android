@@ -470,9 +470,12 @@ object AudioCacheManager {
             }
         }
 
+        // 使用 2MB 渐进分片大小（而非 32MB 单整片）：
+        // Media3 CacheDataSink 仅在写满单分片或正常 EOF close() 时才 commitFile 落盘；
+        // 缩小至 2MB 后，切歌短播数秒即已提交首段缓存，彻底避免进程退出导致 0 字节缓存回源重拉与残留大分片扫描抖动。
         val cacheWriteDataSinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
             .setCache(cache)
-            .setFragmentSize(32L * 1024L * 1024L)
+            .setFragmentSize(2L * 1024L * 1024L)
 
         val remoteCacheFactory = CacheDataSource.Factory()
             .setCache(cache)

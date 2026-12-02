@@ -118,9 +118,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var persistStateJob: Job? = null
     internal var climaxFadeInJob: Job? = null
     internal var playPauseFadeJob: Job? = null
+    internal var startupAutoPlayJob: Job? = null
+    internal var startupDeferredTasksJob: Job? = null
     internal var lastClimaxSkipSongId: String = ""
     internal var lastErrorRetrySongId: String = ""
+    @Volatile
     internal var hasTriggeredStartupAutoPlay: Boolean = false
+    internal var startupAutoPlayDelayMs: Long = 350L
 
     internal var currentUser: String? = VipManager.accounts.state.value.currentId
     internal val songsByMediaId = mutableMapOf<String, Song>()
@@ -493,10 +497,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             }
                             syncPlayer()
                             startProgressUpdates()
-                            if (!hasTriggeredStartupAutoPlay && st.autoPlayOnStartup && st.currentSong != null && !player.isPlaying) {
-                                hasTriggeredStartupAutoPlay = true
-                                playSong(st.currentSong, st.playlistQueue, seekToPositionMs = st.currentPositionMs)
-                            }
+                            scheduleStartupAutoPlayIfEligible()
                         }.onFailure { error ->
                             mutableState.value = mutableState.value.copy(error = error.message ?: "播放器连接失败")
                         }
@@ -529,6 +530,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         resolveJob?.cancel()
                         lyricJob?.cancel()
                         prefetchJob?.cancel()
+                        startupAutoPlayJob?.cancel()
+                        startupDeferredTasksJob?.cancel()
                         activePlayer?.pause()
                         activePlayer?.clearMediaItems()
                         songsByMediaId.clear()
@@ -545,13 +548,90 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * 统一冷启动自动续播单入口调度器：
+     * - 收敛 `MediaController` 连接回调与 `restorePersistedPlaybackState` 双路径，彻底消除竞态重复起播；
+     * - 自动错峰避开 App 冷启动首帧渲染与发现页水合尖峰期（350ms），避免与解码器初始化争抢 CPU/IO 引发欠载卡顿或杂音。
+     */
+    internal fun scheduleStartupAutoPlayIfEligible() {
+        if (hasTriggeredStartupAutoPlay) return
+        val st = mutableState.value
+        val player = activePlayer ?: return
+        if (!st.autoPlayOnStartup || st.currentSong == null) return
+        if (player.isPlaying || player.playWhenReady || player.mediaItemCount > 0 || resolveJob?.isActive == true) return
+
+        hasTriggeredStartupAutoPlay = true
+        startupAutoPlayJob?.cancel()
+        startupAutoPlayJob = viewModelScope.launch(Dispatchers.Main) {
+            val staggerMs = if (playerOverride == null) startupAutoPlayDelayMs.coerceAtLeast(0L) else 0L
+            if (staggerMs > 0L) {
+                delay(staggerMs)
+            }
+            val latest = mutableState.value
+            val p = activePlayer ?: return@launch
+            val song = latest.currentSong ?: return@launch
+            if (!latest.autoPlayOnStartup || p.isPlaying || p.playWhenReady || p.mediaItemCount > 0 || resolveJob?.isActive == true) {
+                return@launch
+            }
+            playSong(
+                song = song,
+                queue = latest.playlistQueue,
+                seekToPositionMs = latest.currentPositionMs,
+                isStartupAutoResume = true
+            )
+        }
+    }
+
+    /**
+     * 冷启动自动续播或断点切入防爆音微淡入（Anti-Pop Ramp）：
+     * 纯在 `Player.volume` 层执行 ~224ms 缓出斜坡，完全不侵入 `ConceptMasteringAudioProcessor` 的 Bit-Perfect PCM 直通链路。
+     */
+    private fun triggerStartupAntiPopFadeIn(player: Player) {
+        playPauseFadeJob?.cancel()
+        player.volume = 0.05f
+        playPauseFadeJob = viewModelScope.launch {
+            try {
+                var waitedMs = 0L
+                while (waitedMs < 3_000L) {
+                    val p = activePlayer ?: break
+                    if (p !== player) break
+                    if (p.playbackState == Player.STATE_READY && p.playWhenReady) break
+                    if (!p.playWhenReady && p.playbackState != Player.STATE_BUFFERING) break
+                    delay(25L)
+                    waitedMs += 25L
+                }
+                val steps = 7
+                for (step in 1..steps) {
+                    val p = activePlayer ?: break
+                    if (p !== player || !p.playWhenReady) break
+                    val t = step.toFloat() / steps.toFloat()
+                    val eased = 1f - (1f - t) * (1f - t)
+                    p.volume = (0.05f + 0.95f * eased).coerceIn(0.05f, 1.0f)
+                    delay(32L)
+                }
+            } finally {
+                val p = activePlayer
+                val st = mutableState.value
+                val inSleepFade = !st.sleepStopAfterCurrentSong && st.sleepTimerRemainingSec in 1L..5L
+                if (p != null && p === player && !isPausingWithFade && !inSleepFade) {
+                    p.volume = 1.0f
+                }
+            }
+        }
+    }
+
     fun playSong(
         song: Song,
         queue: List<Song> = emptyList(),
         seekToPositionMs: Long = 0L,
         preserveListenSession: Boolean = false,
-        isPersonalFm: Boolean = false
+        isPersonalFm: Boolean = false,
+        isStartupAutoResume: Boolean = false
     ) {
+        if (!isStartupAutoResume) {
+            startupAutoPlayJob?.cancel()
+        }
+        startupDeferredTasksJob?.cancel()
         val player = activePlayer ?: run {
             mutableState.value = mutableState.value.copy(error = "播放器正在连接，请稍后重试")
             return
@@ -629,8 +709,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
         startProgressUpdates()
         loadLyric(song)
-        loadComments(isRefresh = true)
-        persistPlaybackStateAsync()
+        if (!isStartupAutoResume) {
+            loadComments(isRefresh = true)
+            persistPlaybackStateAsync()
+        } else {
+            // 冷启动续播时队列刚从本地恢复，仅同步内存快照供后台控件使用，免去重复序列化大队列写盘的冷启动 IO 尖峰
+            PlaybackCoordinator.syncQueueSnapshot(list, index, mutableState.value.playMode.name)
+        }
         lastWidgetSongId = song.id
         pushWidgetSongSnapshot(
             song = song,
@@ -727,8 +812,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 player.repeatMode = if (mutableState.value.playMode == PlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 AmbientSoundManager.prepareForAppMusicPlayback()
                 player.prepare()
+                val shouldUseAntiPopRamp = playerOverride == null &&
+                    mutableState.value.smoothPlayPauseFade &&
+                    (isStartupAutoResume || targetSeekMs > 0L)
                 if (mutableState.value.climaxModeEnabled && seekToPositionMs == 0L) {
                     triggerClimaxSmoothFadeIn()
+                } else if (shouldUseAntiPopRamp) {
+                    triggerStartupAntiPopFadeIn(player)
                 } else {
                     player.volume = 1f
                 }
@@ -767,9 +857,28 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     songDetail = VipManager.music.songDetail(resolvedSong)
                 )
 
-                prefetchNextSong(updatedQueue, index)
-                if (!resolvedSong.isLocalSong && mutableState.value.commentCount <= 0) {
-                    loadComments(isRefresh = true)
+                if (isStartupAutoResume && playerOverride == null) {
+                    // 冷启动自动续播场景错峰延后评论拉取与下一首预热，把全部冷启动带宽与 CPU 留给当前音频流畅起播
+                    val targetSongId = resolvedSong.id
+                    startupDeferredTasksJob?.cancel()
+                    startupDeferredTasksJob = viewModelScope.launch {
+                        delay(1_800L)
+                        if (mutableState.value.currentSong?.id == targetSongId &&
+                            !resolvedSong.isLocalSong &&
+                            mutableState.value.commentCount <= 0
+                        ) {
+                            loadComments(isRefresh = true)
+                        }
+                        delay(700L)
+                        if (mutableState.value.currentSong?.id == targetSongId) {
+                            prefetchNextSong(mutableState.value.playlistQueue, mutableState.value.currentIndex)
+                        }
+                    }
+                } else {
+                    prefetchNextSong(updatedQueue, index)
+                    if (!resolvedSong.isLocalSong && mutableState.value.commentCount <= 0) {
+                        loadComments(isRefresh = true)
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1470,6 +1579,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         sleepTimerJob?.cancel()
         climaxFadeInJob?.cancel()
         playPauseFadeJob?.cancel()
+        startupAutoPlayJob?.cancel()
+        startupDeferredTasksJob?.cancel()
         ConceptMusicWidgetUpdater.onWidgetCommand = null
         ConceptMusicWidgetUpdater.onCyclePlayMode = null
         PlaybackCoordinator.onTogglePlayDelegate = null

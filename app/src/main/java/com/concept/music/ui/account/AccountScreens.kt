@@ -655,9 +655,12 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                     }
                                                 }
                                             }
+                                            val timeText = device.loginTime.trim().takeIf { it.isNotBlank() }?.let { tStr ->
+                                                if (tStr == "当前在线" || tStr == "近期活跃") tStr else "最近活跃：$tStr"
+                                            }
                                             val sub = listOfNotNull(
                                                 device.platform.takeIf { it.isNotBlank() },
-                                                device.loginTime.takeIf { it.isNotBlank() }?.let { "最近活跃：$it" }
+                                                timeText
                                             ).joinToString(" · ").ifBlank { "MID: ${device.mid.take(12)}" }
                                             Text(
                                                 text = sub,
@@ -673,6 +676,34 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                             ) {
                                                 Text("下线", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (loginDevices.all { it.isCurrentDevice }) {
+                                item(key = "login_devices_only_self_hint") {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = cardBg,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "云端暂未检测到其他已登录终端；使用同一账号登录酷狗官方 App 或电脑端后可在此查看并管理",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = {
+                                                deviceRefreshSpin += 1
+                                                viewModel.loadLoginDevices()
+                                            }) {
+                                                Text("刷新", fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }

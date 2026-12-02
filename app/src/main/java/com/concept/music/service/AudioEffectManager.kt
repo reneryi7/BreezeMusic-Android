@@ -1053,6 +1053,11 @@ object AudioEffectManager {
     }
 
     internal fun releaseEffects() {
+        val hadLegacySystemEffects = equalizer != null ||
+            bassBoost != null ||
+            virtualizer != null ||
+            loudnessEnhancer != null ||
+            presetReverb != null
         runCatching {
             equalizer?.enabled = false
             equalizer?.release()
@@ -1078,7 +1083,10 @@ object AudioEffectManager {
         virtualizer = null
         loudnessEnhancer = null
         presetReverb = null
-        onAuxEffectChanged?.invoke(0, 0f)
+        // 仅在实际释放过系统原生 AudioEffect 实例时才下发 AuxEffect 重置，避免冷启动 AudioSessionId 回调无意义扰动 DefaultAudioSink
+        if (hadLegacySystemEffects) {
+            onAuxEffectChanged?.invoke(0, 0f)
+        }
     }
 
     private fun loadFromPrefs() {

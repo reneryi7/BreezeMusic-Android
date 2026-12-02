@@ -668,6 +668,36 @@ class SongPlaybackSwitchTest {
         viewModel.setKeepPlayingOnTaskRemoved(true)
     }
 
+    @Test
+    fun testStartupAutoPlay_SingleEntryDeduplicationAndDisabledGuard() = runTest(testDispatcher) {
+        // 1. 关闭「启动时自动续播」时调用 scheduleStartupAutoPlayIfEligible 不得触发自动起播
+        viewModel.setAutoPlayOnStartup(false)
+        viewModel.mutableState.value = viewModel.mutableState.value.copy(
+            currentSong = song1,
+            playlistQueue = listOf(song1, song2),
+            currentIndex = 0,
+            currentPositionMs = 45_000L,
+            isPlaying = false
+        )
+        viewModel.scheduleStartupAutoPlayIfEligible()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, fakePlayerHolder.setMediaItemCalls)
+        assertFalse(fakePlayerHolder.isPlaying)
+        assertFalse(viewModel.hasTriggeredStartupAutoPlay)
+
+        // 2. 开启「启动时自动续播」后，模拟 connectControllerAction 与 restorePersistedPlaybackState 并发触发两次
+        viewModel.setAutoPlayOnStartup(true)
+        viewModel.scheduleStartupAutoPlayIfEligible()
+        viewModel.scheduleStartupAutoPlayIfEligible()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue("启动自动续播应标记为已触发", viewModel.hasTriggeredStartupAutoPlay)
+        assertEquals("双入口并发触发时仅应起播一次，防止重复建链卡顿", 1, fakePlayerHolder.setMediaItemCalls)
+        assertTrue(fakePlayerHolder.isPlaying)
+        assertEquals("song_1", fakePlayerHolder.currentMediaItem?.mediaId)
+        assertEquals(45_000L, fakePlayerHolder.currentPosition)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"
@@ -701,6 +731,7 @@ class SongPlaybackSwitchTest {
         var duration = 200_000L
         var bufferedPosition = 0L
         var repeatMode = Player.REPEAT_MODE_OFF
+        var setMediaItemCalls = 0
         val listeners = mutableListOf<Player.Listener>()
 
         val currentMediaItem: MediaItem?
@@ -755,9 +786,13 @@ class SongPlaybackSwitchTest {
                 }
                 "setMediaItem" -> {
                     val item = args[0] as MediaItem
+                    setMediaItemCalls += 1
                     mediaItems.clear()
                     mediaItems.add(item)
                     currentMediaItemIndex = 0
+                    if (args.size >= 2 && args[1] is Long) {
+                        currentPosition = args[1] as Long
+                    }
                     listeners.toList().forEach { it.onMediaItemTransition(item, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) }
                     null
                 }

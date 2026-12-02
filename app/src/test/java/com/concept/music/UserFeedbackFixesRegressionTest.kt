@@ -1,0 +1,427 @@
+package com.concept.music
+
+import com.concept.music.data.kugou.*
+import com.concept.music.data.model.LoginDeviceItem
+import com.concept.music.service.AudioEffectManager
+import com.concept.music.ui.viewmodel.mergeWithCurrentLocalDeviceFallback
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.math.BigInteger
+
+class UserFeedbackFixesRegressionTest {
+
+    private fun resolveProjectRoot(): File {
+        val current = File(".").canonicalFile
+        return if (File(current, "app/src/main").exists()) current else current.parentFile
+    }
+
+    private fun loggedInRepo(
+        userId: String = "10086",
+        device: DeviceIdentity = DeviceIdentity(
+            guid = "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            mid = BigInteger("a1b2c3d4e5f60718293a4b5c6d7e8f90", 16).toString(),
+            dev = "device_test_01",
+            dfid = "dfid_test_01"
+        ),
+        handler: (path: String, query: Map<String, String>, body: JsonObject?, host: String, method: String) -> ApiResponse
+    ): Pair<MusicApiRepository, MutableList<String>> {
+        val calledPaths = mutableListOf<String>()
+        val store = object : SessionStore {
+            var rows = listOf(SavedAccount(userId = userId, nickname = "测试账号"))
+            var activeKey: String? = userId
+            val sessions = mutableMapOf(userId to KugouSession(userId = userId, token = "mock_token_v1", t1 = "mock_t1"))
+            override fun accounts(): List<SavedAccount> = rows
+            override fun saveAccounts(accounts: List<SavedAccount>) { rows = accounts }
+            override fun activeId(): String? = activeKey
+            override fun setActive(id: String?) { activeKey = id }
+            override fun session(id: String): KugouSession? = sessions[id]
+            override fun saveSession(session: KugouSession) { sessions[session.userId] = session }
+            override fun removeSession(id: String) { sessions.remove(id) }
+            override fun device(): DeviceIdentity = device
+            override fun saveDfid(dfid: String) = Unit
+        }
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse {
+                calledPaths.add(path)
+                return handler(path, query, body, host, method)
+            }
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                calledPaths.add(path)
+                return handler(path, query, body, host, method)
+            }
+        }
+        val authRepo = AuthRepository(transport, store)
+        val accountRepo = AccountRepository(store, authRepo, transport)
+        val musicRepo = MusicApiRepository(transport, accountRepo) { store.device() }
+        return musicRepo to calledPaths
+    }
+
+    // ==================== 问题 1：启动自动续播缓存分片、PCM 缓冲与防爆音 ====================
+
+    @Test
+    fun testAudioEffectManagerReleaseSkipsAuxResetWhenNoLegacyEffectsAttached() {
+        var auxCallbackCount = 0
+        val prevCallback = AudioEffectManager.onAuxEffectChanged
+        try {
+            AudioEffectManager.onAuxEffectChanged = { _, _ -> auxCallbackCount += 1 }
+            // 在未挂载传统 Android 系统混响/低音增强对象时调用 releaseEffects，不应触发 onAuxEffectChanged(0, 0f) 干扰 AudioSink
+            AudioEffectManager.releaseEffects()
+            assertEquals("无传统系统音效挂载时释放不应误触发 AudioSink aux reset", 0, auxCallbackCount)
+        } finally {
+            AudioEffectManager.onAuxEffectChanged = prevCallback
+        }
+    }
+
+    @Test
+    fun testStartupAutoResumeBufferCacheAndAntiPopContracts() {
+        val root = resolveProjectRoot()
+
+        val cacheCode = File(root, "app/src/main/java/com/concept/music/service/AudioCacheManager.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "AudioCacheManager 应使用 2MB 渐进式缓存分片以让短播退出也能落盘首段音频",
+            cacheCode.contains(".setFragmentSize(2L * 1024L * 1024L)")
+        )
+
+        val serviceCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "PlaybackService 应提升 AudioTrack PCM 缓冲至 250ms/750ms/4x 防止冷启动音频欠载爆音",
+            serviceCode.contains(".setMinPcmBufferDurationUs(250_000)") &&
+                serviceCode.contains(".setMaxPcmBufferDurationUs(750_000)") &&
+                serviceCode.contains(".setPcmBufferMultiplicationFactor(4)")
+        )
+        assertTrue(
+            "PlaybackService 应放宽起播缓冲至 800ms / 车机 1000ms",
+            serviceCode.contains("if (isStandaloneCar) 1_000 else 800") &&
+                serviceCode.contains("if (isStandaloneCar) 2_500 else 2_000")
+        )
+        assertTrue(
+            "PlaybackService onTaskRemoved 在 stopSelf 前应先 pause/stop 促使缓存分片干净落盘",
+            serviceCode.contains("p?.pause()") && serviceCode.contains("p?.stop()")
+        )
+
+        val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MusicPlayerViewModel 应提供单入口启动续播调度与防爆音淡入机制",
+            vmCode.contains("internal fun scheduleStartupAutoPlayIfEligible()") &&
+                vmCode.contains("private fun triggerStartupAntiPopFadeIn(") &&
+                vmCode.contains("isStartupAutoResume: Boolean = false")
+        )
+
+        val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "起播后缓存目录大小统计应延后 2.5s 执行以避开起播磁盘 I/O 争抢",
+            queueExtCode.contains("delay(2_500L)") && queueExtCode.contains("AudioCacheManager.refreshCacheSize(")
+        )
+    }
+
+    // ==================== 问题 2：我的页与发现页底部避让悬浮播放条 ====================
+
+    @Test
+    fun testLibraryAndHomeBottomPaddingClearsMiniPlayerAndNavBar() {
+        val root = resolveProjectRoot()
+
+        val libraryCode = File(root, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "LibraryScreen 应计算系统导航栏安全区并叠加 148dp / 124dp 底部留白避免末行歌手与歌单被悬浮播放条遮挡",
+            libraryCode.contains("WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()") &&
+                libraryCode.contains("navBarBottomPadding + if (adaptiveInfo.isLargeScreenDevice) 124.dp else 148.dp")
+        )
+        assertTrue(
+            "LibraryScreen 末项卡片应隐藏多余底部分割线以保持视觉统一",
+            libraryCode.contains("showBottomDivider = idx < currentDisplayPlaylists.lastIndex")
+        )
+
+        val homeCode = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "HomeScreen 应与我的页保持一致的底部留白标准",
+            homeCode.contains("navBarBottomPadding + if (homeAdaptive.isLargeScreenDevice) 124.dp else 148.dp")
+        )
+
+        val playlistItemCode = File(root, "app/src/main/java/com/concept/music/ui/components/PlaylistListItem.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "PlaylistListItem 应支持 showBottomDivider 参数控制底部分割线显隐",
+            playlistItemCode.contains("showBottomDivider: Boolean = true") &&
+                playlistItemCode.contains("if (showBottomDivider)")
+        )
+    }
+
+    // ==================== 问题 3：已登录设备管理解析、解密、错误透传与本机兜底 ====================
+
+    @Test
+    fun testIsMatchingCurrentDeviceMid_SupportsDecimalHexMd5AndGuid() {
+        val guid = "0123456789abcdef0123456789abcdef"
+        val hexMid = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        val decimalMid = BigInteger(hexMid, 16).toString()
+
+        assertTrue("十进制 MID 精确匹配", isMatchingCurrentDeviceMid(decimalMid, decimalMid, guid))
+        assertTrue("32 位十六进制 t_mid 应换算匹配 39 位十进制 currentMid", isMatchingCurrentDeviceMid(hexMid, decimalMid, guid))
+        assertTrue("大写十六进制 t_mid 同样应匹配", isMatchingCurrentDeviceMid(hexMid.uppercase(), decimalMid, guid))
+        assertTrue("md5(currentMid) 应匹配", isMatchingCurrentDeviceMid(KugouSigner.md5(decimalMid), decimalMid, guid))
+        assertTrue("guid 与 md5(guid) 应匹配", isMatchingCurrentDeviceMid(guid, decimalMid, guid))
+        assertTrue("md5(guid) 应匹配", isMatchingCurrentDeviceMid(KugouSigner.md5(guid), decimalMid, guid))
+        assertFalse("不同设备的 MID 不应误判为本机", isMatchingCurrentDeviceMid("ffffffffffffffffffffffffffffffff", decimalMid, guid))
+        assertFalse("空 MID 不应误判为本机", isMatchingCurrentDeviceMid("", decimalMid, guid))
+    }
+
+    @Test
+    fun testParseLoginDevices_DecryptsAesSecuParamsAndBodyData() {
+        val hexSelfMid = "11223344556677889900aabbccddeeff"
+        val decimalSelfMid = BigInteger(hexSelfMid, 16).toString()
+        val payloadJson = """
+            {
+              "dev_list": [
+                {
+                  "t_mid": "$hexSelfMid",
+                  "devname": "Xiaomi 15 Ultra",
+                  "t_appid": "3116",
+                  "t_clientver": "11440",
+                  "plat": "1",
+                  "last_active_time": 1764650000,
+                  "t": "self_t_token"
+                },
+                {
+                  "t_mid": "pc_office_mid_001",
+                  "device_model": "DESKTOP-WIN11",
+                  "t_appid": "1001",
+                  "plat": "0",
+                  "login_time": 1764651000,
+                  "t": "win_kick_t"
+                }
+              ]
+            }
+        """.trimIndent()
+        val encrypted = KugouSigner.encrypt(payloadJson)
+
+        // 场景 A：加密密文位于 data.secu_params
+        val respSecu = ApiResponse(
+            JsonParser.parseString("""{"status":1,"error_code":0,"data":{"secu_params":"${encrypted.ciphertext}"}}""").asJsonObject
+        )
+        val devicesFromSecu = parseLoginDevicesFromResponse(
+            resp = respSecu,
+            currentMid = decimalSelfMid,
+            defaultChannelAppId = "3116",
+            detectedViaStandard = false,
+            encryptKey = encrypted.key
+        )
+        assertEquals(2, devicesFromSecu.size)
+        val selfDev = devicesFromSecu.firstOrNull { it.isCurrentDevice }
+        val winDev = devicesFromSecu.firstOrNull { it.deviceType == "windows" }
+        assertNotNull("应通过 32 位 hex t_mid 准确识别当前本机设备", selfDev)
+        assertEquals("Xiaomi 15 Ultra", selfDev?.deviceName)
+        assertFalse("本机设备不可踢出", selfDev?.canKickOut == true)
+        assertNotNull(winDev)
+        assertEquals("DESKTOP-WIN11", winDev?.deviceName)
+        assertEquals("Windows · 酷狗官方 PC 版", winDev?.platform)
+        assertTrue("其他在线 Windows 设备应允许远程下线", winDev?.canKickOut == true)
+
+        // 场景 B：加密密文直接作为字符串位于 body.data
+        val respBodyData = ApiResponse(
+            JsonParser.parseString("""{"status":1,"error_code":0,"data":"${encrypted.ciphertext}"}""").asJsonObject
+        )
+        val devicesFromBodyData = parseLoginDevicesFromResponse(
+            resp = respBodyData,
+            currentMid = decimalSelfMid,
+            defaultChannelAppId = "3116",
+            detectedViaStandard = false,
+            encryptKey = encrypted.key
+        )
+        assertEquals(2, devicesFromBodyData.size)
+        assertTrue(devicesFromBodyData.any { it.isCurrentDevice && it.deviceName == "Xiaomi 15 Ultra" })
+    }
+
+    @Test
+    fun testParseLoginDevices_SupportsNestedSchemaAndPlatformBuckets() {
+        val bucketJson = """
+            {
+              "status": 1,
+              "error_code": 0,
+              "data": {
+                "cur_dev": {
+                  "mid": "dev_self_bucket",
+                  "dev_name": "OnePlus 13",
+                  "appid": "3116",
+                  "plat": "1",
+                  "is_cur": 1
+                },
+                "pc": [
+                  {
+                    "t_mid": "pc_bucket_99",
+                    "device_name": "Workstation-PC",
+                    "t_appid": "1001",
+                    "plat": "0",
+                    "t": "tok_pc_99"
+                  }
+                ],
+                "info": {
+                  "device_list": [
+                    {
+                      "mid": "iphone_bucket_77",
+                      "device_model": "iPhone 16 Pro",
+                      "os": "iOS 18",
+                      "appid": "1005",
+                      "plat": "2",
+                      "t": "tok_ios_77"
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val resp = ApiResponse(JsonParser.parseString(bucketJson).asJsonObject)
+        val parsed = parseLoginDevicesFromResponse(
+            resp = resp,
+            currentMid = "other_mid",
+            defaultChannelAppId = "1005",
+            detectedViaStandard = true
+        )
+        assertEquals(3, parsed.size)
+        assertTrue("应识别 cur_dev 标记为本机", parsed.any { it.mid == "dev_self_bucket" && it.isCurrentDevice })
+        assertTrue("应解析 pc 平台桶", parsed.any { it.mid == "pc_bucket_99" && it.deviceType == "windows" })
+        assertTrue("应递归解析 info.device_list 中的 iOS 设备", parsed.any { it.mid == "iphone_bucket_77" && it.deviceType == "ios" })
+    }
+
+    @Test
+    fun testFetchLoginDevices_PropagatesRealErrorCodeWhenAllChannelsFail() = runTest {
+        val (repo, _) = loggedInRepo { path, _, _, _, _ ->
+            when (path) {
+                "/v2/get_dev" -> ApiResponse(
+                    JsonParser.parseString("""{"status":0,"error_code":20028,"error_msg":"risk control"}""").asJsonObject
+                )
+                else -> ApiResponse(JsonParser.parseString("""{"status":0,"errcode":1}""").asJsonObject)
+            }
+        }
+        val err = try {
+            repo.fetchLoginDevices()
+            null
+        } catch (e: ApiFailure) {
+            e
+        }
+        assertNotNull("全部通道报错时不得静默吞错返回空列表，必须抛出 ApiFailure", err)
+        assertEquals(20028, err?.code)
+        assertTrue("错误信息应包含具体错误码 20028", err?.message.orEmpty().contains("20028"))
+    }
+
+    @Test
+    fun testFetchLoginDevices_RefreshesTokenOnceOn20018AndSucceedsOnRetry() = runTest {
+        var getDevCalls = 0
+        var refreshed = false
+        val (repo, paths) = loggedInRepo { path, _, _, _, _ ->
+            when (path) {
+                "/v5/login_by_token" -> {
+                    refreshed = true
+                    ApiResponse(
+                        JsonParser.parseString(
+                            """{"status":1,"error_code":0,"data":{"userid":"10086","token":"mock_token_v2","t1":"mock_t1_v2"}}"""
+                        ).asJsonObject
+                    )
+                }
+                "/v2/get_dev" -> {
+                    getDevCalls += 1
+                    if (!refreshed) {
+                        ApiResponse(
+                            JsonParser.parseString("""{"status":0,"error_code":20018,"error_msg":"token check fail"}""").asJsonObject
+                        )
+                    } else {
+                        ApiResponse(
+                            JsonParser.parseString(
+                                """{"status":1,"error_code":0,"data":{"list":[{"mid":"pc_after_refresh","device_name":"Windows 11 Laptop","appid":"1001","plat":"0","t":"kick_ok"}]}}"""
+                            ).asJsonObject
+                        )
+                    }
+                }
+                else -> ApiResponse(JsonParser.parseString("""{"status":0,"errcode":1}""").asJsonObject)
+            }
+        }
+
+        val devices = repo.fetchLoginDevices()
+        assertTrue("遇到 20018 时应自动触发 /v5/login_by_token 续签重试", paths.contains("/v5/login_by_token"))
+        assertTrue("续签后应再次请求 /v2/get_dev", getDevCalls >= 4)
+        assertEquals(1, devices.size)
+        assertEquals("Windows 11 Laptop", devices.first().deviceName)
+    }
+
+    @Test
+    fun testMergeWithCurrentLocalDeviceFallback_PrependsOnlyWhenMissing() {
+        // 1. 云端返回空列表 -> 自动补齐本机当前设备卡片
+        val fromEmpty = mergeWithCurrentLocalDeviceFallback(
+            remoteDevices = emptyList(),
+            currentMid = "mid_local_1",
+            deviceModel = "Pixel 9 Pro",
+            flavorLabel = "手机版",
+            deviceType = "android"
+        )
+        assertEquals(1, fromEmpty.size)
+        assertTrue(fromEmpty.first().isCurrentDevice)
+        assertFalse(fromEmpty.first().canKickOut)
+        assertEquals("Pixel 9 Pro", fromEmpty.first().deviceName)
+        assertEquals("微风音乐 · 手机版", fromEmpty.first().platform)
+        assertEquals("当前在线", fromEmpty.first().loginTime)
+
+        // 2. 云端仅返回 Windows 电脑端（未包含本机）-> 前置补齐本机卡片并保留远程设备
+        val remotePc = LoginDeviceItem(
+            mid = "pc_mid_01",
+            deviceName = "My Windows PC",
+            platform = "Windows · 酷狗官方 PC 版",
+            deviceType = "windows",
+            isCurrentDevice = false,
+            canKickOut = true
+        )
+        val withPc = mergeWithCurrentLocalDeviceFallback(
+            remoteDevices = listOf(remotePc),
+            currentMid = "mid_local_2",
+            deviceModel = "XiaoMi Pad 7",
+            flavorLabel = "平板版",
+            deviceType = "tablet"
+        )
+        assertEquals(2, withPc.size)
+        assertTrue(withPc[0].isCurrentDevice)
+        assertEquals("微风音乐 · 平板版", withPc[0].platform)
+        assertEquals("pc_mid_01", withPc[1].mid)
+
+        // 3. 云端已返回本机设备 -> 不重复追加
+        val remoteSelf = LoginDeviceItem(
+            mid = "mid_local_3",
+            deviceName = "Cloud Recognized Phone",
+            platform = "Android · 酷狗概念版",
+            deviceType = "android",
+            isCurrentDevice = true,
+            canKickOut = false
+        )
+        val alreadyHasSelf = mergeWithCurrentLocalDeviceFallback(
+            remoteDevices = listOf(remoteSelf, remotePc),
+            currentMid = "mid_local_3",
+            deviceModel = "Ignored Local Name",
+            flavorLabel = "手机版",
+            deviceType = "android"
+        )
+        assertEquals(2, alreadyHasSelf.size)
+        assertEquals("Cloud Recognized Phone", alreadyHasSelf.first().deviceName)
+    }
+}

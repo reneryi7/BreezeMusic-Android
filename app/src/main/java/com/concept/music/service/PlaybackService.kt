@@ -853,11 +853,12 @@ class PlaybackService : MediaLibraryService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 优化 AudioTrack 硬件 PCM 缓冲窗口 (120ms~360ms)，确保切换蝰蛇音效预设与拖动调音台滑杆时零延迟即时生效
+        // 对齐 Media3 稳定硬件 PCM 缓冲窗口 (250ms~750ms, 4× 乘数)：
+        // 在保持音效预设与调音台滑杆低延迟响应的同时，提供足够余量抵御冷启动/蓝牙/高码率 FLAC 瞬时 CPU 抖动，根治 AudioTrack 欠载杂音
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(120_000)
-            .setMaxPcmBufferDurationUs(360_000)
-            .setPcmBufferMultiplicationFactor(2)
+            .setMinPcmBufferDurationUs(250_000)
+            .setMaxPcmBufferDurationUs(750_000)
+            .setPcmBufferMultiplicationFactor(4)
             .build()
 
         val masteringProcessor = ConceptMasteringAudioProcessor()
@@ -881,8 +882,8 @@ class PlaybackService : MediaLibraryService() {
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
                 /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
-                /* bufferForPlaybackMs = */ if (isStandaloneCar) 400 else 280,
-                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 1_200 else 800
+                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_000 else 800,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_500 else 2_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

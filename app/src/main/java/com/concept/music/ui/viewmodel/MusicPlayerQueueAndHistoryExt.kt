@@ -101,8 +101,12 @@ internal fun MusicPlayerViewModel.startNewPlaybackSegment(song: Song, mediaIdVal
             }
         }
     }
-    if (recordHistory) {
-        AudioCacheManager.refreshCacheSize(getApplication())
+    if (recordHistory && playerOverride == null) {
+        // 错峰延后扫描磁盘缓存目录，避免切歌/冷启动续播瞬间 walkTopDown() 与 SimpleCache 争抢磁盘 I/O
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(2_500L)
+            AudioCacheManager.refreshCacheSize(getApplication())
+        }
     }
 }
 
@@ -663,37 +667,37 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         }
 
         if (restoredSong != null) {
-            loadLyric(restoredSong)
-            if (playerOverride == null && !restoredSong.isLocalSong) {
-                val warmList = buildList {
-                    add(restoredSong)
-                    val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
-                    sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
-                }
-                runCatching { VipManager.music.prewarmSongsPlayback(warmList, savedQuality, maxCount = 2) }
-            }
-            pushWidgetSongSnapshot(
-                song = restoredSong,
-                queue = sanitizedQueue,
-                currentIndex = savedIndex,
-                isPlaying = false,
-                positionMs = initialPos,
-                durationMs = initialDur,
-                clearLyrics = false
-            )
-            if (!hasTriggeredStartupAutoPlay && savedAutoPlay) {
+            if (savedAutoPlay) {
+                // 开启「启动时自动续播」时，跳过阻塞两首歌的 prewarm 及重复的歌词/小组件/评论请求，
+                // 统一交由单入口 scheduleStartupAutoPlayIfEligible() 错峰 350ms 后由 playSong(isStartupAutoResume=true) 一体化起播。
                 withContext(Dispatchers.Main) {
-                    val player = activePlayer
-                    if (!hasTriggeredStartupAutoPlay && player != null && !player.isPlaying) {
-                        hasTriggeredStartupAutoPlay = true
-                        playSong(restoredSong, sanitizedQueue, seekToPositionMs = initialPos)
-                    }
+                    scheduleStartupAutoPlayIfEligible()
                 }
-            }
-            if (!restoredSong.isLocalSong) {
-                // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
-                delay(450L)
-                loadComments(isRefresh = true)
+            } else {
+                loadLyric(restoredSong)
+                if (playerOverride == null && !restoredSong.isLocalSong) {
+                    val effectiveWarmQuality = resolveNetworkAwarePreferredQuality(savedQuality)
+                    val warmList = buildList {
+                        add(restoredSong)
+                        val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
+                        sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
+                    }
+                    runCatching { VipManager.music.prewarmSongsPlayback(warmList, effectiveWarmQuality, maxCount = 2) }
+                }
+                pushWidgetSongSnapshot(
+                    song = restoredSong,
+                    queue = sanitizedQueue,
+                    currentIndex = savedIndex,
+                    isPlaying = false,
+                    positionMs = initialPos,
+                    durationMs = initialDur,
+                    clearLyrics = false
+                )
+                if (!restoredSong.isLocalSong) {
+                    // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
+                    delay(450L)
+                    loadComments(isRefresh = true)
+                }
             }
         }
     }

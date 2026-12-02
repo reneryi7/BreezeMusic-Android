@@ -274,6 +274,7 @@ fun LibraryScreen(
             .nestedScroll(pullRefreshState.nestedScrollConnection)
     ) {
         val horizontalPad = if (isTabletStandalonePortrait) adaptiveInfo.horizontalContentPadding else 16.dp
+        val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -284,7 +285,9 @@ fun LibraryScreen(
                 start = horizontalPad,
                 end = horizontalPad,
                 top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp,
-                bottom = if (adaptiveInfo.isLargeScreenDevice) 140.dp else 112.dp
+                // 手机端悬浮播放条顶边位于 navBarBottom + 128dp (底栏 60dp 避让 + 10dp 间隙 + 58dp 播放条高)，预留 20dp 呼吸空间彻底避免遮挡歌手/歌单末项；
+                // 平板端悬浮播放条位于 navBarBottom + 68dp，预留充裕留白与发现页视觉统一。
+                bottom = navBarBottomPadding + if (adaptiveInfo.isLargeScreenDevice) 124.dp else 148.dp
             )
         ) {
             // 1. 头像账号与听歌等级时长一体式数字名片（去嵌套盒子化，视觉通透开阔）
@@ -706,10 +709,11 @@ fun LibraryScreen(
                                         }
                                     }
                                 } else if (!isGridView) {
-                                    currentDisplayPlaylists.forEach { pl ->
+                                    currentDisplayPlaylists.forEachIndexed { idx, pl ->
                                         val targetNavId = pl.id.ifBlank { pl.globalCollectionId.ifBlank { pl.listCreateGid } }
                                         PlaylistListItem(
                                             playlist = pl,
+                                            showBottomDivider = idx < currentDisplayPlaylists.lastIndex,
                                             onClick = { if (targetNavId.isNotBlank()) onOpenPlaylist(targetNavId) }
                                         )
                                     }
@@ -770,7 +774,7 @@ fun LibraryScreen(
                                         }
                                     }
                                 } else {
-                                    followedArtists.forEach { artist ->
+                                    followedArtists.forEachIndexed { idx, artist ->
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -849,11 +853,13 @@ fun LibraryScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(start = 72.dp, end = 4.dp),
-                                                thickness = 0.5.dp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                            )
+                                            if (idx < followedArtists.lastIndex) {
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(start = 72.dp, end = 4.dp),
+                                                    thickness = 0.5.dp,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -895,7 +901,7 @@ fun LibraryScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
-                                        purchasedAlbums.forEach { album ->
+                                        purchasedAlbums.forEachIndexed { idx, album ->
                                             val albumThumbModel = rememberOptimizedAsyncImageModel(rawUrl = album.coverUrl, sizePx = 156, targetCdnSize = "150")
                                             Column(
                                                 modifier = Modifier
@@ -946,11 +952,13 @@ fun LibraryScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                 }
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 74.dp, end = 4.dp),
-                                                    thickness = 0.5.dp,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                                )
+                                                if (idx < purchasedAlbums.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(start = 74.dp, end = 4.dp),
+                                                        thickness = 0.5.dp,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -976,7 +984,7 @@ fun LibraryScreen(
                                             )
                                         }
                                         val allPurchasedSongs = purchasedSongs.mapNotNull { it.song }
-                                        purchasedSongs.forEach { item ->
+                                        purchasedSongs.forEachIndexed { idx, item ->
                                             val s = item.song
                                             val songThumbModel = rememberOptimizedAsyncImageModel(rawUrl = s?.coverUrl, sizePx = 144, targetCdnSize = "150")
                                             Column(
@@ -1053,11 +1061,13 @@ fun LibraryScreen(
                                                         }
                                                     }
                                                 }
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 68.dp, end = 4.dp),
-                                                    thickness = 0.5.dp,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                                )
+                                                if (idx < purchasedSongs.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(start = 68.dp, end = 4.dp),
+                                                        thickness = 0.5.dp,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                                    )
+                                                }
                                             }
                                         }
                                     }

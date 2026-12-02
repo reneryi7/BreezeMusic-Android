@@ -318,6 +318,38 @@ internal fun LibraryViewModel.verificationAnswerImpl(id: String, answer: Verific
 
 // ==================== Tier 2 #11: 已登录设备管理 ====================
 
+internal fun mergeWithCurrentLocalDeviceFallback(
+    remoteDevices: List<LoginDeviceItem>,
+    currentMid: String,
+    deviceModel: String,
+    flavorLabel: String,
+    deviceType: String
+): List<LoginDeviceItem> {
+    if (remoteDevices.any { it.isCurrentDevice }) {
+        return remoteDevices
+    }
+    val cleanModel = deviceModel.trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+    val localCard = LoginDeviceItem(
+        mid = currentMid.ifBlank { "local_current_device" },
+        deviceName = cleanModel ?: when (deviceType) {
+            "car" -> "当前车载设备"
+            "tablet" -> "当前平板设备"
+            else -> "当前 Android 设备"
+        },
+        platform = "微风音乐 · $flavorLabel",
+        deviceType = deviceType,
+        appId = KugouSigner.APP_ID.toString(),
+        clientVer = KugouSigner.CLIENT_VERSION.toString(),
+        loginTime = "当前在线",
+        loginTimestampSec = System.currentTimeMillis() / 1000L,
+        t = "",
+        isCurrentDevice = true,
+        canKickOut = false,
+        detectedViaStandardChannel = false
+    )
+    return listOf(localCard) + remoteDevices
+}
+
 internal fun LibraryViewModel.loadLoginDevicesImpl() {
     if (accountState.value.auth != AuthState.READY) {
         loginDevicesJob?.cancel()
@@ -335,7 +367,20 @@ internal fun LibraryViewModel.loadLoginDevicesImpl() {
             val result = suspendRunCatching { VipManager.music.fetchLoginDevices() }
             if (accountState.value.currentId == uid) {
                 result.onSuccess { list ->
-                    _loginDevices.value = list
+                    val currentMid = runCatching { accounts.device().mid }.getOrDefault("")
+                    val deviceModel = runCatching { android.os.Build.MODEL }.getOrNull().orEmpty()
+                    val (flavorLabel, localDeviceType) = when {
+                        com.concept.music.BuildConfig.IS_CAR_FLAVOR -> "车机版" to "car"
+                        com.concept.music.BuildConfig.IS_TABLET_FLAVOR -> "平板版" to "tablet"
+                        else -> "手机版" to "android"
+                    }
+                    _loginDevices.value = mergeWithCurrentLocalDeviceFallback(
+                        remoteDevices = list,
+                        currentMid = currentMid,
+                        deviceModel = deviceModel,
+                        flavorLabel = flavorLabel,
+                        deviceType = localDeviceType
+                    )
                     _loginDevicesError.value = null
                 }.onFailure { err ->
                     _loginDevicesError.value = err.message ?: "获取登录设备列表失败，请检查网络后重试"
