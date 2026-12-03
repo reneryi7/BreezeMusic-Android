@@ -24,8 +24,8 @@ import kotlin.coroutines.resumeWithException
 object NetworkClientProvider {
     val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
     val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 64
-        maxRequestsPerHost = 16
+        maxRequests = 48
+        maxRequestsPerHost = 8
     }
 
     private val SENSITIVE_QUERY_KEYS = setOf(
@@ -318,6 +318,7 @@ class DirectKugouTransport(
             return when (hostName) {
                 "login.user.kugou.com" -> buildList {
                     add("https://gateway.kugou.com" to loginRouterHeaders)
+                    add("https://gatewayretry.kugou.com" to loginRouterHeaders)
                     add("https://login-user.kugou.com" to baseHeaders)
                     if (allowCleartextFallback) {
                         add("http://login.user.kugou.com" to baseHeaders)
@@ -329,6 +330,7 @@ class DirectKugouTransport(
                     } else rawHost
                     add(httpsPrimary to baseHeaders)
                     add("https://gateway.kugou.com" to loginRouterHeaders)
+                    add("https://gatewayretry.kugou.com" to loginRouterHeaders)
                     add("https://login-user.kugou.com" to baseHeaders)
                     if (allowCleartextFallback) {
                         add("http://login.user.kugou.com" to baseHeaders)
@@ -336,8 +338,23 @@ class DirectKugouTransport(
                 }
                 "login-user.kugou.com" -> listOf(
                     rawHost to baseHeaders,
-                    "https://gateway.kugou.com" to qrLoginRouterHeaders
+                    "https://gateway.kugou.com" to qrLoginRouterHeaders,
+                    "https://gatewayretry.kugou.com" to qrLoginRouterHeaders
                 )
+                "userinfo.user.kugou.com",
+                "relation.user.kugou.com",
+                "usercenter.kugou.com",
+                "update.user.kugou.com" -> {
+                    val routerHeaders = LinkedHashMap(baseHeaders).apply {
+                        if (keys.none { it.equals("x-router", ignoreCase = true) }) {
+                            put("x-router", hostName)
+                        }
+                    }
+                    listOf(
+                        "https://gateway.kugou.com" to routerHeaders,
+                        "https://gatewayretry.kugou.com" to routerHeaders
+                    )
+                }
                 "gateway.kugou.com" -> listOf(
                     rawHost to baseHeaders,
                     "https://gatewayretry.kugou.com" to baseHeaders
@@ -346,15 +363,22 @@ class DirectKugouTransport(
                     val httpsTracker = if (rawHost.startsWith("http://", ignoreCase = true)) {
                         "https://" + rawHost.substring(7)
                     } else rawHost
+                    val trackerRouterHeaders = LinkedHashMap(baseHeaders).apply { put("x-router", "tracker.kugou.com") }
                     add(httpsTracker to baseHeaders)
-                    add("https://gateway.kugou.com" to LinkedHashMap(baseHeaders).apply { put("x-router", "tracker.kugou.com") })
+                    add("https://gateway.kugou.com" to trackerRouterHeaders)
+                    add("https://gatewayretry.kugou.com" to trackerRouterHeaders)
                     if (allowCleartextFallback) {
                         add("http://tracker.kugou.com" to baseHeaders)
                     }
                 }
                 "mcloudservice.kugou.com",
                 "userinfoservice.kugou.com",
-                "listenservice.kugou.com" -> {
+                "listenservice.kugou.com",
+                "kugouvip.kugou.com",
+                "userservice.kugou.com",
+                "usersdfid.kugou.com",
+                "verifyservice.kugou.com",
+                "searchrecommend.kugou.com" -> {
                     val httpsPrimary = if (rawHost.startsWith("http://", ignoreCase = true)) {
                         "https://" + rawHost.substring(7)
                     } else rawHost
@@ -365,11 +389,59 @@ class DirectKugouTransport(
                     }
                     listOf(
                         httpsPrimary to baseHeaders,
-                        "https://gateway.kugou.com" to gatewayRouterHeaders
+                        "https://gateway.kugou.com" to gatewayRouterHeaders,
+                        "https://gatewayretry.kugou.com" to gatewayRouterHeaders
                     )
                 }
                 else -> listOf(rawHost to baseHeaders)
             }
+        }
+
+        private val DETERMINISTIC_BUSINESS_CODES = setOf(
+            20010,
+            20018,
+            20028,
+            34175,
+            131001,
+            20030
+        )
+
+        private val TRANSIENT_GATEWAY_HTTP_CODES = setOf(
+            408,
+            429,
+            500,
+            502,
+            503,
+            504,
+            520,
+            521,
+            522,
+            523,
+            524
+        )
+
+        internal fun shouldFailoverToNextEndpoint(resp: ApiResponse): Boolean {
+            if (resp.success) return false
+            if (!resp.effectiveSsaCode.isNullOrBlank()) return false
+            val errCode = resp.code
+            if (errCode != null && errCode in DETERMINISTIC_BUSINESS_CODES) return false
+            if (resp.httpCode in TRANSIENT_GATEWAY_HTTP_CODES) return true
+            if (resp.httpCode in setOf(403, 404) && errCode == null) return true
+            if (resp.httpCode in 200..299 && resp.body.entrySet().isEmpty()) return true
+            return false
+        }
+
+        internal fun isNonRetryableSecurityOrPermissionError(error: Throwable?): Boolean {
+            var cur = error
+            var depth = 0
+            while (cur != null && depth < 5) {
+                if (cur is SecurityException) return true
+                val msg = cur.message.orEmpty()
+                if (msg.contains("已关闭「网络访问") || msg.contains("已拦截")) return true
+                cur = cur.cause
+                depth++
+            }
+            return false
         }
     }
 
@@ -381,13 +453,22 @@ class DirectKugouTransport(
         host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
         sign: Boolean, includeDefaultParams: Boolean): ApiResponse = withContext(Dispatchers.IO) {
         val allowCleartext = !hasSensitiveCredentials(session, query, body, null)
-        val candidateEndpoints = buildCandidateEndpoints(host, headers, allowCleartextFallback = allowCleartext)
+        val rawCandidates = buildCandidateEndpoints(host, headers, allowCleartextFallback = allowCleartext)
+        val rawHostLower = runCatching { host.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
+        val isLoopbackHost = NetworkClientProvider.isLocalLoopbackOrJvmMockHost(rawHostLower)
+        // 对仅单一节点的公网域名赋予 1 次轻量瞬时网络抖动重试；本地回环 Mock 单测保持严格单次调用不引入重试副作用
+        val candidateEndpoints = if (rawCandidates.size == 1 && !isLoopbackHost) {
+            rawCandidates + rawCandidates
+        } else {
+            rawCandidates
+        }
         var lastError: IOException? = null
+        var lastGatewayResponse: ApiResponse? = null
 
         for ((index, endpoint) in candidateEndpoints.withIndex()) {
             val (candidateHost, candidateHeaders) = endpoint
             try {
-                return@withContext executeSingleCall(
+                val resp = executeSingleCall(
                     path = path,
                     session = session,
                     query = query,
@@ -400,13 +481,21 @@ class DirectKugouTransport(
                     sign = sign,
                     includeDefaultParams = includeDefaultParams
                 )
+                if (index < candidateEndpoints.lastIndex && shouldFailoverToNextEndpoint(resp)) {
+                    lastGatewayResponse = resp
+                    delay(140L * (index + 1))
+                    continue
+                }
+                return@withContext resp
             } catch (e: IOException) {
+                if (isNonRetryableSecurityOrPermissionError(e)) throw e
                 lastError = e
                 if (index < candidateEndpoints.lastIndex) {
                     delay(150L * (index + 1))
                 }
             }
         }
+        lastGatewayResponse?.let { return@withContext it }
         throw (lastError ?: IOException("网络连接失败，请检查网络后重试"))
     }
 
@@ -471,7 +560,10 @@ class DirectKugouTransport(
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(IOException("网络连接失败，请检查网络后重试", e))
+                    if (continuation.isActive) {
+                        val ex = if (isNonRetryableSecurityOrPermissionError(e)) e else IOException("网络连接失败，请检查网络后重试", e)
+                        continuation.resumeWithException(ex)
+                    }
                 }
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
@@ -479,7 +571,11 @@ class DirectKugouTransport(
                             val bodyString = SecurityGuards.readBoundedUtf8(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
                             val root = JsonParser.parseString(bodyString)
                             if (!root.isJsonObject) throw IOException("酷狗返回了无法识别的响应")
-                            val result = ApiResponse(root.asJsonObject, it.header("ssa-code") ?: root.asJsonObject.text("ssaCode"), it.code)
+                            val rootObj = root.asJsonObject
+                            val headerOrBodySsa = it.header("ssa-code")
+                                ?: rootObj.nonBlankText("ssaCode")
+                                ?: rootObj.nonBlankText("ssa_code")
+                            val result = ApiResponse(rootObj, headerOrBodySsa, it.code)
                             if (continuation.isActive) continuation.resume(result)
                         } catch (e: Exception) {
                             if (continuation.isActive) continuation.resumeWithException(IOException("酷狗响应解析失败，请稍后重试", e))
@@ -511,54 +607,78 @@ class DirectKugouTransport(
         params.putAll(query)
         val payload = rawBody.orEmpty()
         if (sign) params["signature"] = KugouSigner.signature(params, payload, false)
-        val originalHostName = runCatching { host.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
-        val safeHost = enforceHttpsForSensitiveHost(host, session, params, if (payload.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null)
-        val safeHostName = runCatching { safeHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
-        val effectiveHeaders = if (safeHostName == "gateway.kugou.com" &&
-            originalHostName.isNotBlank() &&
-            originalHostName != "gateway.kugou.com" &&
-            headers.keys.none { it.equals("x-router", ignoreCase = true) }
-        ) {
-            LinkedHashMap(headers).apply { put("x-router", originalHostName) }
-        } else {
-            headers
-        }
-        val url = safeHost.toHttpUrl().newBuilder().addPathSegments(path.trimStart('/')).apply {
-            params.forEach { (key, value) -> addQueryParameter(key, value) }
-        }.build()
-        val contentType = effectiveHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "text/plain; charset=utf-8"
+        val syntheticBodyMarker = if (payload.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null
+        val hasSensitiveCreds = hasSensitiveCredentials(session, params, syntheticBodyMarker, payload)
+        val candidates = buildCandidateEndpoints(
+            rawHost = host,
+            baseHeaders = headers,
+            allowCleartextFallback = !hasSensitiveCreds
+        )
         val isBodylessMethod = method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
-        val request = Request.Builder().url(url)
-            .header("User-Agent", "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi")
-            .header("dfid", d.dfid).header("mid", d.mid).header("clienttime", params["clienttime"] ?: clock.instant().epochSecond.toString())
-            .header("kg-rc", "1").header("kg-thash", "5d816a0").header("kg-rec", "1")
-            .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
-            .apply { effectiveHeaders.forEach { (key, value) -> header(key, value) } }
-            .method(method, if (isBodylessMethod) null else payload.toRequestBody(contentType.toMediaType()))
-            .build()
-        suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(IOException("网络连接失败，请检查网络后重试", e))
-                }
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        try {
-                            if (!it.isSuccessful) {
-                                throw IOException("HTTP ${it.code} for ${url.encodedPath}")
+        var lastException: IOException? = null
+
+        for ((index, endpoint) in candidates.withIndex()) {
+            val (candidateHost, candidateHeaders) = endpoint
+            val originalHostName = runCatching { candidateHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
+            val safeHost = enforceHttpsForSensitiveHost(candidateHost, session, params, syntheticBodyMarker)
+            val safeHostName = runCatching { safeHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
+            val effectiveHeaders = if (safeHostName == "gateway.kugou.com" &&
+                originalHostName.isNotBlank() &&
+                originalHostName != "gateway.kugou.com" &&
+                candidateHeaders.keys.none { it.equals("x-router", ignoreCase = true) }
+            ) {
+                LinkedHashMap(candidateHeaders).apply { put("x-router", originalHostName) }
+            } else {
+                candidateHeaders
+            }
+            val url = safeHost.toHttpUrl().newBuilder().addPathSegments(path.trimStart('/')).apply {
+                params.forEach { (key, value) -> addQueryParameter(key, value) }
+            }.build()
+            val contentType = effectiveHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "text/plain; charset=utf-8"
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi")
+                .header("dfid", d.dfid).header("mid", d.mid).header("clienttime", params["clienttime"] ?: clock.instant().epochSecond.toString())
+                .header("kg-rc", "1").header("kg-thash", "5d816a0").header("kg-rec", "1")
+                .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
+                .apply { effectiveHeaders.forEach { (key, value) -> header(key, value) } }
+                .method(method, if (isBodylessMethod) null else payload.toRequestBody(contentType.toMediaType()))
+                .build()
+            try {
+                return@withContext suspendCancellableCoroutine { continuation ->
+                    val call = client.newCall(request)
+                    continuation.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (continuation.isActive) {
+                                val ex = if (isNonRetryableSecurityOrPermissionError(e)) e else IOException("网络连接失败，请检查网络后重试", e)
+                                continuation.resumeWithException(ex)
                             }
-                            val bytes = SecurityGuards.readBoundedBytes(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
-                            if (continuation.isActive) continuation.resume(bytes)
-                        } catch (e: Exception) {
-                            val ioEx = e as? IOException ?: IOException("酷狗响应读取失败", e)
-                            if (continuation.isActive) continuation.resumeWithException(ioEx)
                         }
-                    }
+                        override fun onResponse(call: Call, response: Response) {
+                            response.use {
+                                try {
+                                    if (!it.isSuccessful) {
+                                        throw IOException("HTTP ${it.code} for ${url.encodedPath}")
+                                    }
+                                    val bytes = SecurityGuards.readBoundedBytes(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
+                                    if (continuation.isActive) continuation.resume(bytes)
+                                } catch (e: Exception) {
+                                    val ioEx = e as? IOException ?: IOException("酷狗响应读取失败", e)
+                                    if (continuation.isActive) continuation.resumeWithException(ioEx)
+                                }
+                            }
+                        }
+                    })
                 }
-            })
+            } catch (e: IOException) {
+                if (isNonRetryableSecurityOrPermissionError(e)) throw e
+                lastException = e
+                if (index < candidates.lastIndex) {
+                    delay(150L * (index + 1))
+                }
+            }
         }
+        throw lastException ?: IOException("网络连接失败，请检查网络后重试")
     }
 
     override suspend fun requestBinaryBytes(path: String, session: KugouSession?, query: Map<String, String>,

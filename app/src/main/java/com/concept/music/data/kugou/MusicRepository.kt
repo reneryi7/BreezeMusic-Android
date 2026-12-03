@@ -82,6 +82,25 @@ class MusicApiRepository(
     internal val accounts: AccountRepository,
     internal val device: () -> DeviceIdentity = { DeviceIdentity("00000000-0000-0000-0000-000000000000", "0", "Android") }
 ) {
+    @Volatile
+    internal var ensureDfid: (suspend () -> String?)? = null
+    /**
+     * 获取已向酷狗风控注册过的合法 dfid：
+     * - 本地已有合法注册 dfid 时零开销直接返回；
+     * - 冷启动注册尚未返回时单飞短等待（≤ 1.5s），若远端不可达则严格返回 "-"，绝不合成未注册的假 MD5 dfid。
+     */
+    internal suspend fun resolveEffectiveDfid(): String {
+        val current = device().dfid.trim()
+        if (current.isNotEmpty() && current != "-") return current
+        val fetched = ensureDfid?.let { provider ->
+            kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                suspendRunCatching { provider() }.getOrNull()
+            }
+        }?.trim().orEmpty()
+        if (fetched.isNotEmpty() && fetched != "-") return fetched
+        val rechecked = device().dfid.trim()
+        return if (rechecked.isNotEmpty() && rechecked != "-") rechecked else "-"
+    }
     internal val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val inFlightPlayback = ConcurrentHashMap<String, Deferred<PlaybackResult>>()
     internal val playbackResultCache = ConcurrentHashMap<String, PlaybackResult>()

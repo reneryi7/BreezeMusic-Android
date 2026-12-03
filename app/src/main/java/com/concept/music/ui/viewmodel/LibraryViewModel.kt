@@ -448,7 +448,7 @@ class LibraryViewModel(
                     }
                 }
             } catch (e: Exception) {
-                if (accounts.state.value.currentId == userId) {
+                if (accounts.state.value.currentId == userId && _playlists.value.isEmpty()) {
                     _libraryError.value = e.message ?: "歌单列表刷新失败"
                 }
             } finally {
@@ -1167,7 +1167,10 @@ class LibraryViewModel(
                 }
                 scheduleStaggeredLibrarySilentPreload(userId, lists)
             } catch (e: Exception) {
-                if (accounts.state.value.currentId == userId) _libraryError.value = e.message ?: "音乐库加载失败"
+                val hasCachedSnapshot = _playlists.value.isNotEmpty() || _librarySongs.value.isNotEmpty()
+                if (accounts.state.value.currentId == userId && !hasCachedSnapshot) {
+                    _libraryError.value = e.message ?: "音乐库加载失败"
+                }
             } finally { if (accounts.state.value.currentId == userId) _libraryLoading.value = false }
         }
     }

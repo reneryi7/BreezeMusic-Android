@@ -98,7 +98,7 @@ internal fun CommentTargetType.commentPoolCode(): String = when (this) {
 }
 
 internal fun ApiResponse.errorMsg(fallback: String = "登录已过期"): String =
-    body.text("error_msg") ?: body.text("msg") ?: body.text("message") ?: fallback
+    resolveErrorMessage(fallback)
 
 internal fun JsonObject.longVal(key: String): Long? {
     val el = get(key)?.takeIf { it.isJsonPrimitive } ?: return null

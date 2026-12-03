@@ -124,22 +124,83 @@ data class VipClaimResult(val outcome: ClaimOutcome, val message: String)
 data class VipUiState(val snapshot: VipSnapshot = VipSnapshot(), val records: List<VipDayRecord> = emptyList(),
     val fresh: Boolean = false, val busy: Boolean = false, val result: VipClaimResult? = null, val error: String? = null)
 
+private val ERROR_TEXT_KEYS = listOf(
+    "error_msg",
+    "errmsg",
+    "err_msg",
+    "error",
+    "msg",
+    "message",
+    "reason",
+    "tips"
+)
+
+internal fun JsonObject.nonBlankText(key: String): String? =
+    text(key)?.trim()?.takeIf {
+        it.isNotEmpty() &&
+            !it.equals("null", ignoreCase = true) &&
+            !it.equals("undefined", ignoreCase = true)
+    }
+
 data class ApiResponse(val body: JsonObject, val ssaCode: String? = null, val httpCode: Int = 200) {
     val data: JsonObject get() = body.obj("data") ?: body
-    val code: Int? get() = body.number("error_code") ?: body.number("err_code") ?: body.number("errcode")
+    val code: Int?
+        get() = body.number("error_code")
+            ?: body.number("err_code")
+            ?: body.number("errcode")
+            ?: body.obj("data")?.let { d ->
+                d.number("error_code") ?: d.number("err_code") ?: d.number("errcode")
+            }
     val status: Int? get() = body.number("status")
-    val success: Boolean get() {
-        if (httpCode !in 200..299) return false
-        if (code != null && code != 0) return false
-        return status == 1 || (status == null && code == 0)
+    val effectiveSsaCode: String?
+        get() = ssaCode?.trim()?.takeIf { it.isNotEmpty() }
+            ?: body.nonBlankText("ssaCode")
+            ?: body.nonBlankText("ssa_code")
+            ?: body.obj("data")?.let { d ->
+                d.nonBlankText("ssaCode") ?: d.nonBlankText("ssa_code")
+            }
+    val success: Boolean
+        get() {
+            if (httpCode !in 200..299) return false
+            if (code != null && code != 0) return false
+            if (status == 1 || (status == null && code == 0)) return true
+            if (status == null) {
+                val nested = body.obj("data")
+                if (nested != null && nested.number("status") == 1) return true
+            }
+            return false
+        }
+
+    fun resolveErrorMessage(fallback: String? = null): String {
+        val nested = body.obj("data")
+        val extracted = ERROR_TEXT_KEYS.firstNotNullOfOrNull { key -> body.nonBlankText(key) }
+            ?: nested?.let { d -> ERROR_TEXT_KEYS.firstNotNullOfOrNull { key -> d.nonBlankText(key) } }
+        if (!extracted.isNullOrBlank()) return extracted
+
+        val errCode = code
+        return when {
+            errCode == 20028 || !effectiveSsaCode.isNullOrBlank() -> "触发酷狗安全验证，请稍后重试或完成验证"
+            errCode == 20010 || errCode == 20018 -> "登录状态已过期或凭证待刷新，请重试"
+            errCode == 34175 -> "该手机号关联多个酷狗账号，请选择对应账号"
+            errCode == 131001 || errCode == 20030 -> "今日权益已领取"
+            httpCode == 429 -> "请求过于频繁，酷狗网关暂时限流，请稍后再试"
+            httpCode == 408 || httpCode == 504 -> "酷狗网关响应超时（HTTP $httpCode），请稍后重试"
+            httpCode in 500..599 -> "酷狗服务器暂时繁忙（HTTP $httpCode），请稍后重试"
+            httpCode == 401 || httpCode == 403 -> "酷狗网关访问受限（HTTP $httpCode），请稍后重试"
+            httpCode == 404 -> "请求的酷狗接口通道暂不可用（HTTP 404）"
+            !fallback.isNullOrBlank() -> fallback
+            errCode != null && errCode != 0 -> "酷狗服务请求未通过"
+            else -> "酷狗服务响应暂未就绪，请稍后重试"
+        }
     }
+
     fun requireSuccess(): ApiResponse {
-        if (!success) throw ApiFailure(code, body.text("error_msg") ?: body.text("msg") ?: body.text("message") ?: "酷狗接口未确认成功", ssaCode)
+        if (!success) throw ApiFailure(code, resolveErrorMessage(), effectiveSsaCode)
         return this
     }
 }
 class ApiFailure(val code: Int?, message: String, val eventId: String? = null) : Exception(message) {
-    val invalidSession: Boolean get() = code == 20010
+    val invalidSession: Boolean get() = code == 20010 || code == 20018
     override fun toString(): String = "${message ?: "请求失败"}${code?.let { "（$it）" }.orEmpty()}"
 }
 

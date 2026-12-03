@@ -36,14 +36,44 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 
 internal suspend fun MusicApiRepository.userPlaylistsImpl(): List<Playlist> = auth { ctx ->
-    val response = transport.call(
-        "/v7/get_all_list",
-        ctx.session,
-        method = "POST",
-        query = mapOf("plat" to "1"),
-        body = json("total_ver" to 979, "type" to 2, "page" to 1, "pagesize" to 100),
-        headers = mapOf("x-router" to "cloudlist.service.kugou.com")
-    ).requireSuccess()
+    val reqQuery = mapOf("plat" to "1")
+    val reqBody = json("total_ver" to 979, "type" to 2, "page" to 1, "pagesize" to 100)
+    val primaryAttempt = suspendRunCatching {
+        transport.call(
+            "/v7/get_all_list",
+            ctx.session,
+            method = "POST",
+            query = reqQuery,
+            body = reqBody,
+            headers = mapOf("x-router" to "cloudlist.service.kugou.com")
+        )
+    }
+    primaryAttempt.exceptionOrNull()?.let { ex ->
+        if (ex is ApiFailure && ex.invalidSession) throw ex
+    }
+    val primaryResp = primaryAttempt.getOrNull()
+    if (primaryResp != null && (primaryResp.code == 20010 || primaryResp.code == 20018)) {
+        primaryResp.requireSuccess()
+    }
+    val response = if (primaryResp != null && primaryResp.success) {
+        primaryResp
+    } else {
+        val fallbackResp = suspendRunCatching {
+            transport.call(
+                "/cloudlist.service/v7/get_all_list",
+                ctx.session,
+                method = "POST",
+                query = reqQuery,
+                body = reqBody
+            )
+        }.getOrNull()
+        when {
+            fallbackResp != null && fallbackResp.success -> fallbackResp
+            primaryResp != null -> primaryResp.requireSuccess()
+            fallbackResp != null -> fallbackResp.requireSuccess()
+            else -> throw (primaryAttempt.exceptionOrNull() ?: java.io.IOException("歌单列表请求失败，请检查网络后重试"))
+        }
+    }
 
     val topTotalVer = response.data.text("total_ver")?.toLongOrNull()
         ?: response.body.text("total_ver")?.toLongOrNull()

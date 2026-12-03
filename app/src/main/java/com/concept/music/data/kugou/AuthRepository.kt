@@ -2,6 +2,8 @@ package com.concept.music.data.kugou
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Clock
 import java.util.Base64
 
@@ -11,16 +13,17 @@ class AuthRepository(
     private val clock: Clock = Clock.systemUTC(),
     private val qqQrGateway: QqQrAuthGateway = DirectQqQrAuthGateway()
 ) {
+    private val registerDeviceMutex = Mutex()
 
     /**
      * [PROTO-02] 概念版设备注册 (对齐 MakcRe/KuGouMusicApi register_dev.js)
      * 首选通道请求 https://userservice.kugou.com/risk/v2/r_register_dev (playlistAesEncrypt + rsaPkcs1 + playlistAesDecrypt)，
-     * 回退兼容 /v1/register_dev 与 /risk/v1/r_register_dev，当远端风控接口不可达时使用设备特征指纹生成合规 24 位 DFID。
+     * 回退兼容 /v1/register_dev 与 /risk/v1/r_register_dev；通过单飞互斥锁防止冷启动并发重复注册，未注册成功时严格保持 "-"。
      */
-    suspend fun registerDevice(forceRefresh: Boolean = false): String? {
+    suspend fun registerDevice(forceRefresh: Boolean = false): String? = registerDeviceMutex.withLock {
         val current = store.device()
         if (!forceRefresh && store.isDfidRegistered() && current.dfid.isNotBlank() && current.dfid != "-") {
-            return current.dfid
+            return@withLock current.dfid
         }
         val nowSec = clock.instant().epochSecond
         val activeUserId = store.activeId() ?: "0"
@@ -155,12 +158,12 @@ class AuthRepository(
 
         if (!remoteDfid.isNullOrBlank() && remoteDfid != "-") {
             store.saveDfid(remoteDfid)
-            return remoteDfid
+            return@withLock remoteDfid
         }
 
         // 对齐 MakcRe/KuGouMusicApi util/request.js: 未能从风控服务端注册到真实 dfid 时保持 "-"，
         // 绝不将本地伪造的 2... 字符串标记为已注册，避免触发酷狗网关 20028 安全验证拦截
-        return current.dfid.takeIf { store.isDfidRegistered() && it.isNotBlank() && it != "-" } ?: "-"
+        current.dfid.takeIf { store.isDfidRegistered() && it.isNotBlank() && it != "-" } ?: "-"
     }
 
     /**

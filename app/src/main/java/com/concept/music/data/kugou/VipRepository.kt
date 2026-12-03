@@ -46,11 +46,22 @@ class VipRepository(private val transport: KugouTransport, private val accounts:
             accounts.ensureCurrent(context)
             mutable.update { it.copy(snapshot = vip, fresh = true, error = null) }
             if (vip.isVip) onVipActivated()
-            val history = records(context)
+            val history = suspendRunCatching { records(context) }.getOrNull()
             accounts.ensureCurrent(context)
-            mutable.update { it.copy(records = history) }
+            if (history != null) {
+                mutable.update { it.copy(records = history) }
+            }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { accounts.ensureCurrent(context); mutable.update { it.copy(fresh = false, error = "权益尚未完整刷新：${e.message}") } }
+        catch (e: Exception) {
+            accounts.ensureCurrent(context)
+            val hasCheckedSnapshot = mutable.value.snapshot.checked
+            mutable.update {
+                it.copy(
+                    fresh = false,
+                    error = if (hasCheckedSnapshot) null else "权益尚未完整刷新：${e.message}"
+                )
+            }
+        }
     }
     private fun confirmed(day: String, vip: VipSnapshot, records: List<VipDayRecord>): Boolean =
         records.any { it.day == day && it.received && it.type.lowercase() == "svip" } && vip.active("svip")

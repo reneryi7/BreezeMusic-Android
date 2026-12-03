@@ -54,8 +54,10 @@ object VipManager {
         device = store::device
         auth = AuthRepository(transport, store)
         accounts = AccountRepository(store, auth, transport)
-        verification = VerificationCoordinator(transport)
-        music = MusicApiRepository(transport, accounts, store::device)
+        verification = VerificationCoordinator(transport, store::device)
+        music = MusicApiRepository(transport, accounts, store::device).apply {
+            ensureDfid = { auth.registerDevice(forceRefresh = false) }
+        }
         vip = VipRepository(
             transport = transport,
             accounts = accounts,
@@ -86,7 +88,10 @@ object VipManager {
         ListeningGradeManager.initialize(appCtx)
 
         initScope.launch {
-            // 在进程启动初期（系统图标动画尚未结束前）于 IO 线程并发预热首页/歌单磁盘快照、推荐偏好、AndroidKeyStore 会话与风控凭证
+            // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册，并水合磁盘快照与 KeyStore 会话
+            val dfidJob = if (!store.isDfidRegistered() || store.device().dfid == "-") {
+                launch { runCatching { auth.registerDevice(forceRefresh = false) } }
+            } else null
             val activeUid = runCatching { store.activeId() }.getOrNull()
             launch {
                 runCatching {
@@ -103,9 +108,7 @@ object VipManager {
             runCatching {
                 activeUid?.let { uid -> store.session(uid) }
             }
-            if (!store.isDfidRegistered() || store.device().dfid == "-") {
-                runCatching { auth.registerDevice(forceRefresh = true) }
-            }
+            dfidJob?.join()
         }
     }
 

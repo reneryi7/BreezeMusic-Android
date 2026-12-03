@@ -2,6 +2,8 @@ package com.concept.music.data.kugou
 
 import com.concept.music.data.model.Song
 import com.google.gson.JsonObject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -635,5 +637,260 @@ class KugouProtocolTest {
             "迁移后的 resolvedHash 应来自合法替身而非旧失效 Hash",
             migratedResult.resolvedHash.startsWith("bbbb")
         )
+    }
+
+    @Test fun apiResponseNormalizesErrorKeysSkipsBlankShortCircuitAndSupportsNestedStatus() {
+        // 1. 当 error_msg 为空串 "" 且实际错误信息在 errmsg / error 中时，不得被空串短路或落入“酷狗接口未确认成功”
+        val blankShortCircuitJson = com.google.gson.JsonParser.parseString(
+            """{"status":0,"error_code":30001,"error_msg":"","errmsg":"参数签名校验未通过"}"""
+        ).asJsonObject
+        val r1 = ApiResponse(blankShortCircuitJson)
+        assertFalse(r1.success)
+        try {
+            r1.requireSuccess()
+            fail("应当抛出 ApiFailure")
+        } catch (e: ApiFailure) {
+            assertEquals(30001, e.code)
+            assertEquals("参数签名校验未通过", e.message)
+            assertFalse(e.message.orEmpty().contains("未确认"))
+        }
+
+        // 2. 20028 风控常以 error 字段下发描述，且 ssa_code 可能位于 JSON 体中
+        val riskJson = com.google.gson.JsonParser.parseString(
+            """{"status":0,"errcode":20028,"error":"本次请求需要验证","ssa_code":"evt_body_99"}"""
+        ).asJsonObject
+        val r2 = ApiResponse(riskJson)
+        try {
+            r2.requireSuccess()
+            fail("应当抛出 20028 ApiFailure")
+        } catch (e: ApiFailure) {
+            assertEquals(20028, e.code)
+            assertEquals("本次请求需要验证", e.message)
+            assertEquals("evt_body_99", e.eventId)
+        }
+
+        // 3. 20018 同样应被识别为需要自动续期的会话错误，HTTP 502 无错误文案时应给出明确网关状态说明
+        val tokenErr = ApiFailure(20018, "token expired")
+        assertTrue(tokenErr.invalidSession)
+        val gw502 = ApiResponse(JsonObject(), httpCode = 502)
+        assertTrue(gw502.resolveErrorMessage().contains("502"))
+        assertFalse(gw502.resolveErrorMessage().contains("酷狗接口未确认成功"))
+
+        // 4. 外层网关包装 {"data":{"status":1,"info":[]}} 应被正确识别为成功
+        val wrappedOk = ApiResponse(
+            com.google.gson.JsonParser.parseString("""{"data":{"status":1,"info":[]}}""").asJsonObject
+        )
+        assertTrue(wrappedOk.success)
+        assertSame(wrappedOk, wrappedOk.requireSuccess())
+    }
+
+    @Test fun transportFailoverSwitchesOnGateway5xxAnd429WhilePreservingDeterministic20028() {
+        assertEquals("单主机并发上限应收敛至 8 以防网关瞬时限流", 8, NetworkClientProvider.sharedDispatcher.maxRequestsPerHost)
+
+        // HTTP 502 / 429 / 空响应应触发备用网关容灾
+        assertTrue(DirectKugouTransport.shouldFailoverToNextEndpoint(ApiResponse(JsonObject(), httpCode = 502)))
+        assertTrue(DirectKugouTransport.shouldFailoverToNextEndpoint(ApiResponse(JsonObject(), httpCode = 429)))
+        assertTrue(DirectKugouTransport.shouldFailoverToNextEndpoint(ApiResponse(JsonObject(), httpCode = 200)))
+
+        // 明确的业务状态码（20028 安全验证、20010/20018 登录态失效）绝不重复盲目打备用网关
+        val challenge403 = ApiResponse(
+            com.google.gson.JsonParser.parseString("""{"status":0,"error_code":20028,"error":"需要验证"}""").asJsonObject,
+            ssaCode = "ssa_1",
+            httpCode = 403
+        )
+        assertFalse(DirectKugouTransport.shouldFailoverToNextEndpoint(challenge403))
+        val invalidTokenResp = ApiResponse(
+            com.google.gson.JsonParser.parseString("""{"status":0,"error_code":20018}""").asJsonObject,
+            httpCode = 200
+        )
+        assertFalse(DirectKugouTransport.shouldFailoverToNextEndpoint(invalidTokenResp))
+
+        // kugouvip.kugou.com 与 verifyservice.kugou.com 均应具备 gateway + gatewayretry 备份路由
+        val vipEndpoints = DirectKugouTransport.buildCandidateEndpoints("https://kugouvip.kugou.com", emptyMap(), allowCleartextFallback = false)
+        assertTrue(vipEndpoints.size >= 3)
+        assertTrue(vipEndpoints.any { it.first == "https://gateway.kugou.com" && it.second["x-router"] == "kugouvip.kugou.com" })
+        assertTrue(vipEndpoints.any { it.first == "https://gatewayretry.kugou.com" && it.second["x-router"] == "kugouvip.kugou.com" })
+
+        val verifyEndpoints = DirectKugouTransport.buildCandidateEndpoints("https://verifyservice.kugou.com", emptyMap(), allowCleartextFallback = false)
+        assertTrue(verifyEndpoints.size >= 3)
+        assertTrue(verifyEndpoints.any { it.first == "https://verifyservice.kugou.com" })
+    }
+
+    @Test fun verificationCoordinatorExecuteTargetsVerifyServiceHostWithRealDeviceMid() = kotlinx.coroutines.test.runTest {
+        var capturedVerifyInfoHost = ""
+        var capturedVerifyInfoClientVer = ""
+        var capturedVerifySubmitHost = ""
+        var capturedVerifySubmitPk = ""
+
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse {
+                return when {
+                    path.endsWith("get_verify_info") -> {
+                        capturedVerifyInfoHost = host
+                        capturedVerifyInfoClientVer = query["clientver"].orEmpty()
+                        ApiResponse(com.google.gson.JsonParser.parseString("""{"status":1,"data":{"v_type":93}}""").asJsonObject)
+                    }
+                    path.endsWith("verify_user_info") -> {
+                        capturedVerifySubmitHost = host
+                        capturedVerifySubmitPk = body?.text("pk").orEmpty()
+                        ApiResponse(com.google.gson.JsonParser.parseString("""{"status":1,"error_code":0}""").asJsonObject)
+                    }
+                    else -> ApiResponse(JsonObject())
+                }
+            }
+        }
+        val coordinator = VerificationCoordinator(
+            transport = transport,
+            deviceProvider = { DeviceIdentity("guid_real", "987654321", "Pixel", dfid = "dfid_real_123") }
+        )
+        var attempts = 0
+        val out = coordinator.execute(KugouSession("123", "tok_abc"), interactive = true) {
+            attempts++
+            if (attempts == 1) throw ApiFailure(20028, "需要验证", "evt_2026")
+            "recovered_ok"
+        }
+        assertEquals("recovered_ok", out)
+        assertEquals(2, attempts)
+        assertEquals("https://verifyservice.kugou.com", capturedVerifyInfoHost)
+        assertEquals("11510", capturedVerifyInfoClientVer)
+        assertEquals("https://verifyservice.kugou.com", capturedVerifySubmitHost)
+        assertTrue(capturedVerifySubmitPk.isNotBlank() && capturedVerifySubmitPk == capturedVerifySubmitPk.uppercase())
+    }
+
+    @Test fun playbackResolverNeverSynthesizesFakeMd5DfidAndUsesSingleFlightRegistration() = kotlinx.coroutines.test.runTest {
+        var registerCalls = 0
+        val store = object : SessionStore by MemoryStore() {
+            var currentDfid = "-"
+            var registered = false
+            override fun device() = DeviceIdentity("g_boot", "10086", "dev", dfid = currentDfid)
+            override fun isDfidRegistered() = registered
+            override fun saveDfid(dfid: String) {
+                currentDfid = dfid
+                registered = true
+            }
+        }
+        val capturedPrivDfids = mutableListOf<String>()
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun requestRawBytes(
+                path: String, session: KugouSession?, query: Map<String, String>, rawBody: String?,
+                host: String, method: String, headers: Map<String, String>, sign: Boolean,
+                includeDefaultParams: Boolean, device: DeviceIdentity?
+            ): ByteArray {
+                if (path == "/risk/v2/r_register_dev") {
+                    registerCalls++
+                    kotlinx.coroutines.delay(50L)
+                    return """{"status":1,"data":{"dfid":"dfid_server_real_88"}}""".toByteArray(Charsets.UTF_8)
+                }
+                return ByteArray(0)
+            }
+
+            override suspend fun callAdvanced(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+                sign: Boolean, includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v6/priv_url") {
+                    capturedPrivDfids += query["dfid"].orEmpty()
+                    val mockPriv = """{"status":1,"priv_status":1,"file_size":8000000,"bitrate":320,"extname":"mp3","url":["https://vip.kugou.com/track.mp3"]}"""
+                    return ApiResponse(com.google.gson.JsonParser.parseString(mockPriv).asJsonObject)
+                }
+                return ApiResponse(JsonObject())
+            }
+        }
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+
+        // 1. 并发调用 registerDevice 只发起一次真实网络请求
+        coroutineScope {
+            val d1 = async { auth.registerDevice(forceRefresh = false) }
+            val d2 = async { auth.registerDevice(forceRefresh = false) }
+            assertEquals("dfid_server_real_88", d1.await())
+            assertEquals("dfid_server_real_88", d2.await())
+        }
+        assertEquals(1, registerCalls)
+
+        // 2. 当远端风控不可达、dfid 仍为 "-" 时，播放解析器必须严格传 "-"，绝不伪造未注册的 24 位 MD5 字符串
+        store.currentDfid = "-"
+        store.registered = false
+        val offlineDfidRepo = MusicApiRepository(transport, accounts, store::device).apply {
+            ensureDfid = { "-" }
+        }
+        val sampleSong = Song(
+            id = "s_dfid_check",
+            hash = "99991111222233334444555566667777",
+            title = "测试曲目",
+            artist = "测试歌手",
+            durationMs = 200_000L
+        )
+        offlineDfidRepo.resolvePlayback(sampleSong, com.concept.music.data.model.AudioQuality.HIGH)
+        assertEquals(listOf("-"), capturedPrivDfids)
+    }
+
+    @Test fun userPlaylistsFallsBackToDirectServicePathAndCachedSnapshotsDegradeSilently() = kotlinx.coroutines.test.runTest {
+        val store = MemoryStore()
+        var getAllListAttempt = 0
+        var myInfoAttempt = 0
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse {
+                return when (path) {
+                    "/v7/get_all_list" -> {
+                        getAllListAttempt++
+                        ApiResponse(com.google.gson.JsonParser.parseString("""{"status":0,"errcode":50001}""").asJsonObject)
+                    }
+                    "/cloudlist.service/v7/get_all_list" -> {
+                        getAllListAttempt++
+                        ApiResponse(
+                            com.google.gson.JsonParser.parseString(
+                                """{"status":1,"data":{"total_ver":12,"info":[{"listid":2,"name":"我喜欢","is_def":2,"count":8}]}}"""
+                            ).asJsonObject
+                        )
+                    }
+                    "/v3/get_my_info", "/usercenter.kugou.com/v3/get_my_info" -> {
+                        myInfoAttempt++
+                        if (myInfoAttempt <= 2) {
+                            ApiResponse(
+                                com.google.gson.JsonParser.parseString(
+                                    """{"status":1,"data":{"userid":"123","nickname":"微风乐迷","pic":""}}"""
+                                ).asJsonObject
+                            )
+                        } else {
+                            ApiResponse(JsonObject(), httpCode = 503)
+                        }
+                    }
+                    else -> ApiResponse(JsonObject(), httpCode = 503)
+                }
+            }
+        }
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 1. /v7/get_all_list 失败时自动回退 /cloudlist.service/v7/get_all_list 成功拿到歌单
+        val lists = repo.userPlaylists()
+        assertEquals(2, getAllListAttempt)
+        assertEquals(1, lists.size)
+        assertEquals("我喜欢", lists.first().title)
+
+        // 2. 本地已有账号资料快照时，后续静默刷新遭遇 503 抖动不向 UI 暴露报错文案
+        val ctx = accounts.context()!!
+        accounts.refreshProfile(ctx)
+        assertEquals("微风乐迷", accounts.state.value.profile?.nickname)
+        assertNull(accounts.state.value.message)
+
+        myInfoAttempt = 10 // 后续调用全部模拟 503
+        accounts.refreshProfile(ctx)
+        assertEquals("微风乐迷", accounts.state.value.profile?.nickname)
+        assertNull("已有本地资料快照时后台刷新抖动应静默降级", accounts.state.value.message)
     }
 }

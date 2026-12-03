@@ -124,12 +124,14 @@ class SearchViewModel(
             else -> _songTabGroups.value = grouped
         }
 
-        // 后台轻量探测前 6 首命中曲目的同歌手其他录音室版本/官方伴奏版（严格排除 Live 与他人翻唱）
+        // 后台防抖探测前排命中曲目的同歌手其他录音室版本/官方伴奏版（严格排除 Live 与他人翻唱，降低瞬时网关并发峰值）
         versionEnrichJob?.cancel()
         if (grouped.isEmpty()) return
         versionEnrichJob = viewModelScope.launch(Dispatchers.IO) {
-            val candidates = grouped.take(6)
-            val gate = Semaphore(3)
+            delay(280L)
+            if (_query.value.trim() != expectedKeyword) return@launch
+            val candidates = grouped.take(5)
+            val gate = Semaphore(2)
             val enrichedPairs = coroutineScope {
                 candidates.map { grp ->
                     async {

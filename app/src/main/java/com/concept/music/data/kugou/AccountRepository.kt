@@ -82,12 +82,13 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
                 invalidate(context)
             } else {
                 // 当本地存有合法登录凭证且并非会话过期 (invalidSession) 时，容忍 /v5/login_by_token 的瞬时失败并进入 READY 状态，
-                // 避免冷启动因 token 刷新接口偶发波动而卡在 RESTORING 导致每日自动领取 VIP 不触发
+                // 本地已有持久化账号快照时静默降级不弹报错干扰用户，同时避免冷启动卡在 RESTORING 导致每日自动领取 VIP 不触发
                 val hasValidLocalToken = context.session.token.isNotBlank()
+                val hasCachedProfile = state.value.profile != null
                 mutable.update {
                     it.copy(
                         auth = if (hasValidLocalToken) AuthState.READY else it.auth,
-                        message = "会话刷新失败，可重试：${e.message}"
+                        message = if (hasValidLocalToken && hasCachedProfile) null else "会话刷新失败，可重试：${e.message}"
                     )
                 }
             }
@@ -140,10 +141,48 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         try {
             val response = authenticated(context) { session ->
                 val time = clock.instant().epochSecond
-                transport.call("/v3/get_my_info", session, query = mapOf("plat" to "1"), method = "POST",
-                    body = json("visit_time" to time, "usertype" to 1,
-                        "p" to KugouSigner.rsa(KugouSigner.gson.toJson(json("token" to session.token, "clienttime" to time))).uppercase(),
-                        "userid" to session.userId.toLong()), headers = mapOf("x-router" to "usercenter.kugou.com")).requireSuccess()
+                val reqBody = json(
+                    "visit_time" to time,
+                    "usertype" to 1,
+                    "p" to KugouSigner.rsa(KugouSigner.gson.toJson(json("token" to session.token, "clienttime" to time))).uppercase(),
+                    "userid" to session.userId.toLong()
+                )
+                val primary = suspendRunCatching {
+                    transport.call(
+                        "/v3/get_my_info",
+                        session,
+                        query = mapOf("plat" to "1"),
+                        method = "POST",
+                        body = reqBody,
+                        headers = mapOf("x-router" to "usercenter.kugou.com")
+                    )
+                }
+                primary.exceptionOrNull()?.let { ex ->
+                    if (ex is ApiFailure && ex.invalidSession) throw ex
+                }
+                val primaryResp = primary.getOrNull()
+                if (primaryResp != null && (primaryResp.code == 20010 || primaryResp.code == 20018)) {
+                    primaryResp.requireSuccess()
+                }
+                if (primaryResp != null && primaryResp.success) {
+                    primaryResp
+                } else {
+                    val fallbackResp = suspendRunCatching {
+                        transport.call(
+                            "/usercenter.kugou.com/v3/get_my_info",
+                            session,
+                            query = mapOf("plat" to "1"),
+                            method = "POST",
+                            body = reqBody
+                        )
+                    }.getOrNull()
+                    when {
+                        fallbackResp != null && fallbackResp.success -> fallbackResp
+                        primaryResp != null -> primaryResp.requireSuccess()
+                        fallbackResp != null -> fallbackResp.requireSuccess()
+                        else -> throw (primary.exceptionOrNull() ?: java.io.IOException("个人资料加载失败"))
+                    }
+                }
             }
             ensureCurrent(context)
             val data = response.data
@@ -167,6 +206,15 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
                 ListeningGradeManager.onOfficialProfileSynced(context.session.userId, officialMinutes, officialLevel)
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { ensureCurrent(context); mutable.update { it.copy(profileFresh = false, message = "资料尚未刷新：${e.message}") } }
+        catch (e: Exception) {
+            ensureCurrent(context)
+            val hasCachedProfile = state.value.profile != null
+            mutable.update {
+                it.copy(
+                    profileFresh = false,
+                    message = if (hasCachedProfile) null else "资料尚未刷新：${e.message}"
+                )
+            }
+        }
     }
 }

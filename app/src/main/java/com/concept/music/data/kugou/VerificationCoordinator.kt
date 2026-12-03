@@ -12,7 +12,10 @@ import java.util.UUID
 data class VerificationRequest(val id: String, val type: Int, val txAppId: String, val message: String)
 data class VerificationAnswer(val code: String, val sid: String, val edt: String)
 
-class VerificationCoordinator(private val transport: KugouTransport) {
+class VerificationCoordinator(
+    private val transport: KugouTransport,
+    private val deviceProvider: () -> DeviceIdentity = { DeviceIdentity("0", "0", "Android", dfid = "-") }
+) {
     private val mutex = Mutex()
     private val mutable = MutableStateFlow<VerificationRequest?>(null)
     val pending = mutable.asStateFlow()
@@ -102,43 +105,68 @@ class VerificationCoordinator(private val transport: KugouTransport) {
             if (failure.code != 20028 || failure.eventId.isNullOrBlank() || !interactive) throw failure
             mutex.withLock {
                 guard()
+                val dev = runCatching { deviceProvider() }.getOrDefault(DeviceIdentity("0", "0", "Android", dfid = "-"))
+                val uidStr = session?.userId?.ifBlank { "0" } ?: "0"
+                val uidLong = uidStr.toLongOrNull() ?: 0L
                 val sim = runCatching {
-                    KugouSigner.generateSimulate(mid = "0", userId = session?.userId ?: "0", dfid = "-")
+                    KugouSigner.generateSimulate(
+                        mid = dev.mid.ifBlank { "0" },
+                        userId = uidStr,
+                        dfid = dev.dfid.ifBlank { "-" }
+                    )
                 }.getOrNull()
-                val info = transport.call("/verifyservice/v3/get_verify_info", session, method = "POST", body = json(
-                    "eventid" to failure.eventId, "userid" to (session?.userId?.toLong() ?: 0L), "platid" to 2,
-                    "rtype" to 1, "wasm" to 1, "i" to "", "sid" to (sim?.sid ?: ""), "edt" to (sim?.edt ?: ""))).requireSuccess().data
+                val info = transport.call(
+                    path = "/verifyservice/v3/get_verify_info",
+                    session = session,
+                    host = "https://verifyservice.kugou.com",
+                    method = "POST",
+                    query = mapOf("clientver" to "11510"),
+                    body = json(
+                        "eventid" to failure.eventId,
+                        "userid" to uidLong,
+                        "platid" to 2,
+                        "rtype" to 1,
+                        "wasm" to 1,
+                        "version" to "1.0.21",
+                        "i" to "",
+                        "sid" to (sim?.sid ?: ""),
+                        "edt" to (sim?.edt ?: "")
+                    )
+                ).requireSuccess().data
                 val type = info.number("v_type") ?: error("缺少验证类型")
                 if (type != 32 && sim != null) {
                     // 非短信验证码（如 23 滑块 / 93 行为指纹）优先使用模拟 sid/edt 自动静默通过，免除用户手动弹窗验证
-                    val silentPassed = suspendRunCatching {
-                        val encrypted = KugouSigner.encrypt("{}")
-                        transport.call(
-                            "/v4/verify_user_info",
-                            session,
-                            host = "https://verifyservice.kugou.com",
-                            method = "POST",
-                            query = mapOf("clientver" to "11510"),
-                            body = json(
-                                "eventid" to failure.eventId,
-                                "userid" to (session?.userId?.toLong() ?: 0L),
-                                "platid" to 1,
-                                "v_type" to 93,
-                                "wasm" to 1,
-                                "i" to "",
-                                "sid" to sim.sid,
-                                "edt" to sim.edt,
-                                "verifycode" to "",
-                                "version" to "1.0.21",
-                                "pk" to KugouSigner.rsa(KugouSigner.gson.toJson(json("key" to encrypted.key))).uppercase(),
-                                "params" to encrypted.ciphertext
+                    val candidateSilentTypes = listOf(93, type, 23).distinct()
+                    for (silentType in candidateSilentTypes) {
+                        val silentPassed = suspendRunCatching {
+                            val encrypted = KugouSigner.encrypt("{}")
+                            val resp = transport.call(
+                                "/v4/verify_user_info",
+                                session,
+                                host = "https://verifyservice.kugou.com",
+                                method = "POST",
+                                query = mapOf("clientver" to "11510"),
+                                body = json(
+                                    "eventid" to failure.eventId,
+                                    "userid" to uidLong,
+                                    "platid" to 1,
+                                    "v_type" to silentType,
+                                    "wasm" to 1,
+                                    "i" to "",
+                                    "sid" to sim.sid,
+                                    "edt" to sim.edt,
+                                    "verifycode" to "",
+                                    "version" to "1.0.21",
+                                    "pk" to KugouSigner.rsa(KugouSigner.gson.toJson(json("key" to encrypted.key))).uppercase(),
+                                    "params" to encrypted.ciphertext
+                                )
                             )
-                        ).requireSuccess()
-                        true
-                    }.getOrDefault(false)
-                    if (silentPassed) {
-                        guard()
-                        return@withLock
+                            resp.success || resp.code == 0
+                        }.getOrDefault(false)
+                        if (silentPassed) {
+                            guard()
+                            return@withLock
+                        }
                     }
                 }
                 if (type != 23 && type != 32) throw ApiFailure(20028, "暂不支持此验证类型（$type），请在官方 App 完成验证后重试")
@@ -156,10 +184,10 @@ class VerificationCoordinator(private val transport: KugouTransport) {
                 val encrypted = KugouSigner.encrypt(if (type == 32) KugouSigner.gson.toJson(json("code" to value.code)) else "{}")
                 transport.call("/v4/verify_user_info", session, host = "https://verifyservice.kugou.com", method = "POST",
                     query = mapOf("clientver" to "11510"), body = json("eventid" to failure.eventId,
-                        "userid" to (session?.userId?.toLong() ?: 0L), "platid" to 2, "v_type" to type, "wasm" to 1,
+                        "userid" to uidLong, "platid" to 2, "v_type" to type, "wasm" to 1,
                         "i" to "", "sid" to value.sid, "edt" to value.edt,
                         (if (type == 32) "code" else "verifycode") to value.code,
-                        "pk" to KugouSigner.rsa(KugouSigner.gson.toJson(json("key" to encrypted.key))),
+                        "pk" to KugouSigner.rsa(KugouSigner.gson.toJson(json("key" to encrypted.key))).uppercase(),
                         "params" to encrypted.ciphertext)).requireSuccess()
                 guard()
             }

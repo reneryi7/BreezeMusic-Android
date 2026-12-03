@@ -135,8 +135,12 @@ class HomeViewModel : ViewModel() {
 
             hydrateFromLocalCache(initialUserId)
             loadedUser = initialUserId
-            hasInitialLoaded = true
-            refresh(isBackgroundRevalidate = hasAnyContentLoaded(), allowWhileRestoring = true)
+            val hasCachedAtBoot = hasAnyContentLoaded()
+            val deferUntilRestoreFinishes = accountState.value.auth == AuthState.RESTORING && hasCachedAtBoot
+            hasInitialLoaded = !deferUntilRestoreFinishes
+            if (!deferUntilRestoreFinishes) {
+                refresh(isBackgroundRevalidate = hasCachedAtBoot, allowWhileRestoring = true)
+            }
 
             // 监听设置页/云端偏好变更，实时联动模式徽章与猜你喜欢曲池（不影响每日推荐官方完整 30 首）
             launch {
@@ -328,7 +332,7 @@ class HomeViewModel : ViewModel() {
             if (!isBackgroundRevalidate) {
                 _loading.value = true
             } else {
-                delay(60L)
+                delay(120L)
             }
             _error.value = null
             try {
@@ -347,7 +351,7 @@ class HomeViewModel : ViewModel() {
                     }
                 }
                 val fmJob = launch {
-                    if (isBackgroundRevalidate) delay(30L)
+                    if (isBackgroundRevalidate) delay(180L)
                     val activePool = _fmSongPoolId.value
                     val fm = fetchPersonalizedFmBatch(
                         userId = currentUserId,
@@ -366,7 +370,7 @@ class HomeViewModel : ViewModel() {
                 val isCarFlavor = com.concept.music.BuildConfig.IS_CAR_FLAVOR
                 val newSongJob = if (!isCarFlavor) {
                     launch {
-                        if (isBackgroundRevalidate) delay(60L)
+                        if (isBackgroundRevalidate) delay(320L)
                         val period = _selectedNewSongPeriod.value
                         if (_currentNewSongs.value.isEmpty()) {
                             _newSongsLoading.value = true
@@ -383,7 +387,7 @@ class HomeViewModel : ViewModel() {
                     }
                 } else null
                 val radioJob = launch {
-                    if (isCarFlavor) delay(1_200L) else if (isBackgroundRevalidate) delay(90L)
+                    if (isCarFlavor) delay(1_200L) else if (isBackgroundRevalidate) delay(460L)
                     val radios = runCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && radios.isNotEmpty()) {
                         if (_fmChannels.value.map { it.id } != radios.map { it.id }) {
@@ -393,7 +397,7 @@ class HomeViewModel : ViewModel() {
                     }
                 }
                 val rankJob = launch {
-                    if (isCarFlavor) delay(1_600L) else if (isBackgroundRevalidate) delay(120L)
+                    if (isCarFlavor) delay(1_600L) else if (isBackgroundRevalidate) delay(600L)
                     val rankList = runCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && rankList.isNotEmpty()) {
                         if (_ranks.value.map { it.rankId } != rankList.map { it.rankId }) {

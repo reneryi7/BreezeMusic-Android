@@ -395,8 +395,7 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
     preferredQuality: AudioQuality
 ): PlaybackResult? {
     val d = device()
-    val effectiveDfid = d.dfid.takeIf { it.isNotBlank() && it != "-" }
-        ?: KugouSigner.md5("kg_lite_${d.guid}_${d.mid}").take(24)
+    val effectiveDfid = resolveEffectiveDfid()
 
     val cachedSpecs = listOf(song.id, song.hash, song.hash128, song.hash320, song.hashFlac, song.hashHiRes)
         .map { it.trim().lowercase() }
@@ -671,8 +670,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
     previewFallback: PlaybackResult? = null
 ): PlaybackResult {
     val d = device()
-    val effectiveDfid = d.dfid.takeIf { it.isNotBlank() && it != "-" }
-        ?: KugouSigner.md5("kg_lite_${d.guid}_${d.mid}").take(24)
+    val effectiveDfid = resolveEffectiveDfid()
     val userId = session?.userId?.takeIf { it.isNotBlank() } ?: "0"
     val token = session?.token.orEmpty()
     val vipToken = session?.vipToken?.takeIf { it.isNotBlank() } ?: token

@@ -149,6 +149,13 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
         }
 
+        // 未命中本地音频缓存、确需联网解析播放链接时，若账号正处于冷启动 RESTORING 刷新阶段，轻量避让最多 600ms 避免新旧 Token 并发撞车
+        var waitedMs = 0L
+        while (waitedMs < 600L && VipManager.accounts.state.value.auth == com.concept.music.data.kugou.AuthState.RESTORING) {
+            delay(40L)
+            waitedMs += 40L
+        }
+
         val savedQualityName = prefs.getString("preferred_quality_v2", com.concept.music.data.model.AudioQuality.HIGH.name)
             ?: com.concept.music.data.model.AudioQuality.HIGH.name
         val savedQuality = runCatching { com.concept.music.data.model.AudioQuality.valueOf(savedQualityName) }
