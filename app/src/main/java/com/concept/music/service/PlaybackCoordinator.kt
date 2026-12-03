@@ -35,6 +35,213 @@ object PlaybackCoordinator {
     private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val ioScope = CoroutineScope(SupervisorJob() + persistDispatcher)
 
+    private const val QUEUE_STORAGE_DIR_NAME = "playback_queues"
+    private val SAFE_SCOPE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_\\-]")
+
+    /**
+     * 短期内刚解析过的酷狗防盗链 URL 安全复用窗口（15 分钟）：
+     * 配合 SimpleCache 已落盘的流头与断点窗口，支持热重启/短暂切出重进时零网络等待秒起播。
+     */
+    internal const val FRESH_RESOLVED_URL_MAX_AGE_MS = 15L * 60L * 1000L
+
+    /**
+     * 统一的持久化曲目恢复清洗规则（供 Application 并发预热、ViewModel 恢复与后台协调器共用）：
+     * 确保伪 Hi-Res 降级后的有效音质列表与 Hash 在全链路 100% 一致，杜绝预热与正式起播 Cache Key 错位双发请求。
+     */
+    fun sanitizePersistedStartupSong(rawSong: Song): Song {
+        val s = rawSong.sanitizeFromJson()
+        if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
+        val realHiRes = s.hashHiRes.isNotBlank() &&
+            !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
+            !s.hashHiRes.equals(s.hash128, ignoreCase = true)
+        if (realHiRes) return s
+        val flacFallback = s.hashFlac.ifBlank { s.hashHiRes }
+        val cleanedQualities = s.effectiveQualities.filter { it != AudioQuality.HI_RES }.let { q ->
+            if (flacFallback.isNotBlank() && AudioQuality.LOSSLESS !in q) q + AudioQuality.LOSSLESS else q
+        }.ifEmpty { listOf(AudioQuality.STANDARD) }
+        return s.copy(
+            hashHiRes = "",
+            hashFlac = flacFallback,
+            isHiRes = false,
+            isLossless = flacFallback.isNotBlank() || (s.isLossless && !s.isHiRes),
+            availableQualities = cleanedQualities
+        )
+    }
+
+    /**
+     * 统一的网络感知有效音质解析（仅在明确处于蜂窝移动网络且未连接 Wi-Fi/以太网时按开关将无损降级为 320K）：
+     * 规避 VPN 隧道或冷启动瞬态 activeNetwork 为空导致的音质误降级与预热失配。
+     */
+    fun resolveStartupNetworkAwareQuality(
+        context: Context?,
+        preferred: AudioQuality,
+        wifiOnlyLossless: Boolean
+    ): AudioQuality {
+        if (!wifiOnlyLossless || preferred <= AudioQuality.HIGH || context == null) {
+            return preferred
+        }
+        return runCatching {
+            val appCtx = context.applicationContext ?: context
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return@runCatching preferred
+            val net = cm.activeNetwork ?: return@runCatching preferred
+            val caps = cm.getNetworkCapabilities(net) ?: return@runCatching preferred
+            val isMeteredCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (isMeteredCellular) AudioQuality.HIGH else preferred
+        }.getOrDefault(preferred)
+    }
+
+    private fun resolveQueueStorageDir(context: Context?): java.io.File? {
+        if (context == null) return null
+        return runCatching {
+            val base = context.applicationContext?.filesDir ?: context.filesDir ?: return@runCatching null
+            java.io.File(base, QUEUE_STORAGE_DIR_NAME).apply {
+                if (!exists()) mkdirs()
+            }
+        }.getOrNull()
+    }
+
+    private fun queueFileForScope(dir: java.io.File, prefix: String, userScopeKey: String): java.io.File {
+        val safeScope = userScopeKey.ifBlank { "guest" }.replace(SAFE_SCOPE_FILE_KEY_REGEX, "_")
+        return java.io.File(dir, "${prefix}_${safeScope}.json")
+    }
+
+    private fun writeTextAtomically(target: java.io.File, content: String) {
+        val tmp = java.io.File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content, Charsets.UTF_8)
+            runCatching { tmp.delete() }
+        }
+    }
+
+    /**
+     * 主线程 O(1) 轻量检测是否存在待恢复的队列或历史队列（仅检查文件长度或旧版遗留 Prefs 键，零大文本读取开销）
+     */
+    fun hasPersistedQueueOrRecent(
+        context: Context?,
+        prefs: SharedPreferences,
+        userId: String?
+    ): Boolean {
+        val scopeKey = userId ?: "guest"
+        val dir = resolveQueueStorageDir(context)
+        if (dir != null) {
+            val qFile = queueFileForScope(dir, "queue", scopeKey)
+            val rFile = queueFileForScope(dir, "recent_queues", scopeKey)
+            if ((qFile.exists() && qFile.length() > 2L) || (rFile.exists() && rFile.length() > 2L)) {
+                return true
+            }
+        }
+        if (prefs.contains("saved_queue_json_$scopeKey") || prefs.contains("saved_recent_queues_json_$scopeKey")) {
+            return true
+        }
+        return userId == null && (prefs.contains("saved_queue_json") || prefs.contains("saved_recent_queues_json"))
+    }
+
+    /**
+     * 从独立队列文件读取当前队列 JSON；若升级后首次启动仅旧版 SharedPreferences 含有数据，
+     * 自动无缝回退读取并异步迁移至独立文件、清理 SharedPreferences 巨型键。
+     */
+    fun readPersistedQueueJson(
+        context: Context?,
+        prefs: SharedPreferences,
+        userId: String?
+    ): String? {
+        val scopeKey = userId ?: "guest"
+        val dir = resolveQueueStorageDir(context)
+        if (dir != null) {
+            val qFile = queueFileForScope(dir, "queue", scopeKey)
+            if (qFile.exists()) {
+                val text = runCatching { qFile.readText(Charsets.UTF_8) }.getOrNull()
+                if (!text.isNullOrBlank()) return text
+            }
+        }
+        val legacy = prefs.getString("saved_queue_json_$scopeKey", null)
+            ?: if (userId == null) prefs.getString("saved_queue_json", null) else null
+        if (!legacy.isNullOrBlank() && dir != null) {
+            ioScope.launch {
+                runCatching {
+                    writeTextAtomically(queueFileForScope(dir, "queue", scopeKey), legacy)
+                    prefs.edit()
+                        .remove("saved_queue_json_$scopeKey")
+                        .apply { if (userId == null) remove("saved_queue_json") }
+                        .apply()
+                }
+            }
+        }
+        return legacy
+    }
+
+    /**
+     * 从独立文件读取最近 5 组历史队列 JSON（支持旧版 SharedPreferences 自动平滑迁移瘦身）
+     */
+    fun readPersistedRecentQueuesJson(
+        context: Context?,
+        prefs: SharedPreferences,
+        userId: String?
+    ): String? {
+        val scopeKey = userId ?: "guest"
+        val dir = resolveQueueStorageDir(context)
+        if (dir != null) {
+            val rFile = queueFileForScope(dir, "recent_queues", scopeKey)
+            if (rFile.exists()) {
+                val text = runCatching { rFile.readText(Charsets.UTF_8) }.getOrNull()
+                if (!text.isNullOrBlank()) return text
+            }
+        }
+        val legacy = prefs.getString("saved_recent_queues_json_$scopeKey", null)
+            ?: if (userId == null) prefs.getString("saved_recent_queues_json", null) else null
+        if (!legacy.isNullOrBlank() && dir != null) {
+            ioScope.launch {
+                runCatching {
+                    writeTextAtomically(queueFileForScope(dir, "recent_queues", scopeKey), legacy)
+                    prefs.edit()
+                        .remove("saved_recent_queues_json_$scopeKey")
+                        .apply { if (userId == null) remove("saved_recent_queues_json") }
+                        .apply()
+                }
+            }
+        }
+        return legacy
+    }
+
+    /**
+     * 在单线程持久化 IO 协程内将大体积队列 JSON 写入独立文件（仅在无 filesDir 的纯 JVM 测试环境中回退至 SharedPreferences），
+     * 并主动剥离 concept_player_prefs 中的巨型 JSON 字段，根治 awaitLoadedLocked 主线程卡顿与每 5 秒进度保存写放大。
+     */
+    fun writePersistedQueuePayloadsInIo(
+        context: Context?,
+        editor: SharedPreferences.Editor,
+        userScopeKey: String,
+        queueJson: String?,
+        recentJson: String? = null
+    ) {
+        val dir = resolveQueueStorageDir(context)
+        if (dir != null) {
+            if (queueJson != null) {
+                runCatching { writeTextAtomically(queueFileForScope(dir, "queue", userScopeKey), queueJson) }
+            }
+            if (recentJson != null) {
+                runCatching { writeTextAtomically(queueFileForScope(dir, "recent_queues", userScopeKey), recentJson) }
+            }
+            editor.remove("saved_queue_json_$userScopeKey")
+            editor.remove("saved_recent_queues_json_$userScopeKey")
+            editor.remove("saved_queue_json")
+            editor.remove("saved_recent_queues_json")
+        } else {
+            if (queueJson != null) {
+                editor.putString("saved_queue_json_$userScopeKey", queueJson)
+                if (userScopeKey == "guest") editor.putString("saved_queue_json", queueJson) else editor.remove("saved_queue_json")
+            }
+            if (recentJson != null) {
+                editor.putString("saved_recent_queues_json_$userScopeKey", recentJson)
+                if (userScopeKey == "guest") editor.putString("saved_recent_queues_json", recentJson) else editor.remove("saved_recent_queues_json")
+            }
+        }
+    }
+
     @Volatile
     var onTogglePlayDelegate: (() -> Boolean)? = null
 
@@ -84,7 +291,9 @@ object PlaybackCoordinator {
         persistAsync(prefs) {
             val cleanQueue = queue.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
             val qJson = KugouSigner.gson.toJson(cleanQueue)
-            putString("saved_queue_json_$userScopeKey", qJson)
+            val cleanCur = if (resolvedSong.isLocalSong) resolvedSong else resolvedSong.copy(playUrl = "")
+            putString("saved_current_song_json_$userScopeKey", KugouSigner.gson.toJson(cleanCur))
+            writePersistedQueuePayloadsInIo(appCtx, this, userScopeKey, queueJson = qJson)
             putInt("saved_current_index_$userScopeKey", idx)
             putLong("saved_position_ms_$userScopeKey", 0L)
             putInt("saved_current_index", idx)
@@ -164,16 +373,16 @@ object PlaybackCoordinator {
             VipManager.accounts.state.value.currentId ?: "guest"
         }.getOrDefault("guest")
 
+        val activeUid = userScopeKey.takeIf { it != "guest" }
         val queue: List<Song> = cachedQueue.ifEmpty {
-            val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
-                ?: prefs.getString("saved_queue_json", null)
+            val queueJson = readPersistedQueueJson(appCtx, prefs, activeUid)
             if (queueJson.isNullOrBlank()) {
                 emptyList()
             } else {
                 runCatching {
                     val type = object : TypeToken<List<Song>>() {}.type
                     KugouSigner.gson.fromJson<List<Song>>(queueJson, type)
-                        ?.map { it.sanitizeFromJson() }
+                        ?.map { sanitizePersistedStartupSong(it) }
                         .orEmpty()
                 }.getOrDefault(emptyList())
             }
@@ -318,16 +527,16 @@ object PlaybackCoordinator {
         val prefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
         val userScopeKey = VipManager.accounts.state.value.currentId ?: "guest"
 
+        val activeUid = userScopeKey.takeIf { it != "guest" }
         val queue: List<Song> = cachedQueue.ifEmpty {
-            val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
-                ?: prefs.getString("saved_queue_json", null)
+            val queueJson = readPersistedQueueJson(appCtx, prefs, activeUid)
             if (queueJson.isNullOrBlank()) {
                 emptyList()
             } else {
                 runCatching {
                     val type = object : TypeToken<List<Song>>() {}.type
                     KugouSigner.gson.fromJson<List<Song>>(queueJson, type)
-                        ?.map { it.sanitizeFromJson() }
+                        ?.map { sanitizePersistedStartupSong(it) }
                         .orEmpty()
                 }.getOrDefault(emptyList())
             }
@@ -366,19 +575,11 @@ object PlaybackCoordinator {
             )
         }.getOrDefault(AudioQuality.HIGH)
         val wifiOnlyLossless = prefs.getBoolean("wifi_only_lossless", false)
-        val isOnCellular = runCatching {
-            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-            caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-        }.getOrDefault(false)
-        val effectiveQuality = if (wifiOnlyLossless && isOnCellular &&
-            (savedQuality == AudioQuality.LOSSLESS || savedQuality == AudioQuality.HI_RES)
-        ) {
-            AudioQuality.HIGH
-        } else {
-            savedQuality
-        }
+        val effectiveQuality = resolveStartupNetworkAwareQuality(
+            context = appCtx,
+            preferred = savedQuality,
+            wifiOnlyLossless = wifiOnlyLossless
+        )
         val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
         val savedPitch = prefs.getFloat("playback_pitch", 1.0f).coerceIn(0.5f, 2.0f)
         // offsetDelta == 0（车机点火/耳机插拔后台恢复续播当前曲目）时保留熄火前的毫秒级断点进度，切歌时归零

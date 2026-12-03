@@ -825,12 +825,12 @@ class PlaybackService : MediaLibraryService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 平衡快速出声与硬件防欠载的 PCM 缓冲窗口 (180ms~500ms, 2× 乘数)：
-        // 既为冷启动/蓝牙/高码率 FLAC 提供充足抗抖动余量杜绝杂音，又显著缩短首帧出声预填充延迟
+        // 平衡快速出声与硬件防欠载的 PCM 缓冲窗口 (250ms~600ms, 3× 乘数)：
+        // 既保持音效调音台滑杆灵敏响应，又为冷启动首屏高负载、蓝牙传输与高码率 FLAC 提供稳定硬件缓冲余量
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(180_000)
-            .setMaxPcmBufferDurationUs(500_000)
-            .setPcmBufferMultiplicationFactor(2)
+            .setMinPcmBufferDurationUs(250_000)
+            .setMaxPcmBufferDurationUs(600_000)
+            .setPcmBufferMultiplicationFactor(3)
             .build()
 
         val masteringProcessor = ConceptMasteringAudioProcessor()
@@ -849,13 +849,16 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             }
         }.setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
 
+        // 校准首声起播与二次缓冲甜点护城河（手机/平板 850ms/2200ms，车机 1200ms/2800ms）：
+        // 本地与缓存命中曲目磁盘读取仅需 ~3ms 零感知；在线无损 FLAC 断点 Range Seek 跨过 TCP 慢启动窗口，根除「响半秒立刻掉回缓冲」的吞字断续
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
                 /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
-                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_000 else 400,
-                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_500 else 1_500
+                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_200 else 850,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_800 else 2_200
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

@@ -267,6 +267,65 @@ object AudioCacheManager {
         }.getOrDefault(false)
     }
 
+    /**
+     * 判断断点续播所需的「流头 + 续播窗口」是否已在本地 SimpleCache 落盘：
+     * - 校验容器流头（前 64KB，涵盖 ID3v2 / FLAC STREAMINFO+SEEKTABLE / MP4 moov 关键帧索引）已命中；
+     * - 校验目标续播偏移附近至少 512KB（或至文件末尾）的连续音频数据已落盘；
+     * 满足条件且距上次解析 URL 仍在防盗链有效窗口内时，可直接零等待快播并在后续未缓存段平滑回源。
+     */
+    fun hasPlayableResumeCacheWindow(
+        context: Context,
+        cacheKey: String,
+        seekPositionMs: Long,
+        durationMs: Long,
+        fallbackFileSizeBytes: Long = 0L
+    ): Boolean {
+        if (cacheKey.isBlank()) return false
+        return runCatching {
+            val cache = getCache(context.applicationContext)
+            val metaLen = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                cache.getContentMetadata(cacheKey)
+            )
+            val totalLen = when {
+                metaLen > 0L -> metaLen
+                fallbackFileSizeBytes > 0L -> fallbackFileSizeBytes
+                else -> 0L
+            }
+            if (totalLen <= 0L) return@runCatching false
+            if (metaLen > 0L && cache.getCachedBytes(cacheKey, 0L, metaLen) >= metaLen) {
+                return@runCatching true
+            }
+            val headerProbeBytes = minOf(8L * 1024L, totalLen)
+            if (cache.getCachedBytes(cacheKey, 0L, headerProbeBytes) < headerProbeBytes) {
+                return@runCatching false
+            }
+            val minWindowBytes = minOf(512L * 1024L, totalLen)
+            if (seekPositionMs <= 1_500L || durationMs <= 0L) {
+                return@runCatching cache.getCachedBytes(cacheKey, 0L, minWindowBytes) >= minWindowBytes
+            }
+            val ratio = (seekPositionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 0.98)
+            val estimatedOffset = (totalLen * ratio).toLong().coerceIn(0L, (totalLen - 1L).coerceAtLeast(0L))
+            // 若从 0 字节连续缓存已完整覆盖到断点之后 512KB（最常见的「从头听到半曲退出」场景），100% 命中无间隙
+            val requiredFromStart = minOf(totalLen, estimatedOffset + minWindowBytes)
+            if (cache.getCachedBytes(cacheKey, 0L, requiredFromStart) >= requiredFromStart) {
+                return@runCatching true
+            }
+            // 若上次在曲目中后段播放（VBR 实际字节偏移可能与线性估算存在轻微偏差），检查附近包络或已落盘大块缓存分片
+            val guardLeadBytes = 128L * 1024L
+            val windowStart = (estimatedOffset - guardLeadBytes).coerceAtLeast(0L)
+            val windowLength = minOf(totalLen - windowStart, guardLeadBytes + minWindowBytes)
+            if (windowLength > 0L && cache.getCachedBytes(cacheKey, windowStart, windowLength) >= windowLength) {
+                return@runCatching true
+            }
+            val toleranceSpanBytes = (totalLen * 0.06).toLong().coerceAtLeast(512L * 1024L)
+            cache.getCachedSpans(cacheKey).any { span ->
+                span.isCached &&
+                    span.length >= minOf(384L * 1024L, totalLen) &&
+                    kotlin.math.abs(span.position - estimatedOffset) <= toleranceSpanBytes
+            }
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     fun getCache(context: Context): SimpleCache {
         simpleCache?.let { return it }

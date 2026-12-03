@@ -560,42 +560,20 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     )
     syncEffectiveLyricOffsetToBridge()
 
-    // 2. 冷启动续播快路径：优先读 <1KB 单曲快照即时回填 currentSong 并立刻拉起续播，
-    //    避免等待整队列与 5 组历史队列 JSON 全量反序列化拖慢首声起播
+    // 2. 冷启动续播快路径：主线程仅读 <1KB 单曲快照并 O(1) 探测独立队列文件存在性，
+    //    将大体积队列与 5 组历史队列的文件 I/O 及 JSON 反序列化 100% 移出主线程
+    val appCtx = runCatching { getApplication<Application>().applicationContext }.getOrNull()
     val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
-    val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
-        ?: if (currentUser == null) prefs.getString("saved_queue_json", null) else null
-    val recentQueuesJson = prefs.getString("saved_recent_queues_json_$userScopeKey", null)
-        ?: if (currentUser == null) prefs.getString("saved_recent_queues_json", null) else null
     val hasFastSongJson = !fastSongJson.isNullOrBlank() && fastSongJson.trimStart().startsWith("{")
-    val hasQueueJson = !queueJson.isNullOrBlank() && queueJson.trimStart().startsWith("[") && queueJson.trim() != "[]"
-    val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
-    if (!hasFastSongJson && !hasQueueJson && !hasRecentJson) return
+    val hasPersistedQueues = PlaybackCoordinator.hasPersistedQueueOrRecent(appCtx, prefs, currentUser)
+    if (!hasFastSongJson && !hasPersistedQueues) return
 
     val restoreTargetUser = currentUser
     val rawSavedIndex = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
     val savedPosMs = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
 
-    fun sanitizePersistedSong(rawSong: Song): Song {
-        val s = rawSong.sanitizeFromJson()
-        // 云盘曲目与本地曲目保持原始音频规格，豁免伪 Hi-Res 清洗
-        if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
-        val realHiRes = s.hashHiRes.isNotBlank() &&
-            !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
-            !s.hashHiRes.equals(s.hash128, ignoreCase = true)
-        if (realHiRes) return s
-        val flacFallback = s.hashFlac.ifBlank { s.hashHiRes }
-        val cleanedQualities = s.effectiveQualities.filter { it != AudioQuality.HI_RES }.let { q ->
-            if (flacFallback.isNotBlank() && AudioQuality.LOSSLESS !in q) q + AudioQuality.LOSSLESS else q
-        }.ifEmpty { listOf(AudioQuality.STANDARD) }
-        return s.copy(
-            hashHiRes = "",
-            hashFlac = flacFallback,
-            isHiRes = false,
-            isLossless = flacFallback.isNotBlank() || (s.isLossless && !s.isHiRes),
-            availableQualities = cleanedQualities
-        )
-    }
+    fun sanitizePersistedSong(rawSong: Song): Song =
+        PlaybackCoordinator.sanitizePersistedStartupSong(rawSong)
 
     var fastAppliedSongId: String? = null
     if (savedAutoPlay && hasFastSongJson) {
@@ -606,15 +584,18 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             fastAppliedSongId = fastSong.id
             val effectiveFastQuality = fastSong.actualPlayQuality?.takeIf { it in fastSong.effectiveQualities }
                 ?: if (savedQuality in fastSong.effectiveQualities) savedQuality else fastSong.highestQuality
+            val optimisticStartupActive = playerOverride == null
             updatePositionSnapshot(
                 positionMs = savedPosMs,
                 durationMs = fastSong.durationMs,
                 bufferedPositionMs = 0L,
-                isPlaying = false
+                isPlaying = optimisticStartupActive
             )
             mutableState.update { cur ->
                 if (cur.currentSong != null) cur
                 else cur.copy(
+                    loading = optimisticStartupActive,
+                    isPlaying = optimisticStartupActive,
                     currentQualityLabel = if (fastSong.isLocalSong) {
                         formatLocalQualityCapsule(fastSong)
                     } else {
@@ -633,6 +614,8 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     }
 
     viewModelScope.launch(Dispatchers.IO) {
+        val queueJson = PlaybackCoordinator.readPersistedQueueJson(appCtx, prefs, restoreTargetUser)
+        val hasQueueJson = !queueJson.isNullOrBlank() && queueJson.trimStart().startsWith("[") && queueJson.trim() != "[]"
         val restoredQueue: List<Song> = if (hasQueueJson) {
             runCatching {
                 val type = object : TypeToken<List<Song>>() {}.type
@@ -667,30 +650,32 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                     PlaybackCoordinator.syncQueueSnapshot(mergedQueue, matchedIdx, mutableState.value.playMode.name)
                 }
             }
-            // 延后 1.2s 再反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
-            if (hasRecentJson) {
-                delay(1_200L)
-                if (currentUser != restoreTargetUser) return@launch
-                val restoredRecentQueues: List<SavedPlayQueue> = runCatching {
+            // 延后 1.2s 再从独立文件读取并反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
+            delay(1_200L)
+            if (currentUser != restoreTargetUser) return@launch
+            val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
+            val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
+            val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
+                runCatching {
                     val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
                     gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
                 }.getOrDefault(emptyList())
-                val curSnapshot = mutableState.value
-                val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
-                    queue = curSnapshot.playlistQueue,
-                    currentIndex = curSnapshot.currentIndex,
-                    currentActiveId = savedActiveQueueId,
-                    existingRecent = restoredRecentQueues.take(5).map { rq ->
-                        rq.copy(
-                            id = (rq.id as String?) ?: "",
-                            title = (rq.title as String?) ?: "",
-                            songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
-                        )
-                    }
-                )
-                mutableState.update { cur ->
-                    cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
+            } else emptyList()
+            val curSnapshot = mutableState.value
+            val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+                queue = curSnapshot.playlistQueue,
+                currentIndex = curSnapshot.currentIndex,
+                currentActiveId = savedActiveQueueId,
+                existingRecent = restoredRecentQueues.take(5).map { rq ->
+                    rq.copy(
+                        id = (rq.id as String?) ?: "",
+                        title = (rq.title as String?) ?: "",
+                        songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
+                    )
                 }
+            )
+            mutableState.update { cur ->
+                cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
             }
             return@launch
         }
@@ -710,15 +695,18 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
 
         if (savedAutoPlay && restoredSong != null) {
             // 升级后首次无单曲快照时：先落定队列与曲目立即触发起播，再延后解析历史队列
+            val optimisticStartupActive = playerOverride == null
             updatePositionSnapshot(
                 positionMs = initialPos,
                 durationMs = initialDur,
                 bufferedPositionMs = 0L,
-                isPlaying = false
+                isPlaying = optimisticStartupActive
             )
             mutableState.update { cur ->
                 if (cur.currentSong != null || cur.playlistQueue.isNotEmpty()) cur
                 else cur.copy(
+                    loading = optimisticStartupActive,
+                    isPlaying = optimisticStartupActive,
                     currentQualityLabel = if (restoredSong.isLocalSong) {
                         formatLocalQualityCapsule(restoredSong)
                     } else {
@@ -736,33 +724,37 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             withContext(Dispatchers.Main) {
                 scheduleStartupAutoPlayIfEligible()
             }
-            if (hasRecentJson) {
-                delay(1_200L)
-                if (currentUser != restoreTargetUser) return@launch
-                val restoredRecentQueues: List<SavedPlayQueue> = runCatching {
+            delay(1_200L)
+            if (currentUser != restoreTargetUser) return@launch
+            val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
+            val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
+            val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
+                runCatching {
                     val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
                     gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
                 }.getOrDefault(emptyList())
-                val curSnapshot = mutableState.value
-                val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
-                    queue = curSnapshot.playlistQueue,
-                    currentIndex = curSnapshot.currentIndex,
-                    currentActiveId = savedActiveQueueId,
-                    existingRecent = restoredRecentQueues.take(5).map { rq ->
-                        rq.copy(
-                            id = (rq.id as String?) ?: "",
-                            title = (rq.title as String?) ?: "",
-                            songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
-                        )
-                    }
-                )
-                mutableState.update { cur ->
-                    cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
+            } else emptyList()
+            val curSnapshot = mutableState.value
+            val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+                queue = curSnapshot.playlistQueue,
+                currentIndex = curSnapshot.currentIndex,
+                currentActiveId = savedActiveQueueId,
+                existingRecent = restoredRecentQueues.take(5).map { rq ->
+                    rq.copy(
+                        id = (rq.id as String?) ?: "",
+                        title = (rq.title as String?) ?: "",
+                        songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty()
+                    )
                 }
+            )
+            mutableState.update { cur ->
+                cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
             }
             return@launch
         }
 
+        val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
+        val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
         val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
             runCatching {
                 val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
@@ -855,23 +847,26 @@ internal fun MusicPlayerViewModel.persistLastResolvedStartupTrack(
 ) {
     if (songId.isBlank() || url.isBlank() || cacheKey.isBlank()) return
     val userScopeKey = currentUser ?: "guest"
-    prefs.edit()
-        .putString("saved_last_resolved_song_id_$userScopeKey", songId)
-        .putString("saved_last_resolved_url_$userScopeKey", url)
-        .putString("saved_last_resolved_hash_$userScopeKey", resolvedHash)
-        .putString("saved_last_resolved_quality_$userScopeKey", quality.name)
-        .putString("saved_last_resolved_cache_key_$userScopeKey", cacheKey)
-        .putBoolean("saved_last_resolved_free_$userScopeKey", isFreePart)
-        .putInt("saved_last_resolved_bitrate_$userScopeKey", bitrateKbps)
-        .putLong("saved_last_resolved_size_$userScopeKey", fileSizeByte)
-        .putLong("saved_last_resolved_climax_start_$userScopeKey", climaxStartMs)
-        .putLong("saved_last_resolved_climax_end_$userScopeKey", climaxEndMs)
-        .apply()
+    val nowMs = System.currentTimeMillis()
+    PlaybackCoordinator.persistAsync(prefs) {
+        putString("saved_last_resolved_song_id_$userScopeKey", songId)
+        putString("saved_last_resolved_url_$userScopeKey", url)
+        putString("saved_last_resolved_hash_$userScopeKey", resolvedHash)
+        putString("saved_last_resolved_quality_$userScopeKey", quality.name)
+        putString("saved_last_resolved_cache_key_$userScopeKey", cacheKey)
+        putBoolean("saved_last_resolved_free_$userScopeKey", isFreePart)
+        putInt("saved_last_resolved_bitrate_$userScopeKey", bitrateKbps)
+        putLong("saved_last_resolved_size_$userScopeKey", fileSizeByte)
+        putLong("saved_last_resolved_climax_start_$userScopeKey", climaxStartMs)
+        putLong("saved_last_resolved_climax_end_$userScopeKey", climaxEndMs)
+        putLong("saved_last_resolved_at_ms_$userScopeKey", nowMs)
+    }
 }
 
 internal fun MusicPlayerViewModel.tryBuildFullyCachedStartupResult(
     song: Song,
-    preferredQuality: AudioQuality
+    preferredQuality: AudioQuality,
+    seekPositionMs: Long = 0L
 ): com.concept.music.data.kugou.PlaybackResult? {
     if (playerOverride != null || song.isLocalSong) return null
     val userScopeKey = currentUser ?: "guest"
@@ -888,14 +883,29 @@ internal fun MusicPlayerViewModel.tryBuildFullyCachedStartupResult(
     if (savedQuality.ordinal < preferredQuality.ordinal && preferredQuality in song.effectiveQualities) {
         return null
     }
-    if (!AudioCacheManager.isFullyCached(getApplication(), savedCacheKey)) {
-        return null
+    val appCtx = getApplication<Application>()
+    val savedSize = prefs.getLong("saved_last_resolved_size_$userScopeKey", song.fileSizeByte)
+    val fullyCached = AudioCacheManager.isFullyCached(appCtx, savedCacheKey)
+    if (!fullyCached) {
+        val resolvedAtMs = prefs.getLong("saved_last_resolved_at_ms_$userScopeKey", 0L)
+        val urlStillFresh = resolvedAtMs > 0L &&
+            (System.currentTimeMillis() - resolvedAtMs) in 0L..PlaybackCoordinator.FRESH_RESOLVED_URL_MAX_AGE_MS
+        val resumeWindowCached = urlStillFresh && AudioCacheManager.hasPlayableResumeCacheWindow(
+            context = appCtx,
+            cacheKey = savedCacheKey,
+            seekPositionMs = seekPositionMs,
+            durationMs = song.durationMs,
+            fallbackFileSizeBytes = savedSize
+        )
+        if (!resumeWindowCached) {
+            return null
+        }
     }
     return com.concept.music.data.kugou.PlaybackResult(
         url = savedUrl,
         actualQuality = savedQuality,
         bitrateKbps = prefs.getInt("saved_last_resolved_bitrate_$userScopeKey", song.bitrateKbps),
-        fileSizeByte = prefs.getLong("saved_last_resolved_size_$userScopeKey", song.fileSizeByte),
+        fileSizeByte = savedSize,
         isFreePart = prefs.getBoolean("saved_last_resolved_free_$userScopeKey", false),
         resolvedHash = prefs.getString("saved_last_resolved_hash_$userScopeKey", null).orEmpty().ifBlank { song.hash },
         climaxStartMs = prefs.getLong("saved_last_resolved_climax_start_$userScopeKey", song.climaxStartMs),
@@ -907,6 +917,7 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
     val snapshot = mutableState.value
     val userScopeKey = currentUser ?: "guest"
     val latestPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snapshot.currentPositionMs
+    val appCtx = runCatching { getApplication<Application>().applicationContext }.getOrNull()
     PlaybackCoordinator.syncQueueSnapshot(snapshot.playlistQueue, snapshot.currentIndex, snapshot.playMode.name)
     PlaybackCoordinator.persistAsync(prefs) {
         val queueJson = if (snapshot.playlistQueue === lastSerializedQueueRef && lastSerializedQueueJson.isNotBlank()) {
@@ -918,7 +929,6 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
                 lastSerializedQueueJson = it
             }
         }
-        // queueJson cached above
         val recentJson = gson.toJson(
             snapshot.recentQueues.take(5).map { rq ->
                 rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") })
@@ -970,17 +980,15 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
         } else {
             remove("saved_current_song_json_$userScopeKey")
         }
-        putString("saved_queue_json_$userScopeKey", queueJson)
-        putString("saved_recent_queues_json_$userScopeKey", recentJson)
+        PlaybackCoordinator.writePersistedQueuePayloadsInIo(
+            context = appCtx,
+            editor = this,
+            userScopeKey = userScopeKey,
+            queueJson = queueJson,
+            recentJson = recentJson
+        )
         putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
         putLong("saved_position_ms_$userScopeKey", latestPos)
-        if (userScopeKey == "guest") {
-            putString("saved_queue_json", queueJson)
-            putString("saved_recent_queues_json", recentJson)
-        } else {
-            remove("saved_queue_json")
-            remove("saved_recent_queues_json")
-        }
         putString("saved_active_queue_id", snapshot.activeQueueId)
         putInt("saved_current_index", snapshot.currentIndex)
         putLong("saved_position_ms", latestPos)
@@ -991,12 +999,12 @@ internal fun MusicPlayerViewModel.persistPositionOnlyAsync() {
     val snapshot = mutableState.value
     val userScopeKey = currentUser ?: "guest"
     val latestPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snapshot.currentPositionMs
-    prefs.edit()
-        .putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
-        .putLong("saved_position_ms_$userScopeKey", latestPos)
-        .putInt("saved_current_index", snapshot.currentIndex)
-        .putLong("saved_position_ms", latestPos)
-        .apply()
+    PlaybackCoordinator.persistAsync(prefs) {
+        putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
+        putLong("saved_position_ms_$userScopeKey", latestPos)
+        putInt("saved_current_index", snapshot.currentIndex)
+        putLong("saved_position_ms", latestPos)
+    }
 }
 
 /**
@@ -1388,29 +1396,35 @@ internal fun MusicPlayerViewModel.pushWidgetSongSnapshot(
     durationMs: Long,
     clearLyrics: Boolean
 ) {
+    if (playerOverride != null) return
     val next1 = if (queue.size > 1 && currentIndex in queue.indices) {
         queue[(currentIndex + 1) % queue.size].takeIf { it.id != song.id }
     } else null
     val next2 = if (queue.size > 2 && currentIndex in queue.indices) {
         queue[(currentIndex + 2) % queue.size].takeIf { it.id != song.id && it.id != next1?.id }
     } else null
-    val uid = runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
-    val cachedLiked = runCatching { VipManager.discoverCache.getLikedSongs(uid) }.getOrDefault(emptyList())
-    val isLikedNow = if (cachedLiked.isNotEmpty()) {
-        cachedLiked.any { com.concept.music.data.repository.isSameMusicTrack(it, song) }
-    } else {
-        song.isFavorite
+    val playModeSnapshot = mutableState.value.playMode
+    val appCtx = getApplication<Application>()
+    // 下沉至 IO 线程查询喜欢歌单缓存并推送小组件快照，避免在主线程触发大歌单文件读取或线性扫描
+    viewModelScope.launch(Dispatchers.IO) {
+        val uid = runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+        val cachedLiked = runCatching { VipManager.discoverCache.getLikedSongs(uid) }.getOrDefault(emptyList())
+        val isLikedNow = if (cachedLiked.isNotEmpty()) {
+            cachedLiked.any { com.concept.music.data.repository.isSameMusicTrack(it, song) }
+        } else {
+            song.isFavorite
+        }
+        ConceptMusicWidgetUpdater.updateFromSong(
+            context = appCtx,
+            song = song,
+            nextSong1 = next1,
+            nextSong2 = next2,
+            isPlaying = isPlaying,
+            isFavorite = isLikedNow,
+            playMode = playModeSnapshot,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            clearLyrics = clearLyrics
+        )
     }
-    ConceptMusicWidgetUpdater.updateFromSong(
-        context = getApplication(),
-        song = song,
-        nextSong1 = next1,
-        nextSong2 = next2,
-        isPlaying = isPlaying,
-        isFavorite = isLikedNow,
-        playMode = mutableState.value.playMode,
-        positionMs = positionMs,
-        durationMs = durationMs,
-        clearLyrics = clearLyrics
-    )
 }

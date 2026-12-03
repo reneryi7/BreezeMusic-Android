@@ -39,10 +39,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
         val appCtx = applicationContext
-        val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
-        val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
-        // 启动瞬间并发预热 SimpleCache 索引与冷启动自动续播曲目音源解析，与 Activity 渲染和 Service 绑定完全重叠
+        // 将 SharedPreferences 加载、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
+        // 彻底避免主线程首次访问 SharedPreferences 时触发 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
+            val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
             runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
             if (autoPlayOnStartup) {
                 runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs) }
@@ -81,30 +82,71 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
         val song: com.concept.music.data.model.Song = if (!fastSongJson.isNullOrBlank()) {
             runCatching {
-                gson.fromJson(fastSongJson, com.concept.music.data.model.Song::class.java)?.sanitizeFromJson()
+                gson.fromJson(fastSongJson, com.concept.music.data.model.Song::class.java)?.let {
+                    com.concept.music.service.PlaybackCoordinator.sanitizePersistedStartupSong(it)
+                }
             }.getOrNull()
         } else {
-            val queueJson = prefs.getString("saved_queue_json_$userScopeKey", null)
-                ?: if (uid == null) prefs.getString("saved_queue_json", null) else null
+            val queueJson = com.concept.music.service.PlaybackCoordinator.readPersistedQueueJson(appCtx, prefs, uid)
             if (queueJson.isNullOrBlank() || queueJson.trim() == "[]") null
             else runCatching {
                 val type = object : com.google.gson.reflect.TypeToken<List<com.concept.music.data.model.Song>>() {}.type
                 val list = gson.fromJson<List<com.concept.music.data.model.Song>>(queueJson, type).orEmpty()
                 val idx = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
                     .coerceIn(0, (list.size - 1).coerceAtLeast(0))
-                list.getOrNull(idx)?.sanitizeFromJson()
+                list.getOrNull(idx)?.let {
+                    com.concept.music.service.PlaybackCoordinator.sanitizePersistedStartupSong(it)
+                }
             }.getOrNull()
         } ?: return
 
+        // 提前在后台 IO 将迷你播放条 132px 缩略封面解码预热进 Coil MemoryCache，消除首屏黑胶圆盘前几帧灰底闪变
+        if (song.coverUrl.isNotBlank() && !BuildConfig.IS_CAR_FLAVOR) {
+            runCatching {
+                val thumb150 = com.concept.music.ui.components.normalizeKugouThumbUrl(song.coverUrl, "150")
+                if (thumb150.isNotEmpty()) {
+                    val managedLocal = com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                        .resolveManagedCoverFile(appCtx, thumb150)
+                        ?.takeIf { it.exists() && it.length() > 0L }
+                    imageLoader.enqueue(
+                        coil.request.ImageRequest.Builder(appCtx)
+                            .data(managedLocal ?: thumb150)
+                            .size(132, 132)
+                            .precision(coil.size.Precision.INEXACT)
+                            .memoryCacheKey("${thumb150}_s132")
+                            .diskCacheKey(thumb150)
+                            .allowHardware(false)
+                            .crossfade(false)
+                            .build()
+                    )
+                }
+            }
+        }
+
         if (song.isLocalSong) return
 
-        // 若上次解析的同一曲目完整音频已落盘在 SimpleCache，冷启动可直接走零网络快播，无需预请求网络
+        // 若同一曲目已完整落盘，或短期有效 URL 对应的流头与断点窗口已在 SimpleCache 命中，冷启动可直接零网络快播
         val cachedSongId = prefs.getString("saved_last_resolved_song_id_$userScopeKey", null)
         val cachedKey = prefs.getString("saved_last_resolved_cache_key_$userScopeKey", null)
-        if (cachedSongId == song.id && !cachedKey.isNullOrBlank() &&
-            com.concept.music.service.AudioCacheManager.isFullyCached(appCtx, cachedKey)
-        ) {
-            return
+        if (cachedSongId == song.id && !cachedKey.isNullOrBlank()) {
+            if (com.concept.music.service.AudioCacheManager.isFullyCached(appCtx, cachedKey)) {
+                return
+            }
+            val resolvedAtMs = prefs.getLong("saved_last_resolved_at_ms_$userScopeKey", 0L)
+            val urlFresh = resolvedAtMs > 0L &&
+                (System.currentTimeMillis() - resolvedAtMs) in 0L..com.concept.music.service.PlaybackCoordinator.FRESH_RESOLVED_URL_MAX_AGE_MS
+            val savedPosMs = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
+            val savedSize = prefs.getLong("saved_last_resolved_size_$userScopeKey", song.fileSizeByte)
+            if (urlFresh && com.concept.music.service.AudioCacheManager.hasPlayableResumeCacheWindow(
+                    context = appCtx,
+                    cacheKey = cachedKey,
+                    seekPositionMs = savedPosMs,
+                    durationMs = song.durationMs,
+                    fallbackFileSizeBytes = savedSize
+                )
+            ) {
+                return
+            }
         }
 
         val savedQualityName = prefs.getString("preferred_quality_v2", com.concept.music.data.model.AudioQuality.HIGH.name)
@@ -112,15 +154,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val savedQuality = runCatching { com.concept.music.data.model.AudioQuality.valueOf(savedQualityName) }
             .getOrDefault(com.concept.music.data.model.AudioQuality.HIGH)
         val wifiOnlyLossless = prefs.getBoolean("wifi_only_lossless", false)
-        val effectivePref = if (wifiOnlyLossless && savedQuality.ordinal >= com.concept.music.data.model.AudioQuality.LOSSLESS.ordinal) {
-            val isWifi = runCatching {
-                val cm = appCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
-                    caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
-            }.getOrDefault(true)
-            if (isWifi) savedQuality else com.concept.music.data.model.AudioQuality.HIGH
-        } else savedQuality
+        val effectivePref = com.concept.music.service.PlaybackCoordinator.resolveStartupNetworkAwareQuality(
+            context = appCtx,
+            preferred = savedQuality,
+            wifiOnlyLossless = wifiOnlyLossless
+        )
         val playQuality = if (effectivePref in song.effectiveQualities) effectivePref else song.highestQuality
         runCatching {
             VipManager.music.resolvePlayback(song, playQuality, useAccompaniment = false)

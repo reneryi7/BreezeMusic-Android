@@ -2,6 +2,7 @@ package com.concept.music.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -75,6 +77,7 @@ fun MiniPlayerBar(
     onQueueClick: () -> Unit,
     modifier: Modifier = Modifier,
     isVisibleOnScreen: Boolean = true,
+    isLoading: Boolean = false,
     positionProvider: () -> Long = { currentPositionMs }
 ) {
     if (currentSong == null) return
@@ -110,7 +113,8 @@ fun MiniPlayerBar(
 
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val reducedMotion = LocalReducedMotionEnabled.current
-    val effectiveMiniPlaying = isPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion
+    // 仅在真正出声（!isLoading）时驱动黑胶旋转，缓冲连接阶段保持静止配合外圈流光弧明确传达「加载缓冲中」
+    val effectiveMiniPlaying = isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen && !reducedMotion
     val scope = rememberCoroutineScope()
     val rotationAnim = remember { Animatable(0f) }
     var wasMiniVinylPlaying by remember { mutableStateOf(effectiveMiniPlaying) }
@@ -123,20 +127,27 @@ fun MiniPlayerBar(
 
     LaunchedEffect(effectiveMiniPlaying, isPlaying, reducedMotion) {
         if (effectiveMiniPlaying) {
-            wasMiniVinylPlaying = true
+            // 从静止起转时先执行 480ms 二次加速（末速度精准匹配 360°/16s = 22.5°/s，C1 角速度连续零顿挫）
+            if (!wasMiniVinylPlaying) {
+                wasMiniVinylPlaying = true
+                rotationAnim.animateTo(
+                    targetValue = rotationAnim.value + 5.4f,
+                    animationSpec = tween(durationMillis = 480, easing = Easing { f -> f * f })
+                )
+            }
             while (isActive) {
                 rotationAnim.animateTo(
                     targetValue = rotationAnim.value + 360f,
                     animationSpec = tween(durationMillis = 16000, easing = LinearEasing)
                 )
             }
-        } else if (wasMiniVinylPlaying && !isPlaying && isVisibleOnScreen && !reducedMotion) {
+        } else if (wasMiniVinylPlaying && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
             rotationAnim.animateTo(
-                targetValue = rotationAnim.value + 14f,
-                animationSpec = tween(durationMillis = 420, easing = ConceptMotion.EmphasizedDecelerate)
+                targetValue = rotationAnim.value + 11f,
+                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.EmphasizedDecelerate)
             )
-        } else if (!isPlaying) {
+        } else {
             wasMiniVinylPlaying = false
         }
     }
@@ -394,7 +405,9 @@ fun MiniPlayerBar(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     MiniPlayerPlayProgressButton(
+                        songId = currentSong.id,
                         isPlaying = isPlaying,
+                        isLoading = isLoading,
                         isDark = isDark,
                         isVisibleOnScreen = isVisibleOnScreen,
                         initialPositionMs = currentPositionMs,
@@ -441,7 +454,9 @@ fun MiniPlayerBar(
 
 @Composable
 private fun MiniPlayerPlayProgressButton(
+    songId: String,
     isPlaying: Boolean,
+    isLoading: Boolean,
     isDark: Boolean,
     isVisibleOnScreen: Boolean,
     initialPositionMs: Long,
@@ -450,19 +465,54 @@ private fun MiniPlayerPlayProgressButton(
     onTogglePlay: () -> Unit
 ) {
     val isLifecycleStarted = rememberIsLifecycleStarted()
+    val reducedMotion = LocalReducedMotionEnabled.current
     // 延迟至 drawBehind 阶段读取进度状态，播放中 5Hz 采样零重组开销
     val sampledPositionMsState = remember { mutableLongStateOf(positionProvider()) }
-    LaunchedEffect(initialPositionMs) {
+    LaunchedEffect(songId, initialPositionMs) {
         sampledPositionMsState.longValue = positionProvider()
     }
-    LaunchedEffect(isPlaying, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
-        if (isPlaying && isLifecycleStarted && isVisibleOnScreen) {
+    LaunchedEffect(songId, isPlaying, isLoading, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
+        sampledPositionMsState.longValue = positionProvider()
+        if (isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen) {
             while (isActive) {
                 sampledPositionMsState.longValue = positionProvider()
                 kotlinx.coroutines.delay(200L)
             }
-        } else if (isVisibleOnScreen) {
-            sampledPositionMsState.longValue = positionProvider()
+        }
+    }
+
+    // 160ms 瞬态防抖门控：缓存极速起播全程零闪烁；超过 160ms 的网络缓冲以 220ms 柔和淡入、出声时以 260ms 柔和淡出
+    var showLoadingHalo by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            kotlinx.coroutines.delay(160L)
+            showLoadingHalo = true
+        } else {
+            showLoadingHalo = false
+        }
+    }
+    val loadingHaloAlphaState = animateFloatAsState(
+        targetValue = if (showLoadingHalo && !reducedMotion) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (showLoadingHalo) 220 else 260,
+            easing = FastOutSlowInEasing
+        ),
+        label = "miniLoadingHaloAlpha"
+    )
+    val shouldSpinHalo by remember {
+        derivedStateOf { showLoadingHalo || loadingHaloAlphaState.value > 0.01f }
+    }
+
+    // 缓冲态外圈彗星流光旋转角（淡出收尾期间持续旋转直至透明，Draw-phase 直接读取，零重组）
+    val loadingSpinAnim = remember { Animatable(0f) }
+    LaunchedEffect(shouldSpinHalo, isLifecycleStarted, isVisibleOnScreen, reducedMotion) {
+        if (shouldSpinHalo && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
+            while (isActive) {
+                loadingSpinAnim.animateTo(
+                    targetValue = loadingSpinAnim.value + 360f,
+                    animationSpec = tween(durationMillis = 1020, easing = LinearEasing)
+                )
+            }
         }
     }
 
@@ -494,28 +544,57 @@ private fun MiniPlayerPlayProgressButton(
                 .fillMaxSize()
                 .drawWithCache {
                     val strokeW = 2.2.dp.toPx()
+                    val loadingStrokeW = 2.45.dp.toPx()
                     val trackColor = ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.16f)
                     val trackStroke = Stroke(width = strokeW)
                     val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    val loadingArcStroke = Stroke(width = loadingStrokeW, cap = StrokeCap.Round)
                     val sweepBrush = Brush.sweepGradient(
                         listOf(ConceptPrimary, ConceptCyanAccent, ConceptPrimary)
                     )
+                    // 避开 0°/360° 接缝的圆周彗星拖尾渐变（20° 尾端透明消融 -> 215° 晶莹亮头）
+                    val cometSweepBrush = Brush.sweepGradient(
+                        0.00f to Color.Transparent,
+                        0.06f to ConceptPrimary.copy(alpha = 0.04f),
+                        0.30f to ConceptPrimary.copy(alpha = 0.48f),
+                        0.52f to ConceptCyanAccent.copy(alpha = 0.94f),
+                        0.60f to Color(0xFFE0FCFF),
+                        0.66f to Color.Transparent,
+                        1.00f to Color.Transparent
+                    )
                     onDrawBehind {
-                        val progressFraction = if (durationMs > 0L) {
-                            (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
                         drawCircle(
                             color = trackColor,
                             style = trackStroke
                         )
+                        val haloAlpha = loadingHaloAlphaState.value.coerceIn(0f, 1f)
+                        val progressFraction = if (durationMs > 0L) {
+                            (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        // 真实断点进度弧全程常驻不消失（缓冲期间柔和退居半透明底轨，出声瞬间原地丝滑恢复满亮，零闪跳）
                         if (progressFraction > 0.005f) {
+                            val baseProgressAlpha = (1f - 0.56f * haloAlpha).coerceIn(0.40f, 1f)
                             drawArc(
                                 brush = sweepBrush,
                                 startAngle = -90f,
                                 sweepAngle = 360f * progressFraction,
                                 useCenter = false,
-                                style = arcStroke
+                                style = arcStroke,
+                                alpha = baseProgressAlpha
                             )
+                        }
+                        if (haloAlpha > 0.005f) {
+                            val headDeg = (loadingSpinAnim.value % 360f) - 90f
+                            rotate(degrees = headDeg - 215f) {
+                                drawArc(
+                                    brush = cometSweepBrush,
+                                    startAngle = 20f,
+                                    sweepAngle = 195f,
+                                    useCenter = false,
+                                    style = loadingArcStroke,
+                                    alpha = haloAlpha
+                                )
+                            }
                         }
                     }
                 }

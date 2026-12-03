@@ -105,21 +105,23 @@ class UserFeedbackFixesRegressionTest {
 
         val cacheCode = File(root, "app/src/main/java/com/concept/music/service/AudioCacheManager.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "AudioCacheManager 应使用 2MB 渐进式缓存分片以让短播退出也能落盘首段音频",
-            cacheCode.contains(".setFragmentSize(2L * 1024L * 1024L)")
+            "AudioCacheManager 应使用 2MB 渐进式缓存分片并支持断点窗口局部缓存探测",
+            cacheCode.contains(".setFragmentSize(2L * 1024L * 1024L)") &&
+                cacheCode.contains("fun hasPlayableResumeCacheWindow(")
         )
 
         val serviceCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "PlaybackService 应采用兼顾极速首声与防欠载的 AudioTrack PCM 缓冲窗口 (180ms/500ms/2x)",
-            serviceCode.contains(".setMinPcmBufferDurationUs(180_000)") &&
-                serviceCode.contains(".setMaxPcmBufferDurationUs(500_000)") &&
-                serviceCode.contains(".setPcmBufferMultiplicationFactor(2)")
+            "PlaybackService 应采用防欠载 AudioTrack PCM 缓冲窗口 (250ms/600ms/3x) 并开启异步 MediaCodec 缓冲队列",
+            serviceCode.contains(".setMinPcmBufferDurationUs(250_000)") &&
+                serviceCode.contains(".setMaxPcmBufferDurationUs(600_000)") &&
+                serviceCode.contains(".setPcmBufferMultiplicationFactor(3)") &&
+                serviceCode.contains(".forceEnableMediaCodecAsynchronousQueueing()")
         )
         assertTrue(
-            "PlaybackService 应采用快速起播缓冲 400ms / 车机 1000ms",
-            serviceCode.contains("if (isStandaloneCar) 1_000 else 400") &&
-                serviceCode.contains("if (isStandaloneCar) 2_500 else 1_500")
+            "PlaybackService 应采用防二次缓冲断流的起播护城河 (手机/平板 850ms/2200ms，车机 1200ms/2800ms)",
+            serviceCode.contains("if (isStandaloneCar) 1_200 else 850") &&
+                serviceCode.contains("if (isStandaloneCar) 2_800 else 2_200")
         )
         assertTrue(
             "PlaybackService onTaskRemoved 在 stopSelf 前应先 pause/stop 促使缓存分片干净落盘",
@@ -128,18 +130,20 @@ class UserFeedbackFixesRegressionTest {
 
         val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "MusicPlayerViewModel 应提供零人工延迟单入口启动续播调度与防爆音微淡入机制",
+            "MusicPlayerViewModel 应提供 80ms 首帧让路单入口启动续播调度、加载态进度插值冻结与防爆音微淡入机制",
             vmCode.contains("internal fun scheduleStartupAutoPlayIfEligible()") &&
-                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 0L") &&
+                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 80L") &&
+                vmCode.contains("if (isWaitingForAudio)") &&
                 vmCode.contains("private fun triggerStartupAntiPopFadeIn(") &&
                 vmCode.contains("isStartupAutoResume: Boolean = false")
         )
 
         val appCode = File(root, "app/src/main/java/com/concept/music/ConceptMusicApp.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "ConceptMusicApp 应在冷启动 IO 线程并发预热 SimpleCache 与自动续播曲目解析",
+            "ConceptMusicApp 应在冷启动 IO 线程并发加载配置、预热 SimpleCache 并与 ViewModel 复用同一曲目清洗规则",
             appCode.contains("prewarmStartupResumeTrack(") &&
-                appCode.contains("AudioCacheManager.getCache(")
+                appCode.contains("AudioCacheManager.getCache(") &&
+                appCode.contains("PlaybackCoordinator.sanitizePersistedStartupSong(")
         )
 
         val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
@@ -148,9 +152,17 @@ class UserFeedbackFixesRegressionTest {
             queueExtCode.contains("delay(2_500L)") && queueExtCode.contains("AudioCacheManager.refreshCacheSize(")
         )
         assertTrue(
-            "冷启动自动续播应支持单曲快读与全量缓存零网络快播",
+            "冷启动自动续播应支持单曲快读、全量/局部缓存窗口快播，并将大队列剥离至独立文件存储",
             queueExtCode.contains("saved_current_song_json_") &&
-                queueExtCode.contains("tryBuildFullyCachedStartupResult(")
+                queueExtCode.contains("tryBuildFullyCachedStartupResult(") &&
+                queueExtCode.contains("PlaybackCoordinator.writePersistedQueuePayloadsInIo(")
+        )
+
+        val miniBarCode = File(root, "app/src/main/java/com/concept/music/ui/components/MiniPlayerBar.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MiniPlayerBar 应接收 isLoading 在缓冲期间暂停黑胶空转并绘制外圈旋转缓冲弧",
+            miniBarCode.contains("isLoading: Boolean = false") &&
+                miniBarCode.contains("isPlaying && !isLoading")
         )
 
         // 账号设备页独立具体活跃时间展示回归校验
@@ -466,5 +478,106 @@ class UserFeedbackFixesRegressionTest {
         )
         assertEquals(2, alreadyHasSelf.size)
         assertEquals("Cloud Recognized Phone", alreadyHasSelf.first().deviceName)
+    }
+
+    @Test
+    fun testSanitizePersistedStartupSong_DowngradesFakeHiResConsistentlyAcrossStartupAndPrewarm() {
+        val fakeHiResSong = com.concept.music.data.model.Song(
+            id = "s_fake_hr",
+            title = "测试伪高解析",
+            artist = "歌手A",
+            hash = "aaaa1111",
+            hash128 = "aaaa1111",
+            hash320 = "bbbb2222",
+            hashFlac = "cccc3333",
+            hashHiRes = "bbbb2222", // 与 hash320 重复的伪 Hi-Res
+            isHiRes = true,
+            isLossless = true,
+            availableQualities = listOf(
+                com.concept.music.data.model.AudioQuality.STANDARD,
+                com.concept.music.data.model.AudioQuality.HIGH,
+                com.concept.music.data.model.AudioQuality.LOSSLESS,
+                com.concept.music.data.model.AudioQuality.HI_RES
+            )
+        )
+        val sanitized = com.concept.music.service.PlaybackCoordinator.sanitizePersistedStartupSong(fakeHiResSong)
+        assertFalse("伪 Hi-Res 必须被统一剥离", sanitized.isHiRes)
+        assertEquals("", sanitized.hashHiRes)
+        assertTrue("存在真 FLAC Hash 时应保留无损档位", sanitized.isLossless)
+        assertFalse(sanitized.effectiveQualities.contains(com.concept.music.data.model.AudioQuality.HI_RES))
+        assertEquals(com.concept.music.data.model.AudioQuality.LOSSLESS, sanitized.highestQuality)
+
+        val realHiResSong = fakeHiResSong.copy(id = "s_real_hr", hashHiRes = "dddd4444")
+        val keptReal = com.concept.music.service.PlaybackCoordinator.sanitizePersistedStartupSong(realHiResSong)
+        assertTrue("真 Hi-Res 曲目应完整保留", keptReal.isHiRes)
+        assertEquals("dddd4444", keptReal.hashHiRes)
+    }
+
+    @Test
+    fun testDedicatedQueueStorage_OffloadsLargeJsonAndCleansLegacySharedPreferencesKeys() {
+        val tempDir = java.nio.file.Files.createTempDirectory("breeze_queue_test").toFile()
+        try {
+            val contextWithFilesDir = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getFilesDir(): File = tempDir
+            }
+            val map = LinkedHashMap<String, Any?>()
+            val prefs = object : android.content.SharedPreferences {
+                override fun getAll(): MutableMap<String, *> = LinkedHashMap(map)
+                override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+                override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+                override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
+                override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
+                override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
+                override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
+                override fun contains(key: String?): Boolean = map.containsKey(key)
+                override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+                    private val staged = LinkedHashMap<String, Any?>()
+                    private val removed = HashSet<String>()
+                    override fun putString(k: String?, v: String?) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun putStringSet(k: String?, v: MutableSet<String>?) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun putInt(k: String?, v: Int) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun putLong(k: String?, v: Long) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun putFloat(k: String?, v: Float) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun putBoolean(k: String?, v: Boolean) = apply { if (k != null) { removed.remove(k); staged[k] = v } }
+                    override fun remove(k: String?) = apply { if (k != null) { staged.remove(k); removed.add(k) } }
+                    override fun clear() = apply { map.clear(); staged.clear(); removed.clear() }
+                    override fun commit(): Boolean {
+                        removed.forEach { map.remove(it) }
+                        staged.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+                        return true
+                    }
+                    override fun apply() { commit() }
+                }
+                override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+                override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            }
+
+            // 模拟旧版遗留在 concept_player_prefs 中的大体积队列键值
+            prefs.edit()
+                .putString("saved_queue_json_u100", """[{"id":"old_1","title":"Old"}]""")
+                .putString("saved_recent_queues_json_u100", """[{"id":"rq_1","title":"Recent"}]""")
+                .commit()
+            assertTrue(com.concept.music.service.PlaybackCoordinator.hasPersistedQueueOrRecent(contextWithFilesDir, prefs, "u100"))
+
+            // 新版写入独立队列文件后，SharedPreferences 中的巨型 JSON 字段必须被彻底剥离移除
+            val editor = prefs.edit()
+            com.concept.music.service.PlaybackCoordinator.writePersistedQueuePayloadsInIo(
+                context = contextWithFilesDir,
+                editor = editor,
+                userScopeKey = "u100",
+                queueJson = """[{"id":"new_1","title":"NewSong"}]""",
+                recentJson = """[{"id":"rq_new","title":"NewRecent"}]"""
+            )
+            editor.commit()
+
+            assertFalse("SharedPreferences 不应再残留 saved_queue_json_u100", prefs.contains("saved_queue_json_u100"))
+            assertFalse("SharedPreferences 不应再残留 saved_recent_queues_json_u100", prefs.contains("saved_recent_queues_json_u100"))
+            assertTrue("独立队列目录应可被 O(1) 检测命中", com.concept.music.service.PlaybackCoordinator.hasPersistedQueueOrRecent(contextWithFilesDir, prefs, "u100"))
+            assertEquals("""[{"id":"new_1","title":"NewSong"}]""", com.concept.music.service.PlaybackCoordinator.readPersistedQueueJson(contextWithFilesDir, prefs, "u100"))
+            assertEquals("""[{"id":"rq_new","title":"NewRecent"}]""", com.concept.music.service.PlaybackCoordinator.readPersistedRecentQueuesJson(contextWithFilesDir, prefs, "u100"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

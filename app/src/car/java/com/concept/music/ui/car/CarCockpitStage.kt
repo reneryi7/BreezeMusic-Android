@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -38,6 +40,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -217,8 +222,9 @@ private fun CarCockpitActiveMainStage(
     val isStarted = rememberIsLifecycleStarted()
     val carReducedMotion = LocalReducedMotionEnabled.current
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playerState.isPlaying, playerState.coverStyle, isStarted, renderCaps.enableAnimatedBackground, carReducedMotion) {
+    LaunchedEffect(playerState.isPlaying, playerState.loading, playerState.coverStyle, isStarted, renderCaps.enableAnimatedBackground, carReducedMotion) {
         if (playerState.isPlaying &&
+            !playerState.loading &&
             playerState.coverStyle == CoverStyle.VINYL &&
             isStarted &&
             renderCaps.enableAnimatedBackground &&
@@ -653,7 +659,7 @@ private fun CarDriverLeftZone(
                     val vinylScale = (coverSide.value / 280f).coerceIn(0.55f, 1.10f)
                     MasterVinylTurntableView(
                         coverUrl = song.coverUrl,
-                        isPlaying = playerState.isPlaying,
+                        isPlaying = playerState.isPlaying && !playerState.loading,
                         accentColor = accentPrimary,
                         rotationProvider = vinylRotationProvider,
                         scale = vinylScale
@@ -661,7 +667,7 @@ private fun CarDriverLeftZone(
                 } else {
                     StaticRoundedSquareCoverView(
                         coverUrl = song.coverUrl,
-                        isPlaying = playerState.isPlaying && renderCaps.enableAnimatedBackground,
+                        isPlaying = playerState.isPlaying && !playerState.loading && renderCaps.enableAnimatedBackground,
                         accentColor = accentPrimary,
                         secondaryAccentColor = accentSecondary,
                         coverSize = coverSide,
@@ -769,34 +775,16 @@ private fun CarDriverLeftZone(
                 onClick = onPrevious
             )
 
-            // 核心超大播放/暂停球
-            Surface(
-                shape = CircleShape,
-                color = accentPrimary,
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .size(layoutSpec.primaryPlayButtonDp)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.32f), CircleShape)
-                    .softCardClickable(shape = CircleShape, pressScale = 0.92f, onClick = onTogglePlay)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(accentPrimary, accentSecondary)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playerState.isPlaying) "暂停" else "播放",
-                        tint = Color.White,
-                        modifier = Modifier.size(42.dp)
-                    )
-                }
-            }
+            // 核心超大播放/暂停球（缓冲连接期间外缘叠加零重组流光旋转弧）
+            CarPlayButtonWithBufferingHalo(
+                sizeDp = layoutSpec.primaryPlayButtonDp,
+                isPlaying = playerState.isPlaying,
+                isBuffering = playerState.loading && playerState.isPlaying,
+                accentPrimary = accentPrimary,
+                accentSecondary = accentSecondary,
+                iconSizeDp = 42.dp,
+                onClick = onTogglePlay
+            )
 
             CarBlindControlButton(
                 icon = Icons.Rounded.SkipNext,
@@ -816,6 +804,118 @@ private fun CarDriverLeftZone(
                 bgColor = Color.White.copy(alpha = 0.10f),
                 onClick = onOpenQueue
             )
+        }
+    }
+}
+
+@Composable
+internal fun CarPlayButtonWithBufferingHalo(
+    sizeDp: Dp,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    iconSizeDp: Dp = 42.dp,
+    onClick: () -> Unit
+) {
+    val isStarted = rememberIsLifecycleStarted()
+    val reducedMotion = LocalReducedMotionEnabled.current
+    var showHalo by remember { mutableStateOf(false) }
+    LaunchedEffect(isBuffering) {
+        if (isBuffering) {
+            delay(160L)
+            showHalo = true
+        } else {
+            showHalo = false
+        }
+    }
+    val haloAlphaState = animateFloatAsState(
+        targetValue = if (showHalo && !reducedMotion) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (showHalo) 220 else 260,
+            easing = FastOutSlowInEasing
+        ),
+        label = "carPlayHaloAlpha"
+    )
+    val shouldSpin by remember {
+        derivedStateOf { showHalo || haloAlphaState.value > 0.01f }
+    }
+    val spinAnim = remember { Animatable(0f) }
+    LaunchedEffect(shouldSpin, isStarted, reducedMotion) {
+        if (shouldSpin && isStarted && !reducedMotion) {
+            while (isActive) {
+                spinAnim.animateTo(
+                    targetValue = spinAnim.value + 360f,
+                    animationSpec = tween(durationMillis = 1040, easing = LinearEasing)
+                )
+            }
+        }
+    }
+    val cometBrush = remember(accentPrimary, accentSecondary) {
+        Brush.sweepGradient(
+            0.00f to Color.Transparent,
+            0.06f to accentPrimary.copy(alpha = 0.05f),
+            0.30f to accentSecondary.copy(alpha = 0.52f),
+            0.52f to Color.White.copy(alpha = 0.92f),
+            0.60f to Color.White,
+            0.66f to Color.Transparent,
+            1.00f to Color.Transparent
+        )
+    }
+
+    Box(
+        modifier = Modifier.size(sizeDp + 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = accentPrimary,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .size(sizeDp)
+                .border(1.5.dp, Color.White.copy(alpha = 0.32f), CircleShape)
+                .softCardClickable(shape = CircleShape, pressScale = 0.92f, onClick = onClick)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accentPrimary, accentSecondary)
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "暂停" else "播放",
+                    tint = Color.White,
+                    modifier = Modifier.size(iconSizeDp)
+                )
+            }
+        }
+        if (shouldSpin) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val alpha = haloAlphaState.value.coerceIn(0f, 1f)
+                if (alpha > 0.005f) {
+                    val strokePx = 2.8.dp.toPx()
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.14f * alpha),
+                        style = Stroke(width = strokePx)
+                    )
+                    val headDeg = (spinAnim.value % 360f) - 90f
+                    rotate(degrees = headDeg - 215f) {
+                        drawArc(
+                            brush = cometBrush,
+                            startAngle = 20f,
+                            sweepAngle = 195f,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                            alpha = alpha
+                        )
+                    }
+                }
+            }
         }
     }
 }

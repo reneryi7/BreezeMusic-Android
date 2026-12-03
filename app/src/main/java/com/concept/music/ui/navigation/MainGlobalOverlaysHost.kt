@@ -666,6 +666,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 private data class MiniBarUiSlice(
     val currentSong: Song?,
     val isPlaying: Boolean,
+    val isLoading: Boolean,
     val durationMs: Long,
     val pausedPositionMs: Long
 )
@@ -709,6 +710,7 @@ internal fun IsolatedMiniPlayerBarHost(
                 MiniBarUiSlice(
                     currentSong = st.currentSong,
                     isPlaying = st.isPlaying,
+                    isLoading = st.loading && st.isPlaying,
                     durationMs = st.durationMs,
                     pausedPositionMs = if (st.isPlaying) 0L else st.currentPositionMs
                 )
@@ -720,6 +722,7 @@ internal fun IsolatedMiniPlayerBarHost(
         initial = MiniBarUiSlice(
             currentSong = initialState.currentSong,
             isPlaying = initialState.isPlaying,
+            isLoading = initialState.loading && initialState.isPlaying,
             durationMs = initialState.durationMs,
             pausedPositionMs = if (initialState.isPlaying) 0L else initialState.currentPositionMs
         )
@@ -728,6 +731,7 @@ internal fun IsolatedMiniPlayerBarHost(
     MiniPlayerBar(
         currentSong = slice.currentSong,
         isPlaying = slice.isPlaying,
+        isLoading = slice.isLoading,
         currentPositionMs = slice.pausedPositionMs,
         durationMs = slice.durationMs,
         isVisibleOnScreen = isVisibleOnScreen,

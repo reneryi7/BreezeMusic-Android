@@ -693,6 +693,55 @@ class SongPlaybackSwitchTest {
         assertEquals(45_000L, fakePlayerHolder.currentPosition)
     }
 
+    @Test
+    fun testCurrentSmoothPositionMs_FreezesWhileLoadingOrBufferingToPreventPhantomAdvanceAndJumpBack() = runTest(testDispatcher) {
+        var fakeNowMs = 800_000L
+        viewModel.elapsedRealtimeProviderForTest = { fakeNowMs }
+
+        // 1. 发起带断点续播（尚未完成异步解析，loading == true 但乐观 isPlaying == true）
+        viewModel.playSong(song1, listOf(song1, song2), seekToPositionMs = 45_000L, isStartupAutoResume = true)
+        assertTrue(viewModel.uiState.value.isPlaying)
+        assertTrue(viewModel.uiState.value.loading)
+
+        // 模拟解析等待耗时 450ms：平滑进度必须死死锚定在 45_000ms，不得超前空走再倒退
+        fakeNowMs += 450L
+        assertEquals("URL 解析与缓冲未就绪前不得超前空跑进度", 45_000L, viewModel.currentSmoothPositionMs())
+
+        // 2. 完成解析送入播放器，模拟底层进入 STATE_BUFFERING
+        testScheduler.advanceUntilIdle()
+        fakePlayerHolder.playbackState = Player.STATE_BUFFERING
+        viewModel.syncPlayer()
+        assertTrue(viewModel.uiState.value.loading)
+        fakeNowMs += 350L
+        assertEquals("STATE_BUFFERING 期间进度同样应保持锚定不虚走", 45_000L, viewModel.currentSmoothPositionMs())
+
+        // 3. 缓冲完成进入 STATE_READY 并出声，单调时钟插值立即平滑接管推进
+        fakePlayerHolder.playbackState = Player.STATE_READY
+        fakePlayerHolder.isPlaying = true
+        fakePlayerHolder.currentPosition = 45_000L
+        viewModel.syncPlayer()
+        assertFalse(viewModel.uiState.value.loading)
+        fakeNowMs += 200L
+        assertEquals("真正出声后应平滑线性推进 200ms", 45_200L, viewModel.currentSmoothPositionMs())
+    }
+
+    @Test
+    fun testTogglePlayPause_CancelsPendingResolutionCleanlyWhileLoading() = runTest(testDispatcher) {
+        // 发起异步播放（此时 resolveJob 尚未推进完成，处于乐观播放等待态 isPlaying=true, loading=true）
+        viewModel.playSong(song1, listOf(song1, song2), seekToPositionMs = 32_000L, isStartupAutoResume = true)
+        assertTrue(viewModel.uiState.value.isPlaying)
+        assertTrue(viewModel.uiState.value.loading)
+
+        // 用户在缓冲/解析尚未出声前点击暂停按钮，应立即取消解析并落回暂停态，而非重复触发 playSong
+        viewModel.togglePlayPause()
+        testScheduler.advanceUntilIdle()
+
+        assertFalse("缓冲阶段点击暂停应立即置 isPlaying=false", viewModel.uiState.value.isPlaying)
+        assertFalse("缓冲阶段点击暂停应立即清除 loading=false", viewModel.uiState.value.loading)
+        assertEquals(32_000L, viewModel.uiState.value.currentPositionMs)
+        assertEquals(0, fakePlayerHolder.setMediaItemCalls)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"

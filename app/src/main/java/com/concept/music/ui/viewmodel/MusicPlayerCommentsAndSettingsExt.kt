@@ -81,18 +81,12 @@ internal fun MusicPlayerViewModel.togglePhoneticImpl() {
 }
 
 internal fun MusicPlayerViewModel.resolveNetworkAwarePreferredQuality(preferred: AudioQuality): AudioQuality {
-    if (!mutableState.value.wifiOnlyLossless || preferred <= AudioQuality.HIGH) {
-        return preferred
-    }
-    return runCatching {
-        val cm = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
-            as? android.net.ConnectivityManager ?: return@runCatching preferred
-        val net = cm.activeNetwork ?: return@runCatching preferred
-        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching preferred
-        val isMeteredCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
-            !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-        if (isMeteredCellular) AudioQuality.HIGH else preferred
-    }.getOrDefault(preferred)
+    val appCtx = runCatching { getApplication<Application>() }.getOrNull()
+    return PlaybackCoordinator.resolveStartupNetworkAwareQuality(
+        context = appCtx,
+        preferred = preferred,
+        wifiOnlyLossless = mutableState.value.wifiOnlyLossless
+    )
 }
 
 internal fun MusicPlayerViewModel.setCoverStyleImpl(style: CoverStyle) {

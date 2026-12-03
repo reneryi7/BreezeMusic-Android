@@ -246,22 +246,15 @@ internal fun CarCompactSplitCardStage(
                 bgColor = Color.White.copy(alpha = 0.12f),
                 onClick = onPrevious
             )
-            Surface(
-                shape = CircleShape,
-                color = accentPrimary,
-                modifier = Modifier
-                    .size(layoutSpec.primaryPlayButtonDp)
-                    .softCardClickable(shape = CircleShape, onClick = onTogglePlay)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "播放/暂停",
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
+            CarPlayButtonWithBufferingHalo(
+                sizeDp = layoutSpec.primaryPlayButtonDp,
+                isPlaying = playerState.isPlaying,
+                isBuffering = playerState.loading && playerState.isPlaying,
+                accentPrimary = accentPrimary,
+                accentSecondary = accentSecondary,
+                iconSizeDp = 36.dp,
+                onClick = onTogglePlay
+            )
             CarBlindControlButton(
                 icon = Icons.Rounded.SkipNext,
                 contentDesc = "下一首",
