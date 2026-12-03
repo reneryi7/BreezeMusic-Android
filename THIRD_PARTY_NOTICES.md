@@ -26,7 +26,7 @@ This project incorporates or references open-source research and libraries from 
 
 ### AndroidX & Jetpack Compose
 * **Jetpack Compose (`ui`, `material3`, `material-icons-extended`)** — Apache-2.0 License (https://developer.android.com/jetpack/compose)
-* **AndroidX Core KTX / Lifecycle / Activity Compose / AppCompat / Navigation Compose / WebKit** — Apache-2.0 License (https://developer.android.com/jetpack/androidx)
+* **AndroidX Core KTX / Lifecycle / Activity Compose / Navigation Compose / WebKit** — Apache-2.0 License (https://developer.android.com/jetpack/androidx)
 
 ### Media Playback & Imaging
 * **AndroidX Media3 (`media3-exoplayer`, `media3-session`, `media3-common`)** — Apache-2.0 License (https://developer.android.com/media/media3)

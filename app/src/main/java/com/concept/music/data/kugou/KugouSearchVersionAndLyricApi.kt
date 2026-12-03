@@ -1,49 +1,11 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.BlacklistEntry
-import com.concept.music.data.model.CloudDiskSummary
-import com.concept.music.data.model.CloudSongItem
-import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.DailyHistoryEntry
-import com.concept.music.data.model.ListenRankItem
-import com.concept.music.data.model.LoginDeviceItem
-import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.UserListeningPreference
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionType
-import com.concept.music.util.SecurityGuards
-import com.google.gson.JsonArray
 import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.text.SimpleDateFormat
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-
 
 private val SUB_VERSION_BRACKET_TAG_REGEX = Regex("[（(\\[【]([^）)\\]】]{1,12})[）)\\]】]")
 private val FULL_BRACKET_CONTENT_REGEX = Regex("[（(\\[【]([^）)\\]】]+)[）)\\]】]")
@@ -409,7 +371,6 @@ internal fun isLikelyLyricQuery(keyword: String): Boolean {
     val hasSentencePause = SENTENCE_PAUSE_REGEX.containsMatchIn(clean)
     return cjkCount >= 6 || englishWords >= 4 || (hasSentencePause && (cjkCount >= 4 || englishWords >= 3))
 }
-
 
 suspend fun MusicApiRepository.fetchSameSingerSongVersionsForSearch(
     song: Song,
@@ -779,7 +740,3 @@ internal suspend fun MusicApiRepository.fuseLyricSearchIntoSongs(
     primarySongs.forEach(::appendOrMerge)
     merged
 }
-
-// =========================================================================
-// 历史每日推荐回溯（过去 6 天 + 今日 = 最近完整 7 天一周）— everyday_history.js
-// =========================================================================

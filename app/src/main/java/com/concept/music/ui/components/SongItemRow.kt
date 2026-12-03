@@ -28,9 +28,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -90,8 +88,6 @@ fun normalizeKugouThumbUrl(rawUrl: String?, targetCdnSize: String = "150"): Stri
         withSize
     }
 }
-
-private fun normalizeSongThumbUrl(rawUrl: String): String = normalizeKugouThumbUrl(rawUrl, "150")
 
 /**
  * 120fps 列表滑动专用零抖动图片请求构建器：

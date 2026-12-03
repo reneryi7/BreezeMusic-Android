@@ -31,8 +31,6 @@ data class FmChannel(
     val listenerCountText: String = "2.6w 人正在听"
 ) {
     val description: String get() = desc
-    val listenerCount: Int
-        get() = listenerCountText.filter { it.isDigit() }.toIntOrNull() ?: 2600
 }
 
 /**

@@ -11,29 +11,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
-import androidx.media3.common.DeviceInfo
-import androidx.media3.common.FlagSet
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.common.Timeline
-import androidx.media3.common.TrackSelectionParameters
-import androidx.media3.common.Tracks
-import androidx.media3.common.VideoSize
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.text.Cue
-import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -44,38 +31,17 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionResult
 import com.concept.music.MainActivity
 import com.concept.music.R
-import com.google.common.collect.ImmutableList
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * AndroidX Media3 官方后台播放与车载媒体树服务 (`MediaLibraryService`)
@@ -447,22 +413,6 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        fun updateAudioFocusDucking(enabled: Boolean) {
-            val svc = activeServiceInstance ?: return
-            runCatching {
-                val mainLooper = Looper.getMainLooper()
-                if (mainLooper == null || Looper.myLooper() == mainLooper) {
-                    val p = svc.player ?: return
-                    p.setAudioAttributes(p.audioAttributes, enabled)
-                } else {
-                    mainHandler?.post {
-                        val p = svc.player ?: return@post
-                        p.setAudioAttributes(p.audioAttributes, enabled)
-                    }
-                }
-            }
-        }
-
         /**
          * 更新三档音频焦点与混音闪避模式
          */
@@ -483,18 +433,6 @@ class PlaybackService : MediaLibraryService() {
                     mainHandler?.post(applyBlock)
                 }
             }
-        }
-
-        /**
-         * 设置是否允许与其他应用同时播放（兼容布尔开关与三档模式联动）
-         */
-        fun updateAllowPlayWithOtherApps(allowMix: Boolean) {
-            val targetMode = if (allowMix) {
-                if (currentAudioFocusMode == AudioFocusMode.EXCLUSIVE) AudioFocusMode.MIX else currentAudioFocusMode
-            } else {
-                AudioFocusMode.EXCLUSIVE
-            }
-            updateAudioFocusMode(targetMode)
         }
 
         /**

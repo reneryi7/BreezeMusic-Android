@@ -117,7 +117,6 @@ class HomeViewModel : ViewModel() {
     val error = _error.asStateFlow()
 
     val accountState = VipManager.accounts.state
-    val vipStatus = VipManager.vip.state.map { it.snapshot }
 
     private var request: Job? = null
     private var silentPreloadJob: Job? = null
@@ -532,14 +531,6 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    fun skipToPreviousPersonalFm(onPlay: (Song, List<Song>) -> Unit) {
-        val list = _personalFmSongs.value
-        if (list.isEmpty()) return
-        val prevIdx = (_personalFmIndex.value - 1).coerceAtLeast(0)
-        _personalFmIndex.value = prevIdx
-        onPlay(list[prevIdx], list)
-    }
-
     fun skipToNextPersonalFm(onPlay: (Song, List<Song>) -> Unit) {
         val list = _personalFmSongs.value
         if (list.isEmpty()) {
@@ -697,10 +688,6 @@ class HomeViewModel : ViewModel() {
             VipManager.discoverCache.saveFmChannelSongs(channelId, fresh)
         }
         fresh
-    }
-
-    suspend fun getSceneRecommendSongs(sceneId: String, size: Int = 20): List<Song> = withContext(Dispatchers.IO) {
-        VipManager.music.sceneRecommendSongs(sceneId, size = size)
     }
 
     fun getCachedRankSongs(rankId: Int): List<Song> {

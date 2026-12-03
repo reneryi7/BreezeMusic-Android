@@ -1,28 +1,15 @@
 package com.concept.music.ui.viewmodel
 
 import android.app.Application
-import android.content.ComponentName
-import android.os.SystemClock
-import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
 import com.concept.music.data.kugou.KugouCsccReporter
-import com.concept.music.data.kugou.deleteComment
 import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.SongDetailInfo
 import com.concept.music.data.vip.ListeningGradeManager
 import com.concept.music.data.vip.VipManager
-import com.concept.music.service.AmbientSoundManager
 import com.concept.music.service.AudioCacheManager
 import com.concept.music.service.ConceptMusicWidgetUpdater
 import com.concept.music.service.ListenStatsCoordinator
@@ -31,20 +18,12 @@ import com.concept.music.service.AudioFocusMode
 import com.concept.music.service.HeadsetClickSensitivity
 import com.concept.music.service.PlaybackService
 import com.concept.music.service.SystemLyricBridge
-import com.google.common.util.concurrent.ListenableFuture
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.random.Random
-
-import androidx.lifecycle.viewModelScope
 
 internal fun MusicPlayerViewModel.accumulateActiveSlice(nowElapsed: Long = safeElapsedRealtime()) {
     if (lastAccumulateTickMs > 0L && nowElapsed > lastAccumulateTickMs) {

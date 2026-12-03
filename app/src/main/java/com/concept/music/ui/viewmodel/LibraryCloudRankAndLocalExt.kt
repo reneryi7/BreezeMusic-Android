@@ -3,44 +3,24 @@ package com.concept.music.ui.viewmodel
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.concept.music.data.kugou.*
-import com.concept.music.data.model.AlbumItem
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.CloudUploadStage
 import com.concept.music.data.model.CloudUploadTaskItem
-import com.concept.music.data.model.FollowedArtist
 import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.LocalAudioTrack
-import com.concept.music.data.model.LoginDeviceItem
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.PurchasedAlbumItem
-import com.concept.music.data.model.PurchasedSongItem
-import com.concept.music.data.model.Song
-import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.UserListeningPreference
 import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.concept.music.data.repository.LocalListenStatsRepository
-import com.concept.music.data.repository.LocalPlaylistRepository
-import com.concept.music.data.repository.deduplicateAndMergeSongs
-import com.concept.music.data.repository.isSameMusicTrack
-import com.concept.music.data.vip.ListeningGradeManager
 import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.service.LocalAudioMetadataParser
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.IOException
 import java.util.Locale
-
-import com.concept.music.data.repository.SongIdentityIndex
 
 private val ARTIST_NORM_CLEAN_REGEX = Regex("[.\\s·]+")
 
@@ -188,22 +168,6 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
                 _cloudDiskLoadingMore.value = false
             }
         }
-    }
-}
-
-internal fun LibraryViewModel.loadMoreCloudDiskImpl() {
-    // 已升级为自动无上限全量流式加载；若仍有残留未同步完状态则平滑续拉
-    if (_cloudDiskSummary.value.hasMore && !_cloudDiskLoading.value && !_cloudDiskLoadingMore.value) {
-        loadCloudDisk(force = true)
-    }
-}
-
-internal fun LibraryViewModel.deleteCloudSongImpl(
-    item: CloudSongItem,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    deleteCloudSongsBatch(listOf(item)) { ok, msg ->
-        onResult(ok, if (ok) "已从酷狗云盘永久删除《${item.title}》" else msg)
     }
 }
 
@@ -729,13 +693,9 @@ internal fun LibraryViewModel.refreshLocalListenRanksInternal(uid: String?) {
     _listenRankWeek.value = weekSnap.songs
     _listenRankMonth.value = monthSnap.songs
     _listenRankAll.value = allSnap.songs
-    _listenRankWeekArtists.value = weekSnap.artists
-    _listenRankMonthArtists.value = monthSnap.artists
-    _listenRankAllArtists.value = allSnap.artists
     _listenRankWeekPlayedMs.value = weekSnap.totalPlayedMs
     _listenRankMonthPlayedMs.value = monthSnap.totalPlayedMs
     _listenRankAllPlayedMs.value = allSnap.totalPlayedMs
-    _listenRankError.value = null
     if (allSnap.songs.isNotEmpty()) {
         enrichRankArtistAvatarsAsync(allSnap.songs, uid)
     }
@@ -788,210 +748,6 @@ internal fun LibraryViewModel.enrichRankArtistAvatarsAsync(items: List<ListenRan
                 }
             }
             delay(90L)
-        }
-    }
-}
-
-// ==================== Tier 2 #9: 听歌偏好与内容黑名单 ====================
-
-internal fun LibraryViewModel.loadListeningPreferenceAndBlacklistImpl() {
-    if (accountState.value.auth != AuthState.READY) return
-    val uid = accountState.value.currentId
-    preferenceJob?.cancel()
-    preferenceJob = viewModelScope.launch(Dispatchers.IO) {
-        _preferenceLoading.value = true
-        _preferenceError.value = null
-        var anyFailed = false
-        try {
-            supervisorScope {
-                val prefJob = launch {
-                    suspendRunCatching { VipManager.music.fetchUserListeningPreference() }
-                        .onSuccess { pref ->
-                            if (accountState.value.currentId == uid && pref != null) {
-                                _listeningPreference.value = pref
-                            }
-                        }
-                        .onFailure { anyFailed = true }
-                }
-                val songBlackJob = launch {
-                    suspendRunCatching { VipManager.music.fetchContentBlacklist("song") }
-                        .onSuccess { songs ->
-                            if (accountState.value.currentId == uid) {
-                                _blacklistedSongs.value = songs
-                            }
-                        }
-                        .onFailure { anyFailed = true }
-                }
-                val singerBlackJob = launch {
-                    suspendRunCatching { VipManager.music.fetchContentBlacklist("singer") }
-                        .onSuccess { singers ->
-                            if (accountState.value.currentId == uid) {
-                                _blacklistedSingers.value = singers
-                            }
-                        }
-                        .onFailure { anyFailed = true }
-                }
-                prefJob.join()
-                songBlackJob.join()
-                singerBlackJob.join()
-            }
-            if (accountState.value.currentId == uid) {
-                LocalBlacklistFilter.syncFromEntries(_blacklistedSongs.value, _blacklistedSingers.value)
-                if (anyFailed && _listeningPreference.value == null &&
-                    _blacklistedSongs.value.isEmpty() && _blacklistedSingers.value.isEmpty()
-                ) {
-                    _preferenceError.value = "加载偏好与屏蔽名单失败，请检查网络后重试"
-                }
-            }
-        } finally {
-            if (accountState.value.currentId == uid) {
-                _preferenceLoading.value = false
-            }
-        }
-    }
-}
-
-internal fun LibraryViewModel.updateListeningModeImpl(
-    mode: Int,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    if (accountState.value.auth != AuthState.READY) {
-        onResult(false, "请先登录酷狗账号")
-        return
-    }
-    val uid = accountState.value.currentId
-    viewModelScope.launch(Dispatchers.IO) {
-        val result = suspendRunCatching { VipManager.music.updateUserListeningPreference(mode = mode) }
-        val ok = result.getOrDefault(false)
-        if (ok && accountState.value.currentId == uid) {
-            _listeningPreference.value = (_listeningPreference.value ?: UserListeningPreference()).copy(mode = mode)
-        }
-        val errMsg = result.exceptionOrNull()?.message
-        withContext(Dispatchers.Main) {
-            onResult(ok, if (ok) "推荐听歌偏好已同步云端" else (errMsg ?: "更新推荐偏好失败，请稍后重试"))
-        }
-    }
-}
-
-internal fun LibraryViewModel.blockSongInRecommendationsImpl(
-    song: Song,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    if (accountState.value.auth != AuthState.READY) {
-        onResult(false, "请先登录酷狗账号后再屏蔽推荐内容")
-        return
-    }
-    // 与酷狗黑名单协议保持一致：优先使用小写 hash 作为 song_k，mixSongId 放在 v.m
-    val key = song.hash.ifBlank { song.mixSongId }.trim().lowercase()
-    if (key.isBlank()) {
-        onResult(false, "当前歌曲缺少标识，无法屏蔽")
-        return
-    }
-    val uid = accountState.value.currentId
-    viewModelScope.launch(Dispatchers.IO) {
-        val result = suspendRunCatching {
-            VipManager.music.editContentBlacklist(
-                label = "song",
-                key = key,
-                name = "${song.artist} - ${song.title}",
-                mixSongId = song.mixSongId,
-                isDelete = false
-            )
-        }
-        val ok = result.getOrDefault(false)
-        if (ok && accountState.value.currentId == uid) {
-            val entry = BlacklistEntry(
-                key = key,
-                label = "song",
-                name = "${song.artist} - ${song.title}",
-                mixSongId = song.mixSongId,
-                addedAtSec = System.currentTimeMillis() / 1000L
-            )
-            LocalBlacklistFilter.addSong(song)
-            _blacklistedSongs.value = (listOf(entry) + _blacklistedSongs.value).distinctBy { it.key.lowercase() }
-        }
-        val errMsg = result.exceptionOrNull()?.message
-        withContext(Dispatchers.Main) {
-            onResult(ok, if (ok) "已屏蔽《${song.title}》，后续将减少推荐" else (errMsg ?: "屏蔽失败，请稍后重试"))
-        }
-    }
-}
-
-internal fun LibraryViewModel.blockArtistInRecommendationsImpl(
-    artistId: String,
-    artistName: String,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    if (accountState.value.auth != AuthState.READY) {
-        onResult(false, "请先登录酷狗账号后再屏蔽推荐歌手")
-        return
-    }
-    val cleanName = artistName.split("、", "/", ",", "&").firstOrNull()?.trim().orEmpty().ifBlank { artistName.trim() }
-    val key = artistId.trim().ifBlank { cleanName }
-    if (key.isBlank()) {
-        onResult(false, "当前歌手缺少标识，无法屏蔽")
-        return
-    }
-    val uid = accountState.value.currentId
-    viewModelScope.launch(Dispatchers.IO) {
-        val result = suspendRunCatching {
-            VipManager.music.editContentBlacklist(
-                label = "singer",
-                key = key,
-                name = cleanName.ifBlank { key },
-                isDelete = false
-            )
-        }
-        val ok = result.getOrDefault(false)
-        if (ok && accountState.value.currentId == uid) {
-            val entry = BlacklistEntry(
-                key = key,
-                label = "singer",
-                name = cleanName.ifBlank { key },
-                addedAtSec = System.currentTimeMillis() / 1000L
-            )
-            LocalBlacklistFilter.addArtist(artistId = key, artistName = cleanName)
-            _blacklistedSingers.value = (listOf(entry) + _blacklistedSingers.value).distinctBy { it.key }
-        }
-        val errMsg = result.exceptionOrNull()?.message
-        withContext(Dispatchers.Main) {
-            onResult(ok, if (ok) "已屏蔽歌手「${cleanName.ifBlank { key }}」，后续将减少推荐" else (errMsg ?: "屏蔽歌手失败，请稍后重试"))
-        }
-    }
-}
-
-internal fun LibraryViewModel.removeFromBlacklistImpl(
-    entry: BlacklistEntry,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    if (accountState.value.auth != AuthState.READY) {
-        onResult(false, "请先登录酷狗账号")
-        return
-    }
-    val uid = accountState.value.currentId
-    viewModelScope.launch(Dispatchers.IO) {
-        val result = suspendRunCatching {
-            VipManager.music.editContentBlacklist(
-                label = entry.label,
-                key = entry.key,
-                name = entry.name,
-                mixSongId = entry.mixSongId,
-                isDelete = true
-            )
-        }
-        val ok = result.getOrDefault(false)
-        if (ok && accountState.value.currentId == uid) {
-            if (entry.label == "singer") {
-                LocalBlacklistFilter.removeArtistEntry(entry)
-                _blacklistedSingers.value = _blacklistedSingers.value.filterNot { it.key == entry.key }
-            } else {
-                LocalBlacklistFilter.removeSongEntry(entry)
-                _blacklistedSongs.value = _blacklistedSongs.value.filterNot { it.key.equals(entry.key, ignoreCase = true) }
-            }
-        }
-        val errMsg = result.exceptionOrNull()?.message
-        withContext(Dispatchers.Main) {
-            onResult(ok, if (ok) "已移出屏蔽名单" else (errMsg ?: "移除失败，请稍后重试"))
         }
     }
 }

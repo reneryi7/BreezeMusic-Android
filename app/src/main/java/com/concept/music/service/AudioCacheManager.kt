@@ -8,7 +8,6 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -82,9 +81,6 @@ data class DetailedCacheStats(
             totalSwrMetadataBytes +
             lyricEstimatedBytes +
             maxOf(otherTempBytes, webViewAndTempBytes)).coerceAtLeast(0L)
-
-    val totalAllBytes: Long
-        get() = totalBytes
 }
 
 /**

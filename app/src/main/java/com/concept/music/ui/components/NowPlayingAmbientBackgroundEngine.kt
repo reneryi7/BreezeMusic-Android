@@ -49,7 +49,6 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * 决策动态背景目标渲染帧率上限（返回值 `0` 表示不限帧，跟随屏幕原生满帧刷新率，如 120 FPS）：

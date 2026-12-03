@@ -3,36 +3,15 @@ package com.concept.music.data.kugou
 import com.concept.music.data.model.AlbumItem
 import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.ComplexSearchResult
-import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.FollowedArtist
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.PlaylistItem
-import com.concept.music.data.model.PurchasedAlbumItem
-import com.concept.music.data.model.PurchasedSongItem
-import com.concept.music.data.model.RankItem
-import com.concept.music.data.model.SearchIntent
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.data.model.KugouCommentEmojiParser
-import com.concept.music.data.model.SongComment
 import com.concept.music.data.model.SongDetailInfo
-import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.NewSongPeriodGroup
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 
 internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<Song> {
@@ -1320,9 +1299,3 @@ internal suspend fun MusicApiRepository.fetchSongDetailImpl(song: Song): SongDet
     }
     songDetail(enrichedSong)
 }
-
-/**
- * 通过轻量级 HTTP Range (bytes=0-511) 请求读取远程音频流前 512 字节，
- * 直接从 FLAC STREAMINFO (前 42 字节)、OGG Vorbis 识别头或 MP3 帧头解析出硬件级真实采样率 (如 44100 Hz / 48000 Hz / 96000 Hz) 与位深 (16bit / 24bit)。
- * 解决酷狗 /v2/get_res_privilege/lite 与 /v5/url 接口不返回采样率字段导致只能按码率估算的问题。
- */

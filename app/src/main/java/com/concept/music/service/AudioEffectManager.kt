@@ -19,13 +19,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.sinh
 import kotlin.math.sqrt
-
 
 object AudioEffectManager {
     private var prefs: SharedPreferences? = null
@@ -51,13 +48,9 @@ object AudioEffectManager {
     var onAuxEffectChanged: ((effectId: Int, sendLevel: Float) -> Unit)? = null
 
     val TEN_BAND_FREQUENCIES = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
-    val TEN_BAND_CENTER_HZ = doubleArrayOf(31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
     val DEFAULT_TEN_BAND_HZ: List<Float> = TOP_DEFAULT_TEN_BAND_HZ
     val DEFAULT_TEN_BAND_Q: List<Float> = TOP_DEFAULT_TEN_BAND_Q
     val DEFAULT_TEN_BAND_TYPES: List<PeqFilterType> = TOP_DEFAULT_TEN_BAND_TYPES
-    val FIVE_BAND_FREQUENCIES = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
-
-    val BASS_CUTOFF_OPTIONS = listOf(40, 55, 60, 75, 95, 110)
 
     private val _state = MutableStateFlow(AudioEffectState())
     val state = _state.asStateFlow()
@@ -442,21 +435,6 @@ object AudioEffectManager {
             setPreset(current)
         } else {
             setPreset(EffectPreset.FLAT)
-        }
-    }
-
-    fun setCustomBandLevel(bandIndex: Int, levelMb: Int) {
-        val currentBands = _state.value.bandLevels.toMutableList()
-        if (bandIndex in currentBands.indices) {
-            currentBands[bandIndex] = levelMb.coerceIn(-1000, 1000)
-            _state.value = _state.value.copy(
-                isEnabled = true,
-                currentPreset = EffectPreset.CUSTOM,
-                bandLevels = currentBands,
-                tenBandLevels = expandFiveToTenBands(currentBands)
-            )
-            applyCurrentState()
-            saveToPrefs()
         }
     }
 

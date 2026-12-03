@@ -78,7 +78,6 @@ data class LyricTimeline(
     val items: List<LyricTimelineItem> = emptyList()
 ) {
     val isEmpty: Boolean get() = items.isEmpty()
-    val hasInterludes: Boolean get() = items.any { it is LyricTimelineItem.Interlude }
 
     /**
      * O(log N) 二分查找当前播放时刻所处的时间轴节点索引（可能是 [LyricTimelineItem.Vocal] 或 [LyricTimelineItem.Interlude]）。
@@ -131,12 +130,6 @@ data class LyricTimeline(
             }
         }
         return answer
-    }
-
-    /** 根据原始歌词行索引反查对应的人声节点在时间轴中的索引 */
-    fun findTimelineIndexForVocalLine(vocalLineIndex: Int): Int {
-        if (vocalLineIndex < 0) return -1
-        return items.indexOfFirst { it is LyricTimelineItem.Vocal && it.lyricLineIndex == vocalLineIndex }
     }
 
     companion object {

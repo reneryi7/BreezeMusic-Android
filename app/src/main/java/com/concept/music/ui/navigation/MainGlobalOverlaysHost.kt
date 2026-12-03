@@ -4,12 +4,9 @@ import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,40 +16,15 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import com.concept.music.MainActivity
-import com.concept.music.data.kugou.AuthState
-import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
-import com.concept.music.data.share.ResolvedSharedMusicTarget
 import com.concept.music.data.vip.VipManager
 import com.concept.music.service.SystemLyricBridge
-import com.concept.music.ui.account.AccountsScreen
-import com.concept.music.ui.account.LoginScreen
-import com.concept.music.ui.account.VerificationDialog
 import com.concept.music.ui.comment.CommentsScreen
 import com.concept.music.ui.comment.ResourceCommentsScreen
 import com.concept.music.ui.components.AddToPlaylistDialog
@@ -63,29 +35,14 @@ import com.concept.music.ui.components.NowPlayingSheet
 import com.concept.music.ui.components.QueueBottomSheet
 import com.concept.music.ui.components.SongActionBottomSheet
 import com.concept.music.ui.components.SongDetailSheet
-import com.concept.music.ui.components.VipCenterScreen
 import com.concept.music.ui.components.ViperSoundEffectScreen
 import com.concept.music.ui.components.parseSongArtistNames
-import com.concept.music.ui.home.DailyRecommendScreen
-import com.concept.music.ui.home.HomeScreen
-import com.concept.music.ui.home.NewSongExpressScreen
-import com.concept.music.ui.home.RadioScreen
-import com.concept.music.ui.home.RankDetailScreen
-import com.concept.music.ui.library.AlbumDetailScreen
-import com.concept.music.ui.library.ArtistDetailScreen
-import com.concept.music.ui.library.LibraryScreen
-import com.concept.music.ui.library.ListenRankScreen
-import com.concept.music.ui.library.LocalAndCloudMusicScreen
-import com.concept.music.ui.library.PlaylistDetailScreen
 import com.concept.music.ui.library.PlaylistOrderSortSheet
-import com.concept.music.ui.search.SearchScreen
-import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
-import com.concept.music.ui.viewmodel.SearchViewModel
 
 @Composable
 internal fun BoxScope.MainGlobalOverlaysHost(
@@ -660,7 +617,6 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             libraryViewModel = libraryViewModel
         )
     }
-
 
 @Immutable
 private data class MiniBarUiSlice(

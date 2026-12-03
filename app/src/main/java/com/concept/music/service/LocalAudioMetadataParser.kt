@@ -7,15 +7,11 @@ import com.concept.music.data.model.LocalAudioQualityTier
 import com.concept.music.data.model.LocalMusicQueryEngine
 import com.concept.music.data.model.stripKnownAudioFileExtension
 import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
-import java.io.EOFException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.util.Base64
 import java.util.Locale
-import kotlin.math.min
 
 /**
  * 本地音频解析结果（零外部重型库依赖）：

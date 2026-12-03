@@ -1,17 +1,11 @@
 package com.concept.music.service
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.widget.Toast
-import androidx.compose.runtime.Immutable
-import com.concept.music.data.kugou.NetworkClientProvider
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
@@ -30,12 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 import java.util.Locale
-
 
 /**
  * 酷狗概念版多音质音乐下载与元数据/高清封面/歌词内嵌管理器

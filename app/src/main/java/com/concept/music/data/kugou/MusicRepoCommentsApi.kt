@@ -1,39 +1,11 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.AlbumItem
-import com.concept.music.data.model.ArtistItem
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.ComplexSearchResult
-import com.concept.music.data.model.FmChannel
-import com.concept.music.data.model.FollowedArtist
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.PlaylistItem
-import com.concept.music.data.model.PurchasedAlbumItem
-import com.concept.music.data.model.PurchasedSongItem
-import com.concept.music.data.model.RankItem
-import com.concept.music.data.model.SearchIntent
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.SongDetailInfo
-import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.NewSongPeriodGroup
-import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.withContext
 
 private val COMMENT_DATETIME_REGEX = Regex("""(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?""")
 
@@ -882,8 +854,3 @@ internal suspend fun MusicApiRepository.postSongCommentImpl(
         replies = emptyList()
     )
 }
-
-/**
- * 对齐 MakcRe/KuGouMusicApi v1.6.0 音效相关接口 (get_mode_info / get_model / playlist_effect)：
- * 获取酷狗蝰蛇音效官方与社区调音师详细配置及实时使用热度
- */

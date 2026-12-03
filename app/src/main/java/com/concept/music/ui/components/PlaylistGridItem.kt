@@ -37,7 +37,6 @@ import kotlin.math.abs
 fun PlaylistGridItem(
     playlist: Playlist,
     onClick: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onUncollectClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val accentColor = when (abs(playlist.title.hashCode()) % 4) {

@@ -1,11 +1,9 @@
 package com.concept.music.ui.components
 
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -21,18 +19,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -65,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
-import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
 import com.concept.music.ui.theme.ConceptMotion
@@ -77,16 +70,9 @@ import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberCoverColorRoles
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
-import com.concept.music.ui.viewmodel.CoverStyle
-import com.concept.music.ui.viewmodel.LyricAlignment
-import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
-import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import com.concept.music.ui.viewmodel.SavedPlayQueue
 import kotlinx.coroutines.launch
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 
 /**
@@ -116,7 +102,6 @@ fun QueueBottomSheet(
     onReorderQueueByMood: (String) -> String = { "" },
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> }
 ) {
-
 
     val context = LocalContext.current
     val configuration = LocalConfiguration.current

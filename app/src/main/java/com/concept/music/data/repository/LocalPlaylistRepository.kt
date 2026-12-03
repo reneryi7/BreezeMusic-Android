@@ -102,10 +102,6 @@ class LocalPlaylistRepository(
             }
             return result.toList()
         }
-
-        fun primaryCloudPlaylistBindingKey(userId: String?, playlist: Playlist): String? {
-            return buildCloudPlaylistBindingKeys(userId, playlist).firstOrNull()
-        }
     }
 
     private val appContext: Context? = context?.applicationContext

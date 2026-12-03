@@ -3,7 +3,6 @@ package com.concept.music.ui.viewmodel
 import android.app.Application
 import android.content.ComponentName
 import android.os.SystemClock
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -12,15 +11,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.concept.music.data.kugou.KugouCsccReporter
-import com.concept.music.data.kugou.deleteComment
 import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.SongDetailInfo
-import com.concept.music.data.vip.ListeningGradeManager
 import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AmbientSoundManager
 import com.concept.music.service.AppPermissionManager
@@ -34,7 +28,6 @@ import com.concept.music.service.HeadsetClickSensitivity
 import com.concept.music.service.PlaybackService
 import com.concept.music.service.SystemLyricBridge
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,7 +38,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
-
 
 class MusicPlayerViewModel(application: Application) : AndroidViewModel(application) {
     internal val mutableState = MutableStateFlow(PlayerUiState())
@@ -124,7 +116,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var progressJob: Job? = null
     internal var prefetchJob: Job? = null
     internal var sleepTimerJob: Job? = null
-    internal var persistStateJob: Job? = null
     internal var climaxFadeInJob: Job? = null
     internal var playPauseFadeJob: Job? = null
     internal var startupAutoPlayJob: Job? = null
@@ -1136,41 +1127,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 readyPlayer.play()
             }
             startProgressUpdates()
-        }
-    }
-
-    /**
-     * 在保留用户当前播放队列的前提下切换至歌曲的其他版本（Live / 翻唱 / DJ / 伴奏等）：
-     * - 若原歌位于当前队列，原地替换为新版本并立即切播，绝不覆盖/清空原有歌单队列；
-     * - 若原歌不在当前队列但队列非空，紧邻当前播放位置之后插入并切播；
-     * - 仅当当前队列为空时以单曲队列起播。
-     */
-    fun playVersionInCurrentQueue(versionSong: Song, originalSong: Song) {
-        val curQueue = mutableState.value.playlistQueue
-        if (curQueue.isEmpty()) {
-            playSong(versionSong, listOf(versionSong))
-            return
-        }
-        val origIdx = curQueue.indexOfFirst {
-            it.id == originalSong.id ||
-                (originalSong.hash.isNotBlank() && it.hash.equals(originalSong.hash, ignoreCase = true))
-        }
-        val nextQueue = curQueue.toMutableList()
-        if (origIdx >= 0) {
-            nextQueue[origIdx] = versionSong
-            playSong(versionSong, nextQueue)
-        } else {
-            val curPlayingIdx = mutableState.value.currentIndex.coerceIn(0, nextQueue.lastIndex)
-            val existingVersionIdx = nextQueue.indexOfFirst {
-                it.id == versionSong.id ||
-                    (versionSong.hash.isNotBlank() && it.hash.equals(versionSong.hash, ignoreCase = true))
-            }
-            if (existingVersionIdx >= 0) {
-                playSong(nextQueue[existingVersionIdx], nextQueue)
-            } else {
-                nextQueue.add((curPlayingIdx + 1).coerceAtMost(nextQueue.size), versionSong)
-                playSong(versionSong, nextQueue)
-            }
         }
     }
 

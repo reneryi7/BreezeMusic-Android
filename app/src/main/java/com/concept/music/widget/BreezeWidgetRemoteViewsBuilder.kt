@@ -356,22 +356,6 @@ internal object BreezeWidgetRemoteViewsBuilder {
         }
     }
 
-    /**
-     * 返回纯静态零 Bitmap 预览 RemoteViews（仅引用轻量 widget_preview_* XML，杜绝 Binder 载荷过大）。
-     */
-    fun buildStaticPinPreview(
-        context: Context,
-        sizeClass: BreezeWidgetSizeClass
-    ): RemoteViews {
-        val previewLayoutRes = when (sizeClass) {
-            BreezeWidgetSizeClass.CAPSULE_4X1 -> R.layout.widget_preview_4x1
-            BreezeWidgetSizeClass.SQUARE_2X2 -> R.layout.widget_preview_2x2
-            BreezeWidgetSizeClass.CARD_4X2 -> R.layout.widget_preview_4x2
-            BreezeWidgetSizeClass.STAGE_4X4 -> R.layout.widget_preview_4x4
-        }
-        return RemoteViews(context.packageName, previewLayoutRes)
-    }
-
     private fun resolveDisplayLyric(snapshot: BreezeWidgetPlaybackSnapshot): String = when {
         snapshot.currentLyric.isNotBlank() -> snapshot.currentLyric
         !snapshot.hasActiveSong -> BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_LYRIC

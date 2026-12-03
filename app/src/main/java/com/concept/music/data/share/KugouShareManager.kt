@@ -2,7 +2,6 @@ package com.concept.music.data.share
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import com.concept.music.data.model.Playlist
@@ -72,9 +71,6 @@ data class ShareMusicPayload(
 object KugouShareManager {
     const val PKG_KUGOU_CONCEPT = "com.kugou.android.lite"
     const val PKG_KUGOU_STANDARD = "com.kugou.android"
-
-    private const val CKEY_CONCEPT = "CK1486481175239"
-    private const val CKEY_STANDARD = "CK1350585625598"
 
     private fun urlEncode(value: String): String {
         return runCatching {
@@ -458,100 +454,5 @@ object KugouShareManager {
             text = text,
             toastMessage = "已复制「${payload.title}」分享口令与唤醒链接"
         )
-    }
-
-    /**
-     * 仅复制纯唤醒直达链接（严格遵循剪贴板权限开关）
-     */
-    fun copyDirectWakeupUrl(
-        context: Context,
-        payload: ShareMusicPayload,
-        edition: ShareTargetEdition
-    ): Boolean {
-        val url = payload.primaryUrlForEdition(edition)
-        return AppPermissionManager.copyTextToClipboard(
-            context = context,
-            label = "${payload.title} 唤醒链接",
-            text = url,
-            toastMessage = "已复制${edition.shortBadge}唤醒直达链接"
-        )
-    }
-
-    /**
-     * 直接唤醒官方「酷狗概念版」(`com.kugou.android.lite`) 播放该歌曲或打开该歌单；
-     * 若本机未安装概念版，则打开概念版官方唤醒网页。
-     */
-    fun launchOfficialKugouConcept(context: Context, payload: ShareMusicPayload) {
-        val schemeUri = Uri.parse(payload.conceptSchemeUri)
-        val launchedExplicit = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, schemeUri).apply {
-                setPackage(PKG_KUGOU_CONCEPT)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (launchedExplicit) return
-
-        val launchedImplicit = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, schemeUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (launchedImplicit) return
-
-        runCatching {
-            check(com.concept.music.util.SecurityGuards.isSafeBrowserHttpUrl(payload.conceptWakeupWebUrl))
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(payload.conceptWakeupWebUrl)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(webIntent)
-        }.onFailure {
-            Toast.makeText(context, "未检测到酷狗概念版，且无法打开浏览器", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /**
-     * 直接唤醒官方「酷狗音乐标准版」(`com.kugou.android`) 播放该歌曲或打开该歌单；
-     * 若本机未安装标准版，则打开标准版官方唤醒网页。
-     */
-    fun launchOfficialKugouStandard(context: Context, payload: ShareMusicPayload) {
-        val schemeUri = Uri.parse(payload.standardSchemeUri)
-        val launchedExplicit = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, schemeUri).apply {
-                setPackage(PKG_KUGOU_STANDARD)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (launchedExplicit) return
-
-        val launchedImplicit = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, schemeUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (launchedImplicit) return
-
-        runCatching {
-            check(com.concept.music.util.SecurityGuards.isSafeBrowserHttpUrl(payload.standardWakeupWebUrl))
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(payload.standardWakeupWebUrl)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(webIntent)
-        }.onFailure {
-            Toast.makeText(context, "未检测到酷狗音乐，且无法打开浏览器", Toast.LENGTH_SHORT).show()
-        }
     }
 }

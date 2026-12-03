@@ -24,9 +24,7 @@ android {
         versionName = "1.5.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables {
-            useSupportLibrary = true
-        }
+        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rHK", "zh-rTW", "en")
     }
 
     // 手机版 (phone)、平板版 (tablet) 与车机版 (car) 签名配置：
@@ -219,7 +217,15 @@ android {
     }
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.version",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/version/kotlin-tooling-metadata.json",
+                "kotlin-tooling-metadata.json",
+                "DebugProbesKt.bin",
+                "okhttp3/internal/publicsuffix/NOTICE"
+            )
         }
     }
     testOptions {
@@ -235,7 +241,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.activity:activity-compose:1.9.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
 
     // Jetpack Compose & Material 3
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))

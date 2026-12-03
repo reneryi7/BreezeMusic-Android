@@ -1,26 +1,14 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.CloudDeleteBatchResult
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.CloudTrackMatchInfo
 import com.concept.music.data.model.CloudUploadResult
 import com.concept.music.data.model.CloudUploadStage
-import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.DailyHistoryEntry
-import com.concept.music.data.model.ListenRankItem
-import com.concept.music.data.model.LoginDeviceItem
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.UserListeningPreference
 import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionType
 import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -35,25 +23,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
-
 
 private val CLOUD_LOSSLESS_EXTENSIONS = setOf("flac", "ape", "wav", "dsf", "dff", "alac")
 private const val CLOUD_UPLOAD_BUCKET = "musicclound"
@@ -1504,7 +1479,3 @@ suspend fun MusicApiRepository.deleteUserCloudSongsBatchDetailed(
 suspend fun MusicApiRepository.deleteUserCloudSongs(items: List<CloudSongItem>): Boolean {
     return deleteUserCloudSongsBatchDetailed(items).allSucceeded
 }
-
-// =========================================================================
-// 云端听歌排行（周榜 0 / 月榜 2 / 总榜 1 + 播放次数升降序 + 最常听歌手排行）
-// =========================================================================

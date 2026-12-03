@@ -1,18 +1,14 @@
 package com.concept.music.ui.library
 
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -26,7 +22,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,8 +29,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.concept.music.data.kugou.aggregateArtistListenRank
-import com.concept.music.data.kugou.sortListenRankItems
 import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.Song
@@ -43,23 +36,14 @@ import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
-import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
-import com.concept.music.ui.theme.ConceptStageBackground
-import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
-import com.concept.music.ui.theme.LocalIsDarkTheme
-import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptCategoryContentTransition
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
-import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
-import com.concept.music.ui.viewmodel.LibraryViewModel
 import java.util.Locale
 
 @Composable

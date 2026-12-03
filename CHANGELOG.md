@@ -6,7 +6,12 @@
 
 ## [Unreleased]
 
-- 暂无待发布变更。
+### 优化 (Changed)
+- **三端安装包体积深度瘦身（缩减约 `1.04 ~ 1.11 MB` / `18.8% ~ 26.2%`）**：移除未使用的 `androidx.appcompat` 依赖与冗余资源表，精准收敛 `androidx.media3` 与 `data.recommendation` 的 R8 混淆规则，限定中英文（`zh` / `en`）资源配置，剥离 `DebugProbesKt.bin` 与构建期元数据，并将多密度启动图标无损转换为 RGBA WebP（手机版降至 `4.54 MB`、平板版降至 `4.52 MB`、车机独立版降至 `3.07 MB`）。
+- **全仓死代码、孤立注释与冗余导入清理**：删除废弃 `PlaylistCard` 组件及各模块零引用的历史过渡函数/状态流/形参，清理文件拆分遗留的孤立 KDoc/空章节注释及 4,538 处冗余导入，净精简逾 5,600 行代码。
+
+### 修复 (Fixed)
+- **补齐任务队列历史模型 R8 混淆保留规则**：在 `proguard-rules.pro` 中显式保留 `DownloadTaskItem` 与 `DownloadTaskStatus`，防止覆盖升级后因字段混淆造成历史队列反序列化异常。
 
 ---
 

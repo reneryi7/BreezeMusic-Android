@@ -1,26 +1,9 @@
 package com.concept.music.service
 
-import android.annotation.SuppressLint
-import android.app.UiModeManager
-import android.bluetooth.BluetoothClass
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
-import android.content.Context
-import android.content.SharedPreferences
-import android.content.res.Configuration
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
-import android.os.Build
 import androidx.compose.runtime.Immutable
-import com.concept.music.BuildConfig
 import com.concept.music.data.kugou.KugouSigner
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import java.util.Locale
 
 /**
@@ -193,7 +176,6 @@ data class CarInterconnectState(
     val confirmedCarCount: Int
         get() = knownDevices.count { it.classification == CarDeviceClassification.CONFIRMED_CAR }
 }
-
 
 private val CAR_WORD_SPLIT_REGEX = Regex("[^a-z0-9\\u4e00-\\u9fa5]+")
 private val MAC_ADDRESS_REGEX = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")

@@ -1,19 +1,10 @@
 package com.concept.music.ui.library
 
-import android.net.Uri
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,19 +14,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Comment
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -49,69 +33,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.Song
 import com.concept.music.data.repository.PlaylistCoverOverrideRepository
-import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionType
-import com.concept.music.ui.components.AddToPlaylistDialog
-import com.concept.music.ui.components.ArtworkDownloadCategory
-import com.concept.music.ui.components.ArtworkSaveResult
-import com.concept.music.ui.components.BatchSongDownloadDialog
-import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
 import com.concept.music.ui.components.ConceptAnchoredPopup
-import com.concept.music.ui.components.ConceptListDragReorderState
-import com.concept.music.ui.components.CoverSquareCropDialog
-import com.concept.music.ui.components.CreatePlaylistDialog
-import com.concept.music.ui.components.FloatingScrollToTopButton
-import com.concept.music.ui.components.HdArtworkPreviewDialog
-import com.concept.music.ui.components.HdArtworkSaver
-import com.concept.music.ui.components.SongItemRow
-import com.concept.music.ui.components.rememberProgressiveSongList
-import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.ConceptCoralAccent
-import com.concept.music.ui.theme.ConceptCyanAccent
-import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
-import com.concept.music.ui.theme.ConceptStageBackground
-import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.conceptCyanAccentColor
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
-import com.concept.music.ui.viewmodel.LibraryViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.text.Collator
-import java.util.Locale
 
 @Composable
 internal fun PlaylistToolbarSection(
@@ -227,7 +172,6 @@ private fun PlaylistSortPopupButton(
     isPureLocalPlaylist: Boolean = false,
     onEnterCustomSort: () -> Unit
 ) {
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val cyanAccent = conceptCyanAccentColor()

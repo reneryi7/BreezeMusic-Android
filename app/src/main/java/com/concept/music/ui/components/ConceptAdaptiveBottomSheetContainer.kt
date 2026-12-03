@@ -368,9 +368,4 @@ class ConceptListDragReorderState(
      */
     fun activeDragTranslationY(): Float =
         if (isSettlingDrop) settleDropAnim.value else dragOffsetY
-
-    fun translationYForIndex(index: Int): Float {
-        val startIdx = dragStartIndex ?: return 0f
-        return if (index == startIdx) activeDragTranslationY() else targetNeighborShiftPxForIndex(index)
-    }
 }

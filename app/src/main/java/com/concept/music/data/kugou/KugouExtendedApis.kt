@@ -1,49 +1,11 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.BlacklistEntry
-import com.concept.music.data.model.CloudDiskSummary
-import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.DailyHistoryEntry
-import com.concept.music.data.model.ListenRankItem
-import com.concept.music.data.model.LoginDeviceItem
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.UserListeningPreference
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionType
-import com.concept.music.util.SecurityGuards
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 import java.text.SimpleDateFormat
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-
 
 internal const val COMMENT_CODE_SONG = "fc4be23b4e972707f36b8a828a93ba8a"
 internal const val COMMENT_CODE_ALBUM = "94f1792ced1df89aa68a7939eaf2efca"
@@ -82,11 +44,6 @@ data class SearchSongVersionGroup(
     val primary: Song,
     val versions: List<Song> = emptyList()
 )
-
-/**
- * 猜你喜欢（私人 FM）专属负反馈与屏蔽过滤器：
- * 严格限定作用边界——仅在「猜你喜欢」曲池拉取、跳过与歌手降权中生效，绝不污染搜索、歌单、日推或其他模块。
- */
 
 internal fun stripKnownAudioExtension(raw: String): String =
     audioExtensionSuffixRegex.replace(raw.trim(), "").trim()

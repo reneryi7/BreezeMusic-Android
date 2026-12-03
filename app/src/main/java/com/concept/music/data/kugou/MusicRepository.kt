@@ -11,21 +11,14 @@ import com.concept.music.data.model.PlaylistItem
 import com.concept.music.data.model.PurchasedAlbumItem
 import com.concept.music.data.model.PurchasedSongItem
 import com.concept.music.data.model.RankItem
-import com.concept.music.data.model.SearchIntent
 import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.SongComment
 import com.concept.music.data.model.SongDetailInfo
 import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.NewSongPeriodGroup
-import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -425,9 +418,6 @@ class MusicApiRepository(
         }
     }
 
-    fun snapshotSeenPersonalFmHashes(maxCount: Int = 300): List<String> =
-        seenPersonalFmHashes.toList().takeLast(maxCount)
-
     fun cachedMetadataCount(): Int {
         return playbackResultCache.size +
             privilegeLiteObjCache.size +
@@ -586,7 +576,6 @@ class MusicApiRepository(
         }
     }
 
-
     internal val discoveryStyleTagGroups = listOf(
         "9",     // 独立 / Indie
         "14",    // 爵士 / Jazz
@@ -669,11 +658,6 @@ class MusicApiRepository(
     preferredQuality: AudioQuality = song.highestQuality,
     useAccompaniment: Boolean = false
 ): PlaybackResult = resolvePlaybackImpl(song, preferredQuality, useAccompaniment)
-    suspend fun resolveUrl(
-    song: Song,
-    preferredQuality: AudioQuality = song.highestQuality,
-    useAccompaniment: Boolean = false
-): String = resolveUrlImpl(song, preferredQuality, useAccompaniment)
     suspend fun matchAccompanyHash(song: Song): String = matchAccompanyHashImpl(song)
     internal fun deduceQuality(
     url: String,

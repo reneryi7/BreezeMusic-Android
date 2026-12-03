@@ -1,94 +1,28 @@
 package com.concept.music.ui.settings
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.os.PowerManager
-import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.concept.music.BuildConfig
 import com.concept.music.data.kugou.NetworkClientProvider
-import com.concept.music.data.model.AudioQuality
 import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionState
 import com.concept.music.service.AppPermissionType
-import com.concept.music.service.AudioCacheLimit
-import com.concept.music.service.AudioCacheManager
-import com.concept.music.service.AudioEffectManager
-import com.concept.music.service.AudioFocusMode
-import com.concept.music.service.DetailedCacheStats
-import com.concept.music.service.HeadsetClickSensitivity
-import com.concept.music.service.MusicDownloadManager
-import com.concept.music.service.DownloadTaskStatus
 import com.concept.music.ui.theme.*
-import com.concept.music.ui.viewmodel.BLUETOOTH_LYRIC_OFFSET_MAX_MS
-import com.concept.music.ui.viewmodel.BLUETOOTH_LYRIC_OFFSET_MIN_MS
-import com.concept.music.ui.viewmodel.CoverStyle
-import com.concept.music.ui.viewmodel.LyricAlignment
-import com.concept.music.ui.viewmodel.MusicPlayerViewModel
-import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * 项目官方 GitHub 仓库与反馈/发布地址常量
@@ -107,10 +41,8 @@ object ProjectLinks {
     const val GHPROXY_RELEASES_LIST_API = "https://ghfast.top/$GITHUB_RELEASES_LIST_API"
     const val GHPROXY_MIRROR_LATEST_RELEASE_API = "https://gh-proxy.com/$GITHUB_LATEST_RELEASE_API"
     const val GHPROXY_RAW_GRADLE_MAIN_URL = "https://ghfast.top/https://raw.githubusercontent.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/main/app/build.gradle.kts"
-    const val GHPROXY_RAW_GRADLE_MASTER_URL = "https://ghfast.top/https://raw.githubusercontent.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/master/app/build.gradle.kts"
     const val JSDELIVR_PACKAGE_API = "https://data.jsdelivr.com/v1/package/gh/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME"
     const val GCORE_JSDELIVR_GRADLE_URL = "https://gcore.jsdelivr.net/gh/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME@main/app/build.gradle.kts"
-    const val FASTLY_JSDELIVR_GRADLE_URL = "https://fastly.jsdelivr.net/gh/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME@main/app/build.gradle.kts"
 }
 
 /**
@@ -188,31 +120,6 @@ internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@runCatching false
         pm.isIgnoringBatteryOptimizations(context.packageName)
     }.getOrDefault(false)
-}
-
-internal fun requestIgnoreBatteryOptimizations(context: Context) {
-    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
-        Toast.makeText(context, "已在权限管理中关闭「息屏唤醒锁与 VIP 自动守护」权限，请先在权限管理中开启", Toast.LENGTH_SHORT).show()
-        return
-    }
-    runCatching {
-        val directIntent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(directIntent)
-    }.onFailure {
-        runCatching {
-            val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(listIntent)
-        }.onFailure {
-            Toast.makeText(context, "无法打开系统电池优化设置页，请在系统设置中手动允许后台运行", Toast.LENGTH_SHORT).show()
-        }
-    }
 }
 
 internal fun openExternalUrl(context: Context, url: String) {

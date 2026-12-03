@@ -1,49 +1,11 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.BlacklistEntry
-import com.concept.music.data.model.CloudDiskSummary
-import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.DailyHistoryEntry
-import com.concept.music.data.model.ListenRankItem
-import com.concept.music.data.model.LoginDeviceItem
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.UserListeningPreference
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.service.AppPermissionManager
-import com.concept.music.service.AppPermissionType
-import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.text.SimpleDateFormat
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-
 
 private fun extractResolvedCommentResource(resp: ApiResponse): Pair<String, String> {
     val d = resp.data
@@ -66,7 +28,6 @@ suspend fun MusicApiRepository.deleteComment(
     val session = ctx.session
     if (session.token.isBlank()) throw ApiFailure(20010, "请先登录酷狗账号后再删除评论")
     val d = device()
-    val clientTime = System.currentTimeMillis() / 1000
     val code = targetType.commentPoolCode()
     val cleanTargetId = targetId.trim().takeIf { it.isNotBlank() && it != "0" }
     val cacheKey = "${targetType.name}:${cleanTargetId.orEmpty()}"
@@ -303,8 +264,3 @@ suspend fun MusicApiRepository.postResourceComment(
         timestampMs = System.currentTimeMillis()
     )
 }
-
-// =========================================================================
-// 个人音乐云盘（无上限流式分页 + 品质枚举/真实码率校准 + 后台补封面 + 真实云端删除）
-// 对齐 MakcRe/KuGouMusicApi user_cloud.js / user_cloud_upload.js / user_cloud_del.js
-// =========================================================================

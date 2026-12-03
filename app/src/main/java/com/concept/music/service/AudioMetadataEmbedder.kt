@@ -24,14 +24,7 @@ data class AudioStreamHeaderInfo(
     val containerFormat: String = "FLAC"
 ) {
     val sampleRateKhzText: String
-        get() {
-            val khz = sampleRateHz / 1000.0
-            return if (sampleRateHz % 1000 == 0) {
-                String.format(java.util.Locale.US, "%.1f kHz", khz)
-            } else {
-                String.format(java.util.Locale.US, "%.1f kHz", khz)
-            }
-        }
+        get() = String.format(java.util.Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
 
     val formattedSpecText: String
         get() = "$sampleRateKhzText / $bitDepth bit"

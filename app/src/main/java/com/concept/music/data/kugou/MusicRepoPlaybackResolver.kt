@@ -1,39 +1,10 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.AlbumItem
-import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.ComplexSearchResult
-import com.concept.music.data.model.FmChannel
-import com.concept.music.data.model.FollowedArtist
-import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.PlaylistItem
-import com.concept.music.data.model.PurchasedAlbumItem
-import com.concept.music.data.model.PurchasedSongItem
-import com.concept.music.data.model.RankItem
-import com.concept.music.data.model.SearchIntent
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import com.concept.music.data.model.KugouCommentEmojiParser
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.SongDetailInfo
-import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.NewSongPeriodGroup
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.withContext
 
 private val PLAYBACK_BRACKET_CAPTURE_REGEX = Regex("""[（(\[【]([^）)\]】]+)[）)\]】]""")
 private val PLAYBACK_STANDARD_DESC_BRACKET_REGEX = Regex(
@@ -268,14 +239,6 @@ internal suspend fun MusicApiRepository.resolvePlaybackInternal(
         return privResult
     }
     return resolveFallbackResult(song, session, preferredQuality, previewFallback = privResult)
-}
-
-internal suspend fun MusicApiRepository.resolveUrlImpl(
-    song: Song,
-    preferredQuality: AudioQuality = song.highestQuality,
-    useAccompaniment: Boolean = false
-): String {
-    return resolvePlayback(song, preferredQuality, useAccompaniment).url
 }
 
 internal suspend fun MusicApiRepository.matchAccompanyHashImpl(song: Song): String {

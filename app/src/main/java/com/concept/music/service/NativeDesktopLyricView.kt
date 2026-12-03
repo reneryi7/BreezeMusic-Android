@@ -170,10 +170,6 @@ internal class NativeDesktopLyricView(
         return singleRowSlotHeightPx(fontSizeSp) * 3f + 8f * d
     }
 
-    fun expandHudOnUnlock() {
-        setHudVisible(true)
-    }
-
     fun collapseHudOnLock() {
         setSettingsPanelVisible(false)
         setHudVisible(false)

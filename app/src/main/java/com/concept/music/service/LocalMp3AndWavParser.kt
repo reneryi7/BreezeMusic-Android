@@ -1,19 +1,6 @@
 package com.concept.music.service
 
-import android.content.Context
-import android.media.MediaMetadataRetriever
-import android.net.Uri
-import com.concept.music.data.model.LocalAudioQualityTier
-import com.concept.music.data.model.LocalMusicQueryEngine
-import com.concept.music.data.model.stripKnownAudioFileExtension
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
-import java.io.EOFException
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
-import java.util.Base64
 import java.util.Locale
 import kotlin.math.min
 

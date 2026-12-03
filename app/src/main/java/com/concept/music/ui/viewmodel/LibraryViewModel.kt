@@ -3,9 +3,6 @@ package com.concept.music.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.concept.music.data.kugou.*
-import com.concept.music.data.model.AlbumItem
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.CloudUploadTaskItem
@@ -17,8 +14,6 @@ import com.concept.music.data.model.PurchasedAlbumItem
 import com.concept.music.data.model.PurchasedSongItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.UserGradeInfo
-import com.concept.music.data.model.UserListeningPreference
-import com.concept.music.data.repository.LocalListenStatsRepository
 import com.concept.music.data.repository.LocalPlaylistRepository
 import com.concept.music.data.repository.deduplicateAndMergeSongs
 import com.concept.music.data.repository.isSameMusicTrack
@@ -148,15 +143,6 @@ class LibraryViewModel(
     internal val _listenRankAll = MutableStateFlow<List<ListenRankItem>>(emptyList())
     val listenRankAll = _listenRankAll.asStateFlow()
 
-    internal val _listenRankWeekArtists = MutableStateFlow<List<ArtistListenRankItem>>(emptyList())
-    val listenRankWeekArtists = _listenRankWeekArtists.asStateFlow()
-
-    internal val _listenRankMonthArtists = MutableStateFlow<List<ArtistListenRankItem>>(emptyList())
-    val listenRankMonthArtists = _listenRankMonthArtists.asStateFlow()
-
-    internal val _listenRankAllArtists = MutableStateFlow<List<ArtistListenRankItem>>(emptyList())
-    val listenRankAllArtists = _listenRankAllArtists.asStateFlow()
-
     internal val _listenRankWeekPlayedMs = MutableStateFlow(0L)
     val listenRankWeekPlayedMs = _listenRankWeekPlayedMs.asStateFlow()
 
@@ -166,39 +152,8 @@ class LibraryViewModel(
     internal val _listenRankAllPlayedMs = MutableStateFlow(0L)
     val listenRankAllPlayedMs = _listenRankAllPlayedMs.asStateFlow()
 
-    internal val _listenRankWeekLoading = MutableStateFlow(false)
-    val listenRankWeekLoading = _listenRankWeekLoading.asStateFlow()
-
-    internal val _listenRankMonthLoading = MutableStateFlow(false)
-    val listenRankMonthLoading = _listenRankMonthLoading.asStateFlow()
-
-    internal val _listenRankAllLoading = MutableStateFlow(false)
-    val listenRankAllLoading = _listenRankAllLoading.asStateFlow()
-
-    internal val _listenRankLoading = MutableStateFlow(false)
-    val listenRankLoading = _listenRankLoading.asStateFlow()
-
-    internal val _listenRankError = MutableStateFlow<String?>(null)
-    val listenRankError = _listenRankError.asStateFlow()
-
     internal val _rankArtistMetaCache = MutableStateFlow<Map<String, Pair<String, String>>>(emptyMap())
     val rankArtistMetaCache = _rankArtistMetaCache.asStateFlow()
-
-    // 听歌偏好与内容黑名单 (Tier 2 #9)
-    internal val _listeningPreference = MutableStateFlow<UserListeningPreference?>(null)
-    val listeningPreference = _listeningPreference.asStateFlow()
-
-    internal val _blacklistedSongs = MutableStateFlow<List<BlacklistEntry>>(emptyList())
-    val blacklistedSongs = _blacklistedSongs.asStateFlow()
-
-    internal val _blacklistedSingers = MutableStateFlow<List<BlacklistEntry>>(emptyList())
-    val blacklistedSingers = _blacklistedSingers.asStateFlow()
-
-    internal val _preferenceLoading = MutableStateFlow(false)
-    val preferenceLoading = _preferenceLoading.asStateFlow()
-
-    internal val _preferenceError = MutableStateFlow<String?>(null)
-    val preferenceError = _preferenceError.asStateFlow()
 
     // 登录设备管理 (Tier 2 #11)
     internal val _loginDevices = MutableStateFlow<List<LoginDeviceItem>>(emptyList())
@@ -210,8 +165,6 @@ class LibraryViewModel(
     internal val _loginDevicesError = MutableStateFlow<String?>(null)
     val loginDevicesError = _loginDevicesError.asStateFlow()
 
-    internal val _favoriteAlbums = MutableStateFlow<List<AlbumItem>>(emptyList())
-    val favoriteAlbums = _favoriteAlbums.asStateFlow()
     internal var accountJob: Job? = null
     internal var musicLibraryJob: Job? = null
     internal var librarySilentPreloadJob: Job? = null
@@ -221,10 +174,6 @@ class LibraryViewModel(
     internal var cloudUploadRunnerJob: Job? = null
     internal var cloudUploadActiveTaskId: String? = null
     internal var cloudUploadCurrentTaskJob: Job? = null
-    internal var listenRankWeekJob: Job? = null
-    internal var listenRankMonthJob: Job? = null
-    internal var listenRankAllJob: Job? = null
-    internal var preferenceJob: Job? = null
     internal var loginDevicesJob: Job? = null
     internal var claimJob: Job? = null
     internal var loginJob: Job? = null
@@ -295,10 +244,6 @@ class LibraryViewModel(
                             cloudUploadRunnerJob?.cancel()
                             cloudUploadActiveTaskId = null
                             _cloudUploadTasks.value = emptyList()
-                            listenRankWeekJob?.cancel()
-                            listenRankMonthJob?.cancel()
-                            listenRankAllJob?.cancel()
-                            preferenceJob?.cancel()
                             loginDevicesJob?.cancel()
                             LocalBlacklistFilter.clear()
                             _cloudDiskSummary.value = CloudDiskSummary()
@@ -309,22 +254,9 @@ class LibraryViewModel(
                             _listenRankWeek.value = emptyList()
                             _listenRankMonth.value = emptyList()
                             _listenRankAll.value = emptyList()
-                            _listenRankWeekArtists.value = emptyList()
-                            _listenRankMonthArtists.value = emptyList()
-                            _listenRankAllArtists.value = emptyList()
                             _listenRankWeekPlayedMs.value = 0L
                             _listenRankMonthPlayedMs.value = 0L
                             _listenRankAllPlayedMs.value = 0L
-                            _listenRankWeekLoading.value = false
-                            _listenRankMonthLoading.value = false
-                            _listenRankAllLoading.value = false
-                            _listenRankLoading.value = false
-                            _listenRankError.value = null
-                            _listeningPreference.value = null
-                            _blacklistedSongs.value = emptyList()
-                            _blacklistedSingers.value = emptyList()
-                            _preferenceLoading.value = false
-                            _preferenceError.value = null
                             _loginDevices.value = emptyList()
                             _loginDevicesLoading.value = false
                             _loginDevicesError.value = null
@@ -1024,7 +956,6 @@ class LibraryViewModel(
             _followedArtists.value = emptyList()
             _purchasedSongs.value = emptyList()
             _purchasedAlbums.value = emptyList()
-            _favoriteAlbums.value = emptyList()
             return
         }
         musicLibraryJob?.cancel()
@@ -1256,7 +1187,6 @@ class LibraryViewModel(
         }
     }
 
-
     fun createLocalOnlyPlaylist(
         name: String,
         initialSongs: List<Song> = emptyList(),
@@ -1329,7 +1259,6 @@ class LibraryViewModel(
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) = removeSongsFromPlaylistBatchImpl(playlistId, songs, onResult)
 
-
     // ==================== 模块化扩展方法门面委托（保持外部调用签名 100% 兼容） ====================
     fun onForeground(active: Boolean) = onForegroundImpl(active)
     fun refreshAccount() = refreshAccountImpl()
@@ -1400,9 +1329,6 @@ class LibraryViewModel(
 
     fun preloadCloudDiskSummarySilently() = preloadCloudDiskSummarySilentlyImpl()
     fun loadCloudDisk(force: Boolean = false) = loadCloudDiskImpl(force)
-    fun loadMoreCloudDisk() = loadMoreCloudDiskImpl()
-    fun deleteCloudSong(item: CloudSongItem, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
-        deleteCloudSongImpl(item, onResult)
     fun deleteCloudSongsBatch(items: List<CloudSongItem>, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
         deleteCloudSongsBatchImpl(items, onResult)
     fun enqueueCloudUploadFromUris(
@@ -1425,15 +1351,6 @@ class LibraryViewModel(
     fun clearFinishedCloudUploadTasks() = clearFinishedCloudUploadTasksImpl()
     fun loadListenRank(type: Int = 0, force: Boolean = false) = loadListenRankImpl(type, force)
     fun clearLocalListenStats(onDone: () -> Unit = {}) = clearLocalListenStatsImpl(onDone)
-    fun loadListeningPreferenceAndBlacklist() = loadListeningPreferenceAndBlacklistImpl()
-    fun updateListeningMode(mode: Int, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
-        updateListeningModeImpl(mode, onResult)
-    fun blockSongInRecommendations(song: Song, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
-        blockSongInRecommendationsImpl(song, onResult)
-    fun blockArtistInRecommendations(artistId: String, artistName: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
-        blockArtistInRecommendationsImpl(artistId, artistName, onResult)
-    fun removeFromBlacklist(entry: BlacklistEntry, onResult: (Boolean, String) -> Unit = { _, _ -> }) =
-        removeFromBlacklistImpl(entry, onResult)
     fun setLocalCloudDefaultTab(tab: com.concept.music.data.model.LocalCloudDefaultTab) =
         setLocalCloudDefaultTabImpl(tab)
     fun setLocalOnlineLyricFallback(enabled: Boolean) = setLocalOnlineLyricFallbackImpl(enabled)

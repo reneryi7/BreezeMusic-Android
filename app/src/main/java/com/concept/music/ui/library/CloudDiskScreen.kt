@@ -61,8 +61,6 @@ private val STANDALONE_CLOUD_UPLOAD_MIME_TYPES = arrayOf(
     "application/octet-stream"
 )
 
-internal fun formatCloudSpaceText(bytes: Long): String = CloudDiskQueryEngine.formatBytes(bytes)
-
 /**
  * 独立「音乐云盘」全屏页面：
  * - 无框沉浸式歌曲列表、流体容量仪表卡、双源本地上传与实时队列进度；

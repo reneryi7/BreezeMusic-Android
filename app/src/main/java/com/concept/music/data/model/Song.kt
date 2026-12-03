@@ -15,15 +15,6 @@ enum class AudioQuality(val apiValue: String, val label: String) {
             LOSSLESS -> "SQ"
             HI_RES -> "Hi-Res"
         }
-
-    companion object {
-        fun fromValue(value: String?): AudioQuality = when (value?.lowercase()) {
-            "high", "hires", "super" -> HI_RES
-            "flac", "lossless", "sq" -> LOSSLESS
-            "320", "high_quality", "hq" -> HIGH
-            else -> STANDARD
-        }
-    }
 }
 
 private val KNOWN_AUDIO_EXTENSION_REGEX = Regex(

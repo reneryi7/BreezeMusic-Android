@@ -200,9 +200,6 @@ data class StructuredListeningPreference(
     fun reducedLanguageCodes(): Set<String> =
         SongLangTag.languageTags.filter { weightFor(it) in 1..49 }.map { it.code }.toSet()
 
-    fun boostedLanguageCodes(): Set<String> =
-        SongLangTag.languageTags.filter { weightFor(it) > 50 }.map { it.code }.toSet()
-
     fun toSongLangJson(): String {
         val obj = JsonObject()
         // 保留已知 10 项（含非默认值及显式设定值）以及来自云端的其他扩展 key

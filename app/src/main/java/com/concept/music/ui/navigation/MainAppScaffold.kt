@@ -2,8 +2,6 @@ package com.concept.music.ui.navigation
 
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContentScope
@@ -54,7 +52,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
-import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -66,20 +63,9 @@ import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.data.share.ResolvedSharedMusicTarget
 import com.concept.music.data.vip.VipManager
-import com.concept.music.service.SystemLyricBridge
 import com.concept.music.ui.account.AccountsScreen
 import com.concept.music.ui.account.LoginScreen
 import com.concept.music.ui.account.VerificationDialog
-import com.concept.music.ui.comment.CommentsScreen
-import com.concept.music.ui.comment.ResourceCommentsScreen
-import com.concept.music.ui.components.AddToPlaylistDialog
-import com.concept.music.ui.components.CreatePlaylistDialog
-import com.concept.music.ui.components.FloatingLyricOverlay
-import com.concept.music.ui.components.MiniPlayerBar
-import com.concept.music.ui.components.NowPlayingSheet
-import com.concept.music.ui.components.QueueBottomSheet
-import com.concept.music.ui.components.SongActionBottomSheet
-import com.concept.music.ui.components.SongDetailSheet
 import com.concept.music.ui.components.VipCenterScreen
 import com.concept.music.ui.components.ViperSoundEffectScreen
 import com.concept.music.ui.components.parseSongArtistNames
@@ -94,7 +80,6 @@ import com.concept.music.ui.library.LibraryScreen
 import com.concept.music.ui.library.ListenRankScreen
 import com.concept.music.ui.library.LocalAndCloudMusicScreen
 import com.concept.music.ui.library.PlaylistDetailScreen
-import com.concept.music.ui.library.PlaylistOrderSortSheet
 import com.concept.music.ui.search.AudioRecognizeScreen
 import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
@@ -1508,7 +1493,6 @@ internal fun MainAppScaffold(
                 spatialComposable("accounts") { backStackEntry ->
                     AccountsScreen(libraryViewModel, onBack = { safePopForEntry(backStackEntry.id) }, onLogin = openLogin)
                 }
-
 
                 }
             }

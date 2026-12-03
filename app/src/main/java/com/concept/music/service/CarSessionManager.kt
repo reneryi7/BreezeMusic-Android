@@ -5,24 +5,20 @@ import android.app.UiModeManager
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import androidx.compose.runtime.Immutable
 import com.concept.music.BuildConfig
 import com.concept.music.data.kugou.KugouSigner
 import com.google.gson.JsonParser
-import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
-
 
 /**
  * 手机端车载互联、蓝牙车机白名单识别与上下车状态快照自愈协调中心：

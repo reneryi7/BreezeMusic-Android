@@ -51,18 +51,6 @@ class BoundedLruCache<K, V>(val maxEntries: Int) {
 
     fun remove(key: K): V? = synchronized(backingMap) { backingMap.remove(key) }
 
-    fun removeIf(predicate: (K, V) -> Boolean) {
-        synchronized(backingMap) {
-            val iter = backingMap.entries.iterator()
-            while (iter.hasNext()) {
-                val entry = iter.next()
-                if (predicate(entry.key, entry.value)) {
-                    iter.remove()
-                }
-            }
-        }
-    }
-
     fun trimToSize(targetSize: Int) {
         val safeTarget = targetSize.coerceAtLeast(0)
         synchronized(backingMap) {
@@ -79,8 +67,6 @@ class BoundedLruCache<K, V>(val maxEntries: Int) {
             backingMap.clear()
         }
     }
-
-    fun asSynchronizedMutableMap(): MutableMap<K, V> = backingMap
 }
 
 /**
@@ -122,10 +108,6 @@ class BoundedLruSet<E>(val maxEntries: Int) {
         }
     }
 
-    fun snapshotList(maxTailCount: Int = maxEntries): List<E> = synchronized(backingSet) {
-        backingSet.toList().takeLast(maxTailCount)
-    }
-
     fun toList(): List<E> = synchronized(backingSet) {
         backingSet.toList()
     }
@@ -140,6 +122,4 @@ class BoundedLruSet<E>(val maxEntries: Int) {
             }
         }
     }
-
-    fun asSynchronizedMutableSet(): MutableSet<E> = backingSet
 }

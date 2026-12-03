@@ -50,9 +50,6 @@ data class UserGradeInfo(
     val nextLevelProgress: Float
         get() = effectiveProgressFraction
 
-    val totalHoursFormatted: String
-        get() = String.format(java.util.Locale.getDefault(), "%.1f", effectiveListenMinutes / 60.0)
-
     val displayListenTimeText: String
         get() {
             val totalMins = effectiveListenMinutes.coerceAtLeast(0L)

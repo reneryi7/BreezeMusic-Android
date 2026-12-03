@@ -1,33 +1,19 @@
 package com.concept.music.service
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Canvas
-import android.graphics.CornerPathEffect
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.Shader
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricLine
-import com.concept.music.data.model.LyricWord
 import com.concept.music.data.model.Song
 import androidx.compose.ui.graphics.toArgb
 import com.concept.music.ui.components.coverPaletteMemoryCache
@@ -42,11 +28,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * 桌面悬浮歌词与桌面小组件歌词同步桥接器（全新无框常驻 + 毛玻璃固定锚点 + App 内双向同步架构）：
@@ -521,8 +504,6 @@ object SystemLyricBridge {
         PlaybackService.refreshMediaNotificationCustomLayout()
     }
 
-    fun setDesktopLyricEnabled(enabled: Boolean) = setFloatingCapsuleEnabled(enabled)
-
     fun setFloatingCapsuleLocked(locked: Boolean) {
         _state.value = _state.value.copy(floatingCapsuleLocked = locked)
         prefs?.edit()?.putBoolean("floating_capsule_locked", locked)?.apply()
@@ -546,15 +527,6 @@ object SystemLyricBridge {
         mainHandler.post { overlayView?.invalidate() }
     }
 
-    fun setDesktopLineMode(mode: DesktopLyricLineMode) {
-        _state.value = _state.value.copy(desktopLineMode = mode)
-        prefs?.edit()?.putString("desktop_line_mode", mode.name)?.apply()
-        mainHandler.post {
-            overlayView?.requestLayout()
-            overlayView?.invalidate()
-        }
-    }
-
     fun setDesktopFontSize(sizeSp: Float, syncToApp: Boolean = true) {
         val clamped = sizeSp.coerceIn(15f, 26f)
         _state.value = _state.value.copy(desktopFontSize = clamped)
@@ -576,29 +548,6 @@ object SystemLyricBridge {
         prefs?.edit()?.putFloat("desktop_width_fraction", clamped)?.apply()
         mainHandler.post {
             updateSystemWindowWidth()
-            overlayView?.requestLayout()
-            overlayView?.invalidate()
-        }
-    }
-
-    fun setDesktopBgAlpha(alpha: Float) {
-        val clamped = alpha.coerceIn(0f, 0.96f)
-        _state.value = _state.value.copy(desktopBgAlpha = clamped)
-        prefs?.edit()?.putFloat("desktop_bg_alpha", clamped)?.apply()
-        mainHandler.post { overlayView?.invalidate() }
-    }
-
-    fun setDesktopAlignment(alignment: Int) {
-        val clamped = alignment.coerceIn(0, 1)
-        _state.value = _state.value.copy(desktopAlignment = clamped)
-        prefs?.edit()?.putInt("desktop_alignment", clamped)?.apply()
-        mainHandler.post { overlayView?.invalidate() }
-    }
-
-    fun setDesktopShowTranslation(show: Boolean) {
-        _state.value = _state.value.copy(desktopShowTranslation = show)
-        prefs?.edit()?.putBoolean("desktop_show_translation", show)?.apply()
-        mainHandler.post {
             overlayView?.requestLayout()
             overlayView?.invalidate()
         }

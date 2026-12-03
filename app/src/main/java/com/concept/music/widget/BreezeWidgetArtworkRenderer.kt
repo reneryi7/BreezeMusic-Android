@@ -8,20 +8,15 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
-import android.graphics.Typeface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import com.concept.music.ui.viewmodel.PlayMode
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-
 
 /**
  * 绘制小组件核心视觉舞台图（圆润饱满黑胶封套 / 菱形棱镜光晕封面 / 水彩队列三叠卡 / 迷你黑胶圆盘）。
@@ -510,7 +505,6 @@ internal fun BreezeWidgetRenderer.drawStackedCardLayer(
         canvas.drawRoundRect(rect, corner, corner, accentStroke)
     }
 }
-
 
 internal fun BreezeWidgetRenderer.drawRoundedArtwork(
     canvas: Canvas,

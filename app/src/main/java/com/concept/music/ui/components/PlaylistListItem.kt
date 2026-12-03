@@ -38,7 +38,6 @@ import kotlin.math.abs
 fun PlaylistListItem(
     playlist: Playlist,
     onClick: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onUncollectClick: (() -> Unit)? = null,
     showBottomDivider: Boolean = true,
     modifier: Modifier = Modifier
 ) {

@@ -4,7 +4,6 @@ import android.content.Context
 import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.LocalListenStatsRepository
-import com.concept.music.data.repository.isSameMusicTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -727,9 +726,4 @@ open class PersonalTasteProfileRepository(
         )
     }
 
-    /**
-     * 判断给定曲目在最近推荐中是否与某候选列表重复
-     */
-    fun hasAnySameTrack(list: List<Song>, target: Song): Boolean =
-        list.any { isSameMusicTrack(it, target) }
 }

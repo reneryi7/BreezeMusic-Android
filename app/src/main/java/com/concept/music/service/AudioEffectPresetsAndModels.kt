@@ -1,31 +1,7 @@
 package com.concept.music.service
 
-import android.content.Context
-import android.content.SharedPreferences
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
-import android.media.audiofx.Virtualizer
-import com.concept.music.data.vip.VipManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.ln
-import kotlin.math.log10
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sinh
-import kotlin.math.sqrt
 
 enum class ReverbMode(
     val label: String,
@@ -154,8 +130,6 @@ object AudioRhythmTelemetry {
         telemetrySamplingEnabled = remaining > 0
     }
 
-    fun activeConsumers(): Int = activeConsumerCount.get()
-
     @Volatile var bassEnergy: Float = 0f
     @Volatile var midEnergy: Float = 0f
     @Volatile var highEnergy: Float = 0f
@@ -172,13 +146,6 @@ object AudioRhythmTelemetry {
         for (i in 0 until len) {
             bins[i] = newBins[i].coerceIn(0f, 1f)
         }
-    }
-
-    fun readBin(index: Int): Float {
-        if (index !in 0 until 10) return 0f
-        val now = System.currentTimeMillis()
-        if (now - lastUpdateMs > 600L) return 0f
-        return bins[index]
     }
 
     fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -603,7 +570,6 @@ data class CarCabinDspOverlay(
     }
 }
 
-
     internal fun AudioEffectManager.defaultBandsForPresetImpl(preset: EffectPreset): List<Int> = when (preset) {
         EffectPreset.OFF -> listOf(0, 0, 0, 0, 0)
         EffectPreset.FLAT -> listOf(0, 0, 0, 0, 0)
@@ -729,7 +695,6 @@ data class CarCabinDspOverlay(
         }
         return defaultBandsForPreset(fallbackPreset)
     }
-
 
     internal data class PresetDetailedProfile(
         val bass: Int,

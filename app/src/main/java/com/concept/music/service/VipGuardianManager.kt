@@ -125,11 +125,6 @@ object VipGuardianManager {
         }
     }
 
-    fun setAutoReportEightSongs(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
-        _state.update { it.copy(autoReportEightSongs = false) }
-        prefs?.edit()?.putBoolean("auto_report_songs", false)?.apply()
-    }
-
     fun schedulePeriodicJob(context: Context) {
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) return
         runCatching {

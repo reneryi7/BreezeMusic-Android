@@ -1,73 +1,28 @@
 package com.concept.music.ui.components
 
-import android.app.Activity
-import android.content.Context
-import android.content.pm.ActivityInfo
-import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.view.OrientationEventListener
-import android.graphics.drawable.BitmapDrawable
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.os.Build
-import android.view.WindowManager
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -75,96 +30,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricTimelineItem
-import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongDetailInfo
-import com.concept.music.service.AudioEffectManager
-import com.concept.music.service.SystemLyricBridge
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.concept.music.ui.theme.ConceptCyanAccent
-import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.SystemBarAppearanceEffect
-import com.concept.music.ui.theme.VipGold
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
-import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.isConceptDarkTheme
-import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.readableOnDarkSurface
-import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
-import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricAlignment
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
-import com.concept.music.ui.viewmodel.PlayMode
-import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
-import com.concept.music.ui.viewmodel.SavedPlayQueue
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.graphics.lerp
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import kotlin.math.min
 import kotlin.math.max
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.pow
 
 /**
  * 智能识别当前播放歌曲是否为纯中文歌曲（或无需展示翻译按钮）
@@ -1033,95 +933,4 @@ private fun DedicatedActiveKaraokeWords(
             )
         }
     }
-}
-
-/**
- * 基于酷狗 KRC 精确时间戳的「无框三点流光呼吸指示器 (LyricInterludeBreathingIndicator)」：
- * - 利用 `LyricData.getInterludeProgressAt` 精准探测前奏（≥3s）及行间器乐间奏（≥4s）；
- * - 不使用任何胶囊背景框、不显示剩余秒数，直接悬浮于背景之上，采用与 KRC 逐字歌词完全一致的渲染管线：
- *   按间奏进度 [0 -> 1] 从左至右依次流光染色点亮、叠加柔光霓虹辉光，并伴随正弦波弹性呼吸上浮跳动。
- */
-@Composable
-internal fun LyricInterludeBreathingIndicator(
-    lyricData: LyricData,
-    lineIndex: Int,
-    initialPositionMs: Long,
-    isPlaying: Boolean,
-    lyricPositionProvider: () -> Long,
-    lyricFontSize: Float = 24f,
-    accentPrimary: Color,
-    accentSecondary: Color,
-    horizontalAlignment: Alignment.Horizontal = Alignment.Start,
-    modifier: Modifier = Modifier
-) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
-    val hasCandidate = remember(lyricData, lineIndex) {
-        lyricData.hasInterludeCandidateAt(lineIndex)
-    }
-    var sampledPosMs by remember(lyricData, lineIndex) { mutableLongStateOf(lyricPositionProvider()) }
-    LaunchedEffect(initialPositionMs) {
-        sampledPosMs = lyricPositionProvider()
-    }
-    LaunchedEffect(isPlaying, isLifecycleStarted, hasCandidate, lyricData, lineIndex, lyricPositionProvider) {
-        if (isPlaying && isLifecycleStarted && hasCandidate) {
-            while (isActive) {
-                withFrameMillis {
-                    sampledPosMs = lyricPositionProvider()
-                }
-            }
-        } else {
-            sampledPosMs = lyricPositionProvider()
-        }
-    }
-
-    val progress = if (hasCandidate) {
-        lyricData.getInterludeProgressAt(sampledPosMs, lineIndex)
-    } else -1f
-    val visible = progress >= 0f
-
-    androidx.compose.animation.AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.86f, animationSpec = ConceptMotion.expressiveSpring()),
-        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.86f, animationSpec = tween(180)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = modifier.fillMaxWidth(),
-            horizontalAlignment = horizontalAlignment
-        ) {
-            LyricFloatingBreathingDots(
-                progress = progress.coerceIn(0f, 1f),
-                isPlaying = isPlaying,
-                dotFontSizeSp = (lyricFontSize * 0.68f).coerceIn(14f, 22f),
-                activePrimaryColor = accentPrimary,
-                activeSecondaryColor = accentSecondary
-            )
-        }
-    }
-}
-
-/**
- * 兼容封装：底层全面升级为 C1 连续零跳变矢量三点流光组件 [SeamlessInterludeDots]。
- */
-@Composable
-internal fun LyricFloatingBreathingDots(
-    progress: Float,
-    isPlaying: Boolean = true,
-    dotFontSizeSp: Float = 16f,
-    activePrimaryColor: Color,
-    activeSecondaryColor: Color,
-    isRenderActive: Boolean = true
-) {
-    val dotDiameterDp = (dotFontSizeSp * 0.56f).coerceIn(7.5f, 13.5f).dp
-    val dotSpacingDp = (dotFontSizeSp * 0.50f).coerceIn(7f, 12f).dp
-    SeamlessInterludeDots(
-        progressProvider = { progress.coerceIn(0f, 1f) },
-        isActiveLine = true,
-        isPlaying = isPlaying,
-        isRenderActive = isRenderActive,
-        dotDiameterDp = dotDiameterDp,
-        dotSpacingDp = dotSpacingDp,
-        activePrimaryColor = activePrimaryColor,
-        activeSecondaryColor = activeSecondaryColor
-    )
 }

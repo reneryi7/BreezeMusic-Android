@@ -1,52 +1,10 @@
 package com.concept.music.service
 
-import android.app.PendingIntent
-import android.content.Context
-import android.content.Intent
-import android.media.AudioDeviceCallback
-import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
-import android.view.KeyEvent
-import androidx.annotation.OptIn
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.AuxEffectInfo
-import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
-import androidx.media3.common.Player
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
-import androidx.media3.session.CommandButton
-import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
-import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionResult
-import com.concept.music.MainActivity
-import com.concept.music.R
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -207,26 +165,6 @@ internal class BiquadStereoFilter {
         isBypass = false
     }
 
-    fun configureBandPass(freqHz: Double, sampleRate: Int, q: Double = 1.0) {
-        if (sampleRate <= 0) {
-            setBypass()
-            return
-        }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(25.0, nyquist)
-        val w0 = 2.0 * PI * fc / sampleRate
-        val cosW0 = cos(w0)
-        val alpha = sin(w0) / (2.0 * q.coerceIn(0.35, 6.0))
-
-        val a0 = 1.0 + alpha
-        b0 = alpha / a0
-        b1 = 0.0
-        b2 = -alpha / a0
-        a1 = (-2.0 * cosW0) / a0
-        a2 = (1.0 - alpha) / a0
-        isBypass = false
-    }
-
     fun processLeft(x: Float): Float {
         if (isBypass) return x
         val inD = x.toDouble()
@@ -249,7 +187,6 @@ internal class BiquadStereoFilter {
         return y1R.toFloat()
     }
 }
-
 
 /**
  * 频带净化立体声 Schroeder/Freeverb 房间/大厅混响网络（4 并联阻尼梳状滤波器 + 2 级全通扩散器 + 0~80ms 独立预延迟）

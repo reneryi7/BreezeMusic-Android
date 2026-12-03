@@ -164,11 +164,6 @@ object BreezeWidgetManager {
             ?: ConceptMusicWidgetProvider::class.java
     }
 
-    fun getCurrentSnapshot(context: Context): BreezeWidgetPlaybackSnapshot {
-        ensureSnapshotLoaded(context.applicationContext)
-        return cachedSnapshot
-    }
-
     fun snapshotActiveWidgetIds(context: Context): Set<Int> {
         return obtainProviderWidgetIds(context, forceRefresh = true).allIds
     }
@@ -187,17 +182,6 @@ object BreezeWidgetManager {
         BreezeWidgetPrefs.init(appCtx)
         if (!BreezeWidgetPrefs.config.value.showLyric) return false
         return obtainProviderWidgetIds(appCtx, forceRefresh = false).hasNonSquareIds
-    }
-
-    fun isPinAppWidgetSupported(context: Context): Boolean {
-        return runCatching {
-            val host = BreezeWidgetPinAdapter.findHostActivity(context) ?: context.applicationContext
-            AppWidgetManager.getInstance(host).isRequestPinAppWidgetSupported
-        }.getOrDefault(false)
-    }
-
-    fun requestPinWidget(context: Context, sizeClass: BreezeWidgetSizeClass): Boolean {
-        return requestPinWidgetAdapted(context, sizeClass).requestAccepted
     }
 
     /**

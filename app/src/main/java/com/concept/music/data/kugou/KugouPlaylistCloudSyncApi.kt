@@ -1,49 +1,25 @@
 package com.concept.music.data.kugou
 
-import com.concept.music.data.model.ArtistListenRankItem
-import com.concept.music.data.model.AudioQuality
-import com.concept.music.data.model.BlacklistEntry
-import com.concept.music.data.model.CloudDiskSummary
-import com.concept.music.data.model.CloudSongItem
-import com.concept.music.data.model.CommentTargetType
-import com.concept.music.data.model.DailyHistoryEntry
-import com.concept.music.data.model.ListenRankItem
-import com.concept.music.data.model.LoginDeviceItem
 import com.concept.music.data.model.Playlist
-import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.SongComment
-import com.concept.music.data.model.UserListeningPreference
 import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.text.SimpleDateFormat
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-
 
 internal fun decodeEncryptedJsonResponse(rawBytes: ByteArray, aesKey: String): JsonObject? {
     if (rawBytes.isEmpty()) return null
@@ -630,7 +606,3 @@ suspend fun MusicApiRepository.sortUserPlaylists(
     val errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     return resp != null && resp.number("status") == 1 && errCode == 0
 }
-
-// =========================================================================
-// 按歌词搜歌 & 概念版混合搜索融合引擎（对齐 MakcRe/KuGouMusicApi search.js type=lyric & search_mixed.js）
-// =========================================================================

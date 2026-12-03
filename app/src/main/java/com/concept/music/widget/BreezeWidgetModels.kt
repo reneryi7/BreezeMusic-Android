@@ -8,28 +8,18 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import com.concept.music.data.model.Song
-import com.concept.music.ui.theme.AbyssalBlueGlowPrimary
-import com.concept.music.ui.theme.AbyssalBlueGlowSecondary
-import com.concept.music.ui.theme.ConceptCardDark
 import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptCyanAccent
-import com.concept.music.ui.theme.ConceptElevatedCardDark
-import com.concept.music.ui.theme.ConceptElevatedCardLight
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryLight
-import com.concept.music.ui.theme.ConceptRoseAccent
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.ConceptVioletDark
-import com.concept.music.ui.theme.TextPrimaryDark
 import com.concept.music.ui.theme.TextPrimaryLight
-import com.concept.music.ui.theme.TextSecondaryDark
-import com.concept.music.ui.theme.TextSecondaryLight
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.WatercolorBlueWash
 import com.concept.music.ui.theme.WatercolorCyanWash
 import com.concept.music.ui.theme.WatercolorLavenderAccent
 import com.concept.music.ui.theme.WatercolorPeachAccent
-import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.toCoverColorRoles
 import com.concept.music.ui.theme.toTonalPalette
 import com.concept.music.ui.viewmodel.PlayMode
@@ -344,12 +334,10 @@ data class BreezeWidgetPalette(
     val progressActiveStart: Color,
     val progressActiveEnd: Color
 ) {
-    val cardBaseArgb: Int get() = cardBase.toArgb()
     val primaryTextArgb: Int get() = primaryText.toArgb()
     val secondaryTextArgb: Int get() = secondaryText.toArgb()
     val lyricActiveTextArgb: Int get() = lyricActiveText.toArgb()
     val lyricDimTextArgb: Int get() = lyricDimText.toArgb()
-    val badgeTextArgb: Int get() = badgeText.toArgb()
 }
 
 /**

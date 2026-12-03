@@ -57,12 +57,7 @@ data class ConceptAdaptiveLayoutInfo(
     val miniPlayerMaxWidth: Dp,
     val singleColumnMaxWidth: Dp,
     val horizontalContentPadding: Dp
-) {
-    val isCompactWindow: Boolean get() = widthSizeClass == ConceptWidthSizeClass.COMPACT
-    val isMediumWindow: Boolean get() = widthSizeClass == ConceptWidthSizeClass.MEDIUM
-    val isExpandedWindow: Boolean get() = widthSizeClass == ConceptWidthSizeClass.EXPANDED
-    val isWideWindow: Boolean get() = isLargeScreenDevice && widthSizeClass != ConceptWidthSizeClass.COMPACT
-}
+)
 
 /**
  * 计算当前窗口的自适应布局状态：
