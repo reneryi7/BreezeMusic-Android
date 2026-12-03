@@ -1,0 +1,50 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- 柔和晴空圆底托 -->
+    <path
+        android:fillColor="#E6F2FF"
+        android:pathData="M24,24m-22,0a22,22 0,1 1,44 0a22,22 0,1 1,-44 0" />
+    <!-- 外侧左声波弧 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#802B8CFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M11.6,17.2 A14.5,14.5 0 0,0 11.6,30.8" />
+    <!-- 内侧左声波弧 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#2B8CFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M15.6,19.6 A9.8,9.8 0 0,0 15.6,28.4" />
+    <!-- 外侧右声波弧 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#8000C4A7"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M36.4,17.2 A14.5,14.5 0 0,1 36.4,30.8" />
+    <!-- 内侧右声波弧 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#00C4A7"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M32.4,19.6 A9.8,9.8 0 0,1 32.4,28.4" />
+    <!-- 中心实心微风音符符头 -->
+    <path
+        android:fillColor="#2B8CFF"
+        android:pathData="M22.2,29.8m-3.6,0a3.6,3.1 -18,1 1,7.2 0a3.6,3.1 -18,1 1,-7.2 0" />
+    <!-- 音符符干与轻扬微风符尾 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#2B8CFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M25.2,29.0 L25.2,15.6 C27.8,16.4 29.8,18.2 30.2,20.8" />
+</vector>

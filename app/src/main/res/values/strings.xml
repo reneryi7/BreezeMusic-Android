@@ -31,4 +31,7 @@
     <string name="widget_cd_play_mode">切换播放模式</string>
     <string name="media_notification_channel_name">音乐播放控制</string>
     <string name="media_notification_channel_desc">在通知栏、锁屏与流体云展示当前播放歌曲并维持后台播放服务稳定运行</string>
+    <string name="shortcut_audio_recognize_short">听歌识曲</string>
+    <string name="shortcut_audio_recognize_long">听歌识曲 · 瞬时识别旋律</string>
+    <string name="shortcut_audio_recognize_disabled">听歌识曲当前不可用</string>
 </resources>

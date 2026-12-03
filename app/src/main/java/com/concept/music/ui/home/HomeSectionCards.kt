@@ -84,6 +84,7 @@ import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
 import androidx.compose.ui.graphics.FilterQuality
+import com.concept.music.ui.components.AudioMatchEntryIconButton
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.viewmodel.PersonalFmDislikeUndoToken
@@ -128,7 +129,8 @@ private val RANK_SONG_INDEX_PREFIX_REGEX = Regex("^\\d+\\.\\s*")
  */
 @Composable
 internal fun DiscoverTopHeader(
-    onSearchClick: () -> Unit
+    onSearchClick: () -> Unit,
+    onRecognizeClick: () -> Unit = {}
 ) {
     val timeGreeting = remember {
         val now = runCatching { LocalTime.now(DISCOVER_CHINA_ZONE) }.getOrElse { LocalTime.now() }
@@ -184,31 +186,42 @@ internal fun DiscoverTopHeader(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        Surface(
-            shape = CircleShape,
-            color = conceptFloatingCardColor(),
-            shadowElevation = 0.dp,
-            modifier = Modifier
-                .height(36.dp)
-                .softCardClickable(shape = CircleShape, onClick = onSearchClick)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            AudioMatchEntryIconButton(
+                onClick = onRecognizeClick,
+                containerSize = 36.dp,
+                iconSize = 20.dp
+            )
+
+            Surface(
+                shape = CircleShape,
+                color = conceptFloatingCardColor(),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .height(36.dp)
+                    .softCardClickable(shape = CircleShape, onClick = onSearchClick)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "搜索",
-                    tint = ConceptPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "搜索",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "搜索",
+                        tint = ConceptPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "搜索",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

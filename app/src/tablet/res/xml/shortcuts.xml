@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="audio_recognize"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_audio_recognize"
+        android:shortcutShortLabel="@string/shortcut_audio_recognize_short"
+        android:shortcutLongLabel="@string/shortcut_audio_recognize_long"
+        android:shortcutDisabledMessage="@string/shortcut_audio_recognize_disabled">
+        <intent
+            android:action="com.concept.music.action.AUDIO_RECOGNIZE"
+            android:targetPackage="com.concept.music.tablet"
+            android:targetClass="com.concept.music.MainActivity" />
+    </shortcut>
+</shortcuts>

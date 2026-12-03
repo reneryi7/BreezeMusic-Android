@@ -18,10 +18,20 @@ import com.concept.music.ui.viewmodel.SearchViewModel
 class MainActivity : ComponentActivity() {
 
     companion object {
+        const val ACTION_OPEN_AUDIO_RECOGNIZE = "com.concept.music.action.AUDIO_RECOGNIZE"
         internal val incomingSharedTextFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         internal val openNowPlayingRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
+        internal val openAudioRecognizeRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Bundle?>?>(null)
+    }
+
+    private fun handleIncomingAudioRecognizeIntent(intent: android.content.Intent?) {
+        if (intent == null || BuildConfig.IS_CAR_FLAVOR) return
+        if (intent.action == ACTION_OPEN_AUDIO_RECOGNIZE) {
+            openAudioRecognizeRequestFlow.value = System.nanoTime()
+            runCatching { intent.action = android.content.Intent.ACTION_MAIN }
+        }
     }
 
     private fun handleIncomingVoiceSearchIntent(intent: android.content.Intent?) {
@@ -85,6 +95,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingVoiceSearchIntent(intent)
         if (!BuildConfig.IS_CAR_FLAVOR) {
             handleIncomingShareIntent(intent)
+            handleIncomingAudioRecognizeIntent(intent)
         }
     }
 
@@ -118,6 +129,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingVoiceSearchIntent(intent)
         if (!BuildConfig.IS_CAR_FLAVOR) {
             handleIncomingShareIntent(intent)
+            handleIncomingAudioRecognizeIntent(intent)
         }
         // 严格区分手机版 (phone)、平板版 (tablet) 与车机独立版 (car)：
         // - 平板版与车机独立版：放开全方向自由旋转与分屏多窗口自适应（兼容比亚迪 DiLink 旋转屏与高德/百度 1/3 分屏）

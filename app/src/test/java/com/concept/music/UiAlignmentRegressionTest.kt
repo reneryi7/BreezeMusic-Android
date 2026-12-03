@@ -1166,8 +1166,8 @@ class UiAlignmentRegressionTest {
         com.concept.music.service.AppPermissionManager.resetForTest()
         try {
             val initialState = com.concept.music.service.AppPermissionManager.state.value
-            assertEquals(11, initialState.totalCount)
-            assertEquals(10, initialState.enabledCount)
+            assertEquals(12, initialState.totalCount)
+            assertEquals(11, initialState.enabledCount)
             assertFalse(
                 "音乐下载与歌词保存独立开关默认应为关闭状态，需用户手动开启",
                 initialState.isEnabled(com.concept.music.service.AppPermissionType.MUSIC_DOWNLOAD)
@@ -1220,11 +1220,11 @@ class UiAlignmentRegressionTest {
                 com.concept.music.service.AppPermissionType.MOTION_ORIENTATION,
                 false
             )
-            assertEquals(7, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+            assertEquals(8, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
 
             // 4. 一键恢复开启全部权限
             com.concept.music.service.AppPermissionManager.enableAllPermissions(null)
-            assertEquals(11, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+            assertEquals(12, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
         } finally {
             com.concept.music.service.AppPermissionManager.resetForTest()
         }

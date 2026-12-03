@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.concept.music.data.kugou.SearchSongVersionGroup
 import com.concept.music.data.model.*
 import androidx.compose.ui.graphics.FilterQuality
+import com.concept.music.ui.components.AudioMatchEntryIconButton
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
@@ -84,6 +85,7 @@ fun SearchScreen(
     onAlbumClick: (String) -> Unit = {},
     onPlaylistClick: (String) -> Unit = {},
     onArtistClick: (String) -> Unit = {},
+    onRecognizeClick: () -> Unit = {},
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
     modifier: Modifier = Modifier
@@ -204,10 +206,12 @@ fun SearchScreen(
             com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                 isScrolled = isSearchTopBarScrolled
             ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = query,
@@ -259,8 +263,17 @@ fun SearchScreen(
                         }
                     ),
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(50.dp)
+                )
+
+                AudioMatchEntryIconButton(
+                    onClick = {
+                        keyboardController?.hide()
+                        onRecognizeClick()
+                    },
+                    containerSize = 50.dp,
+                    iconSize = 24.dp
                 )
             }
             }

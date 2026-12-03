@@ -130,6 +130,15 @@ enum class AppPermissionType(
         purposeDescription = "用于识别已连接的车载蓝牙音响名称、车载音频硬件类别码（CAR_AUDIO），并支持在未上车时离线浏览和管理手机「已配对车机蓝牙列表」，自动挂载 64-bit 座舱声学与车载蓝牙歌词。",
         privacyCommitment = "严格声明 neverForLocation 零定位标记，绝不扫描附近未配对蓝牙设备或推导物理位置；未授予系统蓝牙权限时自动降级为通过零权限音频输出路由识别当前设备。",
         disabledImpactDescription = "关闭后将停止读取蓝牙配对列表与车载硬件类别码，且不再通过蓝牙特征自动触发车载模式。"
+    ),
+    MICROPHONE_RECOGNITION(
+        key = "perm_microphone_recognition",
+        title = "麦克风拾音（听歌识曲）",
+        badge = "听歌识曲",
+        manifestPermissionName = "RECORD_AUDIO",
+        purposeDescription = "用于在您主动点击「听歌识曲」时临时采集 3–12 秒环境音频片段（8000 Hz 单声道 PCM），直连酷狗官方音频指纹网关匹配当前周围播放的歌曲。",
+        privacyCommitment = "仅在您主动停留在听歌识曲页面并点击拾音期间临时调用麦克风，音频片段仅驻留内存用于当次匹配、绝不落盘保存录音文件；识别完成、退出页面或切回后台瞬间立即释放麦克风硬件句柄。",
+        disabledImpactDescription = "关闭后将禁止听歌识曲功能调用系统麦克风拾音（您仍可正常浏览此前的本地识曲历史记录）。"
     )
 }
 
@@ -152,7 +161,8 @@ data class AppPermissionState(
     val motionOrientationEnabled: Boolean = true,
     val audioHardwareEnabled: Boolean = true,
     val clipboardAccessEnabled: Boolean = true,
-    val bluetoothCarEnabled: Boolean = true
+    val bluetoothCarEnabled: Boolean = true,
+    val microphoneRecognitionEnabled: Boolean = true
 ) {
     fun isEnabled(type: AppPermissionType): Boolean = when (type) {
         AppPermissionType.NETWORK_ACCESS -> networkAccessEnabled
@@ -166,6 +176,7 @@ data class AppPermissionState(
         AppPermissionType.AUDIO_HARDWARE -> audioHardwareEnabled
         AppPermissionType.CLIPBOARD_ACCESS -> clipboardAccessEnabled
         AppPermissionType.BLUETOOTH_CAR_INTERCONNECT -> bluetoothCarEnabled
+        AppPermissionType.MICROPHONE_RECOGNITION -> microphoneRecognitionEnabled
     }
 
     val enabledCount: Int
@@ -186,6 +197,7 @@ data class AppPermissionState(
         AppPermissionType.AUDIO_HARDWARE -> copy(audioHardwareEnabled = enabled)
         AppPermissionType.CLIPBOARD_ACCESS -> copy(clipboardAccessEnabled = enabled)
         AppPermissionType.BLUETOOTH_CAR_INTERCONNECT -> copy(bluetoothCarEnabled = enabled)
+        AppPermissionType.MICROPHONE_RECOGNITION -> copy(microphoneRecognitionEnabled = enabled)
     }
 }
 
@@ -234,7 +246,8 @@ object AppPermissionManager {
             motionOrientationEnabled = p.getBoolean(AppPermissionType.MOTION_ORIENTATION.key, legacyMotionEnabled),
             audioHardwareEnabled = p.getBoolean(AppPermissionType.AUDIO_HARDWARE.key, true),
             clipboardAccessEnabled = p.getBoolean(AppPermissionType.CLIPBOARD_ACCESS.key, true),
-            bluetoothCarEnabled = p.getBoolean(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT.key, true)
+            bluetoothCarEnabled = p.getBoolean(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT.key, true),
+            microphoneRecognitionEnabled = p.getBoolean(AppPermissionType.MICROPHONE_RECOGNITION.key, true)
         )
         _state.value = loaded
     }
@@ -561,7 +574,28 @@ object AppPermissionManager {
                     actionButtonLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !btGranted) "蓝牙权限设置" else null
                 )
             }
+            AppPermissionType.MICROPHONE_RECOGNITION -> {
+                val micGranted = hasMicrophoneRecordPermission(context)
+                SystemPermissionGrantStatus(
+                    statusLabel = if (micGranted) {
+                        "系统麦克风权限已授权 · 听歌识曲就绪"
+                    } else {
+                        "按需授权 · 首次使用听歌识曲时申请"
+                    },
+                    isSystemGranted = micGranted,
+                    actionButtonLabel = "麦克风权限设置"
+                )
+            }
         }
+    }
+
+    fun hasMicrophoneRecordPermission(context: Context): Boolean {
+        return runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
     }
 
     fun hasBluetoothConnectSystemPermission(context: Context): Boolean {

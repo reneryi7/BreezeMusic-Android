@@ -702,6 +702,7 @@ private fun PermissionDisclosureCard(
         AppPermissionType.AUDIO_HARDWARE -> Icons.Rounded.Headphones to ConceptRoseAccent
         AppPermissionType.CLIPBOARD_ACCESS -> Icons.Rounded.ContentPaste to ConceptPrimary
         AppPermissionType.BLUETOOTH_CAR_INTERCONNECT -> Icons.Rounded.DirectionsCar to ConceptCyanAccent
+        AppPermissionType.MICROPHONE_RECOGNITION -> Icons.Rounded.GraphicEq to ConceptCyanAccent
     }
     var detailsExpanded by rememberSaveable(type.name) { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(

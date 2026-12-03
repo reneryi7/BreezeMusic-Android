@@ -63,6 +63,24 @@ object KugouSigner {
             else params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
         return md5(salt + ordered + body + salt)
     }
+    /**
+     * 对齐 MakcRe/KuGouMusicApi util/helper.js Buffer 分支：
+     * 二进制请求体（如听歌识曲 PCM 裸流）必须直接以原始字节喂入 MD5，严禁经字符串转 UTF-8 导致高位字节篡改。
+     */
+    fun signatureBytes(params: Map<String, String>, body: ByteArray, web: Boolean = false): String {
+        val salt = if (web) WEB_SALT else ANDROID_SALT
+        val ordered = if (web) params.map { "${it.key}=${it.value}" }.sorted().joinToString("")
+            else params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
+        val digest = MessageDigest.getInstance("MD5")
+        val saltBytes = salt.toByteArray(Charsets.UTF_8)
+        digest.update(saltBytes)
+        digest.update(ordered.toByteArray(Charsets.UTF_8))
+        if (body.isNotEmpty()) {
+            digest.update(body)
+        }
+        digest.update(saltBytes)
+        return hex(digest.digest())
+    }
     fun paramsKey(time: Long, extra: String = ""): String = md5("$APP_ID$ANDROID_SALT$CLIENT_VERSION$time$extra")
     fun signCloudKey(hash: String, pid: Int = 20026): String =
         md5("musicclound${hash.lowercase()}${pid}ebd1ac3134c880bda6a2194537843caa0162e2e7")

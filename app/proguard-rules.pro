@@ -5,6 +5,7 @@
 -keep class com.concept.music.data.repository.PersistedLocalMusicIndex { *; }
 -keep class com.concept.music.data.repository.LocalOnlyPlaylistRecord { *; }
 -keep class com.concept.music.data.repository.PersistedLocalPlaylistStore { *; }
+-keep class com.concept.music.data.repository.RecognizedSongRecord { *; }
 -keep class com.concept.music.service.CarBluetoothDeviceRecord { *; }
 -keep enum com.concept.music.service.CarDeviceClassification { *; }
 -keep class com.concept.music.service.PreCarEverydaySnapshot { *; }

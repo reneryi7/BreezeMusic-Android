@@ -254,11 +254,18 @@ class CarStandaloneFlavorTest {
         val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readText(Charsets.UTF_8)
         val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readText(Charsets.UTF_8)
 
-        // ACTION_SEND 分享链接解析仅归属 phone 与 tablet，避免车机包同机共存时污染系统分享面板
+        // ACTION_SEND 分享链接解析与听歌识曲麦克风/桌面快捷方式仅归属 phone 与 tablet，避免车机包同机共存时污染系统面板与权限
         assertFalse("main 清单不应向 car 透传 ACTION_SEND", mainManifest.contains("android.intent.action.SEND"))
         assertTrue("phone 清单应保留 ACTION_SEND 分享入口", phoneManifest.contains("android.intent.action.SEND"))
         assertTrue("tablet 清单应保留 ACTION_SEND 分享入口", tabletManifest.contains("android.intent.action.SEND"))
         assertFalse("car 清单不应暴露 ACTION_SEND", carManifest.contains("android.intent.action.SEND"))
+        assertFalse("main 清单不应向 car 透传 RECORD_AUDIO", mainManifest.contains("android.permission.RECORD_AUDIO"))
+        assertTrue("phone 清单应声明 RECORD_AUDIO 听歌识曲权限", phoneManifest.contains("android.permission.RECORD_AUDIO"))
+        assertTrue("tablet 清单应声明 RECORD_AUDIO 听歌识曲权限", tabletManifest.contains("android.permission.RECORD_AUDIO"))
+        assertFalse("car 清单不应包含 RECORD_AUDIO", carManifest.contains("android.permission.RECORD_AUDIO"))
+        assertTrue("phone 清单应声明听歌识曲桌面快捷方式", phoneManifest.contains("android.app.shortcuts"))
+        assertTrue("tablet 清单应声明听歌识曲桌面快捷方式", tabletManifest.contains("android.app.shortcuts"))
+        assertFalse("car 清单不应包含桌面快捷方式", carManifest.contains("android.app.shortcuts"))
 
         // 车机清单严格剥离悬浮窗/蓝牙/多余3款小组件，且绝不强制 automotive required=true
         assertTrue(carManifest.contains("""android:name="android.hardware.type.automotive""""))

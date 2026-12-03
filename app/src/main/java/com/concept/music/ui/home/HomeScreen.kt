@@ -143,6 +143,7 @@ fun HomeScreen(
     onSongClick: (Song, List<Song>) -> Unit,
     onPlayPersonalFm: (Song, List<Song>) -> Unit = onSongClick,
     onSearchClick: () -> Unit = {},
+    onRecognizeClick: () -> Unit = {},
     onOpenDailyRecommend: () -> Unit = {},
     onOpenNewSongExpress: () -> Unit = {},
     onOpenRank: (Int) -> Unit = {},
@@ -319,9 +320,12 @@ fun HomeScreen(
                 }
             }
 
-            // 1. 顶部标题与右上角长圆形搜索按钮 + 全时段精细化问候文案
+            // 1. 顶部标题与右上角听歌识曲纯图标圆钮 + 搜索胶囊 + 全时段精细化问候文案
             item(key = "discover_header", contentType = "discover_header") {
-                DiscoverTopHeader(onSearchClick = onSearchClick)
+                DiscoverTopHeader(
+                    onSearchClick = onSearchClick,
+                    onRecognizeClick = onRecognizeClick
+                )
             }
 
             if (isWideDiscoverPane) {

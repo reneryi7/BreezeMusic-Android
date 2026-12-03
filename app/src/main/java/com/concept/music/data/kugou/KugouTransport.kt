@@ -697,8 +697,7 @@ class DirectKugouTransport(
         params.putAll(query)
         val bodyBytes = rawBodyBytes ?: ByteArray(0)
         if (sign) {
-            val bodyForSign = if (bodyBytes.isNotEmpty()) String(bodyBytes, Charsets.ISO_8859_1) else ""
-            params["signature"] = KugouSigner.signature(params, bodyForSign, false)
+            params["signature"] = KugouSigner.signatureBytes(params, bodyBytes, web = false)
         }
         val safeHost = enforceHttpsForSensitiveHost(host, session, params, if (bodyBytes.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null)
         val hasSensitiveCreds = hasSensitiveCredentials(session, params, if (bodyBytes.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null)
@@ -735,7 +734,10 @@ class DirectKugouTransport(
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
-                            if (continuation.isActive) continuation.resumeWithException(IOException("网络连接失败，请检查网络后重试", e))
+                            if (continuation.isActive) {
+                                val ex = if (isNonRetryableSecurityOrPermissionError(e)) e else IOException("网络连接失败，请检查网络后重试", e)
+                                continuation.resumeWithException(ex)
+                            }
                         }
                         override fun onResponse(call: Call, response: Response) {
                             response.use {
@@ -754,6 +756,7 @@ class DirectKugouTransport(
                     })
                 }
             } catch (e: IOException) {
+                if (isNonRetryableSecurityOrPermissionError(e)) throw e
                 lastException = e
             }
         }

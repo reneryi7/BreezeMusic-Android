@@ -12,6 +12,7 @@ import com.concept.music.data.repository.LocalMusicRepository
 import com.concept.music.data.repository.LocalPlaylistRepository
 import com.concept.music.data.repository.PlaybackHistoryRepository
 import com.concept.music.data.repository.PlaylistCoverOverrideRepository
+import com.concept.music.data.repository.RecognizeHistoryRepository
 import com.concept.music.data.repository.SearchHistoryRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ object VipManager {
     var localMusic: LocalMusicRepository = LocalMusicRepository(null); private set
     var localPlaylists: LocalPlaylistRepository = LocalPlaylistRepository(null); private set
     var searchHistoryRepo: SearchHistoryRepository = SearchHistoryRepository(null); private set
+    var recognizeHistoryRepo: RecognizeHistoryRepository = RecognizeHistoryRepository(null); private set
     var discoverCache: DiscoverLocalCache = DiscoverLocalCache(null); private set
     var playlistCoverOverrides: PlaylistCoverOverrideRepository = PlaylistCoverOverrideRepository(null); private set
     var songTagCache: SongTagMetadataCache = SongTagMetadataCache(null); private set
@@ -79,6 +81,7 @@ object VipManager {
         localMusic = LocalMusicRepository(appCtx)
         localPlaylists = LocalPlaylistRepository(appCtx)
         searchHistoryRepo = SearchHistoryRepository(appCtx)
+        recognizeHistoryRepo = RecognizeHistoryRepository(appCtx)
         discoverCache = DiscoverLocalCache(appCtx)
         playlistCoverOverrides = PlaylistCoverOverrideRepository(appCtx)
         songTagCache = SongTagMetadataCache(appCtx)

@@ -95,6 +95,7 @@ import com.concept.music.ui.library.ListenRankScreen
 import com.concept.music.ui.library.LocalAndCloudMusicScreen
 import com.concept.music.ui.library.PlaylistDetailScreen
 import com.concept.music.ui.library.PlaylistOrderSortSheet
+import com.concept.music.ui.search.AudioRecognizeScreen
 import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
@@ -552,6 +553,16 @@ internal fun MainAppScaffold(
     val incomingIntentShareText by MainActivity.incomingSharedTextFlow.collectAsState()
     val openNowPlayingRequestToken by MainActivity.openNowPlayingRequestFlow.collectAsState()
     val openWidgetStudioRequest by MainActivity.openWidgetStudioRequestFlow.collectAsState()
+    val openAudioRecognizeRequestToken by MainActivity.openAudioRecognizeRequestFlow.collectAsState()
+
+    // 0c. 响应桌面长按 App 图标「听歌识曲」快捷方式：清浮层并一步直达听歌识曲页
+    LaunchedEffect(openAudioRecognizeRequestToken) {
+        if (openAudioRecognizeRequestToken == 0L) return@LaunchedEffect
+        MainActivity.openAudioRecognizeRequestFlow.value = 0L
+        showNowPlaying = false
+        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
+        navController.navigate("audio_recognize") { launchSingleTop = true }
+    }
 
     // 0b. 响应桌面长按小组件「编辑/设置」：直达设置 → 桌面小组件
     LaunchedEffect(openWidgetStudioRequest) {
@@ -859,6 +870,7 @@ internal fun MainAppScaffold(
         currentRoute.startsWith("rank_detail") ||
         currentRoute.startsWith("radio_station") ||
         currentRoute == "search" ||
+        currentRoute == "audio_recognize" ||
         currentRoute == "settings" ||
         currentRoute == "download_queue" ||
         currentRoute == "vip_center" ||
@@ -868,7 +880,8 @@ internal fun MainAppScaffold(
         currentRoute != "accounts" &&
         currentRoute != "settings" &&
         currentRoute != "vip_center" &&
-        currentRoute != "viper_effect"
+        currentRoute != "viper_effect" &&
+        currentRoute != "audio_recognize"
     val showBottomNavBar = navMode == com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR &&
         showFloatingMiniBar && !isSubDetail && !showNowPlaying && !showViperEffectOverlay
 
@@ -886,6 +899,9 @@ internal fun MainAppScaffold(
             onSearchClick = {
                 searchViewModel.resetTabToDefault()
                 navController.navigate("search") { launchSingleTop = true }
+            },
+            onRecognizeClick = {
+                navController.navigate("audio_recognize") { launchSingleTop = true }
             },
             onOpenDailyRecommend = {
                 navController.navigate("daily_recommend") { launchSingleTop = true }
@@ -1447,11 +1463,41 @@ internal fun MainAppScaffold(
                         onArtistClick = { artistId ->
                             navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
                         },
+                        onRecognizeClick = {
+                            navController.navigate("audio_recognize") { launchSingleTop = true }
+                        },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
                             actionSheetSong = song
                             actionSheetRemoveCallback = null
                         }
+                    )
+                }
+
+                // 听歌识曲独立页（发现页搜索左侧 / 搜索页右侧 / 桌面快捷方式统一入口）
+                spatialComposable("audio_recognize") { backStackEntry ->
+                    AudioRecognizeScreen(
+                        onBack = { safePopForEntry(backStackEntry.id) },
+                        onBeforeStartListening = {
+                            musicPlayerViewModel.ensurePaused()
+                        },
+                        onSongClick = { song, list ->
+                            musicPlayerViewModel.playSong(song, list)
+                            showNowPlaying = true
+                        },
+                        onPlayNext = { song ->
+                            musicPlayerViewModel.playNext(song)
+                            Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
+                        },
+                        onSongMoreClick = { song ->
+                            actionSheetSong = song
+                            actionSheetRemoveCallback = null
+                        },
+                        onOpenSearch = {
+                            searchViewModel.resetTabToDefault()
+                            navController.navigate("search") { launchSingleTop = true }
+                        },
+                        currentSong = currentSong
                     )
                 }
 
