@@ -6,12 +6,45 @@
 
 ## [Unreleased]
 
+---
+
+## [1.5.6] - 2026-12-04
+
+### 新增 (Added)
+- **纯端侧酷狗「听歌识曲」全链路能力（手机版 / 平板版专属）**：
+  - 端侧直连酷狗官方音频指纹网关（`POST /fingerprint.service/v1/music_trackid_mulit`），概念版原生态免登录可用；自研零录音文件落盘的 `AudioRecognitionRecorder`（优先 `VOICE_RECOGNITION` 声源采集 `8000 Hz` 单声道 16-bit LE PCM，自动兼容 16kHz / 44.1kHz 抗混叠降采样，内存严格封顶 12 秒 / `192 KB`）。
+  - 推出原创矢量图标「微风声纹音符」（`BreezeAudioMatchIcon`）与无边框沉浸识曲舞台（`AudioRecognizeScreen`），支持自动暂停当前音乐、在 `3.6s / 6.6s / 9.6s / 12s` 基于同一 `fpid` 流式递进匹配（命中高置信度立即停录出歌）、Draw-Phase 零重组实时分贝声波涟漪、最佳匹配大卡 + 多版本候选列表、缺失 Hash 搜索兜底补全与 `privilege_lite` 高解析音质/封面增强。
+  - 新增「发现页顶栏 + 搜索页输入框旁」双入口，并为手机版与平板版新增桌面长按应用图标直达「听歌识曲」静态快捷方式（`shortcuts.xml`）；新增零云端上传的本地 20 条最近识曲记录仓库（`RecognizeHistoryRepository`），车机独立版按场景安全隔离不申请录音权限。
+
 ### 优化 (Changed)
-- **三端安装包体积深度瘦身（缩减约 `1.04 ~ 1.11 MB` / `18.8% ~ 26.2%`）**：移除未使用的 `androidx.appcompat` 依赖与冗余资源表，精准收敛 `androidx.media3` 与 `data.recommendation` 的 R8 混淆规则，限定中英文（`zh` / `en`）资源配置，剥离 `DebugProbesKt.bin` 与构建期元数据，并将多密度启动图标无损转换为 RGBA WebP（手机版降至 `4.54 MB`、平板版降至 `4.52 MB`、车机独立版降至 `3.07 MB`）。
-- **全仓死代码、孤立注释与冗余导入清理**：删除废弃 `PlaylistCard` 组件及各模块零引用的历史过渡函数/状态流/形参，清理文件拆分遗留的孤立 KDoc/空章节注释及 4,538 处冗余导入，净精简逾 5,600 行代码。
+- **冷启动自动续播彻底消顿、队列 IO 卸载与缓冲光晕精修**：
+  - 将当前播放队列与最近播放历史从 `concept_player_prefs.xml` 剥离为 `filesDir/playback_queues/` 下的原子独立文件并平滑清理旧键；将冷启动 `SharedPreferences` 读取、小组件收藏查询与曲目载荷组装全部迁至后台 IO 线程，叠加 `80ms` 首帧错峰显著减轻主线程卡顿。
+  - 统一 `ConceptMusicApp`、`MusicPlayerViewModel` 与 `PlaybackCoordinator` 的伪 Hi-Res 清洗与网络感知音质解析实现 100% 单飞（single-flight）去重；新增 `hasPlayableResumeCacheWindow`（8KB 文件头 + VBR 跨度容差）支持 15 分钟新鲜链接窗口瞬间续播，并预热 `132px` 迷你封面至 Coil 内存缓存。
+  - 校准 ExoPlayer `DefaultLoadControl`（手机/平板 `850ms/2200ms`，车机 `1200ms/2800ms`），将 `AudioTrack` PCM 缓冲扩宽至 `250–600ms`（3 倍），并启用 `forceEnableMediaCodecAsynchronousQueueing` 消除 FLAC 开播后 Range-seek 再缓冲卡顿。
+  - 冷启动首帧进入乐观加载/播放态并支持瞬时暂停取消，解析与缓冲期间冻结进度插值防止回跳；`MiniPlayerBar` 与 `CarCockpitStage` 底层锚定真实进度弧，上层叠加 `160ms` 防抖平滑淡入淡出彗星扫光缓冲环与 C1 二次曲线黑胶平滑启转。
+- **新歌速递日期分组柔顺卷帘折叠与视口预算控制**：
+  - 重构 `NewSongExpressScreen` 日期分组收起/展开交互，引入单次测量 `newSongCollapsibleRow` 卷帘动效（展开微错峰、收起同步上收防日期头抖动、完整兼容系统减弱动画），并实施单双列动画行预算（14 行 / 8 行）与屏外分组暂缓挂载，杜绝一键全部展开/收起卡顿与虚拟化雪崩。
+- **搜索结果下架曲目净化与官方原唱优先排序**：
+  - 全链路提升官方原唱（`isOriginal` / `HeatLevel` / `OwnerCount`）排序权重压制无名高音质翻唱霸榜，并收紧歌手名称匹配与行内版本折叠边界（防止「海洋 / 海洋Bo / 海洋bor / 海洋Ao / DJ小鱼 vs DJ大虾」近似名误合并，同时完整保留 `G.E.M.邓紫棋` 等双语艺名识别）。
+- **三端安装包体积深度瘦身（缩减约 `1.04 ~ 1.09 MB` / `18.7% ~ 26.2%`）**：
+  - 移除未使用的 `androidx.appcompat` 依赖与冗余资源表，精准收敛 `androidx.media3` 与 `data.recommendation` 的 R8 混淆规则，限定中英文（`zh` / `en`）资源配置，剥离 `DebugProbesKt.bin` 与构建期元数据，并将多密度启动图标无损转换为 RGBA WebP（手机版降至 `4.54 MB`、平板版降至 `4.53 MB`、车机独立版降至 `3.07 MB`）。
+- **全仓死代码、孤立注释与冗余导入清理**：
+  - 删除废弃 `PlaylistCard` 组件及各模块零引用的历史过渡函数/状态流/形参，清理文件拆分遗留的孤立 KDoc/空章节注释及 4,538 处冗余导入，净精简逾 5,600 行代码。
 
 ### 修复 (Fixed)
-- **补齐任务队列历史模型 R8 混淆保留规则**：在 `proguard-rules.pro` 中显式保留 `DownloadTaskItem` 与 `DownloadTaskStatus`，防止覆盖升级后因字段混淆造成历史队列反序列化异常。
+- **修复搜索与版本折叠展示无版权下架曲目及播放解析误替身播放缺陷**：
+  - 在 `parseSong` 与 `enrichSongsPrivilegeLite` 精准识别 `Privilege = 5` 与实测下架无版权曲目（同步修复批量 `privilege_lite` 按索引错配 Hash 的问题），单曲搜索、综合搜索及同歌手版本折叠自动剔除无版权曲目。
+  - 在 `MusicRepoPlaybackResolver` 新增严格同曲替身校验（`isStrictSameTrackReplacement`），彻底杜绝下架曲目被静默替换为他人说唱新版或跨版本/跨时长错误曲目，仅允许同歌手、同歌名、同版本且时长一致（`±15s`）的合法版权迁移 Hash 自愈，并明确提示无版权或已下架原因。
+- **修复全网关容灾切换、API 错误归一化、安全验证路由与设备注册并发缺陷**：
+  - `KugouTransport` 针对 HTTP 5xx/429/408 与空网关响应触发多候选域名故障转移（`gatewayretry`），保留确定性 `20028` 风控挑战信号；为二进制请求及 `kugouvip / verifyservice / userservice` 补齐多路由回退，单主机并发上限收敛至 `8`。
+  - 统一多字段及嵌套 `data` 节点 API 错误文本提取、兼容包装型 `data.status = 1` 响应并识别 `20018` 令牌续期；修复 `VerificationCoordinator.execute()` 缺失 `verifyservice.kugou.com` 主机、真实设备 `mid` 与大写 RSA `pk` 的问题；为 `registerDevice()` 加装单飞 `Mutex` 防重，并移除播放解析器中伪造 MD5 `dfid` 的回退逻辑。
+  - 为 `/v7/get_all_list` 与 `/v3/get_my_info` 增设直连服务路径双通道回退，本地缓存快照可用时后台刷新报错静默降级，并围绕账号 `RESTORING` 恢复态错峰编排启动与搜索突发请求。
+- **补齐任务队列历史模型 R8 混淆保留规则**：
+  - 在 `proguard-rules.pro` 中显式保留 `DownloadTaskItem` 与 `DownloadTaskStatus`，防止覆盖升级后因字段混淆造成历史下载队列反序列化异常。
+
+### 安全 (Security)
+- **听歌识曲麦克风最小权限与零落盘隐私管控**：
+  - 在「设置 → 权限管理」新增 `AppPermissionType.MICROPHONE_RECOGNITION`（「麦克风拾音（听歌识曲）」）独立开关与系统授权诊断；拾音仅限用户主动停留在听歌识曲页面期间触发，PCM 音频片段仅驻留内存用于当次匹配、绝不落盘保存录音文件，识别完成、退页或切后台瞬间立即释放麦克风硬件句柄；车机独立版完全剥离 `RECORD_AUDIO` 权限声明。
 
 ---
 
@@ -260,7 +293,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...HEAD
+[1.5.6]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.2...v1.5.3

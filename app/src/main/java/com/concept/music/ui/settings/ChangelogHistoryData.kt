@@ -32,6 +32,60 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.5.6",
+        date = "2026-12-04",
+        tag = "正式版 · 纯端侧听歌识曲上线、冷启动零卡顿续播、搜索版权净化与三端包体深度瘦身",
+        summary = "推出纯端侧免登录「听歌识曲」全链路体验（原创微风声纹音符、3.6s 起流式递进指纹匹配、发现/搜索双入口与桌面长按快捷方式）；彻底卸载冷启动队列 IO 并重调播放缓冲与彗星扫光动效以消除续播卡顿；全链路过滤无版权下架曲目、强化官方原唱优先与同曲防误替身守卫；全面加固多网关容灾、错误码归一化与安全验证路由，同时完成三端正式安装包约 1.1 MB 深度瘦身与全仓死代码清理",
+        highlights = listOf(
+            "纯端侧「听歌识曲」上线（手机/平板版）：端侧直连酷狗音频指纹网关免登录可用，零文件落盘 8kHz PCM 拾音与 3.6s/6.6s/9.6s/12s 流式递进匹配，配原创「微风声纹音符」、发现/搜索双入口、桌面长按快捷方式、本地 20 条记录及独立麦克风权限管控",
+            "冷启动自动续播零卡顿与缓冲光晕精修：播放与历史队列迁移至原子独立文件并移出主线程，统一三端音质预热单飞去重与 15 分钟续播缓存窗；校准 ExoPlayer/AudioTrack 缓冲并开启异步解码，升级迷你播放条与车机座舱零回跳彗星扫光与黑胶平滑启转",
+            "搜索下架净化、原唱优先与播放防误替身：精准剔除 Privilege=5 与实测下架无版权曲目，提升官方原唱权重并收紧歌手防误合并；播放解析新增严格同曲替身守卫杜绝误播翻唱/他曲，新歌速递新增视口预算柔顺卷帘折叠",
+            "多网关容灾加固与三端包体深度瘦身：补齐 5xx/429/408 故障转移、双通道容灾与错误归一化，修复风控验证路由与设备注册并发；移除冗余依赖与死代码并无损压缩启动图标，三端安装包体积缩减约 18.8%–26.2%，并补齐历史下载队列 R8 保留规则"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、纯端侧酷狗「听歌识曲」全链路功能（手机/平板版）",
+                points = listOf(
+                    "端侧直连酷狗官方音频指纹网关（/fingerprint.service/v1/music_trackid_mulit）免登录可用；自研零文件落盘 AudioRecognitionRecorder，优先 VOICE_RECOGNITION 声源采集 8000 Hz 单声道 16-bit PCM 并支持 16kHz/44.1kHz 抗混叠降采样，内存封顶 12s（192 KB）",
+                    "原创「微风声纹音符」纯矢量动态图标与无边框沉浸识曲舞台（AudioRecognizeScreen），支持自动暂停当前播放、3.6s/6.6s/9.6s/12s 同一 fpid 流式递进识别与高置信度早停出歌、Draw-Phase 零重组声波涟漪、最佳匹配大卡 + 多版本候选列表、缺失 Hash 补全及高解析音质/封面增强",
+                    "新增「发现页顶栏 + 搜索页输入框旁」双入口及手机/平板桌面长按应用图标快捷方式（shortcuts.xml），新增本地零云上传 20 条识曲历史仓库（RecognizeHistoryRepository），并在权限中心纳入「麦克风拾音（听歌识曲）」独立管控（完成/退页/切后台瞬时释放硬件句柄，车机版隔离零录音权限）"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、冷启动续播主线程减负、异步解码缓冲与播放动效打磨",
+                points = listOf(
+                    "将当前播放队列与最近历史从 concept_player_prefs.xml 迁移至 filesDir/playback_queues/ 原子独立文件并平滑清理旧键；将冷启动 SharedPreferences 读取、小组件收藏查询与曲目组装迁出主线程并增加 80ms 首帧错峰",
+                    "统一 ConceptMusicApp、MusicPlayerViewModel 与 PlaybackCoordinator 的伪 Hi-Res 清洗与网络感知音质解析实现 100% 单飞去重；新增 hasPlayableResumeCacheWindow（8KB 文件头 + VBR 跨度容差）实现 15 分钟新鲜窗口瞬时续播，并预热 132px 迷你封面进 Coil 内存缓存",
+                    "校准 ExoPlayer DefaultLoadControl（手机/平板 850/2200ms、车机 1200/2800ms），扩宽 AudioTrack PCM 缓冲至 250–600ms 并开启 forceEnableMediaCodecAsynchronousQueueing 消除 FLAC Range-seek 再缓冲卡顿",
+                    "冷启动首帧进入乐观加载态且支持瞬时暂停取消，解析/缓冲期间冻结进度插值避免回跳；迷你播放条与车机座舱保留真实进度底弧并叠加 160ms 防抖淡入淡出彗星扫光缓冲环与 C1 二次曲线黑胶启转"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、新歌速递柔顺卷帘、搜索版权净化、原唱优先与同曲播放守卫",
+                points = listOf(
+                    "重构 NewSongExpressScreen 日期分组折叠动效，引入单次测量 newSongCollapsibleRow 卷帘过渡（展开微错峰、收起同步上收防日期头抖动、支持系统减弱动画），并实施单双列 14/8 行视口预算与屏外分组暂缓挂载，彻底消除全部展开/收起卡顿",
+                    "全链路精准识别并剔除 Privilege=5 与 privilege_lite 实测下架无版权曲目（同步修复批量元数据按索引错配 Hash 缺陷）；提升官方原唱（isOriginal / 热度）排序权重压制无名翻唱，并收紧歌手名称匹配杜绝近似名误合并（保留中英双语艺名识别）",
+                    "在 MusicRepoPlaybackResolver 新增严格同曲替身校验（isStrictSameTrackReplacement），严禁将下架曲目静默替换为不同歌手翻唱或跨版本/跨时长错误曲目，仅允许同歌手、同歌名、同版本且时长一致（±15s）的合法版权迁移 Hash 自愈"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、全网关多路由容灾加固、错误码归一化与安全验证路由修复",
+                points = listOf(
+                    "KugouTransport 针对 HTTP 5xx/429/408 与空网关响应自动触发多候选域名故障转移（gatewayretry），保留 20028 确定性风控挑战信号；为二进制请求及 kugouvip/verifyservice/userservice 补齐多路由回退并将单主机并发收敛至 8",
+                    "统一多字段与嵌套节点 API 错误文本提取、兼容包装型 data.status=1 与 20018 令牌续期信号；修复 VerificationCoordinator 缺失 verifyservice.kugou.com 主机、真实 mid 与大写 RSA pk 的缺陷，为 registerDevice() 加装单飞 Mutex 并移除播放解析器中伪造 MD5 dfid",
+                    "为歌单列表（/v7/get_all_list）与用户信息（/v3/get_my_info）增设直连服务路径容灾，具备本地缓存快照时后台刷新静默降级，并围绕账号 RESTORING 恢复态错峰编排冷启动与搜索突发请求"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "五、三端正式安装包深度瘦身、全仓代码净化与升级持久化保护",
+                points = listOf(
+                    "移除未使用的 androidx.appcompat 依赖，精准收敛 Media3 与推荐引擎 R8 混淆规则，限定中英文（zh/en）资源表，剥离 DebugProbesKt.bin 与构建期元数据，并将多密度启动图标无损转为 RGBA WebP，三端正式签名 APK 体积缩减约 18.8%–26.2%",
+                    "清理废弃 PlaylistCard 组件、各模块零引用过渡函数/状态流/形参、孤立注释与 4,538 处冗余导入，净精简逾 5,600 行代码；在 proguard-rules.pro 显式保留 DownloadTaskItem 与 DownloadTaskStatus，保护覆盖升级后的历史下载队列反序列化"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.5",
         date = "2026-12-03",
         tag = "正式版 · 云盘全链路上传下载重构、电台真去重与极速冷启动续播",
