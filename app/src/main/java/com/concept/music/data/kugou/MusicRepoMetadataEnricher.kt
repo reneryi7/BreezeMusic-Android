@@ -124,23 +124,29 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         if (privilegeLiteObjCache.size > 2500) {
                             privilegeLiteObjCache.clear()
                         }
-                        items.forEachIndexed { idx, item ->
+                        items.forEach { item ->
                             val h = (item.text("hash") ?: "").lowercase()
                             if (h.isNotBlank()) {
                                 enrichedByHash[h] = item
                                 privilegeLiteObjCache[h] = item
-                            }
-                            hashChunk.getOrNull(idx)?.let { reqHash ->
-                                if (reqHash.isNotBlank()) {
-                                    enrichedByHash[reqHash] = item
-                                    privilegeLiteObjCache[reqHash] = item
-                                }
                             }
                             item.objects("relate_goods").forEach { rg ->
                                 val rgH = (rg.text("hash") ?: "").lowercase()
                                 if (rgH.isNotBlank()) {
                                     enrichedByHash[rgH] = item
                                     privilegeLiteObjCache[rgH] = item
+                                }
+                            }
+                        }
+                        if (items.size == hashChunk.size) {
+                            items.forEachIndexed { idx, item ->
+                                hashChunk.getOrNull(idx)?.let { reqHash ->
+                                    if (reqHash.isNotBlank()) {
+                                        enrichedByHash.putIfAbsent(reqHash, item)
+                                        if (privilegeLiteObjCache[reqHash] == null) {
+                                            privilegeLiteObjCache[reqHash] = item
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -382,18 +388,49 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
         val topPriv = privObj.number("privilege") ?: privObj.number("Privilege") ?: -1
         val topPayType = privObj.number("pay_type") ?: privObj.number("PayType") ?: -1
         val topFailProcess = privObj.number("fail_process") ?: privObj.number("FailProcess") ?: -1
-        val stdGoodsPriv = relateGoods.firstOrNull { (it.number("level") ?: 0) in 1..2 }?.number("privilege") ?: -1
-        val anyTierVip = relateGoods.any { rg ->
+        val topPublish = privObj.number("publish") ?: privObj.number("is_publish") ?: 1
+        val coreRelateGoods = relateGoods.filter { rg ->
             val rgInfo = rg.obj("info")
             val lvl = rg.number("level") ?: rgInfo?.number("level") ?: -1
             val q = (rg.text("quality") ?: rg.text("type") ?: rgInfo?.text("quality") ?: "").lowercase()
-            val isCoreTier = lvl in 1..6 || q in listOf("128", "320", "flac", "high", "sq", "hires", "hi-res", "res")
+            lvl in 1..6 || q in listOf("128", "320", "flac", "high", "sq", "hires", "hi-res", "res")
+        }
+        val hasPlayableCoreTier = coreRelateGoods.any { rg ->
+            val rgInfo = rg.obj("info")
+            val isPub = (rg.number("publish") ?: rgInfo?.number("publish") ?: 1) != 0 &&
+                (rg.number("is_publish") ?: rgInfo?.number("is_publish") ?: 1) != 0
+            val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
+            isPub && p in setOf(0, 8, 10)
+        }
+        val allCoreTiersUnavailable = coreRelateGoods.isNotEmpty() && coreRelateGoods.all { rg ->
+            val rgInfo = rg.obj("info")
+            val isPub = (rg.number("publish") ?: rgInfo?.number("publish") ?: 1) != 0 &&
+                (rg.number("is_publish") ?: rgInfo?.number("is_publish") ?: 1) != 0
+            val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
+            !isPub || p == 5
+        }
+        val resolvedCopyrightUnavailable = when {
+            topPublish == 0 -> true
+            allCoreTiersUnavailable -> true
+            topPriv == 5 && !hasPlayableCoreTier -> true
+            hasPlayableCoreTier -> false
+            topPriv in setOf(0, 8, 10) -> false
+            else -> s.copyrightUnavailable
+        }
+        val resolvedIsOriginal = s.isOriginal ||
+            privObj.number("is_original") == 1 ||
+            privObj.number("IsOriginal") == 1 ||
+            transParam?.number("is_original") == 1
+        val stdGoodsPriv = relateGoods.firstOrNull { (it.number("level") ?: 0) in 1..2 }?.number("privilege") ?: -1
+        val anyTierVip = coreRelateGoods.any { rg ->
+            val rgInfo = rg.obj("info")
             val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
             val pt = rg.number("pay_type") ?: rgInfo?.number("pay_type") ?: -1
             val fp = rg.number("fail_process") ?: rgInfo?.number("fail_process") ?: -1
-            isCoreTier && (p == 10 || pt == 3 || fp == 4)
+            p == 10 || pt == 3 || fp == 4
         }
         val isVipPriv = when {
+            resolvedCopyrightUnavailable -> false
             s.isVip -> true
             topPriv == 10 || topPayType == 3 || topFailProcess == 4 || stdGoodsPriv == 10 || anyTierVip -> true
             transParam?.number("pay_block_tpl") == 1 -> true
@@ -401,7 +438,7 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             else -> s.isVip
         }
         // 对齐 privilege_lite.js: const freeListen = isLite && quality === '128' && neesuvip
-        val isLiteFreeListen = !isVipPriv || stdGoodsPriv == 0 || transParam?.number("free_for_vip") == 1
+        val isLiteFreeListen = !resolvedCopyrightUnavailable && (!isVipPriv || stdGoodsPriv == 0 || transParam?.number("free_for_vip") == 1)
         val privCover = imageUrl(
             privObj.text("sizable_cover") ?: privObj.text("album_img") ?: privObj.text("union_cover")
                 ?: transParam?.text("union_cover")
@@ -476,7 +513,9 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             availableQualities = qualities,
             bitrateKbps = bestKbps,
             fileSizeByte = bestSize,
-            publishDate = s.publishDate.ifBlank { privPubDate }
+            publishDate = s.publishDate.ifBlank { privPubDate },
+            copyrightUnavailable = resolvedCopyrightUnavailable,
+            isOriginal = resolvedIsOriginal
         )
     }
     return@withContext enrichSongsAlbumNamesBatch(privMappedSongs)

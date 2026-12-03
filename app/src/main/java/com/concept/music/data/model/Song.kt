@@ -94,8 +94,16 @@ data class Song(
     val localFormat: String = "",
     val sampleRateHz: Int = 0,
     val bitDepth: Int = 0,
-    val localLyricUri: String = ""
+    val localLyricUri: String = "",
+    val copyrightUnavailable: Boolean = false,
+    val isOriginal: Boolean = false,
+    val isLegacyCopyright: Boolean = false,
+    val heatLevel: Int = 0,
+    val ownerCount: Int = 0
 ) {
+    val hasCopyright: Boolean
+        get() = !copyrightUnavailable
+
     val isCloudSong: Boolean
         get() = cloudKvId > 0L || id.startsWith("cloud_")
 
@@ -249,7 +257,12 @@ data class Song(
             localFormat = (localFormat as String?) ?: "",
             sampleRateHz = sampleRateHz,
             bitDepth = bitDepth,
-            localLyricUri = (localLyricUri as String?) ?: ""
+            localLyricUri = (localLyricUri as String?) ?: "",
+            copyrightUnavailable = copyrightUnavailable,
+            isOriginal = isOriginal,
+            isLegacyCopyright = isLegacyCopyright,
+            heatLevel = heatLevel.coerceAtLeast(0),
+            ownerCount = ownerCount.coerceAtLeast(0)
         )
         }
 }

@@ -93,21 +93,20 @@ internal fun isAccompanimentSong(song: Song): Boolean {
  * 判断候选版本是否与主曲属于同一原唱歌手（拒绝他人翻唱或混入陌生翻唱者，兼容 G.E.M.邓紫棋 <-> 邓紫棋 等艺名变体）
  */
 internal fun MusicApiRepository.isSameOriginalArtist(primary: Song, candidate: Song): Boolean {
-    if (primary.artistId.isNotBlank() && primary.artistId != "0" &&
-        candidate.artistId.isNotBlank() && candidate.artistId != "0" &&
-        primary.artistId == candidate.artistId &&
-        !primary.artist.contains("、") && !candidate.artist.contains("、")
-    ) {
-        return true
-    }
-    val pSingers = primary.artist.split("、", "/", ",", "&")
+    val pSingers = primary.artist.split("、", "/", ",", "&", "，")
         .map { it.trim() }
-        .filter { it.isNotBlank() && it != "未知歌手" }
-    val cSingers = candidate.artist.split("、", "/", ",", "&")
+        .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
+    val cSingers = candidate.artist.split("、", "/", ",", "&", "，")
         .map { it.trim() }
-        .filter { it.isNotBlank() && it != "未知歌手" }
+        .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
     if (pSingers.isEmpty() || cSingers.isEmpty()) return false
     if (pSingers.size != cSingers.size) return false
+
+    val pHasValidId = primary.artistId.isNotBlank() && primary.artistId != "0"
+    val cHasValidId = candidate.artistId.isNotBlank() && candidate.artistId != "0"
+    if (pSingers.size == 1 && pHasValidId && cHasValidId) {
+        return primary.artistId == candidate.artistId
+    }
 
     val pVariantSets = pSingers.map { extractArtistNameVariants(it) }
     val cVariantSets = cSingers.map { extractArtistNameVariants(it) }
@@ -171,6 +170,7 @@ fun MusicApiRepository.groupSearchSongsWithInlineVersions(songs: List<Song>): Li
     if (songs.isEmpty()) return emptyList()
     val buckets = mutableListOf<SearchSongGroupBucket>()
     for (song in songs) {
+        if (!song.hasCopyright) continue
         if (isLiveVersionSong(song) || isCoverOrRemixSong(song)) {
             buckets.add(SearchSongGroupBucket(primary = song, subVersions = mutableListOf()))
             continue
@@ -187,8 +187,10 @@ fun MusicApiRepository.groupSearchSongsWithInlineVersions(songs: List<Song>): Li
             buckets.add(SearchSongGroupBucket(primary = song, subVersions = mutableListOf()))
         } else {
             val bucket = buckets[matchedBucketIdx]
-            // 若当前 bucket.primary 反而是伴奏，而新遇到的是正式原唱人声版，则将人声原版提拔为主行
-            if (isAccompanimentSong(bucket.primary) && !isAccompanimentSong(song)) {
+            // 若当前 bucket.primary 为伴奏或非官方原唱，而新遇到的是人声原版/官方原唱，则提拔为主行
+            val shouldPromoteNewPrimary = (isAccompanimentSong(bucket.primary) && !isAccompanimentSong(song)) ||
+                (song.isOriginal && !bucket.primary.isOriginal && !isAccompanimentSong(song))
+            if (shouldPromoteNewPrimary) {
                 val oldPrimary = bucket.primary
                 if (isEligibleSameSingerVersion(song, oldPrimary)) {
                     val decoratedOld = decorateSubVersionDisplayTag(song, oldPrimary)
@@ -347,7 +349,7 @@ internal fun scoreLyricOriginalPriority(
     cleanKeyword: String,
     originalIndex: Int,
     isBodyHit: Boolean = song.matchedLyricSnippet.isNotBlank(),
-    isOriginalFlag: Boolean = song.versionTag == "原唱",
+    isOriginalFlag: Boolean = song.isOriginal || song.versionTag == "原唱",
     inGeneralEngine: Boolean = false
 ): Int {
     var score = 1000 - (originalIndex * 10)
@@ -457,7 +459,7 @@ suspend fun MusicApiRepository.fetchSameSingerSongVersionsForSearch(
     }
 
     val preFiltered = candidates
-        .filter { isEligibleSameSingerVersion(song, it) }
+        .filter { it.hasCopyright && isEligibleSameSingerVersion(song, it) }
         .distinctBy { (it.hash.ifBlank { it.id }).lowercase(Locale.ROOT) }
     if (preFiltered.isEmpty()) return emptyList()
 
@@ -466,7 +468,7 @@ suspend fun MusicApiRepository.fetchSameSingerSongVersionsForSearch(
     val seenHashes = HashSet<String>(primaryHashes)
     val finalList = mutableListOf<Song>()
     for (item in enriched) {
-        if (!isEligibleSameSingerVersion(song, item)) continue
+        if (!item.hasCopyright || !isEligibleSameSingerVersion(song, item)) continue
         val itemHashes = item.allLowercaseHashes()
         if (itemHashes.isNotEmpty() && itemHashes.any { it in seenHashes }) continue
         seenHashes.addAll(itemHashes)
@@ -547,6 +549,7 @@ internal suspend fun MusicApiRepository.searchMixedLiteSongs(keyword: String): L
         collectSongsFromMixedNode(resp.body, this, collected)
     }
     return collected
+        .filter { it.hasCopyright }
         .distinctBy { (it.hash.ifBlank { it.id }).lowercase(Locale.ROOT) }
         .take(25)
 }
@@ -598,7 +601,7 @@ suspend fun MusicApiRepository.searchByLyric(
             if (!el.isJsonObject) continue
             val obj = el.asJsonObject
             val baseSong = parseSong(obj)
-            if (baseSong.title.isBlank() && baseSong.hash.isBlank()) continue
+            if ((baseSong.title.isBlank() && baseSong.hash.isBlank()) || !baseSong.hasCopyright) continue
             val rawLyric = obj.text("lyrics")
                 ?: obj.text("lyric")
                 ?: obj.text("Lyric")
@@ -612,11 +615,12 @@ suspend fun MusicApiRepository.searchByLyric(
                 songTitle = baseSong.title,
                 artist = baseSong.artist
             )
-            val isOrig = obj.number("is_original") == 1 || obj.number("Original") == 1
+            val isOrig = baseSong.isOriginal || obj.number("is_original") == 1 || obj.number("Original") == 1
             val tag = inferSongVersionTag(baseSong.title, rawRemark = obj.text("remark").orEmpty(), rawTag = baseSong.versionTag)
             val s = baseSong.copy(
                 matchedLyricSnippet = if (isBodyHit) bodySnippet else "",
-                versionTag = if (isOrig && tag.isBlank()) "原唱" else tag
+                versionTag = if (isOrig && tag.isBlank()) "原唱" else tag,
+                isOriginal = isOrig
             )
             parsed.add(Triple(s, isBodyHit, isOrig))
         }
@@ -653,7 +657,8 @@ suspend fun MusicApiRepository.searchByLyric(
     }
 
     val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
-    val restored = enriched.mapIndexed { idx, s ->
+    val restored = enriched.mapIndexedNotNull { idx, s ->
+        if (!s.hasCopyright) return@mapIndexedNotNull null
         val origTuple = rawTriples.getOrNull(idx)
         val keys = s.allLowercaseHashes() + setOfNotNull(s.id.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT))
         val origSnippet = origTuple?.first?.matchedLyricSnippet?.takeIf { it.isNotBlank() }
@@ -663,11 +668,12 @@ suspend fun MusicApiRepository.searchByLyric(
             ?: keys.firstNotNullOfOrNull { tagByAnyHash[it] }
             ?: s.versionTag
         val isBody = origTuple?.second == true || keys.any { bodyHitByKey[it] == true }
-        val isOrig = origTuple?.third == true || keys.any { origByKey[it] == true }
+        val isOrig = s.isOriginal || origTuple?.third == true || keys.any { origByKey[it] == true }
         Triple(
             s.copy(
                 matchedLyricSnippet = s.matchedLyricSnippet.ifBlank { origSnippet },
-                versionTag = origTag
+                versionTag = origTag,
+                isOriginal = isOrig
             ),
             isBody,
             isOrig
@@ -721,8 +727,8 @@ internal suspend fun MusicApiRepository.fuseLyricSearchIntoSongs(
     val mixedDef = async {
         suspendRunCatching { searchMixedLiteSongs(cleanKw) }.getOrDefault(emptyList())
     }
-    val lyricHits = lyricDef.await().filter { it.matchedLyricSnippet.isNotBlank() }
-    val mixedHits = mixedDef.await()
+    val lyricHits = lyricDef.await().filter { it.hasCopyright && it.matchedLyricSnippet.isNotBlank() }
+    val mixedHits = mixedDef.await().filter { it.hasCopyright }
     if (lyricHits.isEmpty() && mixedHits.isEmpty()) return@coroutineScope primarySongs
 
     // 收集常规/混合引擎命中的歌曲集合（按归一化 32 位 Hash 与 核心歌名+歌手 双键识别双引擎共鸣）
@@ -744,7 +750,7 @@ internal suspend fun MusicApiRepository.fuseLyricSearchIntoSongs(
             cleanKeyword = cleanKw,
             originalIndex = idx,
             isBodyHit = true,
-            isOriginalFlag = song.versionTag == "原唱",
+            isOriginalFlag = song.isOriginal || song.versionTag == "原唱",
             inGeneralEngine = inGeneral
         )
         song to sc

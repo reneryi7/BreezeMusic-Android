@@ -130,10 +130,16 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         ?: joinedAuthors.takeIf { it.isNotBlank() }
         ?: ""
 
+    val firstSingerIdFromArray = o.arr("SingerId")?.firstOrNull()
+        ?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+        ?: o.arr("singerid")?.firstOrNull()
+            ?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+
     val artistId = (o.text("AuthorId") ?: o.text("author_id") ?: o.text("SingerId") ?: o.text("singerid")
+        ?: firstSingerIdFromArray
         ?: base?.text("author_id")
         ?: authorsList.firstOrNull()?.let { it.text("author_id") ?: it.text("id") ?: it.text("singerid") }
-        ?: "").takeIf { it != "0" }.orEmpty()
+        ?: "").trim().takeIf { it != "0" }.orEmpty()
 
     val rawFilename = stripKnownAudioFileExtension(
         o.text("filename") ?: o.text("FileName")
@@ -506,7 +512,52 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         ?: transParam?.text("accompany_hash")?.takeIf { isValidHash(it) }
         ?: relateAccHash
 
-    val isFreePrivilege = !isVip && (
+    val isOriginal = o.number("IsOriginal") == 1 ||
+        o.number("is_original") == 1 ||
+        transParam?.number("is_original") == 1 ||
+        audioInfo?.number("is_original") == 1 ||
+        base?.number("is_original") == 1
+    val isLegacyCopyright = o.number("OldCpy") == 1 || o.number("old_cpy") == 1
+    val heatLevel = (o.number("HeatLevel") ?: o.number("heat_level") ?: 0).coerceAtLeast(0)
+    val ownerCount = (o.number("OwnerCount") ?: o.number("owner_count") ?: 0).coerceAtLeast(0)
+
+    val topPublish = o.number("Publish") ?: o.number("publish") ?: o.number("is_publish")
+        ?: audioInfo?.number("publish") ?: base?.number("publish")
+    val mainPriv = o.number("Privilege") ?: o.number("privilege")
+        ?: audioInfo?.number("privilege") ?: base?.number("privilege") ?: privSubObj?.number("privilege")
+    val hqPriv = o.number("HQPrivilege") ?: o.number("A320Privilege") ?: audioInfo?.number("privilege_320")
+    val sqPriv = o.number("SQPrivilege") ?: o.number("ASQPrivilege") ?: audioInfo?.number("privilege_flac")
+    val coreRelateGoods = allRelateGoods.filter { rg ->
+        val rgInfo = rg.obj("info")
+        val lvl = rg.number("level") ?: rgInfo?.number("level") ?: -1
+        val q = (rg.text("quality") ?: rg.text("type") ?: rgInfo?.text("quality") ?: "").lowercase()
+        lvl in 1..6 || q in listOf("128", "320", "flac", "high", "sq", "hires", "hi-res", "res")
+    }
+    val hasPlayableRelateCore = coreRelateGoods.any { rg ->
+        val rgInfo = rg.obj("info")
+        val pub = (rg.number("publish") ?: rgInfo?.number("publish") ?: 1) != 0 &&
+            (rg.number("is_publish") ?: rgInfo?.number("is_publish") ?: 1) != 0
+        val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
+        pub && p in setOf(0, 8, 10)
+    }
+    val allRelateCoreUnavailable = coreRelateGoods.isNotEmpty() && coreRelateGoods.all { rg ->
+        val rgInfo = rg.obj("info")
+        val pub = (rg.number("publish") ?: rgInfo?.number("publish") ?: 1) != 0 &&
+            (rg.number("is_publish") ?: rgInfo?.number("is_publish") ?: 1) != 0
+        val p = rg.number("privilege") ?: rgInfo?.number("privilege") ?: -1
+        !pub || p == 5
+    }
+    val isCopyrightUnavailable = when {
+        topPublish == 0 -> true
+        allRelateCoreUnavailable -> true
+        mainPriv == 5 &&
+            hqPriv !in setOf(0, 8, 10) &&
+            sqPriv !in setOf(0, 8, 10) &&
+            !hasPlayableRelateCore -> true
+        else -> false
+    }
+
+    val isFreePrivilege = !isCopyrightUnavailable && !isVip && (
         o.number("privilege") == 0 || o.number("Privilege") == 0 ||
             transParam?.number("free_for_vip") == 1 || o.number("fail_process") == 0
         )
@@ -607,7 +658,12 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         fileSizeByte = maxFileSize,
         publishDate = publishDate,
         addTimeSec = addTimeSec,
-        cloudSortOrder = cloudSortOrder
+        cloudSortOrder = cloudSortOrder,
+        copyrightUnavailable = isCopyrightUnavailable,
+        isOriginal = isOriginal,
+        isLegacyCopyright = isLegacyCopyright,
+        heatLevel = heatLevel,
+        ownerCount = ownerCount
     )
 }
 

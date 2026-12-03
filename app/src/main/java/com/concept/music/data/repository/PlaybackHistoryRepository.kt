@@ -114,7 +114,12 @@ fun mergeTrackHigherQuality(preferredOrderSong: Song, otherSong: Song): Song {
         availableQualities = mergedQualities,
         bitrateKbps = maxOf(preferredOrderSong.bitrateKbps, otherSong.bitrateKbps),
         fileSizeByte = maxOf(preferredOrderSong.fileSizeByte, otherSong.fileSizeByte),
-        publishDate = preferredOrderSong.publishDate.ifBlank { otherSong.publishDate }
+        publishDate = preferredOrderSong.publishDate.ifBlank { otherSong.publishDate },
+        copyrightUnavailable = preferredOrderSong.copyrightUnavailable && otherSong.copyrightUnavailable,
+        isOriginal = preferredOrderSong.isOriginal || otherSong.isOriginal,
+        isLegacyCopyright = preferredOrderSong.isLegacyCopyright && otherSong.isLegacyCopyright,
+        heatLevel = maxOf(preferredOrderSong.heatLevel, otherSong.heatLevel),
+        ownerCount = maxOf(preferredOrderSong.ownerCount, otherSong.ownerCount)
     )
 }
 

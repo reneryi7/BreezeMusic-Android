@@ -38,9 +38,12 @@ import kotlinx.coroutines.withContext
 private val SEARCH_TOKEN_CLEAN_REGEX = Regex("""[\s《》〈〉「」『』【】()（）\[\]"'“”‘’·\-_:：,，.。!！?？/\\]+""")
 private val SEARCH_BRACKET_STRIP_REGEX = Regex("""[（(\[【][^）)\]】]*[）)\]】]""")
 private val SEARCH_BRACKET_CAPTURE_REGEX = Regex("""[（(\[【]([^）)\]】]+)[）)\]】]""")
-private val SEARCH_CJK_SEQ_REGEX = Regex("""[\u4e00-\u9fa5]{2,}""")
-private val SEARCH_LATIN_SEP_REGEX = Regex("""[.\-_·]+""")
-private val SEARCH_ALNUM_SEQ_REGEX = Regex("""[a-z0-9]{2,}""")
+private val SEARCH_LATIN_PREFIX_CJK_BODY_REGEX = Regex("""^([a-z0-9][a-z0-9.\-_·\s]*?)\s*([\u4e00-\u9fa5]{2,})$""", RegexOption.IGNORE_CASE)
+private val SEARCH_CJK_BODY_SPACED_LATIN_REGEX = Regex("""^([\u4e00-\u9fa5]{2,})\s+([a-z0-9][a-z0-9.\-_·\s]{1,})$""", RegexOption.IGNORE_CASE)
+private val SEARCH_LATIN_SEP_REGEX = Regex("""[.\-_·\s]+""")
+private val GENERIC_ARTIST_LATIN_TOKENS = setOf(
+    "dj", "mc", "official", "music", "studio", "band", "feat", "ft", "vs", "tv", "ost", "live"
+)
 private val SEARCH_BOOK_TITLE_REGEX = Regex("""《([^》]+)》""")
 private val SEARCH_ALBUM_EDITION_BRACKET_REGEX = Regex(
     """[（(\[【][^）)\]】]*(?:deluxe|edition|version|正式版|数字专辑|专辑|典藏版|纪念版|豪华版|标准版|重制版|remaster|ep|ost|原声|live|现场)[^）)\]】]*[）)\]】]""",
@@ -53,10 +56,194 @@ private val SEARCH_SONG_MODIFIER_BRACKET_REGEX = Regex(
 )
 private val SEARCH_WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
 
+private fun splitSearchSongArtists(artistStr: String): List<String> =
+    artistStr.split("、", "/", "&", ",", "，", "feat.", "Feat.", "FT.")
+        .map { it.trim() }
+        .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
+
+/**
+ * 对已通过版权校验的搜索单曲执行「官方原唱优先 + 尊重官方热度与相关性」精排：
+ * 1. 严禁无版权曲目进入结果；
+ * 2. 官方认证原唱 (`isOriginal == true`) 且歌名/歌手命中搜索词稳居最前列，消除带正当后缀原唱（如 `普通人生 (说唱新版)`、`起风了 (旧版)`）被无括号翻唱反超的顽疾；
+ * 3. 综合酷狗官方热度 (`heatLevel`/`ownerCount`)、正版曲库标识 (`!isLegacyCopyright`) 与原始相关性排位，温和控制音质加权，合理压低翻唱/DJ/变速/伴奏及低质山寨 UGC。
+ */
+internal fun MusicApiRepository.rankSongsByOriginalPriority(
+    songs: List<Song>,
+    keyword: String,
+    respectArtistQueryOrder: Boolean = false
+): List<Song> {
+    val playableSongs = songs.filter { it.hasCopyright }
+    if (playableSongs.size <= 1) return playableSongs
+
+    val cleanKw = keyword.trim()
+    val normKw = normalizeSearchToken(cleanKw)
+    if (normKw.isEmpty()) return playableSongs
+
+    val kwLower = cleanKw.lowercase()
+    val queryParts = cleanKw.split(SEARCH_WHITESPACE_SPLIT_REGEX)
+        .map { normalizeSearchToken(it) }
+        .filter { it.isNotBlank() }
+
+    // 当处于单曲搜索页且输入明显为纯歌手名（前排绝大多数曲目均为该歌手作品且歌名各异）时，尊重歌手热门代表作排序并轻微优待原唱
+    if (respectArtistQueryOrder && queryParts.size == 1) {
+        val sample = playableSongs.take(8)
+        val artistHitCount = sample.count { s ->
+            splitSearchSongArtists(s.artist).any { a -> normKw in extractArtistNameVariants(a) }
+        }
+        val titleHitCount = sample.count { s ->
+            val nt = normalizeSearchToken(s.title)
+            val bt = extractBaseSongTitle(s.title)
+            nt == normKw || bt == normKw
+        }
+        if (artistHitCount >= 4 && titleHitCount <= 1) {
+            return playableSongs.withIndex()
+                .sortedWith(
+                    compareByDescending<IndexedValue<Song>> { iv ->
+                        val s = iv.value
+                        val isArtistHit = splitSearchSongArtists(s.artist).any { a -> normKw in extractArtistNameVariants(a) }
+                        var sc = 0
+                        if (isArtistHit) sc += 400
+                        if (s.isOriginal && !isAccompanimentSong(s) && !isCoverOrRemixSong(s)) sc += 140
+                        if (!s.isLegacyCopyright) sc += 30
+                        if (isAccompanimentSong(s)) sc -= 320
+                        if (isCoverOrRemixSong(s)) sc -= 180
+                        sc - iv.index * 18
+                    }.thenBy { it.index }
+                )
+                .map { it.value }
+        }
+    }
+
+    val kwAsksLive = kwLower.contains("live") || kwLower.contains("现场") || kwLower.contains("演唱会")
+    val kwAsksAccompany = kwLower.contains("伴奏") || kwLower.contains("inst") || kwLower.contains("消音")
+    val kwAsksDerivative = kwLower.contains("dj") || kwLower.contains("remix") || kwLower.contains("翻唱") ||
+        kwLower.contains("cover") || kwLower.contains("0.8x") || kwLower.contains("0.9x") ||
+        kwLower.contains("1.1x") || kwLower.contains("1.2x") || kwLower.contains("加速") ||
+        kwLower.contains("降调") || kwLower.contains("3d")
+
+    val hasAnyExplicitOriginalFlag = playableSongs.any { it.isOriginal }
+    // 兼容极简接口或缺少 IsOriginal 字段时的回退主唱推断（优先酷狗前 5 位精准命中歌名的主唱）
+    val fallbackDominantArtistNorm = if (!hasAnyExplicitOriginalFlag) {
+        playableSongs.take(8)
+            .filter { s ->
+                val nt = normalizeSearchToken(s.title)
+                val bt = extractBaseSongTitle(s.title)
+                nt == normKw || bt == normKw
+            }
+            .flatMapIndexed { idx, s ->
+                val rankWeight = (6 - idx).coerceAtLeast(1) * 2
+                val qualityWeight = (if (s.isHiRes) 3 else if (s.isLossless) 2 else 1) +
+                    (if (s.isVip) 2 else 0) +
+                    (if (normalizeSearchToken(s.title) == normKw) 2 else 0)
+                splitSearchSongArtists(s.artist).map { normalizeSearchToken(it) to (rankWeight + qualityWeight) }
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { it.value.sum() }
+            .maxByOrNull { it.value }?.key.orEmpty()
+    } else ""
+
+    fun songRankScore(s: Song, originalIndex: Int): Int {
+        val normTitle = normalizeSearchToken(s.title)
+        val baseTitle = extractBaseSongTitle(s.title)
+        val songArtists = splitSearchSongArtists(s.artist)
+        val songArtistVariants = songArtists.flatMap { extractArtistNameVariants(it) }.toSet()
+        val isSingleArtistPartMatched = queryParts.any { p -> p.length >= 2 && p in songArtistVariants }
+        val isArtistDirectlyInQuery = normKw in songArtistVariants ||
+            isSingleArtistPartMatched ||
+            songArtistVariants.any { v -> v.length >= 2 && normKw.contains(v) }
+        val isTitlePartExactInComposite = queryParts.size >= 2 &&
+            baseTitle.isNotBlank() &&
+            queryParts.any { p -> p.length >= 2 && (normTitle == p || baseTitle == p) }
+        val isQueryInArtistAndTitle = isArtistDirectlyInQuery &&
+            baseTitle.isNotBlank() &&
+            (normKw.contains(baseTitle) || isTitlePartExactInComposite)
+
+        val titleLower = s.title.lowercase()
+        val isAccompany = isAccompanimentSong(s) || titleLower.contains("伴奏") || titleLower.contains("inst")
+        val isLive = isLiveVersionSong(s) || titleLower.contains("live") || titleLower.contains("现场") ||
+            titleLower.contains("演唱会") || titleLower.contains("音乐节") || titleLower.contains("音乐会") ||
+            titleLower.contains("盛典")
+        val isDerivative = isCoverOrRemixSong(s) ||
+            titleLower.contains("0.8x") || titleLower.contains("0.9x") ||
+            titleLower.contains("1.1x") || titleLower.contains("1.2x") ||
+            titleLower.contains("dj") || titleLower.contains("remix") ||
+            titleLower.contains("铃声") || titleLower.contains("片段") ||
+            titleLower.contains("3d环绕") || titleLower.contains("网友改编") ||
+            titleLower.contains("催泪版") || titleLower.contains("吉他弹唱") ||
+            titleLower.contains("童声版") || titleLower.contains("氛围感")
+
+        val isExactTitle = normTitle == normKw
+        val isBaseTitleExact = baseTitle.isNotBlank() && baseTitle == normKw
+        val isTitleContains = normKw.length >= 2 && (normTitle.startsWith(normKw) || baseTitle.contains(normKw) || normTitle.contains(normKw))
+        val isTitleHit = isExactTitle || isBaseTitleExact || isQueryInArtistAndTitle || isTitlePartExactInComposite || isTitleContains
+
+        var score = 0
+        when {
+            isQueryInArtistAndTitle -> score += 640
+            isExactTitle -> score += 600
+            isBaseTitleExact -> {
+                score += if (s.isOriginal || (!isDerivative && !isLive && !isAccompany)) 560 else 420
+            }
+            isTitlePartExactInComposite -> score += 520
+            isTitleContains -> score += 260
+            isArtistDirectlyInQuery -> score += 200
+            else -> score += 120
+        }
+
+        // 官方原唱强优先（歌名或歌手命中时稳居榜首，关联曲目给温和加权避免压过同名原唱）
+        if (s.isOriginal && !isAccompany && !isDerivative) {
+            score += if (isTitleHit || isArtistDirectlyInQuery) 480 else 120
+        } else if (!hasAnyExplicitOriginalFlag && fallbackDominantArtistNorm.isNotBlank()) {
+            val isFallbackDom = songArtistVariants.contains(fallbackDominantArtistNorm)
+            if (isFallbackDom && isTitleHit && !isAccompany && !isDerivative) {
+                score += if (isLive) 140 else 240
+            }
+        }
+
+        // 酷狗官方权威热度与正版曲库权重
+        score += s.heatLevel.coerceIn(0, 6) * 35
+        if (s.ownerCount > 0) {
+            score += (kotlin.math.ln(s.ownerCount.toDouble() + 1.0) * 18.0).toInt().coerceAtMost(260)
+        }
+        if (!s.isLegacyCopyright) score += 60
+
+        // 温和音质与封面微调（避免无名翻唱仅靠 Hi-Res 标签反超官方原唱）
+        if (s.isHiRes) score += 20
+        else if (s.isLossless) score += 12
+        if (s.coverUrl.isNotBlank()) score += 10
+
+        // 衍生/伴奏/Live/低热山寨 UGC 降权（用户显式检索对应词时豁免）
+        if (isAccompany && !kwAsksAccompany) score -= 450
+        if (isDerivative && !kwAsksDerivative) score -= 320
+        if (isLive && !kwAsksLive) score -= 120
+        if (s.isLegacyCopyright && !s.isOriginal && s.heatLevel == 0 && s.ownerCount in 1..300) {
+            score -= 180
+        }
+
+        // 尊重酷狗官方综合相关性排序梯度
+        score -= originalIndex * 16
+        return score
+    }
+
+    return playableSongs.mapIndexed { idx, s -> Triple(s, songRankScore(s, idx), idx) }
+        .sortedWith(compareByDescending<Triple<Song, Int, Int>> { it.second }.thenBy { it.third })
+        .map { it.first }
+}
+
 internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: Int = 1, pageSize: Int = 50): SearchResult {
     if (keyword.isBlank()) return SearchResult(page = page, pageSize = pageSize)
     val session = accounts.context()?.session
 
+    fun finalizeSearchSongs(rawEnriched: List<Song>): List<Song> {
+        val playable = rawEnriched.filter { it.hasCopyright }
+        return if (page == 1) {
+            rankSongsByOriginalPriority(playable, keyword, respectArtistQueryOrder = true)
+        } else {
+            playable
+        }
+    }
+
+    var gatewayHadRawSongs = false
     val gatewayResult = runCatching {
         val response = transport.callAdvanced(
             path = "/v2/search/song",
@@ -82,12 +269,14 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         ).requireSuccess()
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
-        val songs = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
-        val total = dataObj.number("total") ?: songs.size
+        gatewayHadRawSongs = rawSongs.isNotEmpty()
+        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val songs = finalizeSearchSongs(enriched)
+        val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
     }.getOrNull()
 
-    if (gatewayResult != null && gatewayResult.songs.isNotEmpty()) {
+    if (gatewayResult != null && (gatewayResult.songs.isNotEmpty() || gatewayHadRawSongs)) {
         if (page == 1 && isLikelyLyricQuery(keyword)) {
             val normKw = normalizeSearchToken(keyword)
             val exactHits = gatewayResult.songs.take(8).count { s ->
@@ -101,7 +290,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
                         songTitleExactHits = 0,
                         hasDirectArtistHit = false
                     )
-                }.getOrDefault(gatewayResult.songs)
+                }.getOrDefault(gatewayResult.songs).filter { it.hasCopyright }
                 return gatewayResult.copy(songs = fused, total = maxOf(gatewayResult.total, fused.size))
             }
         }
@@ -125,8 +314,9 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         ).requireSuccess()
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
-        val songs = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
-        val total = dataObj.number("total") ?: songs.size
+        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val songs = finalizeSearchSongs(enriched)
+        val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
     }.getOrNull()
 
@@ -149,8 +339,9 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         ).requireSuccess()
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
-        val songs = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
-        val total = dataObj.number("total") ?: songs.size
+        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val songs = finalizeSearchSongs(enriched)
+        val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
     }.getOrElse {
         SearchResult(page = page, pageSize = pageSize)
@@ -253,11 +444,12 @@ internal fun MusicApiRepository.normalizeSearchTokenImpl(raw: String): String {
 }
 
 /**
- * 提取歌手名称的多维核心别名集合（解决搜“邓紫棋”无法匹配“G.E.M.邓紫棋”、搜“林俊杰”无法匹配“JJ 林俊杰”、搜“黄丽玲”无法匹配“A-Lin黄丽玲”等问题）：
+ * 提取歌手名称的严格多维别名集合：
  * 1. 完整归一化名称（如 "gem邓紫棋"）
  * 2. 括号内外主名与英文名/本名（如 "周深 (Charlie)" -> "周深", "charlie"）
- * 3. 纯中文核心姓名片段（长度 >= 2，如 "G.E.M.邓紫棋" -> "邓紫棋"，"Kirsty刘瑾睿" -> "刘瑾睿"，"LBI利比" -> "利比"）
- * 4. 纯英文/拉丁字母艺名片段（长度 >= 2，如 "G.E.M.邓紫棋" -> "gem"，"A-Lin黄丽玲" -> "alin"）
+ * 3. 双语前缀型艺名（拉丁艺名前缀 + 紧跟中文名，如 "G.E.M.邓紫棋"、"A-Lin黄丽玲"、"JJ 林俊杰"、"Kirsty刘瑾睿"、"LBI利比"）
+ * 4. 空格分隔的中文名 + 英文艺名（如 "周杰伦 Jay"）
+ * 严禁将紧贴后缀型艺名（如 "海洋Bo"、"海洋bor"、"海洋Ao"）无条件拆成 "海洋"，杜绝不同歌手错误折叠。
  */
 
 internal fun MusicApiRepository.extractArtistNameVariantsImpl(rawName: String): Set<String> {
@@ -275,20 +467,31 @@ internal fun MusicApiRepository.extractArtistNameVariantsImpl(rawName: String): 
 
     SEARCH_BRACKET_CAPTURE_REGEX.findAll(cleaned).forEach { m ->
         val insideNorm = normalizeSearchToken(m.groupValues[1])
-        if (insideNorm.length >= 2) variants.add(insideNorm)
+        if (insideNorm.length >= 2 && insideNorm !in GENERIC_ARTIST_LATIN_TOKENS) {
+            variants.add(insideNorm)
+        }
     }
 
-    // 2. 提取连续中文字符片段（如从 "G.E.M.邓紫棋" 提取 "邓紫棋"，从 "JJ 林俊杰" 提取 "林俊杰"）
-    SEARCH_CJK_SEQ_REGEX.findAll(outsideBrackets.ifBlank { cleaned }).forEach { m ->
-        variants.add(m.value)
+    val coreTarget = outsideBrackets.ifBlank { cleaned }
+
+    // 2. 仅对「拉丁前缀 + 中文名」（如 G.E.M.邓紫棋 / A-Lin黄丽玲 / JJ 林俊杰 / LBI利比）提取双语别名
+    SEARCH_LATIN_PREFIX_CJK_BODY_REGEX.matchEntire(coreTarget)?.let { match ->
+        val latinAlias = match.groupValues[1].replace(SEARCH_LATIN_SEP_REGEX, "").lowercase()
+        val cjkBody = match.groupValues[2].trim()
+        if (latinAlias.length >= 2 && latinAlias !in GENERIC_ARTIST_LATIN_TOKENS) {
+            variants.add(latinAlias)
+            if (cjkBody.length >= 2) variants.add(cjkBody)
+        }
     }
 
-    // 3. 提取拉丁/英文艺名片段（将 G.E.M. / A-Lin 等点号与连字符合并后提取，如 "gem", "alin", "kirsty"）
-    val latinMerged = (outsideBrackets.ifBlank { cleaned })
-        .replace(SEARCH_LATIN_SEP_REGEX, "")
-        .lowercase()
-    SEARCH_ALNUM_SEQ_REGEX.findAll(latinMerged).forEach { m ->
-        variants.add(m.value)
+    // 3. 仅对「中文名 + 空格 + 拉丁艺名」（如 周杰伦 Jay）提取双语别名，不拆分 "海洋Bo"/"海洋bor"/"海洋Ao"
+    SEARCH_CJK_BODY_SPACED_LATIN_REGEX.matchEntire(coreTarget)?.let { match ->
+        val cjkBody = match.groupValues[1].trim()
+        val latinSuffix = match.groupValues[2].replace(SEARCH_LATIN_SEP_REGEX, "").lowercase()
+        if (latinSuffix.length >= 2 && latinSuffix !in GENERIC_ARTIST_LATIN_TOKENS) {
+            if (cjkBody.length >= 2) variants.add(cjkBody)
+            variants.add(latinSuffix)
+        }
     }
 
     return variants
@@ -307,7 +510,7 @@ internal fun MusicApiRepository.extractBaseAlbumNameImpl(rawAlbumName: String): 
         cleaned
     }
     val stripped = candidate
-        .replace(Regex("""[（(\[【][^）)\]】]*(?:deluxe|edition|version|正式版|数字专辑|专辑|典藏版|纪念版|豪华版|标准版|重制版|remaster|ep|ost|原声|live|现场)[^）)\]】]*[）)\]】]""", RegexOption.IGNORE_CASE), "")
+        .replace(SEARCH_ALBUM_EDITION_BRACKET_REGEX, "")
         .replace(SEARCH_TRAILING_BRACKET_REGEX, "")
         .trim()
     return normalizeSearchToken(stripped.ifBlank { candidate })
@@ -321,7 +524,7 @@ internal fun MusicApiRepository.extractBaseSongTitleImpl(rawTitle: String): Stri
         rawTitle
     }
     val stripped = baseCandidate
-        .replace(Regex("""[（(\[【][^）)\]】]*(?:live|现场|伴奏|inst|remix|版|dj|cover|翻唱|合唱|独唱|0\.\d+x|1\.\d+x|加速|慢速|降调|升调|氛围|片段|纯享|原声|ost|medals)[^）)\]】]*[）)\]】]""", RegexOption.IGNORE_CASE), "")
+        .replace(SEARCH_SONG_MODIFIER_BRACKET_REGEX, "")
         .replace(SEARCH_BRACKET_STRIP_REGEX, "")
         .trim()
     return normalizeSearchToken(stripped.ifBlank { baseCandidate })
@@ -335,7 +538,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
     val playlistsDeferred = async { runCatching { searchPlaylists(keyword, page = 1, pageSize = 15) }.getOrNull() }
     val artistsDeferred = async { runCatching { searchArtists(keyword, page = 1, pageSize = 12, allowSongFallback = false) }.getOrNull() }
 
-    val rawSongs = songsDeferred.await()?.songs ?: emptyList()
+    val rawSongs = (songsDeferred.await()?.songs ?: emptyList()).filter { it.hasCopyright }
     val rawAlbums = albumsDeferred.await() ?: emptyList()
     val rawPlaylists = playlistsDeferred.await() ?: emptyList()
     val rawArtists = artistsDeferred.await() ?: emptyList()
@@ -516,67 +719,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
     // 根据搜索意图对单曲进行精细化优先级重排
     val rankedSongs = when {
         searchIntent == SearchIntent.SONG -> {
-            val exactTitleSongs = rawSongs.filter {
-                normalizeSearchToken(it.title) == normKw || extractBaseSongTitle(it.title) == normKw
-            }
-            val dominantOriginalArtistNorm = exactTitleSongs
-                .flatMap { s ->
-                    val weight = (if (s.isHiRes) 4 else if (s.isLossless) 3 else 1) +
-                        (if (s.isVip) 2 else 0) +
-                        (if (normalizeSearchToken(s.title) == normKw) 3 else 0)
-                    splitArtists(s.artist).map { normalizeSearchToken(it) to weight }
-                }
-                .groupBy({ it.first }, { it.second })
-                .mapValues { it.value.sum() }
-                .maxByOrNull { it.value }?.key.orEmpty()
-
-            fun songRankScore(s: Song, originalIndex: Int): Int {
-                val normTitle = normalizeSearchToken(s.title)
-                val baseTitle = extractBaseSongTitle(s.title)
-                val songArtistVariants = splitArtists(s.artist).flatMap { extractArtistNameVariants(it) }.toSet()
-                val isDominantArtist = dominantOriginalArtistNorm.isNotBlank() && songArtistVariants.contains(dominantOriginalArtistNorm)
-                val isQueryInArtistAndTitle = songArtistVariants.any { normKw.contains(it) && it.length >= 2 } &&
-                    baseTitle.isNotBlank() && normKw.contains(baseTitle)
-
-                val titleLower = s.title.lowercase()
-                val isDerivative = titleLower.contains("0.8x") || titleLower.contains("0.9x") ||
-                    titleLower.contains("1.1x") || titleLower.contains("1.2x") ||
-                    titleLower.contains("dj") || titleLower.contains("伴奏") ||
-                    titleLower.contains("铃声") || titleLower.contains("片段")
-                val isLive = titleLower.contains("live") || titleLower.contains("现场") || titleLower.contains("演唱会")
-
-                var score = 0
-                when {
-                    normTitle == normKw || isQueryInArtistAndTitle -> {
-                        score += 1000
-                        if (isDominantArtist) score += 350
-                    }
-                    baseTitle == normKw -> {
-                        score += 750
-                        if (isDominantArtist && isLive) score += 220
-                        else if (isDominantArtist) score += 180
-                    }
-                    normTitle.startsWith(normKw) || baseTitle.contains(normKw) -> {
-                        score += 450
-                        if (isDominantArtist) score += 100
-                    }
-                    else -> {
-                        score += 100
-                    }
-                }
-
-                if (s.isHiRes) score += 65
-                else if (s.isLossless) score += 45
-                if (s.isVip) score += 25
-                if (s.coverUrl.isNotBlank()) score += 15
-                if (isDerivative) score -= 160
-                score -= originalIndex * 2
-                return score
-            }
-
-            rawSongs.mapIndexed { idx, s -> s to songRankScore(s, idx) }
-                .sortedByDescending { it.second }
-                .map { it.first }
+            rankSongsByOriginalPriority(rawSongs, cleanKw, respectArtistQueryOrder = false)
         }
         searchIntent == SearchIntent.ARTIST && verifiedDirectArtists.isNotEmpty() -> {
             val targetVariants = extractArtistNameVariants(verifiedDirectArtists.first().name)
@@ -617,7 +760,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
                 songTitleExactHits = exactTitleHits,
                 hasDirectArtistHit = false
             )
-        }.getOrDefault(rankedSongs)
+        }.getOrDefault(rankedSongs).filter { it.hasCopyright }
     } else {
         rankedSongs
     }

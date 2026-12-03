@@ -1034,4 +1034,157 @@ class DiscoverRecommendationTest {
             refreshed.none { it.title in cachedTitles }
         )
     }
+
+    @Test
+    fun searchFiltersCopyrightRemovedSongsPrioritizesOriginalsAndPreventsArtistCollision() = runTest {
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v2/get_res_privilege/lite") {
+                    val mockPriv = """
+                        {
+                            "status": 1,
+                            "data": [
+                                {
+                                    "hash": "55555555555555555555555555555555",
+                                    "status": 0,
+                                    "privilege": 5,
+                                    "publish": 0,
+                                    "relate_goods": [
+                                        {"hash": "55555555555555555555555555555555", "level": 2, "privilege": 5, "status": 0},
+                                        {"hash": "55555555555555555555555555555556", "level": 4, "privilege": 5, "status": 0}
+                                    ]
+                                },
+                                {
+                                    "hash": "66666666666666666666666666666666",
+                                    "status": 1,
+                                    "privilege": 10,
+                                    "publish": 1,
+                                    "trans_param": {"is_original": 1},
+                                    "relate_goods": [
+                                        {"hash": "66666666666666666666666666666666", "level": 2, "privilege": 10, "status": 1},
+                                        {"hash": "66666666666666666666666666666667", "level": 5, "privilege": 10, "status": 1, "filesize": 28000000, "bitrate": 920}
+                                    ]
+                                }
+                            ]
+                        }
+                    """.trimIndent()
+                    return ApiResponse(JsonParser.parseString(mockPriv).asJsonObject)
+                }
+                if (path == "/v2/search/song" && query["keyword"] == "普通人生") {
+                    val mockSongs = """
+                        {
+                            "status": 1,
+                            "data": {
+                                "total": 8,
+                                "lists": [
+                                    {"SongName": "普通人生", "SingerName": "海洋Bo", "SingerId": [9001], "FileHash": "11111111111111111111111111111111", "Privilege": 5, "FailProcess": 0, "OldCpy": 0, "IsOriginal": 1, "HeatLevel": 4, "OwnerCount": 90000},
+                                    {"SongName": "普通人生", "SingerName": "海洋", "SingerId": [9002], "FileHash": "22222222222222222222222222222222", "ResFileHash": "22222222222222222222222222222223", "Privilege": 5, "FailProcess": 0, "OldCpy": 1},
+                                    {"SongName": "普通人生 (费烟催泪版)", "SingerName": "海洋Ao", "SingerId": [9003], "FileHash": "33333333333333333333333333333333", "Privilege": 5, "FailProcess": 0, "OldCpy": 1},
+                                    {"SongName": "普通人生", "SingerName": "九爪鱼", "SingerId": [9004], "FileHash": "44444444444444444444444444444444", "ResFileHash": "44444444444444444444444444444445", "ResFileSize": 48000000, "Privilege": 10, "IsOriginal": 0, "HeatLevel": 0, "OwnerCount": 120, "OldCpy": 1},
+                                    {"SongName": "普通人生", "SingerName": "隐藏下架曲", "SingerId": [9008], "FileHash": "55555555555555555555555555555555", "Privilege": 0, "IsOriginal": 0},
+                                    {"SongName": "普通人生 (说唱新版)", "SingerName": "海洋计划", "SingerId": [9006], "FileHash": "66666666666666666666666666666666", "SQFileHash": "66666666666666666666666666666667", "Privilege": 10, "IsOriginal": 1, "HeatLevel": 3, "OwnerCount": 8854, "OldCpy": 0},
+                                    {"SongName": "普通人生", "SingerName": "顾昰", "SingerId": [9007], "FileHash": "77777777777777777777777777777777", "SQFileHash": "77777777777777777777777777777778", "Privilege": 10, "IsOriginal": 1, "HeatLevel": 2, "OwnerCount": 1747, "OldCpy": 0},
+                                    {"SongName": "普通人生", "SingerName": "海洋bor", "SingerId": [9005], "FileHash": "88888888888888888888888888888888", "SQFileHash": "88888888888888888888888888888889", "Privilege": 10, "IsOriginal": 0, "HeatLevel": 0, "OwnerCount": 80, "OldCpy": 1}
+                                ]
+                            }
+                        }
+                    """.trimIndent()
+                    return ApiResponse(JsonParser.parseString(mockSongs).asJsonObject)
+                }
+                return ApiResponse(JsonObject())
+            }
+        }
+
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 1. 单曲搜索 & 综合搜索均必须彻底剔除 Privilege=5 与 privilege_lite 实测下架的无版权歌曲
+        val songSearch = repo.searchSongs("普通人生")
+        val complexSearch = repo.searchComplex("普通人生")
+        val returnedArtists = songSearch.songs.map { it.artist }
+        assertFalse("无版权原版 海洋Bo 必须被过滤", "海洋Bo" in returnedArtists)
+        assertFalse("无版权 海洋 必须被过滤", "海洋" in returnedArtists)
+        assertFalse("无版权 海洋Ao 必须被过滤", "海洋Ao" in returnedArtists)
+        assertFalse("privilege_lite 实测 status=0/privilege=5 的下架曲必须被过滤", "隐藏下架曲" in returnedArtists)
+        assertEquals(4, songSearch.songs.size)
+        assertEquals(4, complexSearch.songs.size)
+
+        // 2. 官方原唱 (海洋计划 & 顾昰) 必须稳居前二，压过无名 Hi-Res 翻唱 (九爪鱼 & 海洋bor)
+        val topTwoArtists = songSearch.songs.take(2).map { it.artist }.toSet()
+        assertEquals(setOf("海洋计划", "顾昰"), topTwoArtists)
+        assertEquals(setOf("海洋计划", "顾昰"), complexSearch.songs.take(2).map { it.artist }.toSet())
+        val haiyangPlan = songSearch.songs.first { it.artist == "海洋计划" }
+        assertEquals("SingerId JSON 数组应被正确解析为 artistId", "9006", haiyangPlan.artistId)
+        assertTrue("官方原唱标识必须保留", haiyangPlan.isOriginal)
+        assertTrue("可用歌曲 hasCopyright 必须为 true", haiyangPlan.hasCopyright)
+
+        // 3. 歌手匹配严格防误合并：海洋 / 海洋Bo / 海洋bor / 海洋Ao / DJ小鱼 vs DJ大虾 绝不可互判为同一歌手
+        val sHaiyang = com.concept.music.data.model.Song(id = "a1", hash = "h1", title = "普通人生", artist = "海洋")
+        val sHaiyangBo = com.concept.music.data.model.Song(id = "a2", hash = "h2", title = "普通人生", artist = "海洋Bo")
+        val sHaiyangBor = com.concept.music.data.model.Song(id = "a3", hash = "h3", title = "普通人生", artist = "海洋bor")
+        val sHaiyangAo = com.concept.music.data.model.Song(id = "a4", hash = "h4", title = "普通人生 (费烟催泪版)", artist = "海洋Ao")
+        val sDjA = com.concept.music.data.model.Song(id = "a5", hash = "h5", title = "晴天", artist = "DJ小鱼")
+        val sDjB = com.concept.music.data.model.Song(id = "a6", hash = "h6", title = "晴天", artist = "DJ大虾")
+        assertFalse(repo.isSameOriginalArtist(sHaiyang, sHaiyangBo))
+        assertFalse(repo.isSameOriginalArtist(sHaiyang, sHaiyangBor))
+        assertFalse(repo.isSameOriginalArtist(sHaiyang, sHaiyangAo))
+        assertFalse(repo.isSameOriginalArtist(sHaiyangBo, sHaiyangBor))
+        assertFalse(repo.isSameOriginalArtist(sDjA, sDjB))
+
+        // 行内版本折叠绝不可把 海洋 / 海洋bor / 海洋Ao 合并到一起
+        val grouped = repo.groupSearchSongsWithInlineVersions(listOf(sHaiyang, sHaiyangBor, sHaiyangAo))
+        assertEquals("不同艺名的 海洋/海洋bor/海洋Ao 必须各自独立展示", 3, grouped.size)
+
+        // 4. 合法双语艺名仍保持准确匹配 (G.E.M.邓紫棋 <-> 邓紫棋, JJ 林俊杰 <-> 林俊杰, A-Lin黄丽玲 <-> 黄丽玲, 周深 (Charlie) <-> 周深)
+        assertTrue(
+            repo.isSameOriginalArtist(
+                com.concept.music.data.model.Song(id = "g1", hash = "hg1", title = "泡沫", artist = "G.E.M.邓紫棋"),
+                com.concept.music.data.model.Song(id = "g2", hash = "hg2", title = "泡沫 (伴奏)", artist = "邓紫棋")
+            )
+        )
+        assertTrue(
+            repo.isSameOriginalArtist(
+                com.concept.music.data.model.Song(id = "j1", hash = "hj1", title = "江南", artist = "JJ 林俊杰"),
+                com.concept.music.data.model.Song(id = "j2", hash = "hj2", title = "江南", artist = "林俊杰")
+            )
+        )
+        assertTrue(
+            repo.isSameOriginalArtist(
+                com.concept.music.data.model.Song(id = "l1", hash = "hl1", title = "给我一个理由忘记", artist = "A-Lin黄丽玲"),
+                com.concept.music.data.model.Song(id = "l2", hash = "hl2", title = "给我一个理由忘记", artist = "黄丽玲")
+            )
+        )
+        assertTrue(
+            repo.isSameOriginalArtist(
+                com.concept.music.data.model.Song(id = "z1", hash = "hz1", title = "大鱼", artist = "周深 (Charlie)"),
+                com.concept.music.data.model.Song(id = "z2", hash = "hz2", title = "大鱼", artist = "周深")
+            )
+        )
+    }
 }

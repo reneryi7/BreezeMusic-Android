@@ -516,4 +516,124 @@ class KugouProtocolTest {
             assertEquals("本次登录已被拒绝", (refused as QqQrPollResult.Refused).message)
         }
     }
+
+    @Test fun resolvePlaybackRefusesWrongTrackSubstitutionAndAllowsStrictSameTrackMigration() = kotlinx.coroutines.test.runTest {
+        val store = MemoryStore()
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+                sign: Boolean, includeDefaultParams: Boolean
+            ): ApiResponse {
+                when (path) {
+                    "/v2/get_res_privilege/lite" -> {
+                        val reqStr = body?.toString().orEmpty().lowercase()
+                        return if (reqStr.contains("dead1111111111111111111111111111")) {
+                            ApiResponse(
+                                com.google.gson.JsonParser.parseString(
+                                    """{"status":1,"data":[{"hash":"dead1111111111111111111111111111","status":0,"privilege":5,"publish":0,"relate_goods":[{"hash":"dead1111111111111111111111111111","level":2,"privilege":5,"status":0}]}]}"""
+                                ).asJsonObject
+                            )
+                        } else {
+                            ApiResponse(com.google.gson.JsonParser.parseString("""{"status":1,"data":[]}""").asJsonObject)
+                        }
+                    }
+                    "/v2/search/song" -> {
+                        val kw = query["keyword"].orEmpty()
+                        if (kw.contains("普通人生")) {
+                            // 仅存在其他歌手的说唱新版、以及同歌手但版本/时长不符的候选，绝不可用于替身播放
+                            val mock = """
+                                {
+                                    "status": 1,
+                                    "data": {
+                                        "total": 4,
+                                        "lists": [
+                                            {"SongName": "普通人生 (说唱新版)", "SingerName": "海洋计划", "SingerId": [9006], "FileHash": "aa111111111111111111111111111111", "Duration": 196, "Privilege": 10, "IsOriginal": 1},
+                                            {"SongName": "普通人生 (Live)", "SingerName": "海洋Bo", "SingerId": [9001], "FileHash": "aa222222222222222222222222222222", "Duration": 195, "Privilege": 10},
+                                            {"SongName": "普通人生 (说唱新版)", "SingerName": "海洋Bo", "SingerId": [9001], "FileHash": "aa333333333333333333333333333333", "Duration": 195, "Privilege": 10},
+                                            {"SongName": "普通人生", "SingerName": "海洋Bo", "SingerId": [9001], "FileHash": "aa444444444444444444444444444444", "Duration": 120, "Privilege": 10}
+                                        ]
+                                    }
+                                }
+                            """.trimIndent()
+                            return ApiResponse(com.google.gson.JsonParser.parseString(mock).asJsonObject)
+                        }
+                        if (kw.contains("晴天")) {
+                            val mock = """
+                                {
+                                    "status": 1,
+                                    "data": {
+                                        "total": 1,
+                                        "lists": [
+                                            {"SongName": "晴天", "SingerName": "周杰伦", "SingerId": [3521], "FileHash": "bbbb2222222222222222222222222222", "SQFileHash": "bbbb3333333333333333333333333333", "Duration": 270, "Privilege": 10, "IsOriginal": 1}
+                                        ]
+                                    }
+                                }
+                            """.trimIndent()
+                            return ApiResponse(com.google.gson.JsonParser.parseString(mock).asJsonObject)
+                        }
+                    }
+                    "/v6/priv_url" -> {
+                        val reqHash = body?.getAsJsonObject("resource")?.get("hash")?.asString.orEmpty().lowercase()
+                        if (reqHash.startsWith("aa")) {
+                            // 如果错误放行了任何非法替身，此处返回 URL 会让测试立刻捕获漏洞
+                            val wrongResp = """{"status":1,"priv_status":1,"file_size":4000000,"bitrate":128,"extname":"mp3","url":["https://wrong.kugou.com/rap_new_version.mp3"]}"""
+                            return ApiResponse(com.google.gson.JsonParser.parseString(wrongResp).asJsonObject)
+                        }
+                        if (reqHash == "bbbb2222222222222222222222222222" || reqHash == "bbbb3333333333333333333333333333") {
+                            val okResp = """{"status":1,"priv_status":1,"file_size":28000000,"bitrate":920,"extname":"flac","url":["https://vip.kugou.com/qingtian_migrated.flac"]}"""
+                            return ApiResponse(com.google.gson.JsonParser.parseString(okResp).asJsonObject)
+                        }
+                    }
+                }
+                return ApiResponse(JsonObject())
+            }
+        }
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 1. 下架曲目「海洋Bo - 普通人生」绝不可被静默替换为「海洋计划 - 普通人生 (说唱新版)」或跨版本/跨时长曲目
+        val delistedSong = Song(
+            id = "delisted_1",
+            hash = "dead1111111111111111111111111111",
+            title = "普通人生",
+            artist = "海洋Bo",
+            artistId = "9001",
+            durationMs = 195_000L
+        )
+        var capturedError: Throwable? = null
+        try {
+            repo.resolvePlayback(delistedSong, com.concept.music.data.model.AudioQuality.STANDARD)
+        } catch (t: Throwable) {
+            capturedError = t
+        }
+        assertTrue("下架曲目必须明确失败报错而非偷梁换柱播放其他歌曲", capturedError is ApiFailure)
+        assertTrue(
+            "错误信息应明确提示暂无播放版权或已下架，实际=${capturedError?.message}",
+            capturedError?.message.orEmpty().contains("暂无播放版权")
+        )
+
+        // 2. 同歌手、同歌名、同版本且时长一致 (±15s) 的合法版权迁移 Hash 允许成功自愈播放
+        val migratedOldSong = Song(
+            id = "old_qingtian",
+            hash = "cccc1111111111111111111111111111",
+            title = "晴天",
+            artist = "周杰伦",
+            artistId = "3521",
+            durationMs = 269_000L,
+            isLossless = true
+        )
+        val migratedResult = repo.resolvePlayback(migratedOldSong, com.concept.music.data.model.AudioQuality.LOSSLESS)
+        assertEquals("https://vip.kugou.com/qingtian_migrated.flac", migratedResult.url)
+        assertTrue(
+            "迁移后的 resolvedHash 应来自合法替身而非旧失效 Hash",
+            migratedResult.resolvedHash.startsWith("bbbb")
+        )
+    }
 }

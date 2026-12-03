@@ -35,6 +35,67 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 
+private val PLAYBACK_BRACKET_CAPTURE_REGEX = Regex("""[（(\[【]([^）)\]】]+)[）)\]】]""")
+private val PLAYBACK_STANDARD_DESC_BRACKET_REGEX = Regex(
+    """(?:主题曲|插曲|片尾曲|片头曲|推广曲|影视原声|原声|ost|电影|电视剧|网剧|动画|游戏|正式版|原版|录音室版|完整版|标准版|官方版)""",
+    RegexOption.IGNORE_CASE
+)
+private val PLAYBACK_VARIANT_MODIFIER_REGEX = Regex(
+    """(?:新版|旧版|说唱|重制|remaster|dj|remix|live|现场|演唱会|伴奏|inst|翻唱|cover|降调|加速|慢速|0\.\d+x|1\.\d+x|催泪|烟嗓|女声|男声|童声|吉他|钢琴|不插电|合唱|独唱|纯音乐|片段|铃声|氛围|剧场|粤语|国语|英文|日语|acoustic|demo|mix|edit|ver|version|edition|版)""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun MusicApiRepository.extractStrictVersionModifiers(title: String): Set<String> {
+    val modifiers = LinkedHashSet<String>()
+    PLAYBACK_BRACKET_CAPTURE_REGEX.findAll(title).forEach { match ->
+        val rawInner = match.groupValues[1].trim()
+        if (rawInner.isBlank()) return@forEach
+        val isDescriptiveOnly = PLAYBACK_STANDARD_DESC_BRACKET_REGEX.containsMatchIn(rawInner) &&
+            !PLAYBACK_VARIANT_MODIFIER_REGEX.containsMatchIn(
+                rawInner.replace(PLAYBACK_STANDARD_DESC_BRACKET_REGEX, "")
+            )
+        if (isDescriptiveOnly) return@forEach
+        val norm = normalizeSearchToken(rawInner)
+        if (norm.isNotBlank()) modifiers.add(norm)
+    }
+    return modifiers
+}
+
+/**
+ * 严格判定候选曲目是否为原曲的「同歌手、同歌名、同版本、时长一致且具备酷狗有效版权」的合法迁移替身：
+ * - 严禁跨歌手替身（如 `海洋Bo - 普通人生` 绝不可替换为 `海洋计划 - 普通人生 (说唱新版)`）；
+ * - 严禁跨版本替身（原版绝不可替换为说唱新版 / 费烟催泪版 / Live / DJ / 伴奏等）；
+ * - 当双曲均具备有效时长 (>= 15s) 时，要求时长偏差在 ±15 秒内。
+ */
+internal fun MusicApiRepository.isStrictSameTrackReplacement(original: Song, candidate: Song): Boolean {
+    if (!candidate.hasCopyright) return false
+    if (candidate.hash.isBlank()) return false
+    if (candidate.hash.equals(original.hash, ignoreCase = true)) return false
+
+    val origArtist = original.artist.trim()
+    if (origArtist.isBlank() || origArtist == "未知歌手" || origArtist == "群星") return false
+    if (!isSameOriginalArtist(original, candidate)) return false
+
+    val origBaseTitle = extractBaseSongTitle(original.title)
+    val candBaseTitle = extractBaseSongTitle(candidate.title)
+    if (origBaseTitle.isBlank() || origBaseTitle != candBaseTitle) return false
+
+    if (isLiveVersionSong(original) != isLiveVersionSong(candidate)) return false
+    if (isCoverOrRemixSong(original) != isCoverOrRemixSong(candidate)) return false
+    if (isAccompanimentSong(original) != isAccompanimentSong(candidate)) return false
+
+    val origModifiers = extractStrictVersionModifiers(original.title)
+    val candModifiers = extractStrictVersionModifiers(candidate.title)
+    if (origModifiers != candModifiers) return false
+
+    if (original.durationMs >= 15_000L && candidate.durationMs >= 15_000L) {
+        val durationDiffMs = kotlin.math.abs(original.durationMs - candidate.durationMs)
+        if (durationDiffMs > 15_000L) return false
+    }
+
+    return true
+}
+
 internal suspend fun MusicApiRepository.resolvePlaybackImpl(
     song: Song,
     preferredQuality: AudioQuality = song.highestQuality,
@@ -114,6 +175,8 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                 getValidCachedPlayback(baseSongHashAliasKey)?.let { return@async it }
             }
 
+            var latestKnownNoCopyright = effectiveSong.copyrightUnavailable
+
             // 第一阶段：使用当前已知曲目 Hash 走概念版 VIP 专属通道 (/v6/priv_url) 与多级回退 (/v5/url)
             val directAttempt = suspendRunCatching {
                 resolvePlaybackInternal(effectiveSong, session, preferredQuality)
@@ -128,6 +191,9 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                 val enrichedSong = suspendRunCatching {
                     enrichSongsPrivilegeLite(listOf(effectiveSong)).firstOrNull()
                 }.getOrNull()
+                if (enrichedSong != null) {
+                    latestKnownNoCopyright = enrichedSong.copyrightUnavailable
+                }
                 val hasNewHashes = enrichedSong != null && (
                     !enrichedSong.hash.equals(effectiveSong.hash, ignoreCase = true) ||
                         !enrichedSong.hash128.equals(effectiveSong.hash128, ignoreCase = true) ||
@@ -135,7 +201,7 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                         !enrichedSong.hashFlac.equals(effectiveSong.hashFlac, ignoreCase = true) ||
                         !enrichedSong.hashHiRes.equals(effectiveSong.hashHiRes, ignoreCase = true)
                     )
-                if (enrichedSong != null && hasNewHashes) {
+                if (enrichedSong != null && enrichedSong.hasCopyright && hasNewHashes) {
                     val enrichedAttempt = suspendRunCatching {
                         resolvePlaybackInternal(enrichedSong, session, preferredQuality)
                     }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = enrichedSong.hash.ifBlank { targetHash }) else it }
@@ -145,23 +211,32 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                     }
                 }
 
-                // 第三阶段：若原曲 Hash 因版权迁移或下架失效，自动通过「歌手 + 歌名」检索同曲目可用音源替身
-                if (effectiveSong.title.isNotBlank() && effectiveSong.title != "未知歌曲") {
+                // 第三阶段：仅在原曲 Hash 迁移失效时，严格检索「同歌手、同歌名、同版本、时长一致且有版权」的合法替身；绝不跨歌手或跨版本偷梁换柱
+                if (effectiveSong.title.isNotBlank() && effectiveSong.title != "未知歌曲" &&
+                    effectiveSong.artist.isNotBlank() && effectiveSong.artist != "未知歌手" && effectiveSong.artist != "群星"
+                ) {
                     val rematchedAttempt = suspendRunCatching {
                         val cleanTitle = extractBaseSongTitle(effectiveSong.title).ifBlank { effectiveSong.title }
-                        val cleanArtist = effectiveSong.artist.takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
+                        val cleanArtist = effectiveSong.artist.trim()
                         val queryKw = "$cleanArtist $cleanTitle".trim()
-                        val searchRes = searchSongs(queryKw, page = 1, pageSize = 6)
-                        val altCandidate = searchRes.songs.firstOrNull { cand ->
-                            cand.hash.isNotBlank() &&
-                                !cand.hash.equals(effectiveSong.hash, ignoreCase = true) &&
-                                (extractBaseSongTitle(cand.title).equals(cleanTitle, ignoreCase = true) ||
-                                    cand.title.contains(cleanTitle, ignoreCase = true))
-                        } ?: searchRes.songs.firstOrNull { it.hash.isNotBlank() }
-                        if (altCandidate != null) {
-                            resolvePlaybackInternal(altCandidate, session, preferredQuality)
-                        } else null
-                    }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
+                        val searchRes = searchSongs(queryKw, page = 1, pageSize = 8)
+                        val strictCandidates = searchRes.songs
+                            .filter { cand -> isStrictSameTrackReplacement(effectiveSong, cand) }
+                            .take(3)
+                        var resolved: PlaybackResult? = null
+                        for (altCandidate in strictCandidates) {
+                            val candidateRes = suspendRunCatching {
+                                resolvePlaybackInternal(altCandidate, session, preferredQuality)
+                            }.getOrNull()?.let {
+                                if (it.resolvedHash.isBlank()) it.copy(resolvedHash = altCandidate.hash.ifBlank { targetHash }) else it
+                            }
+                            if (candidateRes != null && candidateRes.url.isNotBlank()) {
+                                resolved = candidateRes
+                                break
+                            }
+                        }
+                        resolved
+                    }.getOrNull()
                     if (rematchedAttempt != null && rematchedAttempt.url.isNotBlank()) {
                         putCachedPlayback(cacheKey, rematchedAttempt, baseSongHashAliasKey)
                         return@async rematchedAttempt
@@ -169,6 +244,9 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                 }
             }
 
+            if (latestKnownNoCopyright) {
+                throw ApiFailure(null, "该歌曲在酷狗暂无播放版权或已下架")
+            }
             throw ApiFailure(null, "该歌曲暂未获取到播放链接")
         }
     }

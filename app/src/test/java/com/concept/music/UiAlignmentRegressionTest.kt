@@ -2757,6 +2757,15 @@ class UiAlignmentRegressionTest {
         ).readText(Charsets.UTF_8)
         assertTrue("NewSongExpressScreen 应使用真惰性 itemsIndexed 渲染新歌行", newSongCode.contains("itemsIndexed("))
         assertFalse("NewSongExpressScreen 不应把单日全部歌曲塞进单个非惰性 ns_group_songs_ item", newSongCode.contains("ns_group_songs_"))
+        assertFalse("NewSongExpressScreen 不应使用突兀的 animateItemPlacement 硬弹动画", newSongCode.contains("animateItemPlacement("))
+        assertTrue(
+            "NewSongExpressScreen 应使用新歌卷帘折叠修饰符、ExpressivePageEasing 与减弱动画降级契约",
+            newSongCode.contains("newSongCollapsibleRow(") &&
+                newSongCode.contains("computeCollapsibleRowProgress(") &&
+                newSongCode.contains("ConceptMotion.ExpressivePageEasing") &&
+                newSongCode.contains("ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD") &&
+                newSongCode.contains("LocalReducedMotionEnabled")
+        )
 
         val radioCode = java.io.File(
             projectRoot,
@@ -2786,5 +2795,43 @@ class UiAlignmentRegressionTest {
                 radioCode.contains("top = 10.dp") &&
                 radioCode.contains("bottom = 10.dp")
         )
+    }
+
+    @Test
+    fun newSongExpressCollapsibleRowProgressContracts() {
+        // 1. 端点零残差收敛（无论展开/收起、是否减弱动画、行索引大小）
+        for (rowIdx in listOf(0, 1, 4, 8, 20)) {
+            for (expanding in listOf(true, false)) {
+                for (reduced in listOf(true, false)) {
+                    assertEquals(
+                        0f,
+                        com.concept.music.ui.home.computeCollapsibleRowProgress(0f, rowIdx, expanding, reduced),
+                        0.0001f
+                    )
+                    assertEquals(
+                        1f,
+                        com.concept.music.ui.home.computeCollapsibleRowProgress(1f, rowIdx, expanding, reduced),
+                        0.0001f
+                    )
+                }
+            }
+        }
+
+        // 2. 展开阶段自上而下克制微错峰且单调不减
+        val expandRow0 = com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 0, isExpanding = true, reducedMotion = false)
+        val expandRow2 = com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 2, isExpanding = true, reducedMotion = false)
+        val expandRow5 = com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = true, reducedMotion = false)
+        assertEquals(0.5f, expandRow0, 0.0001f)
+        assertTrue("展开阶段靠前行进度应略领先靠后行: r0=$expandRow0 r2=$expandRow2 r5=$expandRow5", expandRow0 > expandRow2 && expandRow2 > expandRow5 && expandRow5 > 0.35f)
+        var prev = 0f
+        for (step in 0..20) {
+            val cur = com.concept.music.ui.home.computeCollapsibleRowProgress(step / 20f, 4, isExpanding = true, reducedMotion = false)
+            assertTrue("展开进度必须单调递增: prev=$prev cur=$cur", cur >= prev)
+            prev = cur
+        }
+
+        // 3. 收起阶段各行统一平滑上收，避免下方日期头出现抖动；减弱动画模式跳过错峰直通进度
+        assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = false, reducedMotion = false), 0.0001f)
+        assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = true, reducedMotion = true), 0.0001f)
     }
 }
