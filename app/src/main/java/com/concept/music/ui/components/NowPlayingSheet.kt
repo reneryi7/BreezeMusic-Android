@@ -940,6 +940,11 @@ fun NowPlayingSheet(
                         climaxUnlocked = climaxUnlockedForCurrentSong,
                         sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
                         sleepRemainingSec = sleepTimerRemainingSec,
+                        desktopLyricLocked = systemLyricState.floatingCapsuleEnabled && systemLyricState.floatingCapsuleLocked,
+                        onUnlockDesktopLyric = {
+                            SystemLyricBridge.setFloatingCapsuleLocked(false)
+                            Toast.makeText(context, "桌面歌词已解锁", Toast.LENGTH_SHORT).show()
+                        },
                         onBackOrDismiss = {
                             if (showLyricView) {
                                 showLyricView = false
@@ -1417,6 +1422,8 @@ private fun RedesignedTopHeaderBar(
     climaxUnlocked: Boolean,
     sleepActive: Boolean,
     sleepRemainingSec: Long,
+    desktopLyricLocked: Boolean = false,
+    onUnlockDesktopLyric: () -> Unit = {},
     onBackOrDismiss: () -> Unit,
     onQualityClick: () -> Unit,
     onUnlockFullTrack: () -> Unit,
@@ -1731,6 +1738,44 @@ private fun RedesignedTopHeaderBar(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = desktopLyricLocked,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140))
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = ConceptCyanAccent.copy(alpha = 0.22f),
+                modifier = Modifier
+                    .padding(top = 5.dp)
+                    .softCardClickable(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = onUnlockDesktopLyric
+                    )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = "解除桌面歌词锁定",
+                        tint = ConceptCyanAccent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "桌面歌词已锁定 · 解除锁定",
+                        color = ConceptCyanAccent,
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

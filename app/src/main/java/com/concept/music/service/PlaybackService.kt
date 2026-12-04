@@ -1138,7 +1138,10 @@ class PlaybackService : MediaLibraryService() {
                 CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
             )
         } else {
-            val btOffsetEnabled = playerPrefs?.getBoolean("bluetooth_lyric_offset_enabled", false) == true
+            val btDelayEligible = CarSessionManager.hasConnectedBluetoothDelayEligibleDevice() ||
+                (car.currentBluetoothSinks.isEmpty() && isBluetoothAudioOutputConnected)
+            val btOffsetEnabled = btDelayEligible &&
+                playerPrefs?.getBoolean("bluetooth_lyric_offset_enabled", false) == true
             if (btOffsetEnabled) {
                 (playerPrefs?.getLong("bluetooth_lyric_offset_ms", -200L) ?: -200L)
                     .coerceIn(CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS, CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS)

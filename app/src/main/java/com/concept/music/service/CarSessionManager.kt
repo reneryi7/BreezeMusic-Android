@@ -44,6 +44,7 @@ object CarSessionManager {
     private const val KEY_STEERING_ZERO_LATENCY = "car_steering_zero_latency"
     private const val KEY_KNOWN_DEVICES_JSON = "car_known_devices_json"
     private const val KEY_PENDING_SNAPSHOT_JSON = "car_pending_everyday_snapshot_json"
+    private const val KEY_AUTO_NOTIFIED_CAR_KEYS = "car_auto_notified_device_keys"
 
     internal var isTabletFlavorOverrideForTest: Boolean? = null
     internal var isCarFlavorOverrideForTest: Boolean? = null
@@ -62,6 +63,8 @@ object CarSessionManager {
     private var isInitialized: Boolean = false
     private val activeProjectionCounts = LinkedHashMap<String, Int>()
     private val temporarilyDismissedBluetoothKeys = LinkedHashSet<String>()
+    private val notifiedAutoCarKeys = LinkedHashSet<String>()
+    private var autoDetectedNoticeSeq: Long = 0L
     private var temporarilyDismissedProjection: Boolean = false
     private var pendingSnapshotCache: PreCarEverydaySnapshot? = null
 
@@ -74,6 +77,16 @@ object CarSessionManager {
 
     private val _state = MutableStateFlow(CarInterconnectState())
     val state: StateFlow<CarInterconnectState> = _state.asStateFlow()
+
+    /**
+     * 首次自动识别新车机并无感进入车载模式时发出的 4 秒轻量顶部提示事件（独立轻量 Flow，避免触发根容器整树重组）。
+     */
+    private val _autoDetectedCarNotice = MutableStateFlow<Pair<Long, String>?>(null)
+    val autoDetectedCarNotice: StateFlow<Pair<Long, String>?> = _autoDetectedCarNotice.asStateFlow()
+
+    fun clearAutoDetectedCarNotice() {
+        _autoDetectedCarNotice.value = null
+    }
 
     fun isSuspectedCarDevice(displayName: String, isHardwareCarAudioClass: Boolean = false): Pair<Boolean, String> =
         isSuspectedCarDeviceImpl(displayName, isHardwareCarAudioClass)
@@ -120,6 +133,18 @@ object CarSessionManager {
         val st = _state.value
         if (st.isCarModeActive) return true
         return st.currentBluetoothSinks.isNotEmpty()
+    }
+
+    /**
+     * 当前是否连接了适用「普通蓝牙歌词延迟补偿」的蓝牙音频外设（车机/蓝牙耳机/蓝牙音箱）：
+     * 显式排除智能手表/手环与纯通话 SCO 通道，避免手表乱开延迟补偿。
+     */
+    fun hasConnectedBluetoothDelayEligibleDevice(): Boolean {
+        val st = _state.value
+        if (st.isCarModeActive) return true
+        return st.currentBluetoothSinks.any { sink ->
+            !sink.isScoOnly && resolveEffectiveCategoryForSink(sink) != BluetoothAudioDeviceCategory.WATCH_WEARABLE
+        }
     }
 
     fun normalizeDeviceKey(macAddress: String?, displayName: String): String =
@@ -173,12 +198,15 @@ object CarSessionManager {
             activeProjectionCounts.clear()
         }
         temporarilyDismissedBluetoothKeys.clear()
+        notifiedAutoCarKeys.clear()
+        autoDetectedNoticeSeq = 0L
         temporarilyDismissedProjection = false
         pendingSnapshotCache = null
         isUiModeCar = false
         onCarModeChangedCallback = null
         onApplyAudioFocusModeCallback = null
         onTriggerCarAutoPlayCallback = null
+        _autoDetectedCarNotice.value = null
         _state.value = CarInterconnectState()
         AudioEffectManager.clearCarCabinOverlay()
         PlaybackService.updateSteeringWheelZeroLatency(false)
@@ -191,9 +219,12 @@ object CarSessionManager {
             activeProjectionCounts.clear()
         }
         temporarilyDismissedBluetoothKeys.clear()
+        notifiedAutoCarKeys.clear()
+        autoDetectedNoticeSeq = 0L
         temporarilyDismissedProjection = false
         pendingSnapshotCache = null
         isUiModeCar = false
+        _autoDetectedCarNotice.value = null
         _state.value = CarInterconnectState()
         loadPersistedSettings()
         if (!isPhoneCarFeatureSupported()) {
@@ -272,6 +303,13 @@ object CarSessionManager {
 
         val pendingRaw = p.getString(KEY_PENDING_SNAPSHOT_JSON, null)
         pendingSnapshotCache = parseValidEverydaySnapshot(pendingRaw)
+
+        notifiedAutoCarKeys.clear()
+        runCatching {
+            p.getStringSet(KEY_AUTO_NOTIFIED_CAR_KEYS, null)?.let { keys ->
+                notifiedAutoCarKeys.addAll(keys.filter { it.isNotBlank() })
+            }
+        }
 
         _state.update { cur ->
             cur.copy(
@@ -397,6 +435,9 @@ object CarSessionManager {
 
         val result = LinkedHashMap<String, ConnectedBluetoothAudioSink>()
         val mediaTypesByKey = HashMap<String, Boolean>()
+        val carClassByKey = HashMap<String, Boolean>()
+        val speakerClassByKey = HashMap<String, Boolean>()
+        val watchClassByKey = HashMap<String, Boolean>()
         for (dev in rawOutputs) {
             if (!dev.isSink) continue
             val isBtType = PlaybackService.isBluetoothAudioDeviceType(dev.type) ||
@@ -443,12 +484,19 @@ object CarSessionManager {
             val isMediaChannel = dev.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
             val hadMedia = mediaTypesByKey[key] == true || isMediaChannel
             mediaTypesByKey[key] = hadMedia
+            val mergedCarClass = carClassByKey[key] == true || isCarClass
+            carClassByKey[key] = mergedCarClass
+            val mergedSpeakerClass = speakerClassByKey[key] == true || isSpeakerClass
+            speakerClassByKey[key] = mergedSpeakerClass
+            val mergedWatchClass = watchClassByKey[key] == true || isWatchClass
+            watchClassByKey[key] = mergedWatchClass
+
             val isScoOnlyNow = !hadMedia
             val (detectedCategory, _) = classifyBluetoothDeviceCategoryImpl(
                 displayName = resolvedName,
-                isHardwareCarAudioClass = isCarClass,
-                isHardwareSpeakerClass = isSpeakerClass,
-                isHardwareWatchClass = isWatchClass,
+                isHardwareCarAudioClass = mergedCarClass,
+                isHardwareSpeakerClass = mergedSpeakerClass,
+                isHardwareWatchClass = mergedWatchClass,
                 isScoOnly = isScoOnlyNow
             )
 
@@ -456,7 +504,7 @@ object CarSessionManager {
                 deviceKey = key,
                 displayName = resolvedName,
                 macAddress = resolvedMac,
-                isHardwareCarAudioClass = isCarClass,
+                isHardwareCarAudioClass = mergedCarClass,
                 deviceCategory = detectedCategory,
                 isScoOnly = isScoOnlyNow
             )
@@ -600,6 +648,21 @@ object CarSessionManager {
                 deviceName = targetDeviceName,
                 pendingPrompt = null
             )
+            // 首次自动识别新车机并无感开启车载模式时，发出一次性 4 秒轻量顶部提示（已手动确认或已提示过的设备不重复打扰）
+            if (!wasActive &&
+                targetSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
+                autoOrConfirmedCarSink != null
+            ) {
+                val hasKnownRecord = cur.knownDevices.any { matchesDeviceRecord(it, autoOrConfirmedCarSink) }
+                if (!hasKnownRecord && notifiedAutoCarKeys.add(autoOrConfirmedCarSink.deviceKey)) {
+                    runCatching {
+                        prefs?.edit()?.putStringSet(KEY_AUTO_NOTIFIED_CAR_KEYS, notifiedAutoCarKeys.toSet())?.apply()
+                    }
+                    autoDetectedNoticeSeq += 1L
+                    _autoDetectedCarNotice.value = autoDetectedNoticeSeq to
+                        "已自动识别「${autoOrConfirmedCarSink.displayName}」为车机并开启车载模式 · 点顶部车载图标可切换"
+                }
+            }
             if (!wasActive && !isInitialBoot && newlyAddedBluetooth &&
                 targetSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
                 _state.value.autoPlayOnCarConnect &&

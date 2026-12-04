@@ -963,4 +963,49 @@ class CarInterconnectTest {
         assertFalse("已纠偏为蓝牙音箱的设备重连后绝不应再次进入车载模式", CarSessionManager.state.value.isCarModeActive)
         assertEquals(BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER, CarSessionManager.state.value.activeBluetoothCategory)
     }
+
+    @Test
+    fun `首次自动识别新车机发出一次性4秒轻提示且手表排除蓝牙延迟补偿但保留歌词同步`() {
+        val fakePrefs = InMemorySharedPreferences()
+        CarSessionManager.initWithSharedPreferencesForTest(fakePrefs)
+
+        // 1. 首次自动识别新车机 -> 发出一次性顶部轻提示
+        val newCarSink = ConnectedBluetoothAudioSink(
+            deviceKey = CarSessionManager.normalizeDeviceKey("CC:DD:EE:11:22:33", "NIO ET5"),
+            displayName = "NIO ET5",
+            macAddress = "CC:DD:EE:11:22:33",
+            isHardwareCarAudioClass = true,
+            deviceCategory = BluetoothAudioDeviceCategory.CAR_AUDIO
+        )
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(newCarSink), newlyAddedBluetooth = true)
+        assertTrue(CarSessionManager.state.value.isCarModeActive)
+        val firstNotice = CarSessionManager.autoDetectedCarNotice.value
+        assertNotNull("首次自动识别新车机必须发出轻量顶部提示", firstNotice)
+        assertTrue(
+            "提示文案必须说明自动识别车机并提示可点击顶部车载图标切换: ${firstNotice!!.second}",
+            firstNotice.second.contains("NIO ET5") && firstNotice.second.contains("车载模式")
+        )
+
+        // 清空并断开重连同一车机 -> 绝不重复提示打扰
+        CarSessionManager.clearAutoDetectedCarNotice()
+        CarSessionManager.onBluetoothSinksUpdated(null, emptyList(), newlyAddedBluetooth = false)
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(newCarSink), newlyAddedBluetooth = true)
+        assertTrue(CarSessionManager.state.value.isCarModeActive)
+        assertNull("同一车机再次连接不应重复弹出首次识别提示", CarSessionManager.autoDetectedCarNotice.value)
+
+        // 2. 断开车机后仅连接智能手表（即使非 SCO）-> 仍支持手表歌词，但绝不套用普通蓝牙延迟补偿
+        CarSessionManager.onBluetoothSinksUpdated(null, emptyList(), newlyAddedBluetooth = false)
+        val watchSink = ConnectedBluetoothAudioSink(
+            deviceKey = CarSessionManager.normalizeDeviceKey("44:55:66:77:88:99", "OPPO Watch X"),
+            displayName = "OPPO Watch X",
+            macAddress = "44:55:66:77:88:99",
+            isHardwareCarAudioClass = false,
+            deviceCategory = BluetoothAudioDeviceCategory.WATCH_WEARABLE,
+            isScoOnly = false
+        )
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(watchSink), newlyAddedBluetooth = true)
+        assertFalse(CarSessionManager.state.value.isCarModeActive)
+        assertTrue("手表仍应保留 AVRCP 蓝牙歌词推送能力", CarSessionManager.hasConnectedBluetoothMediaOrCarDevice())
+        assertFalse("手表绝不应套用蓝牙延迟补偿", CarSessionManager.hasConnectedBluetoothDelayEligibleDevice())
+    }
 }

@@ -181,7 +181,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         val effectiveConfig = com.concept.music.ui.theme.PhoneDisplayScalePolicy.enforceOnActivityResources(this, newConfig)
-        super.onConfigurationChanged(effectiveConfig)
+        newConfig.setTo(effectiveConfig)
+        super.onConfigurationChanged(newConfig)
         com.concept.music.widget.BreezeWidgetManager.onAppThemeChanged(this)
         if (BuildConfig.IS_CAR_FLAVOR) {
             val isDarkNow = com.concept.music.ui.theme.ThemeManager.isDarkTheme(this)

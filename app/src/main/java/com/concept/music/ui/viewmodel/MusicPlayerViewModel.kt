@@ -279,7 +279,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 return
             }
-            if (failedSong != null && tryScheduleAutoSkipUnavailableTrack(failedSong, error, isDecoderFailure = true)) {
+            if (failedSong != null &&
+                !isPureNetworkConnectivityError(error) &&
+                tryScheduleAutoSkipUnavailableTrack(failedSong, error, isDecoderFailure = true)
+            ) {
                 return
             }
             val friendlyMsg = formatFriendlyPlaybackError(error)
@@ -745,8 +748,64 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    internal fun cancelPendingAutoSkip(resetLoopGuard: Boolean = true) {
+        autoSkipJob?.cancel()
+        autoSkipJob = null
+        if (resetLoopGuard) {
+            consecutiveAutoSkipCount = 0
+            autoSkippedSongIds.clear()
+        }
+    }
+
+    internal fun isPureNetworkConnectivityError(error: Throwable?): Boolean {
+        if (error == null) return false
+        if (error is androidx.media3.common.PlaybackException) {
+            when (error.errorCode) {
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> return true
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> return false
+            }
+        }
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is java.net.UnknownHostException ||
+                cur is java.net.ConnectException ||
+                cur is java.net.SocketTimeoutException ||
+                cur is java.net.NoRouteToHostException ||
+                cur is javax.net.ssl.SSLException
+            ) {
+                return true
+            }
+            val lower = cur.message.orEmpty().lowercase(java.util.Locale.ROOT)
+            if (lower.contains("403") || lower.contains("404") ||
+                lower.contains("暂无版权") || lower.contains("暂无播放版权") || lower.contains("已下架")
+            ) {
+                return false
+            }
+            if (lower.contains("unknownhost") ||
+                lower.contains("failed to connect") ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("no address associated") ||
+                lower.contains("network is unreachable") ||
+                lower.contains("enetunreach") ||
+                lower.contains("econnrefused") ||
+                lower.contains("connection timed out") ||
+                lower.contains("timed out") ||
+                lower.contains("sockettimeout") ||
+                lower.contains("connection reset")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
     internal fun isCopyrightOrUnavailableFailure(song: Song, error: Throwable?): Boolean {
         if (song.copyrightUnavailable) return true
+        if (isPureNetworkConnectivityError(error)) return false
         val msg = error?.message.orEmpty().lowercase(java.util.Locale.ROOT)
         return msg.contains("暂无播放版权") ||
             msg.contains("暂无版权") ||
@@ -760,6 +819,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     internal fun formatFriendlyPlaybackError(error: Throwable?): String {
+        if (isPureNetworkConnectivityError(error)) {
+            return "当前网络不稳定，请检查网络后重试"
+        }
         val raw = error?.message.orEmpty().trim()
         val lower = raw.lowercase(java.util.Locale.ROOT)
         return when {
@@ -1379,6 +1441,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun togglePlayPause() {
+        val hadPendingAutoSkip = autoSkipJob?.isActive == true
+        if (hadPendingAutoSkip) {
+            cancelPendingAutoSkip(resetLoopGuard = true)
+            val st = mutableState.value
+            mutableState.value = st.copy(loading = false, isPlaying = false)
+            updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+            return
+        }
         val state = mutableState.value
         val player = activePlayer
         // 若正处于冷启动待续播或异步解析/缓冲等待阶段（尚未真正出声），点击暂停按钮应立即取消起播并干净落回暂停态
@@ -1389,6 +1459,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
         if (isPendingOrResolving) {
             hasTriggeredStartupAutoPlay = true
+            cancelPendingAutoSkip(resetLoopGuard = true)
             startupAutoPlayJob?.cancel()
             startupDeferredTasksJob?.cancel()
             resolveJob?.cancel()
@@ -1420,6 +1491,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         playPauseFadeJob?.cancel()
         val useSmoothFade = state.smoothPlayPauseFade && playerOverride == null
         if (readyPlayer.isPlaying && !isPausingWithFade) {
+            cancelPendingAutoSkip(resetLoopGuard = true)
             isPausingWithFade = useSmoothFade
             settleCurrentPlaybackSegment(
                 state = "手动停止",

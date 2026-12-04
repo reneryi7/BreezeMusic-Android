@@ -1136,7 +1136,7 @@ class UiAlignmentRegressionTest {
         assertTrue(issueTemplate.contains("### 复现步骤 (Steps to Reproduce)"))
         assertTrue(issueTemplate.contains("BreezeMusic v1.0.0 (Build 1)"))
 
-        assertEquals(22, com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.size)
+        assertEquals(23, com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.size)
         val latestRelease = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.first()
         val initialRelease = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.last()
         assertEquals("v${BuildConfig.VERSION_NAME.removeSuffix("-tablet").removeSuffix("-car")}", latestRelease.version)
@@ -1615,7 +1615,7 @@ class UiAlignmentRegressionTest {
         assertEquals("v2.1.0 正式版 · Build 12", customVer.fullBadgeText)
 
         val history = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY
-        assertEquals("更新日志完整记录全部 22 个发布版本 (v1.0.0 ~ v1.5.6)", 22, history.size)
+        assertEquals("更新日志完整记录全部 23 个发布版本 (v1.0.0 ~ v1.5.7)", 23, history.size)
         val latest = history.first()
         assertEquals("v${BuildConfig.VERSION_NAME.removeSuffix("-tablet").removeSuffix("-car")}", latest.version)
         assertTrue(latest.moduleGroups.size >= 3)
@@ -1838,14 +1838,14 @@ class UiAlignmentRegressionTest {
         assertTrue("我的页 VIP 权益中心卡片应使用精简无重复的小字文案", vipCardCode.contains("每日签到 · 畅享无损") && vipCardCode.contains("免费领取"))
 
         val gradleCode = java.io.File(projectRoot, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
-        assertEquals("1.5.6", com.concept.music.ui.settings.extractVersionFromGradleText(gradleCode))
+        assertEquals("1.5.7", com.concept.music.ui.settings.extractVersionFromGradleText(gradleCode))
     }
 
     @Test
     fun `v1_2_0全版本更新日志与KRC歌词HTML实体反转义及高清封面分类验证`() {
-        // 1. 验证更新日志完整记录每次发布的版本：v1.5.6 ~ v1.0.0
+        // 1. 验证更新日志完整记录每次发布的版本：v1.5.7 ~ v1.0.0
         val versions = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.map { it.version }
-        assertEquals(listOf("v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), versions)
+        assertEquals(listOf("v1.5.7", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), versions)
 
         // 2. 验证 KRC / LRC 歌词 HTML 实体（如 &apos;）自动反转义（解决图三 Vibe 英文歌词显示 &apos; 问题）
         val rawKrcLine = "[1000,3000]<0,500,0>And <500,800,0>it&apos;s <1300,700,0>goin&apos; <2000,1000,0>home"
@@ -2126,15 +2126,15 @@ class UiAlignmentRegressionTest {
         assertTrue("PlaylistDetailScreen 切换排序标题时下方曲目列表应挂载 rememberCategorySwitchGraphicModifier(sortMode.ordinal)", plDetailCode.contains("rememberCategorySwitchGraphicModifier(sortMode.ordinal)"))
         assertFalse("PlaylistDetailScreen 排序标题栏不应带有 horizontalCategorySwipe 左右滑动切换功能", plDetailCode.contains(".horizontalCategorySwipe("))
 
-        // 3. 验证全版本更新日志防覆盖归档机制（完整包含 v1.3.0 ~ v1.5.6 等全部 22 个版本且未来新版本自动前置不覆盖）
+        // 3. 验证全版本更新日志防覆盖归档机制（完整包含 v1.3.0 ~ v1.5.7 等全部 23 个版本且未来新版本自动前置不覆盖）
         val changelogHistory = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY
-        assertEquals(listOf("v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), changelogHistory.map { it.version })
+        assertEquals(listOf("v1.5.7", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), changelogHistory.map { it.version })
         val futureResolved = com.concept.music.ui.settings.resolveChangelogHistory(
-            com.concept.music.ui.components.AppVersionInfo(rawVersionName = "1.6.0", versionCode = 23L)
+            com.concept.music.ui.components.AppVersionInfo(rawVersionName = "1.6.0", versionCode = 24L)
         )
-        assertEquals("未来发布新版本时应自动前置追加而不覆盖 v1.5.6 或 v1.3.0", 23, futureResolved.size)
+        assertEquals("未来发布新版本时应自动前置追加而不覆盖 v1.5.7 或 v1.3.0", 24, futureResolved.size)
         assertEquals("v1.6.0", futureResolved[0].version)
-        assertEquals("v1.5.6", futureResolved[1].version)
+        assertEquals("v1.5.7", futureResolved[1].version)
         assertTrue("v1.3.0 必须始终保留在历史更新日志中", futureResolved.any { it.version == "v1.3.0" })
 
         // 4. 验证检查更新多通道并发竞速且 HasUpdate 仅展示新版本号而不直接输出 Markdown 更新内容
@@ -2696,7 +2696,8 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt",
             "app/src/main/java/com/concept/music/ui/library/ListenRankScreen.kt",
             "app/src/main/java/com/concept/music/ui/library/LocalAndCloudMusicScreen.kt",
-            "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt"
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt",
+            "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt"
         )
         popupAdopters.forEach { relPath ->
             val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
@@ -2834,5 +2835,57 @@ class UiAlignmentRegressionTest {
         // 3. 收起阶段各行统一平滑上收，避免下方日期头出现抖动；减弱动画模式跳过错峰直通进度
         assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = false, reducedMotion = false), 0.0001f)
         assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = true, reducedMotion = true), 0.0001f)
+    }
+
+    @Test
+    fun auditSecondaryFixesGuardrails() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile!!
+        }
+
+        val proguard = java.io.File(projectRoot, "app/proguard-rules.pro").readText(Charsets.UTF_8)
+        assertTrue(
+            "proguard-rules.pro 必须保留 BluetoothAudioDeviceCategory 防止 Release 持久化枚举丢失",
+            proguard.contains("-keep enum com.concept.music.service.BluetoothAudioDeviceCategory")
+        )
+
+        val audioPresets = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/service/AudioEffectPresetsAndModels.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("音效预设不应保留虚构亿级使用人数徽章", audioPresets.contains("亿人使用"))
+        assertFalse("音效预设不应保留虚构万人使用人数徽章", audioPresets.contains("万人使用"))
+        assertFalse("音效预设不应保留 VIP臻享 假标签", audioPresets.contains("VIP臻享"))
+
+        val feedbackCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsFeedbackGuideSection.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("用户反馈引导页不应出现 Logcat 工程黑话", feedbackCode.contains("Logcat"))
+
+        val nowPlayingCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "播放页顶栏在桌面歌词锁定时必须提供醒目解除锁定入口",
+            nowPlayingCode.contains("桌面歌词已锁定 · 解除锁定")
+        )
+
+        val systemLyricCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/service/SystemLyricBridge.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "未授予悬浮窗权限时必须挂起等待授权返回后再开启桌面歌词",
+            systemLyricCode.contains("pendingEnableAfterOverlayGrant")
+        )
+
+        val scaffoldCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("顶层悬浮 Toast 底色不应使用半透明 0xEE141E30", scaffoldCode.contains("0xEE141E30"))
+        assertTrue("顶层悬浮 Toast 应接入首次自动识别车机轻提示", scaffoldCode.contains("autoDetectedCarNotice"))
     }
 }

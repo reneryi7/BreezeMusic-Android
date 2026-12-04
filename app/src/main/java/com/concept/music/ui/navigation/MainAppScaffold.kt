@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
@@ -993,9 +994,17 @@ internal fun MainAppScaffold(
         visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
         label = "navStageRecedeScale"
     )
-    // 顶层自动淡出 Toast 状态：无论处于主页面还是全屏播放页均清晰可见，3.2 秒自动平滑淡出消失
-    val activeToastText = (playerToastMessage ?: playerError)?.takeIf { it.isNotBlank() }
-    val activeToastToken = if (activeToastText != null) "${playerToastEventId}|${activeToastText}" else null
+    // 顶层自动淡出 Toast 状态：融合播放器提示（3.2s）与首次自动识别车机提示（4.0s），无论主页或全屏播放页均清晰可见
+    val carAutoDetectedNotice by com.concept.music.service.CarSessionManager.autoDetectedCarNotice.collectAsState()
+    val playerToastText = (playerToastMessage ?: playerError)?.takeIf { it.isNotBlank() }
+    val carNoticeText = carAutoDetectedNotice?.second?.takeIf { it.isNotBlank() }
+    val isCarAutoNoticeActive = playerToastText == null && carNoticeText != null
+    val activeToastText = playerToastText ?: carNoticeText
+    val activeToastToken = when {
+        playerToastText != null -> "p:${playerToastEventId}|${playerToastText}"
+        carAutoDetectedNotice != null -> "c:${carAutoDetectedNotice!!.first}|${carAutoDetectedNotice!!.second}"
+        else -> null
+    }
     var lastVisibleToastText by remember { mutableStateOf("") }
     var isGlobalToastVisible by remember { mutableStateOf(false) }
     if (activeToastText != null) {
@@ -1004,10 +1013,14 @@ internal fun MainAppScaffold(
     LaunchedEffect(activeToastToken) {
         if (activeToastToken != null) {
             isGlobalToastVisible = true
-            kotlinx.coroutines.delay(3_200L)
+            kotlinx.coroutines.delay(if (isCarAutoNoticeActive) 4_000L else 3_200L)
             isGlobalToastVisible = false
             kotlinx.coroutines.delay(280L)
-            musicPlayerViewModel.clearToastAndError()
+            if (isCarAutoNoticeActive) {
+                com.concept.music.service.CarSessionManager.clearAutoDetectedCarNotice()
+            } else {
+                musicPlayerViewModel.clearToastAndError()
+            }
         } else {
             isGlobalToastVisible = false
         }
@@ -1669,6 +1682,7 @@ internal fun MainAppScaffold(
         ) { progressProvider ->
             val toastTextNow = lastVisibleToastText
             val isSkipNotice = toastTextNow.contains("自动跳过")
+            val isCarNotice = toastTextNow.contains("车载模式")
             val isDarkNow = com.concept.music.ui.theme.LocalIsDarkTheme.current || showNowPlaying
             Box(
                 modifier = Modifier
@@ -1682,7 +1696,7 @@ internal fun MainAppScaffold(
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (isDarkNow) Color(0xEE141E30) else conceptSheetContainerColor().copy(alpha = 0.96f),
+                    color = if (isDarkNow) Color(0xFF141E30) else conceptSheetContainerColor(),
                     contentColor = if (isDarkNow) Color.White else MaterialTheme.colorScheme.onSurface,
                     shadowElevation = 0.dp,
                     modifier = Modifier
@@ -1692,6 +1706,7 @@ internal fun MainAppScaffold(
                         .softCardClickable(shape = RoundedCornerShape(18.dp)) {
                             isGlobalToastVisible = false
                             musicPlayerViewModel.clearToastAndError()
+                            com.concept.music.service.CarSessionManager.clearAutoDetectedCarNotice()
                         }
                 ) {
                     Row(
@@ -1700,9 +1715,13 @@ internal fun MainAppScaffold(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = if (isSkipNotice) Icons.Rounded.SkipNext else Icons.Rounded.Info,
+                            imageVector = when {
+                                isCarNotice -> Icons.Rounded.DirectionsCar
+                                isSkipNotice -> Icons.Rounded.SkipNext
+                                else -> Icons.Rounded.Info
+                            },
                             contentDescription = null,
-                            tint = if (isSkipNotice) ConceptCyanAccent else ConceptCoralAccent,
+                            tint = if (isCarNotice || isSkipNotice) ConceptCyanAccent else ConceptCoralAccent,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(

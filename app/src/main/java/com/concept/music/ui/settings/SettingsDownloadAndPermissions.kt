@@ -46,6 +46,12 @@ internal fun DownloadSettingsSectionContent(
     refreshTick: Int,
     onOpenDownloadHistory: () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MusicDownloadManager.init(context)
+        }
+    }
+
     val config by MusicDownloadManager.config.collectAsState()
     val tasks by MusicDownloadManager.tasks.collectAsState()
 
@@ -710,10 +716,14 @@ internal fun DownloadSettingsSectionContent(
 fun DownloadQueueScreen(
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val adaptive = LocalConceptAdaptiveInfo.current
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MusicDownloadManager.init(context)
+        }
         MusicDownloadManager.markDownloadQueueViewed()
     }
     DisposableEffect(Unit) {
@@ -782,17 +792,23 @@ fun DownloadQueueScreen(
  */
 @Composable
 internal fun DownloadHistorySubPageContent() {
-    val tasks by MusicDownloadManager.tasks.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MusicDownloadManager.init(context)
+        }
+    }
+    val rawTasks by MusicDownloadManager.tasks.collectAsState()
+    val tasks = remember(rawTasks) {
+        rawTasks.mapNotNull {
+            MusicDownloadManager.sanitizeRestoredTaskItem(it, normalizeStaleActiveToFailed = false).first
+        }
+    }
     val completedCount = remember(tasks) {
         tasks.count { it.status == DownloadTaskStatus.COMPLETED || it.status == DownloadTaskStatus.SKIPPED_EXISTING }
     }
     val activeCount = remember(tasks) {
-        tasks.count {
-            it.status == DownloadTaskStatus.QUEUED ||
-                it.status == DownloadTaskStatus.RESOLVING ||
-                it.status == DownloadTaskStatus.DOWNLOADING ||
-                it.status == DownloadTaskStatus.EMBEDDING
-        }
+        tasks.count { MusicDownloadManager.isActiveStatus(it.status) }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

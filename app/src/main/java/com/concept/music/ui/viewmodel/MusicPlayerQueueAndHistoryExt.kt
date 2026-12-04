@@ -1141,6 +1141,7 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
 }
 
 internal fun MusicPlayerViewModel.clearQueueImpl() {
+    cancelPendingAutoSkip(resetLoopGuard = true)
     settleCurrentPlaybackSegment(
         state = "手动停止",
         clearActiveSong = true,

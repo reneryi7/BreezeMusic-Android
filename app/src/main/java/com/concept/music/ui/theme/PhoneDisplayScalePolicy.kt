@@ -118,6 +118,92 @@ object PhoneDisplayScalePolicy {
     }
 
     /**
+     * 纯 Kotlin 窗口像素方向推导逻辑（无 Android Framework stub 依赖，可直接做 JVM 单测）：
+     * 1. 严格以 `orientation` 为第一方向真值（仅 UNDEFINED 时参考 dp/像素宽高比）；
+     * 2. 优先由 `cfgScreenWidthDp/HeightDp` 结合 `cfgDensityDpi` 还原当前窗口像素（兼容全屏/分屏/浮窗）；
+     * 3. 最终按目标方向强制校验 `w >= h`（横屏）或 `h >= w`（竖屏），确保绝不出现「orientation=LANDSCAPE 但 screenWidthDp < screenHeightDp」。
+     */
+    internal fun resolveWindowSizePx(
+        orientation: Int,
+        cfgScreenWidthDp: Int,
+        cfgScreenHeightDp: Int,
+        cfgDensityDpi: Int,
+        fallbackWidthPx: Int,
+        fallbackHeightPx: Int,
+        physicalWidthPx: Int,
+        physicalHeightPx: Int
+    ): Pair<Int, Int> {
+        val isLandscape = when (orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> when {
+                cfgScreenWidthDp > 0 && cfgScreenHeightDp > 0 ->
+                    cfgScreenWidthDp > cfgScreenHeightDp
+                fallbackWidthPx >= 320 && fallbackHeightPx >= 320 ->
+                    fallbackWidthPx > fallbackHeightPx
+                else -> physicalWidthPx > physicalHeightPx
+            }
+        }
+
+        val fromConfigPx: Pair<Int, Int>? = if (
+            cfgScreenWidthDp >= 200 &&
+            cfgScreenHeightDp >= 200 &&
+            cfgDensityDpi in 120..960
+        ) {
+            val baseDensity = cfgDensityDpi / 160f
+            val w = (cfgScreenWidthDp * baseDensity).roundToInt()
+            val h = (cfgScreenHeightDp * baseDensity).roundToInt()
+            if (w >= 320 && h >= 320) w to h else null
+        } else {
+            null
+        }
+
+        val rawPair = when {
+            fromConfigPx != null -> fromConfigPx
+            physicalWidthPx >= 320 && physicalHeightPx >= 320 -> physicalWidthPx to physicalHeightPx
+            fallbackWidthPx >= 320 && fallbackHeightPx >= 320 -> fallbackWidthPx to fallbackHeightPx
+            else -> 0 to 0
+        }
+        val rawW = rawPair.first
+        val rawH = rawPair.second
+        if (rawW < 320 || rawH < 320) return rawW to rawH
+
+        return if (isLandscape) {
+            maxOf(rawW, rawH) to minOf(rawW, rawH)
+        } else {
+            minOf(rawW, rawH) to maxOf(rawW, rawH)
+        }
+    }
+
+    internal fun computeNormalizedScreenDp(
+        windowWidthPx: Int,
+        windowHeightPx: Int,
+        target: PhoneTargetDisplayMetrics
+    ): Triple<Int, Int, Int> {
+        val d = target.effectiveDensity.coerceAtLeast(1f)
+        val wDp = (windowWidthPx / d).roundToInt().coerceAtLeast(320)
+        val hDp = (windowHeightPx / d).roundToInt().coerceAtLeast(320)
+        return Triple(wDp, hDp, minOf(wDp, hDp))
+    }
+
+    internal fun resolveWindowSizePxForConfig(
+        baseConfig: Configuration,
+        fallbackWidthPx: Int,
+        fallbackHeightPx: Int,
+        physicalWidthPx: Int,
+        physicalHeightPx: Int
+    ): Pair<Int, Int> = resolveWindowSizePx(
+        orientation = baseConfig.orientation,
+        cfgScreenWidthDp = baseConfig.screenWidthDp,
+        cfgScreenHeightDp = baseConfig.screenHeightDp,
+        cfgDensityDpi = baseConfig.densityDpi,
+        fallbackWidthPx = fallbackWidthPx,
+        fallbackHeightPx = fallbackHeightPx,
+        physicalWidthPx = physicalWidthPx,
+        physicalHeightPx = physicalHeightPx
+    )
+
+    /**
      * 构造覆写目标 densityDpi / fontScale / screenWidthDp / screenHeightDp 的 Configuration 副本。
      */
     fun buildNormalizedConfiguration(
@@ -130,15 +216,45 @@ object PhoneDisplayScalePolicy {
         if (!target.shouldOverride) return out
         out.densityDpi = target.targetDensityDpi
         out.fontScale = target.targetFontScale
-        val d = target.effectiveDensity.coerceAtLeast(1f)
         if (windowWidthPx >= 320 && windowHeightPx >= 320) {
-            val wDp = (windowWidthPx / d).roundToInt().coerceAtLeast(320)
-            val hDp = (windowHeightPx / d).roundToInt().coerceAtLeast(320)
+            val (wDp, hDp, swDp) = computeNormalizedScreenDp(windowWidthPx, windowHeightPx, target)
             out.screenWidthDp = wDp
             out.screenHeightDp = hDp
-            out.smallestScreenWidthDp = minOf(wDp, hDp)
+            out.smallestScreenWidthDp = swDp
+            out.orientation = if (wDp > hDp) {
+                Configuration.ORIENTATION_LANDSCAPE
+            } else {
+                Configuration.ORIENTATION_PORTRAIT
+            }
         }
         return out
+    }
+
+    /**
+     * 为 Compose `ConceptMusicTheme` 提供与 `LocalDensity` 严格对齐的 `Configuration` 兜底，
+     * 防止系统配置回调或国产 ROM 在 ViewRootImpl 分发未锁定 DPI 的原始 Configuration 导致横竖屏或 dp 脱节。
+     */
+    fun normalizeConfigurationForCompose(
+        context: Context,
+        rawConfig: Configuration,
+        target: PhoneTargetDisplayMetrics = resolveForContext(context)
+    ): Configuration {
+        if (!target.shouldOverride) return rawConfig
+        val dm = context.resources.displayMetrics
+        val (physW, physH) = resolvePhysicalDisplaySizePx(context)
+        val (winW, winH) = resolveWindowSizePxForConfig(
+            baseConfig = rawConfig,
+            fallbackWidthPx = dm.widthPixels,
+            fallbackHeightPx = dm.heightPixels,
+            physicalWidthPx = physW,
+            physicalHeightPx = physH
+        )
+        return buildNormalizedConfiguration(
+            baseConfig = rawConfig,
+            target = target,
+            windowWidthPx = winW,
+            windowHeightPx = winH
+        )
     }
 
     /**
@@ -150,18 +266,27 @@ object PhoneDisplayScalePolicy {
         val target = resolveForContext(base)
         if (!target.shouldOverride) return base
         val dm = base.resources.displayMetrics
+        val (physW, physH) = resolvePhysicalDisplaySizePx(base)
+        val (winW, winH) = resolveWindowSizePxForConfig(
+            baseConfig = base.resources.configuration,
+            fallbackWidthPx = dm.widthPixels,
+            fallbackHeightPx = dm.heightPixels,
+            physicalWidthPx = physW,
+            physicalHeightPx = physH
+        )
         val normalized = buildNormalizedConfiguration(
             baseConfig = base.resources.configuration,
             target = target,
-            windowWidthPx = dm.widthPixels,
-            windowHeightPx = dm.heightPixels
+            windowWidthPx = winW,
+            windowHeightPx = winH
         )
         return base.createConfigurationContext(normalized)
     }
 
     /**
      * 在 `MainActivity.onConfigurationChanged` 或 `onCreate` 中同步更新当前 Activity 的 Resources/DisplayMetrics，
-     * 防止系统设置实时切换「显示大小」时（因 Manifest 声明了 `configChanges="...|density"`）覆盖已锁定的 416dp 比例。
+     * 防止系统设置实时切换「显示大小」或播放页横竖屏旋转时（Manifest 声明了 `configChanges="...|density|orientation|screenSize"`）
+     * 覆盖已锁定的 416dp 比例或错用旋转前滞后的 DisplayMetrics 像素方向。
      */
     @Suppress("DEPRECATION")
     fun enforceOnActivityResources(context: Context, incomingConfig: Configuration? = null): Configuration {
@@ -171,9 +296,13 @@ object PhoneDisplayScalePolicy {
         if (!target.shouldOverride) return baseCfg
         val dm = context.resources.displayMetrics
         val (physW, physH) = resolvePhysicalDisplaySizePx(context)
-        val isLandscape = baseCfg.orientation == Configuration.ORIENTATION_LANDSCAPE || dm.widthPixels > dm.heightPixels
-        val curW = dm.widthPixels.takeIf { it >= 320 } ?: if (isLandscape) maxOf(physW, physH) else minOf(physW, physH)
-        val curH = dm.heightPixels.takeIf { it >= 320 } ?: if (isLandscape) minOf(physW, physH) else maxOf(physW, physH)
+        val (curW, curH) = resolveWindowSizePxForConfig(
+            baseConfig = baseCfg,
+            fallbackWidthPx = dm.widthPixels,
+            fallbackHeightPx = dm.heightPixels,
+            physicalWidthPx = physW,
+            physicalHeightPx = physH
+        )
         val normalized = buildNormalizedConfiguration(
             baseConfig = baseCfg,
             target = target,
@@ -184,6 +313,14 @@ object PhoneDisplayScalePolicy {
             dm.density = target.effectiveDensity
             dm.scaledDensity = target.effectiveDensity * target.targetFontScale
             dm.densityDpi = target.targetDensityDpi
+            if (curW >= 320 && curH >= 320) {
+                val dmIsLandscape = dm.widthPixels > dm.heightPixels
+                val targetIsLandscape = curW > curH
+                if (dmIsLandscape != targetIsLandscape || dm.widthPixels < 320 || dm.heightPixels < 320) {
+                    dm.widthPixels = curW
+                    dm.heightPixels = curH
+                }
+            }
             context.resources.configuration.setTo(normalized)
             context.resources.updateConfiguration(normalized, dm)
         }

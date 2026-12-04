@@ -3,6 +3,7 @@ package com.concept.music.service
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -162,10 +163,72 @@ internal suspend fun MusicDownloadManager.fetchHighDefCoverBytesImpl(song: Song)
     null
 }
 
+internal enum class MediaStoreTargetBucket {
+    AUDIO,
+    DOWNLOADS,
+    FILES
+}
+
+internal fun MusicDownloadManager.resolveMediaStoreTargetBucketImpl(
+    relativePath: String,
+    isAudio: Boolean
+): MediaStoreTargetBucket {
+    val musicRoot = Environment.DIRECTORY_MUSIC ?: "Music"
+    val podcastsRoot = Environment.DIRECTORY_PODCASTS ?: "Podcasts"
+    val downloadsRoot = Environment.DIRECTORY_DOWNLOADS ?: "Download"
+    val documentsRoot = Environment.DIRECTORY_DOCUMENTS ?: "Documents"
+
+    fun matchesRoot(root: String): Boolean =
+        relativePath.equals(root, ignoreCase = true) || relativePath.startsWith("$root/", ignoreCase = true)
+
+    return when {
+        isAudio && (matchesRoot(musicRoot) || matchesRoot(podcastsRoot)) -> MediaStoreTargetBucket.AUDIO
+        matchesRoot(downloadsRoot) -> MediaStoreTargetBucket.DOWNLOADS
+        matchesRoot(documentsRoot) -> MediaStoreTargetBucket.FILES
+        isAudio -> MediaStoreTargetBucket.AUDIO
+        else -> MediaStoreTargetBucket.DOWNLOADS
+    }
+}
+
+private fun writeToMediaStoreCollection(
+    context: Context,
+    collection: Uri,
+    relativePath: String,
+    fileName: String,
+    mimeType: String,
+    sourceFile: File
+): String? {
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(collection, values) ?: return null
+    return try {
+        resolver.openOutputStream(uri)?.use { out ->
+            sourceFile.inputStream().use { input ->
+                input.copyTo(out)
+            }
+        } ?: error("无法打开 MediaStore 输出流")
+        resolver.update(
+            uri,
+            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+            null,
+            null
+        )
+        "/storage/emulated/0/$relativePath/$fileName".replace("//", "/")
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
+    }
+}
+
 /**
  * 将临时文件导出到用户自定义的保存路径：
  * 1. 优先尝试直接通过 `java.io.File` 写入目标自定义目录并通知系统 `MediaScannerConnection` 扫描入库；
- * 2. 若在 Android 10+ 未授予全盘文件访问且直接写入受 Scoped Storage 限制，则自动映射 `RELATIVE_PATH` 通过 `MediaStore` 写入对应目录。
+ * 2. 若在 Android 10+ 未授予全盘文件访问且直接写入受 Scoped Storage 限制，则自动映射 `RELATIVE_PATH` 与合法的 MediaStore 集合写入对应公共目录。
  */
 internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
     context: Context,
@@ -206,40 +269,53 @@ internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
         return targetFile.absolutePath
     }
 
-    // 2. Android 10+ (API 29+) MediaStore 兜底写入（将自定义路径映射为公共目录相对路径）
+    // 2. Android 10+ (API 29+) MediaStore 兜底写入（将自定义路径精确映射为合法公共目录与集合）
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val relativePath = resolveMediaStoreRelativePath(safeTargetDirPath, isAudio = isAudio)
-        val musicRoot = Environment.DIRECTORY_MUSIC ?: "Music"
-        val resolver = context.contentResolver
-        val collection = if (isAudio && relativePath.startsWith(musicRoot)) {
+        val bucket = resolveMediaStoreTargetBucketImpl(relativePath, isAudio = isAudio)
+        val collection = when (bucket) {
+            MediaStoreTargetBucket.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            MediaStoreTargetBucket.DOWNLOADS -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            MediaStoreTargetBucket.FILES -> MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val exported = runCatching {
+            writeToMediaStoreCollection(
+                context = context,
+                collection = collection,
+                relativePath = relativePath,
+                fileName = safeLeafFileName,
+                mimeType = mimeType,
+                sourceFile = sourceFile
+            )
+        }.getOrNull()
+        if (!exported.isNullOrBlank()) {
+            return exported
+        }
+
+        // 部分定制 ROM 对非标准目录/Files 集合策略更严，回退至标准公共目录再尝试一次
+        val fallbackRelative = if (isAudio) {
+            "${Environment.DIRECTORY_MUSIC ?: "Music"}/BreezeMusic"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS ?: "Download"}/BreezeMusic/Lyrics"
+        }
+        val fallbackCollection = if (isAudio) {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         } else {
             MediaStore.Downloads.EXTERNAL_CONTENT_URI
         }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, safeLeafFileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(collection, values)
-        if (uri != null) {
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    sourceFile.inputStream().use { input ->
-                        input.copyTo(out)
-                    }
-                } ?: error("无法打开 MediaStore 输出流")
-                resolver.update(
-                    uri,
-                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                    null,
-                    null
+        if (fallbackRelative != relativePath || fallbackCollection != collection) {
+            val retried = runCatching {
+                writeToMediaStoreCollection(
+                    context = context,
+                    collection = fallbackCollection,
+                    relativePath = fallbackRelative,
+                    fileName = safeLeafFileName,
+                    mimeType = mimeType,
+                    sourceFile = sourceFile
                 )
-                return "/storage/emulated/0/$relativePath/$safeLeafFileName".replace("//", "/")
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-                throw e
+            }.getOrNull()
+            if (!retried.isNullOrBlank()) {
+                return retried
             }
         }
     }
@@ -325,16 +401,34 @@ internal fun MusicDownloadManager.resolveMediaStoreRelativePathImpl(rawPath: Str
     }
     val cleaned = safeSegments.joinToString("/")
 
-    val allowedRoots = listOf(musicRoot, downloadsRoot, documentsRoot, podcastsRoot)
-    if (allowedRoots.any { root ->
+    if (isAudio) {
+        val audioAllowedRoots = listOf(musicRoot, downloadsRoot, documentsRoot, podcastsRoot)
+        if (audioAllowedRoots.any { root ->
+                cleaned.equals(root, ignoreCase = true) || cleaned.startsWith("$root/", ignoreCase = true)
+            }
+        ) {
+            return cleaned
+        }
+        return "$musicRoot/$cleaned"
+    }
+
+    // 非音频文件（如独立 .lrc 歌词）：MediaStore 仅允许写入 Download/ 或 Documents/，不可直接写入 Music/ 或 Podcasts/
+    val nonAudioAllowedRoots = listOf(downloadsRoot, documentsRoot)
+    if (nonAudioAllowedRoots.any { root ->
             cleaned.equals(root, ignoreCase = true) || cleaned.startsWith("$root/", ignoreCase = true)
         }
     ) {
         return cleaned
     }
-    return if (isAudio) {
-        "$musicRoot/$cleaned"
-    } else {
-        "$downloadsRoot/$cleaned"
+    val audioOnlyRoots = listOf(musicRoot, podcastsRoot)
+    for (root in audioOnlyRoots) {
+        if (cleaned.equals(root, ignoreCase = true)) {
+            return defaultRelative
+        }
+        if (cleaned.startsWith("$root/", ignoreCase = true)) {
+            val subPath = cleaned.substring(root.length + 1).trim('/')
+            return if (subPath.isNotBlank()) "$downloadsRoot/$subPath" else defaultRelative
+        }
     }
+    return "$downloadsRoot/$cleaned"
 }

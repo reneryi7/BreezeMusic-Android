@@ -883,34 +883,59 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         SettingToggleRow(
-                                            title = "连接耳机自动续播",
-                                            subtitle = "插入有线耳机或连上蓝牙耳机时自动恢复播放（智能手表与蓝牙音箱已自动排除）",
-                                            checked = autoPlayOnHeadsetConnect,
+                                            title = "连接外设自动续播",
+                                            subtitle = if (!BuildConfig.IS_TABLET_FLAVOR) {
+                                                "插入有线耳机、连上蓝牙耳机或车载蓝牙时自动恢复播放（智能手表与蓝牙音箱已自动排除）"
+                                            } else {
+                                                "插入有线耳机或连上蓝牙耳机时自动恢复播放（智能手表与蓝牙音箱已自动排除）"
+                                            },
+                                            checked = autoPlayOnHeadsetConnect || (!BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect),
                                             onCheckedChange = { enabled ->
                                                 viewModel.setAutoPlayOnHeadsetConnect(enabled)
-                                                val msg = if (enabled) "已开启连接耳机自动续播" else "已关闭连接耳机自动续播"
+                                                if (!enabled && !BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect) {
+                                                    com.concept.music.service.CarSessionManager.setAutoPlayOnCarConnect(false)
+                                                }
+                                                val msg = if (enabled) "已开启连接外设自动续播" else "已关闭连接外设自动续播"
                                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                             }
                                         )
 
-                                        if (autoPlayOnHeadsetConnect) {
+                                        if (autoPlayOnHeadsetConnect || (!BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect)) {
                                             Spacer(modifier = Modifier.height(8.dp))
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 ConceptBorderlessChoicePill(
-                                                    selected = autoPlayOnWiredConnect,
+                                                    selected = autoPlayOnHeadsetConnect && autoPlayOnWiredConnect,
                                                     label = "有线耳机插入自动播",
                                                     accentColor = ConceptCoralAccent,
-                                                    onClick = { viewModel.setAutoPlayOnWiredConnect(!autoPlayOnWiredConnect) }
+                                                    onClick = {
+                                                        if (!autoPlayOnHeadsetConnect) viewModel.setAutoPlayOnHeadsetConnect(true)
+                                                        viewModel.setAutoPlayOnWiredConnect(!autoPlayOnWiredConnect)
+                                                    }
                                                 )
                                                 ConceptBorderlessChoicePill(
-                                                    selected = autoPlayOnBluetoothConnect,
+                                                    selected = autoPlayOnHeadsetConnect && autoPlayOnBluetoothConnect,
                                                     label = "蓝牙耳机连接自动播",
                                                     accentColor = ConceptCoralAccent,
-                                                    onClick = { viewModel.setAutoPlayOnBluetoothConnect(!autoPlayOnBluetoothConnect) }
+                                                    onClick = {
+                                                        if (!autoPlayOnHeadsetConnect) viewModel.setAutoPlayOnHeadsetConnect(true)
+                                                        viewModel.setAutoPlayOnBluetoothConnect(!autoPlayOnBluetoothConnect)
+                                                    }
                                                 )
+                                                if (!BuildConfig.IS_TABLET_FLAVOR) {
+                                                    ConceptBorderlessChoicePill(
+                                                        selected = carInterconnectState.autoPlayOnCarConnect,
+                                                        label = "车载蓝牙连接自动播",
+                                                        accentColor = ConceptCyanAccent,
+                                                        onClick = {
+                                                            com.concept.music.service.CarSessionManager.setAutoPlayOnCarConnect(
+                                                                !carInterconnectState.autoPlayOnCarConnect
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -986,10 +1011,23 @@ fun SettingsScreen(
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("全屏歌词字号", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                            Text("${lyricFontSize.toInt()} sp", color = ConceptPrimary, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "全屏歌词字号",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            Text(
+                                                "${lyricFontSize.toInt()} sp",
+                                                color = ConceptPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                         Slider(
                                             value = lyricFontSize,
@@ -1001,10 +1039,23 @@ fun SettingsScreen(
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("译文/注音字号比例", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                            Text("${(lyricTranslationScale * 100).roundToInt()}%", color = ConceptPrimary, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "译文/注音字号比例",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            Text(
+                                                "${(lyricTranslationScale * 100).roundToInt()}%",
+                                                color = ConceptPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                         Slider(
                                             value = lyricTranslationScale,

@@ -95,4 +95,62 @@ class PhoneDisplayScalePolicyTest {
         assertEquals(2.0f, tabletResult.effectiveDensity, 0.0001f)
         assertEquals(1.15f, tabletResult.targetFontScale, 0.0001f)
     }
+
+    @Test
+    fun testLandscapeAndPortraitRotationWithStaleDisplayMetricsProducesConsistentDpOrientation() {
+        val target = PhoneDisplayScalePolicy.computeTargetMetrics(
+            widthPx = 1240,
+            heightPx = 2772,
+            currentDensity = 560f / 160f,
+            currentFontScale = 1.0f,
+            isPhoneFlavor = true
+        )
+
+        // 1. 竖屏 -> 横屏瞬间：DisplayMetrics 仍滞留在竖屏 (1240x2772)，但 incomingConfig 已是横屏 (560dpi: 792x354dp)
+        val (landW, landH) = PhoneDisplayScalePolicy.resolveWindowSizePx(
+            orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+            cfgScreenWidthDp = 792,
+            cfgScreenHeightDp = 354,
+            cfgDensityDpi = 560,
+            fallbackWidthPx = 1240,
+            fallbackHeightPx = 2772,
+            physicalWidthPx = 1240,
+            physicalHeightPx = 2772
+        )
+        assertTrue("横屏旋转时推导像素必须宽大于高: ${landW}x${landH}", landW > landH)
+        val (landWDp, landHDp, landSwDp) = PhoneDisplayScalePolicy.computeNormalizedScreenDp(landW, landH, target)
+        assertTrue("横屏播放页 screenWidthDp 必须大于 screenHeightDp: ${landWDp}x${landHDp}", landWDp > landHDp)
+        assertTrue("横屏短边逻辑高应锁定在 ~416dp: $landSwDp", abs(landSwDp - 416) <= 2)
+        assertTrue("横屏长边逻辑宽应为 ~930dp: $landWDp", landWDp in 920..940)
+
+        // 2. 横屏 -> 竖屏瞬间：DisplayMetrics 滞留在横屏 (2772x1240)，incomingConfig 已转回竖屏
+        val (portW, portH) = PhoneDisplayScalePolicy.resolveWindowSizePx(
+            orientation = android.content.res.Configuration.ORIENTATION_PORTRAIT,
+            cfgScreenWidthDp = 354,
+            cfgScreenHeightDp = 792,
+            cfgDensityDpi = 560,
+            fallbackWidthPx = 2772,
+            fallbackHeightPx = 1240,
+            physicalWidthPx = 1240,
+            physicalHeightPx = 2772
+        )
+        assertTrue("退出横屏时推导像素必须高大于宽: ${portW}x${portH}", portH > portW)
+        val (portWDp, portHDp, portSwDp) = PhoneDisplayScalePolicy.computeNormalizedScreenDp(portW, portH, target)
+        assertTrue("竖屏模式 screenHeightDp 必须大于 screenWidthDp: ${portWDp}x${portHDp}", portHDp > portWDp)
+        assertTrue("竖屏短边逻辑宽应锁定在 ~416dp: $portSwDp", abs(portSwDp - 416) <= 2)
+
+        // 3. 极端兜底：incomingConfig 的 dp 为 0 (UNDEFINED) 时，仍依据 orientation + 物理分辨率强制对齐横屏
+        val (fallbackLandW, fallbackLandH) = PhoneDisplayScalePolicy.resolveWindowSizePx(
+            orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+            cfgScreenWidthDp = 0,
+            cfgScreenHeightDp = 0,
+            cfgDensityDpi = 0,
+            fallbackWidthPx = 1240,
+            fallbackHeightPx = 2772,
+            physicalWidthPx = 1240,
+            physicalHeightPx = 2772
+        )
+        assertEquals(2772, fallbackLandW)
+        assertEquals(1240, fallbackLandH)
+    }
 }

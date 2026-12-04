@@ -44,6 +44,11 @@ fun SongDownloadDialog(
     onOpenDownloadSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MusicDownloadManager.init(context)
+        }
+    }
     val downloadConfig by MusicDownloadManager.config.collectAsState()
     val isCloudOriginal = song.isCloudSong
     var enrichedSong by remember(song.id, song.hash) { mutableStateOf(song) }
@@ -494,6 +499,11 @@ fun BatchSongDownloadDialog(
     onEnqueued: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MusicDownloadManager.init(context)
+        }
+    }
     val downloadConfig by MusicDownloadManager.config.collectAsState()
     val allCloudSongs = remember(songs) { songs.isNotEmpty() && songs.all { it.isCloudSong } }
     val totalCloudBytes = remember(songs) { songs.sumOf { it.fileSizeByte.coerceAtLeast(0L) } }

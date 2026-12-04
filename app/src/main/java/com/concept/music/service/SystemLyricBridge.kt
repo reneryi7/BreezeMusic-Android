@@ -45,6 +45,10 @@ object SystemLyricBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastLineIndex: Int = -1
     private var lastSongId: String = ""
+    @Volatile
+    private var pendingEnableAfterOverlayGrant: Boolean = false
+    @Volatile
+    private var pendingLockAfterOverlayGrant: Boolean = false
 
     @Volatile
     private var screenStateReceiverRegistered: Boolean = false
@@ -211,25 +215,25 @@ object SystemLyricBridge {
             return
         }
         val nextEnabled = !_state.value.floatingCapsuleEnabled
-        var overlayGranted = true
         if (nextEnabled) {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
-            overlayGranted = canDrawSystemOverlays(context)
-            if (!overlayGranted) {
+            if (!canDrawSystemOverlays(context)) {
+                pendingEnableAfterOverlayGrant = true
+                pendingLockAfterOverlayGrant = false
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
+        } else {
+            pendingEnableAfterOverlayGrant = false
+            pendingLockAfterOverlayGrant = false
         }
         setFloatingCapsuleEnabled(nextEnabled)
         syncSystemOverlayWindow()
-        if (!nextEnabled) {
-            Toast.makeText(context, "已关闭桌面歌词", Toast.LENGTH_SHORT).show()
-        } else if (overlayGranted) {
-            Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
-        }
+        Toast.makeText(context, if (nextEnabled) "已开启桌面歌词" else "已关闭桌面歌词", Toast.LENGTH_SHORT).show()
     }
 
     /**
-     * 供系统媒体通知栏与 OPPO ColorOS 流体云（Fluid Cloud）/ 灵动岛直接调用的「桌面歌词开关」动作：
+     * 供系统媒体通知栏与快捷卡片直接调用的「桌面歌词开关」动作：
      * 支持 App 置于后台时一键快捷开启或关闭桌面歌词。
      */
     fun handleNotificationToggleDesktopLyric(context: Context) {
@@ -246,26 +250,28 @@ object SystemLyricBridge {
         val nextEnabled = !_state.value.floatingCapsuleEnabled
         if (nextEnabled) {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
-            val overlayGranted = canDrawSystemOverlays(context)
-            if (!overlayGranted) {
+            if (!canDrawSystemOverlays(context)) {
+                pendingEnableAfterOverlayGrant = true
+                pendingLockAfterOverlayGrant = false
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
             setFloatingCapsuleLocked(false)
             setFloatingCapsuleEnabled(true)
-            if (overlayGranted) {
-                Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
         } else {
+            pendingEnableAfterOverlayGrant = false
+            pendingLockAfterOverlayGrant = false
             setFloatingCapsuleEnabled(false)
             Toast.makeText(context, "已关闭桌面歌词", Toast.LENGTH_SHORT).show()
         }
     }
 
     /**
-     * 供系统媒体通知栏与 OPPO ColorOS 流体云（Fluid Cloud）/ 灵动岛直接调用的「桌面歌词锁定/解锁」动作：
+     * 供系统媒体通知栏直接调用的「桌面歌词锁定/解锁」动作：
      * - 若桌面歌词已锁定，点击立即解锁；
-     * - 若桌面歌词未锁定，点击立即锁定并开启触摸穿透（屏幕上不留任何锁定图标，完全由通知栏/流体云控制解锁）；
-     * - 若桌面歌词尚未开启，点击则直接开启并锁定桌面歌词。
+     * - 若桌面歌词未锁定，点击立即锁定并开启触摸穿透（可在下拉通知栏或回到播放页一键解锁）；
+     * - 若桌面歌词尚未开启，已授权时直接开启并锁定；未授权时仅跳转授权页，绝不提前标记为已开启。
      */
     fun handleNotificationToggleLock(context: Context) {
         init(context)
@@ -281,7 +287,10 @@ object SystemLyricBridge {
         if (!cur.floatingCapsuleEnabled) {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
             if (!canDrawSystemOverlays(context)) {
+                pendingEnableAfterOverlayGrant = true
+                pendingLockAfterOverlayGrant = true
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
             setFloatingCapsuleEnabled(true)
             setFloatingCapsuleLocked(true)
@@ -320,13 +329,15 @@ object SystemLyricBridge {
         val isCarActive = CarSessionManager.isPhoneCarFeatureSupported() && car.isCarModeActive
         val btEnabled = playerPrefs.getBoolean("bluetooth_lyric_offset_enabled", false)
         val btOffset = playerPrefs.getLong("bluetooth_lyric_offset_ms", -200L).coerceIn(-5_000L, 5_000L)
+        val btDelayEligible = CarSessionManager.hasConnectedBluetoothDelayEligibleDevice() ||
+            (car.currentBluetoothSinks.isEmpty() && PlaybackService.isBluetoothAudioOutputConnected)
         val deviceOffset = when {
             !hwAllowed -> 0L
             isCarActive -> car.carLyricOffsetMs.coerceIn(
                 CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
                 CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
             )
-            btEnabled && PlaybackService.isBluetoothAudioOutputConnected -> btOffset
+            btEnabled && btDelayEligible -> btOffset
             else -> 0L
         }
         val effective = (manualOffset + deviceOffset).coerceIn(-10_000L, 10_000L)
@@ -382,6 +393,26 @@ object SystemLyricBridge {
 
     fun onHostResumed(context: Context) {
         appContext = context.applicationContext
+        if (pendingEnableAfterOverlayGrant) {
+            val shouldLock = pendingLockAfterOverlayGrant
+            pendingEnableAfterOverlayGrant = false
+            pendingLockAfterOverlayGrant = false
+            if (AppPermissionManager.isPermissionEnabled(AppPermissionType.SYSTEM_OVERLAY) &&
+                canDrawSystemOverlays(context)
+            ) {
+                PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
+                setFloatingCapsuleLocked(shouldLock)
+                setFloatingCapsuleEnabled(true)
+                syncSystemOverlayWindow()
+                val msg = if (shouldLock) {
+                    "已开启并锁定桌面歌词，可在下拉通知栏或回到播放页解锁"
+                } else {
+                    "已开启桌面歌词"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
         if (_state.value.floatingCapsuleEnabled || overlayView != null) {
             syncSystemOverlayWindow()
         }

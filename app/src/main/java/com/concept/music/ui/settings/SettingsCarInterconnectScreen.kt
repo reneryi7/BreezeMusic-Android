@@ -27,6 +27,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.service.*
+import com.concept.music.ui.components.ConceptAnchoredPopup
+import com.concept.music.ui.components.ConceptPopupMenuItemRow
 import com.concept.music.ui.theme.*
 import java.util.Locale
 
@@ -180,31 +182,79 @@ internal fun SettingsCarInterconnectSection(
                                         )
                                     }
                                 }
-                                DropdownMenu(
+                                ConceptAnchoredPopup(
                                     expanded = showCategoryPicker,
-                                    onDismissRequest = { showCategoryPicker = false }
-                                ) {
-                                    BluetoothAudioDeviceCategory.entries.forEach { cat ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Column {
-                                                    Text(cat.label, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                    Text(cat.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                            },
-                                            onClick = {
-                                                showCategoryPicker = false
-                                                CarSessionManager.setDeviceCategory(
-                                                    context = context,
-                                                    deviceKey = activeSink.deviceKey,
-                                                    displayName = activeSink.displayName,
-                                                    macAddress = activeSink.macAddress,
-                                                    category = cat
-                                                )
-                                                onSyncLyricOffset()
-                                                Toast.makeText(context, "已将「${activeSink.displayName}」记为${cat.label}", Toast.LENGTH_SHORT).show()
+                                    onDismissRequest = { showCategoryPicker = false },
+                                    width = 236.dp,
+                                    anchorOffsetY = 36.dp
+                                ) { requestDismiss ->
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        BluetoothAudioDeviceCategory.entries.forEach { cat ->
+                                            val isSelected = activeCategory == cat
+                                            val catIcon = when (cat) {
+                                                BluetoothAudioDeviceCategory.CAR_AUDIO -> Icons.Rounded.DirectionsCar
+                                                BluetoothAudioDeviceCategory.HEADPHONE_EARBUD -> Icons.Rounded.Headphones
+                                                BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER -> Icons.Rounded.Speaker
+                                                BluetoothAudioDeviceCategory.WATCH_WEARABLE -> Icons.Rounded.Watch
                                             }
-                                        )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(
+                                                        if (isSelected) ConceptPrimary.copy(alpha = 0.12f)
+                                                        else androidx.compose.ui.graphics.Color.Transparent
+                                                    )
+                                                    .softClickable(pressScale = 0.97f, pressAlpha = 0.85f) {
+                                                        requestDismiss {
+                                                            CarSessionManager.setDeviceCategory(
+                                                                context = context,
+                                                                deviceKey = activeSink.deviceKey,
+                                                                displayName = activeSink.displayName,
+                                                                macAddress = activeSink.macAddress,
+                                                                category = cat
+                                                            )
+                                                            onSyncLyricOffset()
+                                                            Toast.makeText(
+                                                                context,
+                                                                "已将「${activeSink.displayName}」记为${cat.label}",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = catIcon,
+                                                    contentDescription = null,
+                                                    tint = if (isSelected) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = cat.label,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.sp,
+                                                        color = if (isSelected) ConceptCyanAccent else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = cat.description,
+                                                        fontSize = 10.8.sp,
+                                                        lineHeight = 14.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -691,26 +741,44 @@ internal fun SettingsCarInterconnectSection(
                                             accentColor = if (resolvedCat == BluetoothAudioDeviceCategory.CAR_AUDIO) ConceptCyanAccent else ConceptPrimary,
                                             onClick = { rowMenuOpen = true }
                                         )
-                                        DropdownMenu(
+                                        ConceptAnchoredPopup(
                                             expanded = rowMenuOpen,
-                                            onDismissRequest = { rowMenuOpen = false }
-                                        ) {
-                                            BluetoothAudioDeviceCategory.entries.forEach { cat ->
-                                                DropdownMenuItem(
-                                                    text = { Text(cat.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
-                                                    onClick = {
-                                                        rowMenuOpen = false
-                                                        CarSessionManager.setDeviceCategory(
-                                                            context = context,
-                                                            deviceKey = sink.deviceKey,
-                                                            displayName = sink.displayName,
-                                                            macAddress = sink.macAddress,
-                                                            category = cat
-                                                        )
-                                                        onSyncLyricOffset()
-                                                        Toast.makeText(context, "已设为「${cat.label}」", Toast.LENGTH_SHORT).show()
+                                            onDismissRequest = { rowMenuOpen = false },
+                                            width = 186.dp,
+                                            anchorOffsetY = 36.dp
+                                        ) { requestDismiss ->
+                                            Column(
+                                                modifier = Modifier.padding(vertical = 2.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                BluetoothAudioDeviceCategory.entries.forEach { cat ->
+                                                    val catIcon = when (cat) {
+                                                        BluetoothAudioDeviceCategory.CAR_AUDIO -> Icons.Rounded.DirectionsCar
+                                                        BluetoothAudioDeviceCategory.HEADPHONE_EARBUD -> Icons.Rounded.Headphones
+                                                        BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER -> Icons.Rounded.Speaker
+                                                        BluetoothAudioDeviceCategory.WATCH_WEARABLE -> Icons.Rounded.Watch
                                                     }
-                                                )
+                                                    val isSel = resolvedCat == cat
+                                                    ConceptPopupMenuItemRow(
+                                                        text = cat.label,
+                                                        icon = catIcon,
+                                                        tint = if (isSel) ConceptCyanAccent else MaterialTheme.colorScheme.onSurface,
+                                                        iconTint = if (isSel) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        onClick = {
+                                                            requestDismiss {
+                                                                CarSessionManager.setDeviceCategory(
+                                                                    context = context,
+                                                                    deviceKey = sink.deviceKey,
+                                                                    displayName = sink.displayName,
+                                                                    macAddress = sink.macAddress,
+                                                                    category = cat
+                                                                )
+                                                                onSyncLyricOffset()
+                                                                Toast.makeText(context, "已设为「${cat.label}」", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }

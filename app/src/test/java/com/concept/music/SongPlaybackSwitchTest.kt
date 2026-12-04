@@ -1110,6 +1110,58 @@ class SongPlaybackSwitchTest {
         assertEquals(0, viewModel.consecutiveAutoSkipCount)
     }
 
+    @Test
+    fun testPureNetworkPlaybackExceptionDoesNotAutoSkipAndManualPauseCancelsPendingAutoSkip() = runTest(testDispatcher) {
+        viewModel.autoSkipDelayMs = 500L
+        val queue = listOf(song1, song2)
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        assertEquals("song_1", viewModel.uiState.value.currentSong?.id)
+
+        // 1. 纯断网 PlaybackException（ERROR_CODE_IO_NETWORK_CONNECTION_FAILED）不应触发自动连跳
+        val netErr = androidx.media3.common.PlaybackException(
+            "Source error",
+            java.net.UnknownHostException("Unable to resolve host"),
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        )
+        assertTrue("应精准识别为纯网络异常", viewModel.isPureNetworkConnectivityError(netErr))
+        assertEquals("当前网络不稳定，请检查网络后重试", viewModel.formatFriendlyPlaybackError(netErr))
+        // 首次 onPlayerError 会原地重试 song1；二次同类网络错误必须停播提示而非自动跳过到 song2
+        viewModel.listener.onPlayerError(netErr)
+        testScheduler.advanceUntilIdle()
+        viewModel.listener.onPlayerError(netErr)
+        testScheduler.advanceTimeBy(1_000L)
+        testScheduler.advanceUntilIdle()
+        assertEquals("纯网络中断时必须停留在当前歌曲，绝不可连跳下一首", "song_1", viewModel.uiState.value.currentSong?.id)
+        assertEquals("当前网络不稳定，请检查网络后重试", viewModel.uiState.value.error)
+        assertEquals(0, viewModel.consecutiveAutoSkipCount)
+
+        // 2. 无版权触发待执行的自动跳过时，用户点击 togglePlayPause() 必须立即取消自动跳过
+        val noCopyrightSong = Song(
+            id = "song_nc_cancel",
+            hash = "hash_nc_cancel",
+            title = "无版权待取消",
+            artist = "歌手Z",
+            durationMs = 180_000L,
+            copyrightUnavailable = true
+        )
+        viewModel.playSong(noCopyrightSong, listOf(noCopyrightSong, song2))
+        var waitTicks = 0
+        while (viewModel.autoSkipJob?.isActive != true && waitTicks < 40) {
+            Thread.sleep(15)
+            testScheduler.advanceTimeBy(10L)
+            waitTicks++
+        }
+        assertTrue("无版权歌曲应已排入待执行自动跳过任务", viewModel.autoSkipJob?.isActive == true)
+
+        viewModel.togglePlayPause()
+        testScheduler.advanceTimeBy(1_500L)
+        testScheduler.advanceUntilIdle()
+        assertFalse("点击暂停后自动跳过任务必须被取消", viewModel.autoSkipJob?.isActive == true)
+        assertEquals("取消自动跳过后绝不能切到下一首", "song_nc_cancel", viewModel.uiState.value.currentSong?.id)
+        assertEquals(0, viewModel.consecutiveAutoSkipCount)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"
