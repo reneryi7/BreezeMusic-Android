@@ -515,7 +515,10 @@ internal fun CloudDiskTabContent(
             }
         }
 
-        if (pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing) {
+        val showCloudTabPullRefresh by remember(pullRefreshState) {
+            derivedStateOf { pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing }
+        }
+        if (showCloudTabPullRefresh) {
             PullToRefreshContainer(
                 state = pullRefreshState,
                 modifier = Modifier.align(Alignment.TopCenter),

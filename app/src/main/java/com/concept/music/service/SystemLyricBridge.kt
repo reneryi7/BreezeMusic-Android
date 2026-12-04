@@ -47,6 +47,44 @@ object SystemLyricBridge {
     private var lastSongId: String = ""
 
     @Volatile
+    private var screenStateReceiverRegistered: Boolean = false
+    @Volatile
+    internal var isScreenInteractiveCached: Boolean = true
+        private set
+
+    private fun ensureScreenStateMonitorRegistered(context: Context) {
+        if (screenStateReceiverRegistered) return
+        synchronized(this) {
+            if (screenStateReceiverRegistered) return
+            val ctx = context.applicationContext
+            isScreenInteractiveCached = runCatching {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.isInteractive ?: true
+            }.getOrDefault(true)
+            runCatching {
+                val filter = android.content.IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
+                val receiver = object : android.content.BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        when (intent?.action) {
+                            Intent.ACTION_SCREEN_ON -> isScreenInteractiveCached = true
+                            Intent.ACTION_SCREEN_OFF -> isScreenInteractiveCached = false
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    ctx.registerReceiver(receiver, filter)
+                }
+                screenStateReceiverRegistered = true
+            }
+        }
+    }
+
+    @Volatile
     internal var currentSongSnapshot: Song? = null
     @Volatile
     internal var currentLyricSnapshot: LyricData = LyricData()
@@ -87,6 +125,7 @@ object SystemLyricBridge {
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ensureScreenStateMonitorRegistered(ctx)
         if (prefs != null) return
         val p = ctx.getSharedPreferences("concept_system_lyric", Context.MODE_PRIVATE)
         prefs = p
@@ -260,9 +299,11 @@ object SystemLyricBridge {
      * 当 App 处于后台时由 `PlaybackService` 定时推送实时播放进度，确保后台开启桌面歌词时逐字动效与换行持续运行
      */
     internal fun isScreenInteractive(context: Context? = appContext): Boolean {
-        val ctx = context ?: return true
-        val pm = runCatching { ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }.getOrNull()
-        return pm?.isInteractive ?: true
+        val ctx = context ?: return isScreenInteractiveCached
+        if (!screenStateReceiverRegistered) {
+            ensureScreenStateMonitorRegistered(ctx)
+        }
+        return isScreenInteractiveCached
     }
 
     @Volatile

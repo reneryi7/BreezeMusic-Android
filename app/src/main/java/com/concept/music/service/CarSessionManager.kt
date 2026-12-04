@@ -754,7 +754,7 @@ object CarSessionManager {
         )
         pendingSnapshotCache = snapshot
         runCatching {
-            p.edit().putString(KEY_PENDING_SNAPSHOT_JSON, KugouSigner.gson.toJson(snapshot)).commit()
+            p.edit().putString(KEY_PENDING_SNAPSHOT_JSON, KugouSigner.gson.toJson(snapshot)).apply()
         }
     }
 
@@ -767,7 +767,7 @@ object CarSessionManager {
         }
         val snapshot = parseValidEverydaySnapshot(rawJson)
         runCatching {
-            p.edit().remove(KEY_PENDING_SNAPSHOT_JSON).commit()
+            p.edit().remove(KEY_PENDING_SNAPSHOT_JSON).apply()
         }
         pendingSnapshotCache = null
         if (snapshot != null) {

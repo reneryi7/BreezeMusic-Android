@@ -729,19 +729,42 @@ object MusicDownloadManager {
             val embedSuccess: Boolean
 
             try {
-                downloadAudioStreamToFile(
-                    url = playbackResult.url,
-                    destFile = stagingAudioFile,
-                    expectedSize = playbackResult.fileSizeByte
-                ) { downloaded, total ->
-                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                    updateTask(taskId) {
-                        it.copy(
-                            downloadedBytes = downloaded,
-                            totalBytes = total,
-                            progress = (0.10f + frac * 0.72f).coerceIn(0.10f, 0.82f)
-                        )
+                // 在下载音频流的同时并发预拉高清封面与 LRC 歌词，完全隐藏封面/歌词 RTT 延迟
+                val needLyricText = currentCfg.embedLyrics || currentCfg.saveStandaloneLrcFile
+                val (prefetchedCover, prefetchedLyric) = coroutineScope {
+                    val coverDef = async {
+                        if (currentCfg.embedHdCover) runCatching { fetchHighDefCoverBytes(fullSong) }.getOrNull() else null
                     }
+                    val lyricDef = async {
+                        if (needLyricText) {
+                            runCatching {
+                                VipManager.lyric.getLrcTextForExport(
+                                    song = fullSong,
+                                    includeTranslation = currentCfg.includeTranslationInLyric
+                                )
+                            }.getOrDefault("")
+                        } else ""
+                    }
+                    var lastProgressEmitMs = 0L
+                    downloadAudioStreamToFile(
+                        url = playbackResult.url,
+                        destFile = stagingAudioFile,
+                        expectedSize = playbackResult.fileSizeByte
+                    ) { downloaded, total ->
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        if (nowMs - lastProgressEmitMs >= 180L || (total > 0L && downloaded >= total)) {
+                            lastProgressEmitMs = nowMs
+                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                            updateTask(taskId) {
+                                it.copy(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    progress = (0.10f + frac * 0.72f).coerceIn(0.10f, 0.82f)
+                                )
+                            }
+                        }
+                    }
+                    coverDef.await() to lyricDef.await()
                 }
 
                 // 根据下载后文件的真实魔数修正扩展名（支持 FLAC/MP3/OGG/WAV/M4A/APE）
@@ -765,21 +788,9 @@ object MusicDownloadManager {
                     )
                 }
 
-                // 4. 获取高清专辑封面字节流（默认内嵌高清封面）
-                hdCoverBytes = if (currentCfg.embedHdCover) {
-                    fetchHighDefCoverBytes(fullSong)
-                } else null
-
-                // 5. 获取 LRC 歌词文本（用于默认内嵌音频文件 及 可选独立保存 .lrc 文件）
-                val needLyricText = currentCfg.embedLyrics || currentCfg.saveStandaloneLrcFile
-                lrcText = if (needLyricText) {
-                    runCatching {
-                        VipManager.lyric.getLrcTextForExport(
-                            song = fullSong,
-                            includeTranslation = currentCfg.includeTranslationInLyric
-                        )
-                    }.getOrDefault("")
-                } else ""
+                // 4 & 5. 复用已与音频流并发预拉完成的高清专辑封面与 LRC 歌词文本
+                hdCoverBytes = prefetchedCover
+                lrcText = prefetchedLyric
 
                 // 6. 将歌曲详细信息、高清封面、歌词内嵌到音频文件
                 val tagMeta = AudioTagMetadata(

@@ -76,15 +76,18 @@ class LocalMusicRepository(private val context: Context?) {
         private const val COVER_DIR_NAME = "local_music_covers"
         private const val MAX_LYRIC_FILE_BYTES = 2 * 1024 * 1024
         private const val COVER_MAX_DIMENSION = 640
+        private val LYRIC_EXT_REGEX = Regex("""\.(lrc|krc|txt)$""", RegexOption.IGNORE_CASE)
+        private val MATCH_KEY_STRIP_REGEX = Regex("""[\s\-_·.,，。'"()\[\]（）【】!&/]+""")
+        private val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 
         /**
          * 归一化歌词/音轨匹配键（去掉扩展名、空白与常见符号差异，兼容 "歌手 - 歌名" 与 "歌名"）。
          */
         fun normalizeMatchKey(raw: String): String {
             return stripKnownAudioFileExtension(raw)
-                .replace(Regex("""\.(lrc|krc|txt)$""", RegexOption.IGNORE_CASE), "")
+                .replace(LYRIC_EXT_REGEX, "")
                 .lowercase(Locale.ROOT)
-                .replace(Regex("""[\s\-_·.,，。'"()\[\]（）【】!&/]+"""), "")
+                .replace(MATCH_KEY_STRIP_REGEX, "")
                 .trim()
         }
 
@@ -99,8 +102,7 @@ class LocalMusicRepository(private val context: Context?) {
                 rawBytes[2] == 'c'.code.toByte() &&
                 rawBytes[3] == '1'.code.toByte()
             if (isBinaryKrc) {
-                val b64 = Base64.getEncoder().encodeToString(rawBytes)
-                val decoded = KrcDecoder.decodeKrc(b64)
+                val decoded = KrcDecoder.decodeKrcBytes(rawBytes)
                 if (decoded.isNotBlank()) {
                     val parsed = KrcDecoder.parseKrcText(decoded)
                     if (parsed.lines.isNotEmpty()) return parsed
@@ -160,7 +162,22 @@ class LocalMusicRepository(private val context: Context?) {
     val onlineLyricFallbackEnabled: StateFlow<Boolean> = _onlineLyricFallbackEnabled.asStateFlow()
 
     @Volatile
+    private var tracksById: Map<String, LocalAudioTrack> = emptyMap()
+
+    @Volatile
     private var externalLyricIndex: Map<String, String> = emptyMap()
+
+    private fun rebuildTracksIndex(tracks: List<LocalAudioTrack>) {
+        if (tracks.isEmpty()) {
+            tracksById = emptyMap()
+            return
+        }
+        val map = HashMap<String, LocalAudioTrack>(tracks.size * 2)
+        for (t in tracks) {
+            map[t.id] = t
+        }
+        tracksById = map
+    }
 
     @Volatile
     private var nextAddedOrder: Long = 1L
@@ -204,6 +221,7 @@ class LocalMusicRepository(private val context: Context?) {
     fun findTrackBySongId(songId: String): LocalAudioTrack? {
         ensureIndexLoaded()
         val normalized = songId.removePrefix("local_")
+        tracksById[normalized]?.let { return it }
         return _tracks.value.firstOrNull { it.id == normalized || "local_${it.id}" == songId }
     }
 
@@ -321,6 +339,31 @@ class LocalMusicRepository(private val context: Context?) {
             _tracks.value = _tracks.value.filterNot { it.id == cleanId }
             recomputeAndPersistLocked(ctx)
             gcOrphanCovers(ctx)
+        }
+    }
+
+    /**
+     * 批量移除本地曲目（单次持锁、单次写盘、单次孤儿封面清理，避免逐首删 N 次全盘重写）。
+     */
+    suspend fun removeTracksBatch(trackIds: Collection<String>): Int = withContext(Dispatchers.IO) {
+        val ctx = context?.applicationContext ?: return@withContext 0
+        if (trackIds.isEmpty()) return@withContext 0
+        val cleanIds = HashSet<String>(trackIds.size * 2)
+        for (id in trackIds) {
+            val clean = id.removePrefix("local_")
+            if (clean.isNotBlank()) cleanIds.add(clean)
+        }
+        if (cleanIds.isEmpty()) return@withContext 0
+        scanMutex.withLock {
+            val before = _tracks.value
+            val after = before.filterNot { it.id in cleanIds }
+            val removed = before.size - after.size
+            if (removed > 0) {
+                _tracks.value = after
+                recomputeAndPersistLocked(ctx)
+                gcOrphanCovers(ctx)
+            }
+            removed
         }
     }
 
@@ -729,6 +772,7 @@ class LocalMusicRepository(private val context: Context?) {
 
     private fun recomputeAndPersistLocked(ctx: Context) {
         val currentTracks = _tracks.value
+        rebuildTracksIndex(currentTracks)
         val byFolder = currentTracks.groupBy { it.folderId }
         val refreshedFolders = _folders.value.map { folder ->
             val list = byFolder[folder.id].orEmpty()
@@ -749,15 +793,17 @@ class LocalMusicRepository(private val context: Context?) {
         val file = File(ctx.filesDir, INDEX_FILE_NAME)
         if (!file.exists()) return
         runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            val parsed = gson.fromJson(raw, PersistedLocalMusicIndex::class.java) ?: return@runCatching
+            val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                gson.fromJson(reader, PersistedLocalMusicIndex::class.java)
+            } ?: return@runCatching
             val safeTracks = parsed.tracks.map { t ->
                 val safeArtists = t.artists.ifEmpty { LocalMusicQueryEngine.splitArtistNames(t.artist) }
-                t.copy(artists = safeArtists)
+                if (safeArtists === t.artists) t else t.copy(artists = safeArtists)
             }
             _folders.value = parsed.folders
             _lyricFolders.value = parsed.lyricFolders
             _tracks.value = safeTracks
+            rebuildTracksIndex(safeTracks)
             externalLyricIndex = parsed.externalLyricIndex
             nextAddedOrder = parsed.nextOrder.coerceAtLeast((safeTracks.maxOfOrNull { it.addedOrder } ?: 0L) + 1L)
             _summary.value = LocalMusicQueryEngine.summarize(safeTracks, parsed.folders, parsed.lyricFolders)
@@ -774,12 +820,15 @@ class LocalMusicRepository(private val context: Context?) {
                 externalLyricIndex = externalLyricIndex,
                 nextOrder = nextAddedOrder
             )
-            val json = gson.toJson(payload)
             val tmpFile = File(ctx.filesDir, "$INDEX_FILE_NAME.tmp")
             val dstFile = File(ctx.filesDir, INDEX_FILE_NAME)
-            tmpFile.writeText(json, Charsets.UTF_8)
+            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                gson.toJson(payload, writer)
+            }
             if (!tmpFile.renameTo(dstFile)) {
-                dstFile.writeText(json, Charsets.UTF_8)
+                dstFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    gson.toJson(payload, writer)
+                }
                 tmpFile.delete()
             }
         }
@@ -873,6 +922,12 @@ class LocalMusicRepository(private val context: Context?) {
 
     private fun sha1Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        val out = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            out[i shl 1] = HEX_CHARS[v ushr 4]
+            out[(i shl 1) + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
     }
 }

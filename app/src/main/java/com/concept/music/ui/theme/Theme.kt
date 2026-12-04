@@ -35,7 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -178,12 +178,16 @@ object ThemeManager {
     }
 }
 
-val LocalIsDarkTheme = staticCompositionLocalOf { true }
+val LocalIsDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { true }
 
 /**
  * 全局系统「移除动画 / 减弱动态效果」感知（读取 `Settings.Global.ANIMATOR_DURATION_SCALE == 0f` 并随前后台切换实时刷新）
  */
-val LocalReducedMotionEnabled = staticCompositionLocalOf { false }
+val LocalReducedMotionEnabled = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+// 全局共享单份屏幕可见性与省电模式监听，避免全站子组件重复注册系统 BroadcastReceiver 与 ViewTreeObserver
+private val LocalSharedScreenActiveAndVisible = compositionLocalOf<Boolean?> { null }
+private val LocalSharedPowerSaveMode = compositionLocalOf<Boolean?> { null }
 
 @Composable
 fun rememberIsReducedMotionEnabled(): Boolean {
@@ -288,6 +292,13 @@ fun rememberIsLifecycleStarted(): Boolean {
  */
 @Composable
 fun rememberIsScreenActiveAndVisible(): Boolean {
+    val shared = LocalSharedScreenActiveAndVisible.current
+    if (shared != null) return shared
+    return rememberIsScreenActiveAndVisibleStandalone()
+}
+
+@Composable
+private fun rememberIsScreenActiveAndVisibleStandalone(): Boolean {
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -358,6 +369,13 @@ fun rememberIsScreenActiveAndVisible(): Boolean {
  */
 @Composable
 fun rememberIsPowerSaveMode(): Boolean {
+    val shared = LocalSharedPowerSaveMode.current
+    if (shared != null) return shared
+    return rememberIsPowerSaveModeStandalone()
+}
+
+@Composable
+private fun rememberIsPowerSaveModeStandalone(): Boolean {
     val context = androidx.compose.ui.platform.LocalContext.current
     var powerSave by androidx.compose.runtime.remember(context) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -564,6 +582,8 @@ fun ConceptMusicTheme(
 
     val adaptiveInfo = currentConceptAdaptiveInfo()
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
+    val sharedScreenActive = rememberIsScreenActiveAndVisibleStandalone()
+    val sharedPowerSave = rememberIsPowerSaveModeStandalone()
     val rawDensity = androidx.compose.ui.platform.LocalDensity.current
     val rawConfig = androidx.compose.ui.platform.LocalConfiguration.current
     val lockedPhoneDensity = remember(context, rawDensity.density, rawDensity.fontScale, rawConfig.orientation) {
@@ -581,6 +601,8 @@ fun ConceptMusicTheme(
         androidx.compose.ui.platform.LocalDensity provides lockedPhoneDensity,
         LocalIsDarkTheme provides isDark,
         LocalReducedMotionEnabled provides reducedMotionEnabled,
+        LocalSharedScreenActiveAndVisible provides sharedScreenActive,
+        LocalSharedPowerSaveMode provides sharedPowerSave,
         LocalConceptAdaptiveInfo provides adaptiveInfo,
         androidx.compose.material3.LocalContentColor provides colorScheme.onSurface
     ) {

@@ -30,6 +30,16 @@ class MainActivity : ComponentActivity() {
         internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
         internal val openAudioRecognizeRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Bundle?>?>(null)
+        private val setRequestedFrameRateMethod: java.lang.reflect.Method? by lazy {
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                runCatching {
+                    android.view.View::class.java.getMethod(
+                        "setRequestedFrameRate",
+                        Float::class.javaPrimitiveType
+                    )
+                }.getOrNull()
+            } else null
+        }
     }
 
     private fun handleIncomingAudioRecognizeIntent(intent: android.content.Intent?) {
@@ -244,14 +254,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyHighFrameRateVoteIfSupported(targetRefreshRate: Float) {
-        if (android.os.Build.VERSION.SDK_INT >= 35) {
-            runCatching {
-                val method = android.view.View::class.java.getMethod(
-                    "setRequestedFrameRate",
-                    Float::class.javaPrimitiveType
-                )
-                method.invoke(window.decorView, targetRefreshRate)
-            }
+        val method = setRequestedFrameRateMethod ?: return
+        runCatching {
+            method.invoke(window.decorView, targetRefreshRate)
         }
     }
 }

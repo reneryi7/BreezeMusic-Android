@@ -10,7 +10,9 @@ import android.media.audiofx.Virtualizer
 import com.concept.music.data.vip.VipManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -21,6 +23,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -155,6 +158,214 @@ object AudioEffectManager {
         }
     }
 
+    private class CompiledPeqSnapshot(
+        val stateRef: AudioEffectState,
+        val sampleRate: Double,
+        val activeCount: Int,
+        // 扁平化存放最多 12 组归一化二阶系数: [b0, b1, b2, a1, a2] * activeCount
+        val coeffs: DoubleArray
+    )
+
+    @Volatile
+    private var compiledPeqCache: CompiledPeqSnapshot? = null
+
+    private fun getOrBuildCompiledPeq(state: AudioEffectState, sampleRate: Double): CompiledPeqSnapshot {
+        val cached = compiledPeqCache
+        if (cached != null && cached.sampleRate == sampleRate) {
+            val ref = cached.stateRef
+            if (ref === state || (
+                    ref.highPassCutoffHz == state.highPassCutoffHz &&
+                        ref.lowPassCutoffHz == state.lowPassCutoffHz &&
+                        ref.tenBandLevels == state.tenBandLevels &&
+                        ref.tenBandQFactors == state.tenBandQFactors &&
+                        ref.tenBandCenterHz == state.tenBandCenterHz &&
+                        ref.tenBandFilterTypes == state.tenBandFilterTypes
+                    )
+            ) {
+                return cached
+            }
+        }
+
+        val coeffs = DoubleArray(12 * 5)
+        var count = 0
+        fun pushSection(b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double) {
+            val invA0 = 1.0 / a0
+            val base = count * 5
+            coeffs[base] = b0 * invA0
+            coeffs[base + 1] = b1 * invA0
+            coeffs[base + 2] = b2 * invA0
+            coeffs[base + 3] = a1 * invA0
+            coeffs[base + 4] = a2 * invA0
+            count++
+        }
+
+        val gainsMb = state.tenBandLevels
+        val qs = state.tenBandQFactors
+        val centers = state.tenBandCenterHz
+        val types = state.tenBandFilterTypes
+        val twoPiOverSr = (2.0 * PI) / sampleRate
+        val maxFc = sampleRate * 0.46
+
+        for (i in 0 until 10) {
+            val gainDb = (gainsMb.getOrElse(i) { 0 }) / 100.0
+            val fc = (centers.getOrElse(i) { DEFAULT_TEN_BAND_HZ[i] }).toDouble().coerceIn(20.0, maxFc)
+            val q = (qs.getOrElse(i) { 1.20f }).toDouble().coerceIn(0.25, 10.0)
+            val type = types.getOrElse(i) { PeqFilterType.PEAK }
+
+            if ((type == PeqFilterType.PEAK || type == PeqFilterType.LOW_SHELF || type == PeqFilterType.HIGH_SHELF) &&
+                abs(gainDb) < 0.03
+            ) {
+                continue
+            }
+
+            val w0 = twoPiOverSr * fc
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+
+            when (type) {
+                PeqFilterType.PEAK -> {
+                    val a = 10.0.pow(gainDb / 40.0)
+                    pushSection(
+                        1.0 + alpha * a, -2.0 * cosW0, 1.0 - alpha * a,
+                        1.0 + alpha / a, -2.0 * cosW0, 1.0 - alpha / a
+                    )
+                }
+                PeqFilterType.LOW_SHELF -> {
+                    val a = 10.0.pow(gainDb / 40.0)
+                    val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
+                    val alphaS = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0)
+                    val twoSqrtAAlpha = 2.0 * sqrt(a) * alphaS
+                    pushSection(
+                        a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha),
+                        2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0),
+                        a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha),
+                        (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha,
+                        -2.0 * ((a - 1.0) + (a + 1.0) * cosW0),
+                        (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+                    )
+                }
+                PeqFilterType.HIGH_SHELF -> {
+                    val a = 10.0.pow(gainDb / 40.0)
+                    val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
+                    val alphaS = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0)
+                    val twoSqrtAAlpha = 2.0 * sqrt(a) * alphaS
+                    pushSection(
+                        a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha),
+                        -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0),
+                        a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha),
+                        (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha,
+                        2.0 * ((a - 1.0) - (a + 1.0) * cosW0),
+                        (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+                    )
+                }
+                PeqFilterType.NOTCH -> {
+                    val cutDb = if (gainDb < -0.5) gainDb else -10.0
+                    val a = 10.0.pow(cutDb / 40.0)
+                    val notchAlpha = sinW0 / (2.0 * (q * 2.2).coerceAtLeast(1.8))
+                    pushSection(
+                        1.0 + notchAlpha * a, -2.0 * cosW0, 1.0 - notchAlpha * a,
+                        1.0 + notchAlpha / a, -2.0 * cosW0, 1.0 - notchAlpha / a
+                    )
+                }
+                PeqFilterType.BAND_PASS -> {
+                    val focusDb = if (abs(gainDb) >= 0.5) gainDb.coerceIn(-8.0, 8.0) else 3.0
+                    val a = 10.0.pow(focusDb / 40.0)
+                    val bpAlpha = sinW0 / (2.0 * (q * 1.35).coerceIn(0.5, 8.0))
+                    pushSection(
+                        1.0 + bpAlpha * a, -2.0 * cosW0, 1.0 - bpAlpha * a,
+                        1.0 + bpAlpha / a, -2.0 * cosW0, 1.0 - bpAlpha / a
+                    )
+                }
+            }
+        }
+
+        if (state.highPassCutoffHz in 20..120) {
+            val w0 = twoPiOverSr * state.highPassCutoffHz
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * 0.7071)
+            val halfPlus = (1.0 + cosW0) * 0.5
+            pushSection(halfPlus, -(1.0 + cosW0), halfPlus, 1.0 + alpha, -2.0 * cosW0, 1.0 - alpha)
+        }
+
+        if (state.lowPassCutoffHz in 8000 until 19500) {
+            val w0 = twoPiOverSr * state.lowPassCutoffHz
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * 0.7071)
+            val halfMinus = (1.0 - cosW0) * 0.5
+            pushSection(halfMinus, 1.0 - cosW0, halfMinus, 1.0 + alpha, -2.0 * cosW0, 1.0 - alpha)
+        }
+
+        val built = CompiledPeqSnapshot(state, sampleRate, count, coeffs)
+        compiledPeqCache = built
+        return built
+    }
+
+    private fun evalSnapshotAtFreq(snapshot: CompiledPeqSnapshot, freqHz: Double, sampleRate: Double): Float {
+        val count = snapshot.activeCount
+        if (count == 0) return 0f
+        val f = freqHz.coerceIn(18.0, sampleRate * 0.48)
+        val w = (2.0 * PI * f) / sampleRate
+        val cosW = cos(w)
+        val sinW = sin(w)
+        // 倍角恒等式：避免额外 2 次 cos(2w)/sin(2w) 超越函数调用
+        val cos2W = 2.0 * cosW * cosW - 1.0
+        val sin2W = 2.0 * sinW * cosW
+
+        val c = snapshot.coeffs
+        var magSqProd = 1.0
+        var totalDb = 0.0
+        var base = 0
+        val limit = count * 5
+        while (base < limit) {
+            val b0 = c[base]
+            val b1 = c[base + 1]
+            val b2 = c[base + 2]
+            val a1 = c[base + 3]
+            val a2 = c[base + 4]
+            val numRe = b0 + b1 * cosW + b2 * cos2W
+            val numIm = b1 * sinW + b2 * sin2W
+            val denRe = 1.0 + a1 * cosW + a2 * cos2W
+            val denIm = a1 * sinW + a2 * sin2W
+            val numSq = numRe * numRe + numIm * numIm
+            val denSq = denRe * denRe + denIm * denIm
+            val ratio = (numSq / if (denSq > 1e-18) denSq else 1e-18).coerceAtLeast(1e-12)
+            magSqProd *= ratio
+            if (magSqProd < 1e-100 || magSqProd > 1e100) {
+                totalDb += 10.0 * log10(magSqProd)
+                magSqProd = 1.0
+            }
+            base += 5
+        }
+        totalDb += 10.0 * log10(magSqProd.coerceAtLeast(1e-12))
+        return totalDb.toFloat().coerceIn(-15f, 15f)
+    }
+
+    /**
+     * 批量评估一组频率的 PEQ 综合幅频响应 (dB)，全频点复用同一份预编译 64-bit Biquad 系数快照。
+     */
+    fun evaluatePeqMagnitudesBatch(
+        freqsHz: DoubleArray,
+        state: AudioEffectState,
+        sampleRate: Double = 48000.0,
+        outDb: FloatArray = FloatArray(freqsHz.size)
+    ): FloatArray {
+        if (state.isAbBypassActive) {
+            outDb.fill(0f, 0, minOf(outDb.size, freqsHz.size))
+            return outDb
+        }
+        val snapshot = getOrBuildCompiledPeq(state, sampleRate)
+        val n = minOf(freqsHz.size, outDb.size)
+        if (snapshot.activeCount == 0) {
+            outDb.fill(0f, 0, n)
+            return outDb
+        }
+        for (i in 0 until n) {
+            outDb[i] = evalSnapshotAtFreq(snapshot, freqsHz[i], sampleRate)
+        }
+        return outDb
+    }
+
     /**
      * 精确计算级联二阶 Biquad 参量滤波器组在任意频率 `freqHz` (20Hz ~ 20kHz) 处的真实幅频响应 (dB)：
      * 完整体现每个频段的中心频率 `fc`、品质因数 `Q`、滤波器拓扑类型 (`PEAK` / `LOW_SHELF` / `HIGH_SHELF` / `NOTCH` / `BAND_PASS`)、
@@ -166,141 +377,8 @@ object AudioEffectManager {
         sampleRate: Double = 48000.0
     ): Float {
         if (state.isAbBypassActive) return 0f
-        val f = freqHz.coerceIn(18.0, sampleRate * 0.48)
-        val w = 2.0 * PI * f / sampleRate
-        val cosW = cos(w)
-        val cos2W = cos(2.0 * w)
-        val sinW = sin(w)
-        val sin2W = sin(2.0 * w)
-
-        fun biquadMagDb(b0: Double, b1: Double, b2: Double, a1: Double, a2: Double): Double {
-            val numRe = b0 + b1 * cosW + b2 * cos2W
-            val numIm = -(b1 * sinW + b2 * sin2W)
-            val denRe = 1.0 + a1 * cosW + a2 * cos2W
-            val denIm = -(a1 * sinW + a2 * sin2W)
-            val numSq = numRe * numRe + numIm * numIm
-            val denSq = (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
-            return 10.0 * log10((numSq / denSq).coerceAtLeast(1e-12))
-        }
-
-        var totalDb = 0.0
-        val gainsMb = state.tenBandLevels
-        val qs = state.tenBandQFactors
-        val centers = state.tenBandCenterHz
-        val types = state.tenBandFilterTypes
-
-        for (i in 0 until 10) {
-            val gainDb = (gainsMb.getOrElse(i) { 0 }) / 100.0
-            val fc = (centers.getOrElse(i) { DEFAULT_TEN_BAND_HZ[i] }).toDouble().coerceIn(20.0, sampleRate * 0.46)
-            val q = (qs.getOrElse(i) { 1.20f }).toDouble().coerceIn(0.25, 10.0)
-            val type = types.getOrElse(i) { PeqFilterType.PEAK }
-
-            if (type == PeqFilterType.PEAK || type == PeqFilterType.LOW_SHELF || type == PeqFilterType.HIGH_SHELF) {
-                if (abs(gainDb) < 0.03) continue
-            }
-
-            val w0 = 2.0 * PI * fc / sampleRate
-            val cosW0 = cos(w0)
-            val sinW0 = sin(w0)
-            val alpha = sinW0 / (2.0 * q)
-
-            var b0 = 1.0
-            var b1 = 0.0
-            var b2 = 0.0
-            var a0 = 1.0
-            var a1 = 0.0
-            var a2 = 0.0
-
-            when (type) {
-                PeqFilterType.PEAK -> {
-                    val A = 10.0.pow(gainDb / 40.0)
-                    b0 = 1.0 + alpha * A
-                    b1 = -2.0 * cosW0
-                    b2 = 1.0 - alpha * A
-                    a0 = 1.0 + alpha / A
-                    a1 = -2.0 * cosW0
-                    a2 = 1.0 - alpha / A
-                }
-                PeqFilterType.LOW_SHELF -> {
-                    val A = 10.0.pow(gainDb / 40.0)
-                    val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
-                    val alphaS = sinW0 / 2.0 * sqrt((A + 1.0 / A) * (1.0 / sSlope - 1.0) + 2.0)
-                    val twoSqrtAAlpha = 2.0 * sqrt(A) * alphaS
-                    b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha)
-                    b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0)
-                    b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha)
-                    a0 = (A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha
-                    a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0)
-                    a2 = (A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha
-                }
-                PeqFilterType.HIGH_SHELF -> {
-                    val A = 10.0.pow(gainDb / 40.0)
-                    val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
-                    val alphaS = sinW0 / 2.0 * sqrt((A + 1.0 / A) * (1.0 / sSlope - 1.0) + 2.0)
-                    val twoSqrtAAlpha = 2.0 * sqrt(A) * alphaS
-                    b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha)
-                    b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0)
-                    b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha)
-                    a0 = (A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha
-                    a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0)
-                    a2 = (A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha
-                }
-                PeqFilterType.NOTCH -> {
-                    // 陷波深度可随负向增益调节，默认至少 -12dB 窄带陷波
-                    val cutDb = if (gainDb < -0.5) gainDb else -10.0
-                    val A = 10.0.pow(cutDb / 40.0)
-                    val notchAlpha = sinW0 / (2.0 * (q * 2.2).coerceAtLeast(1.8))
-                    b0 = 1.0 + notchAlpha * A
-                    b1 = -2.0 * cosW0
-                    b2 = 1.0 - notchAlpha * A
-                    a0 = 1.0 + notchAlpha / A
-                    a1 = -2.0 * cosW0
-                    a2 = 1.0 - notchAlpha / A
-                }
-                PeqFilterType.BAND_PASS -> {
-                    val focusDb = if (kotlin.math.abs(gainDb) >= 0.5) gainDb.coerceIn(-8.0, 8.0) else 3.0
-                    val A = 10.0.pow(focusDb / 40.0)
-                    val bpAlpha = sinW0 / (2.0 * (q * 1.35).coerceIn(0.5, 8.0))
-                    b0 = 1.0 + bpAlpha * A
-                    b1 = -2.0 * cosW0
-                    b2 = 1.0 - bpAlpha * A
-                    a0 = 1.0 + bpAlpha / A
-                    a1 = -2.0 * cosW0
-                    a2 = 1.0 - bpAlpha / A
-                }
-            }
-            totalDb += biquadMagDb(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
-
-        // 高通滤波 (HPF) 频响叠加
-        if (state.highPassCutoffHz in 20..120) {
-            val w0 = 2.0 * PI * state.highPassCutoffHz / sampleRate
-            val cosW0 = cos(w0)
-            val alpha = sin(w0) / (2.0 * 0.7071)
-            val b0 = (1.0 + cosW0) / 2.0
-            val b1 = -(1.0 + cosW0)
-            val b2 = (1.0 + cosW0) / 2.0
-            val a0 = 1.0 + alpha
-            val a1 = -2.0 * cosW0
-            val a2 = 1.0 - alpha
-            totalDb += biquadMagDb(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
-
-        // 低通滤波 (LPF) 频响叠加
-        if (state.lowPassCutoffHz in 8000 until 19500) {
-            val w0 = 2.0 * PI * state.lowPassCutoffHz / sampleRate
-            val cosW0 = cos(w0)
-            val alpha = sin(w0) / (2.0 * 0.7071)
-            val b0 = (1.0 - cosW0) / 2.0
-            val b1 = 1.0 - cosW0
-            val b2 = (1.0 - cosW0) / 2.0
-            val a0 = 1.0 + alpha
-            val a1 = -2.0 * cosW0
-            val a2 = 1.0 - alpha
-            totalDb += biquadMagDb(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
-
-        return totalDb.toFloat().coerceIn(-15f, 15f)
+        val snapshot = getOrBuildCompiledPeq(state, sampleRate)
+        return evalSnapshotAtFreq(snapshot, freqHz, sampleRate)
     }
 
     @Volatile
@@ -328,7 +406,7 @@ object AudioEffectManager {
                 isAbBypassActive = false
             )
             applyCurrentState()
-            saveToPrefs()
+            saveToPrefs(immediate = true)
             return
         }
         val targetPreset = when {
@@ -345,13 +423,13 @@ object AudioEffectManager {
                 isAbBypassActive = false
             )
             applyCurrentState()
-            saveToPrefs()
+            saveToPrefs(immediate = true)
         } else if (cur.currentPreset == EffectPreset.OFF) {
             setPreset(targetPreset)
         } else {
             _state.value = cur.copy(isEnabled = true, currentPreset = targetPreset, isAbBypassActive = false)
             applyCurrentState()
-            saveToPrefs()
+            saveToPrefs(immediate = true)
         }
     }
 
@@ -392,7 +470,7 @@ object AudioEffectManager {
             tenBandFilterTypes = if (preset == EffectPreset.CUSTOM) cur.tenBandFilterTypes else DEFAULT_TEN_BAND_TYPES
         )
         applyCurrentState()
-        saveToPrefs()
+        saveToPrefs(immediate = true)
     }
 
     /**
@@ -417,7 +495,7 @@ object AudioEffectManager {
             isAbBypassActive = false
         )
         applyCurrentState()
-        saveToPrefs()
+        saveToPrefs(immediate = true)
     }
 
     fun resetCurrentPresetToDefault() {
@@ -581,7 +659,7 @@ object AudioEffectManager {
         )
         val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }.plus(newSlot).sortedBy { it.slotIndex }
         _state.value = cur.copy(customPeqSlots = updated)
-        saveToPrefs()
+        saveToPrefs(immediate = true)
     }
 
     fun loadCustomPeqSlot(slotIndex: Int): Boolean {
@@ -602,7 +680,7 @@ object AudioEffectManager {
             lowPassCutoffHz = slot.lowPassHz
         )
         applyCurrentState()
-        saveToPrefs()
+        saveToPrefs(immediate = true)
         return true
     }
 
@@ -616,7 +694,7 @@ object AudioEffectManager {
         val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }
         _state.value = cur.copy(customPeqSlots = updated)
         prefs?.edit()?.remove("peq_custom_slot_$idx")?.apply()
-        saveToPrefs()
+        saveToPrefs(immediate = true)
         return existed
     }
 
@@ -631,7 +709,7 @@ object AudioEffectManager {
             ?.remove("peq_custom_slot_1")
             ?.remove("peq_custom_slot_2")
             ?.apply()
-        saveToPrefs()
+        saveToPrefs(immediate = true)
     }
 
     fun setBassBoostStrength(strength: Int) {
@@ -1216,20 +1294,66 @@ object AudioEffectManager {
         dspConfigVersion.incrementAndGet()
     }
 
-    private fun saveToPrefs() {
+    @Volatile
+    private var prefsSaveDebounceJob: Job? = null
+
+    private fun appendFixed2(sb: StringBuilder, value: Float) {
+        val scaled = (value * 100f).roundToInt()
+        val absScaled = if (scaled < 0) {
+            sb.append('-')
+            -scaled
+        } else scaled
+        sb.append(absScaled / 100)
+        sb.append('.')
+        val frac = absScaled % 100
+        if (frac < 10) sb.append('0')
+        sb.append(frac)
+    }
+
+    private fun appendFixed1(sb: StringBuilder, value: Float) {
+        val scaled = (value * 10f).roundToInt()
+        val absScaled = if (scaled < 0) {
+            sb.append('-')
+            -scaled
+        } else scaled
+        sb.append(absScaled / 10)
+        sb.append('.')
+        sb.append(absScaled % 10)
+    }
+
+    private fun saveToPrefs(immediate: Boolean = false) {
+        if (prefs == null) return
+        if (immediate) {
+            prefsSaveDebounceJob?.cancel()
+            prefsSaveDebounceJob = null
+            commitStateToPrefsNow()
+            return
+        }
+        prefsSaveDebounceJob?.cancel()
+        prefsSaveDebounceJob = ioScope.launch {
+            delay(250L)
+            commitStateToPrefsNow()
+        }
+    }
+
+    private fun commitStateToPrefsNow() {
         val p = prefs ?: return
         val s = _state.value
-        val tenBandsSerialized = (0 until 10).joinToString(",") { idx ->
-            (s.tenBandLevels.getOrNull(idx) ?: 0).coerceIn(-1000, 1000).toString()
-        }
-        val qsSerialized = (0 until 10).joinToString(",") { idx ->
-            String.format(java.util.Locale.US, "%.2f", (s.tenBandQFactors.getOrNull(idx) ?: 1.20f).coerceIn(0.30f, 8.00f))
-        }
-        val hzSerialized = (0 until 10).joinToString(",") { idx ->
-            String.format(java.util.Locale.US, "%.1f", (s.tenBandCenterHz.getOrNull(idx) ?: DEFAULT_TEN_BAND_HZ[idx]).coerceIn(20f, 20000f))
-        }
-        val typesSerialized = (0 until 10).joinToString(",") { idx ->
-            (s.tenBandFilterTypes.getOrNull(idx) ?: PeqFilterType.PEAK).name
+        val tenBandsSb = StringBuilder(64)
+        val qsSb = StringBuilder(64)
+        val hzSb = StringBuilder(64)
+        val typesSb = StringBuilder(96)
+        for (idx in 0 until 10) {
+            if (idx > 0) {
+                tenBandsSb.append(',')
+                qsSb.append(',')
+                hzSb.append(',')
+                typesSb.append(',')
+            }
+            tenBandsSb.append((s.tenBandLevels.getOrNull(idx) ?: 0).coerceIn(-1000, 1000))
+            appendFixed2(qsSb, (s.tenBandQFactors.getOrNull(idx) ?: 1.20f).coerceIn(0.30f, 8.00f))
+            appendFixed1(hzSb, (s.tenBandCenterHz.getOrNull(idx) ?: DEFAULT_TEN_BAND_HZ[idx]).coerceIn(20f, 20000f))
+            typesSb.append((s.tenBandFilterTypes.getOrNull(idx) ?: PeqFilterType.PEAK).name)
         }
         val editor = p.edit()
             .putBoolean("effect_enabled_v2", s.isEnabled)
@@ -1260,25 +1384,40 @@ object AudioEffectManager {
             .putInt("peq_hpf_v3", s.highPassCutoffHz)
             .putInt("peq_lpf_v3", s.lowPassCutoffHz)
             .putString("bands_v2", serializeBands(s.bandLevels))
-            .putString("ten_bands_v3", tenBandsSerialized)
-            .putString("ten_band_qs_v3", qsSerialized)
-            .putString("ten_band_hz_v3", hzSerialized)
-            .putString("ten_band_types_v3", typesSerialized)
+            .putString("ten_bands_v3", tenBandsSb.toString())
+            .putString("ten_band_qs_v3", qsSb.toString())
+            .putString("ten_band_hz_v3", hzSb.toString())
+            .putString("ten_band_types_v3", typesSb.toString())
 
+        val slotSb = StringBuilder(256)
         for (slotIdx in 0..2) {
             val slot = s.customPeqSlots.firstOrNull { it.slotIndex == slotIdx }
             if (slot != null) {
-                val serializedSlot = listOf(
-                    slot.name.replace("|", " "),
-                    slot.tenBandLevels.joinToString(","),
-                    slot.tenBandQFactors.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) },
-                    slot.tenBandCenterHz.joinToString(",") { String.format(java.util.Locale.US, "%.1f", it) },
-                    slot.tenBandFilterTypes.joinToString(",") { it.name },
-                    slot.preampGainDb.toString(),
-                    slot.highPassHz.toString(),
-                    slot.lowPassHz.toString()
-                ).joinToString("|")
-                editor.putString("peq_custom_slot_$slotIdx", serializedSlot)
+                slotSb.setLength(0)
+                slotSb.append(slot.name.replace('|', ' ')).append('|')
+                for (i in slot.tenBandLevels.indices) {
+                    if (i > 0) slotSb.append(',')
+                    slotSb.append(slot.tenBandLevels[i])
+                }
+                slotSb.append('|')
+                for (i in slot.tenBandQFactors.indices) {
+                    if (i > 0) slotSb.append(',')
+                    appendFixed2(slotSb, slot.tenBandQFactors[i])
+                }
+                slotSb.append('|')
+                for (i in slot.tenBandCenterHz.indices) {
+                    if (i > 0) slotSb.append(',')
+                    appendFixed1(slotSb, slot.tenBandCenterHz[i])
+                }
+                slotSb.append('|')
+                for (i in slot.tenBandFilterTypes.indices) {
+                    if (i > 0) slotSb.append(',')
+                    slotSb.append(slot.tenBandFilterTypes[i].name)
+                }
+                slotSb.append('|').append(slot.preampGainDb)
+                    .append('|').append(slot.highPassHz)
+                    .append('|').append(slot.lowPassHz)
+                editor.putString("peq_custom_slot_$slotIdx", slotSb.toString())
             } else {
                 editor.remove("peq_custom_slot_$slotIdx")
             }

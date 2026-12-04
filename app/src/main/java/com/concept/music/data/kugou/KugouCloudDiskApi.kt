@@ -581,91 +581,134 @@ suspend fun MusicApiRepository.fillMissingCloudDiskCovers(
 ) = coroutineScope {
     val missing = items.filter { !isValidCloudCoverUrl(it.coverUrl) }.take(maxBatchCount)
     if (missing.isEmpty()) return@coroutineScope
-    val gate = Semaphore(4)
     val patches = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
-    missing.map { target ->
-        async {
-            gate.withPermit {
-                val baseSong = target.toSong()
-                var resolvedCover = ""
-                var resolvedAlbum = target.album.trim()
-                var resolvedAlbumId = target.albumId.trim().takeIf { it != "0" }.orEmpty()
 
-                val privSong = suspendRunCatching {
-                    enrichSongsPrivilegeLite(listOf(baseSong)).firstOrNull()
-                }.getOrNull()
-                if (privSong != null) {
-                    if (isValidCloudCoverUrl(privSong.coverUrl)) resolvedCover = privSong.coverUrl
-                    val privAlbum = cleanResolvedAlbumName(privSong.album).takeIf { it != "我的音乐云盘" }.orEmpty()
-                    if (resolvedAlbum.isBlank() && privAlbum.isNotBlank()) resolvedAlbum = privAlbum
-                    if (resolvedAlbumId.isBlank()) resolvedAlbumId = privSong.albumId.trim().takeIf { it != "0" }.orEmpty()
-                }
+    // 1. 先一次性批量拉取全部缺封面云盘曲目的权限/封面元数据，将 40 次单首 HTTP 压缩为 1~2 次批量请求
+    val baseSongs = missing.map { it.toSong() }
+    val batchEnrichedPriv = suspendRunCatching {
+        enrichSongsPrivilegeLite(baseSongs)
+    }.getOrDefault(baseSongs)
+    val privByHash = HashMap<String, Song>(batchEnrichedPriv.size * 2)
+    for (s in batchEnrichedPriv) {
+        val h = s.hash.trim().lowercase(Locale.ROOT)
+        if (h.isNotEmpty()) privByHash[h] = s
+    }
 
-                if (resolvedCover.isBlank() || resolvedAlbum.isBlank()) {
-                    val albumBatch = suspendRunCatching {
-                        enrichSongsAlbumNamesBatch(listOf(privSong ?: baseSong)).firstOrNull()
-                    }.getOrNull()
-                    if (albumBatch != null) {
-                        if (resolvedCover.isBlank() && isValidCloudCoverUrl(albumBatch.coverUrl)) {
-                            resolvedCover = albumBatch.coverUrl
+    // 2. 对仍缺封面或专辑名的曲目再做一次性批量专辑补全
+    val stillNeedAlbumSongs = ArrayList<Song>()
+    val workingSongs = ArrayList<Song>(missing.size)
+    for (i in missing.indices) {
+        val target = missing[i]
+        val privSong = privByHash[target.hash.trim().lowercase(Locale.ROOT)] ?: baseSongs[i]
+        workingSongs.add(privSong)
+        val hasCover = isValidCloudCoverUrl(privSong.coverUrl)
+        val hasAlbum = target.album.trim().isNotBlank() ||
+            cleanResolvedAlbumName(privSong.album).takeIf { it != "我的音乐云盘" }.orEmpty().isNotBlank()
+        if (!hasCover || !hasAlbum) {
+            stillNeedAlbumSongs.add(privSong)
+        }
+    }
+    val albumByHash = HashMap<String, Song>(stillNeedAlbumSongs.size * 2)
+    if (stillNeedAlbumSongs.isNotEmpty()) {
+        val batchAlbums = suspendRunCatching {
+            enrichSongsAlbumNamesBatch(stillNeedAlbumSongs)
+        }.getOrDefault(emptyList())
+        for (s in batchAlbums) {
+            val h = s.hash.trim().lowercase(Locale.ROOT)
+            if (h.isNotEmpty()) albumByHash[h] = s
+        }
+    }
+
+    // 3. 仅对批量补全后仍无封面的极少数曲目并发做 albumDetail / 搜索兜底
+    val fallbackQueue = ArrayList<Triple<CloudSongItem, String, String>>()
+    for (i in missing.indices) {
+        val target = missing[i]
+        val hKey = target.hash.trim().lowercase(Locale.ROOT)
+        val privSong = privByHash[hKey]
+        val albumSong = albumByHash[hKey]
+        var resolvedCover = ""
+        var resolvedAlbum = target.album.trim()
+        var resolvedAlbumId = target.albumId.trim().takeIf { it != "0" }.orEmpty()
+
+        if (privSong != null) {
+            if (isValidCloudCoverUrl(privSong.coverUrl)) resolvedCover = privSong.coverUrl
+            val privAlbum = cleanResolvedAlbumName(privSong.album).takeIf { it != "我的音乐云盘" }.orEmpty()
+            if (resolvedAlbum.isBlank() && privAlbum.isNotBlank()) resolvedAlbum = privAlbum
+            if (resolvedAlbumId.isBlank()) resolvedAlbumId = privSong.albumId.trim().takeIf { it != "0" }.orEmpty()
+        }
+        if (albumSong != null) {
+            if (resolvedCover.isBlank() && isValidCloudCoverUrl(albumSong.coverUrl)) resolvedCover = albumSong.coverUrl
+            val bAlbum = cleanResolvedAlbumName(albumSong.album).takeIf { it != "我的音乐云盘" }.orEmpty()
+            if (resolvedAlbum.isBlank() && bAlbum.isNotBlank()) resolvedAlbum = bAlbum
+            if (resolvedAlbumId.isBlank()) resolvedAlbumId = albumSong.albumId.trim().takeIf { it != "0" }.orEmpty()
+        }
+
+        if (isValidCloudCoverUrl(resolvedCover)) {
+            patches[cloudSongDedupKey(target)] = resolvedCover to resolvedAlbum
+        } else {
+            fallbackQueue.add(Triple(target, resolvedAlbum, resolvedAlbumId))
+        }
+    }
+
+    if (fallbackQueue.isNotEmpty()) {
+        val gate = Semaphore(4)
+        fallbackQueue.map { (target, initAlbum, resolvedAlbumId) ->
+            async {
+                gate.withPermit {
+                    var resolvedCover = ""
+                    var resolvedAlbum = initAlbum
+                    if (resolvedAlbumId.isNotBlank()) {
+                        val detail = suspendRunCatching { albumDetail(resolvedAlbumId) }.getOrNull()
+                        if (detail != null) {
+                            if (isValidCloudCoverUrl(detail.coverUrl)) resolvedCover = detail.coverUrl
+                            val dAlbum = cleanResolvedAlbumName(detail.name)
+                            if (resolvedAlbum.isBlank() && dAlbum.isNotBlank()) resolvedAlbum = dAlbum
                         }
-                        val bAlbum = cleanResolvedAlbumName(albumBatch.album).takeIf { it != "我的音乐云盘" }.orEmpty()
-                        if (resolvedAlbum.isBlank() && bAlbum.isNotBlank()) resolvedAlbum = bAlbum
-                        if (resolvedAlbumId.isBlank()) resolvedAlbumId = albumBatch.albumId.trim().takeIf { it != "0" }.orEmpty()
                     }
-                }
 
-                if (resolvedCover.isBlank() && resolvedAlbumId.isNotBlank()) {
-                    val detail = suspendRunCatching { albumDetail(resolvedAlbumId) }.getOrNull()
-                    if (detail != null) {
-                        if (isValidCloudCoverUrl(detail.coverUrl)) resolvedCover = detail.coverUrl
-                        val dAlbum = cleanResolvedAlbumName(detail.name)
-                        if (resolvedAlbum.isBlank() && dAlbum.isNotBlank()) resolvedAlbum = dAlbum
-                    }
-                }
-
-                // 兜底：上传的本地音频若因重新编码/修改标签而未命中 MD5 官方库，按「歌手 + 歌名」精确检索封面
-                if (resolvedCover.isBlank()) {
-                    val cleanTitle = extractBaseSongTitle(target.title).ifBlank { target.title.trim() }
-                    val cleanArtist = target.artist.trim().takeIf {
-                        it.isNotBlank() && it != "云盘曲目" && it != "未知歌手"
-                    }.orEmpty()
-                    if (cleanTitle.isNotBlank() && cleanTitle != "未命名云盘曲目" && cleanTitle != "未知歌曲") {
-                        val query = "$cleanArtist $cleanTitle".trim()
-                        val searchHits = suspendRunCatching {
-                            searchSongs(query, page = 1, pageSize = 5).songs
-                        }.getOrDefault(emptyList())
-                        val normTargetTitle = cleanTitle.lowercase(Locale.ROOT)
-                        val normTargetArtist = cleanArtist.lowercase(Locale.ROOT)
-                        val best = searchHits.firstOrNull { cand ->
-                            if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
-                            val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
-                            val titleMatch = cTitle == normTargetTitle ||
-                                (normTargetTitle.length >= 2 && (cTitle.contains(normTargetTitle) || normTargetTitle.contains(cTitle)))
-                            val artistMatch = normTargetArtist.isBlank() ||
-                                cand.artist.lowercase(Locale.ROOT).contains(normTargetArtist) ||
-                                normTargetArtist.contains(cand.artist.lowercase(Locale.ROOT))
-                            titleMatch && artistMatch
-                        } ?: searchHits.firstOrNull { cand ->
-                            if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
-                            val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
-                            cTitle == normTargetTitle
-                        }
-                        if (best != null) {
-                            resolvedCover = best.coverUrl
-                            if (resolvedAlbum.isBlank()) {
-                                resolvedAlbum = cleanResolvedAlbumName(best.album)
+                    // 兜底：上传的本地音频若因重新编码/修改标签而未命中 MD5 官方库，按「歌手 + 歌名」精确检索封面
+                    if (resolvedCover.isBlank()) {
+                        val cleanTitle = extractBaseSongTitle(target.title).ifBlank { target.title.trim() }
+                        val cleanArtist = target.artist.trim().takeIf {
+                            it.isNotBlank() && it != "云盘曲目" && it != "未知歌手"
+                        }.orEmpty()
+                        if (cleanTitle.isNotBlank() && cleanTitle != "未命名云盘曲目" && cleanTitle != "未知歌曲") {
+                            val query = "$cleanArtist $cleanTitle".trim()
+                            val searchHits = suspendRunCatching {
+                                searchSongs(query, page = 1, pageSize = 5).songs
+                            }.getOrDefault(emptyList())
+                            val normTargetTitle = cleanTitle.lowercase(Locale.ROOT)
+                            val normTargetArtist = cleanArtist.lowercase(Locale.ROOT)
+                            val best = searchHits.firstOrNull { cand ->
+                                if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
+                                val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
+                                val titleMatch = cTitle == normTargetTitle ||
+                                    (normTargetTitle.length >= 2 && (cTitle.contains(normTargetTitle) || normTargetTitle.contains(cTitle)))
+                                val artistMatch = normTargetArtist.isBlank() ||
+                                    cand.artist.lowercase(Locale.ROOT).contains(normTargetArtist) ||
+                                    normTargetArtist.contains(cand.artist.lowercase(Locale.ROOT))
+                                titleMatch && artistMatch
+                            } ?: searchHits.firstOrNull { cand ->
+                                if (!isValidCloudCoverUrl(cand.coverUrl)) return@firstOrNull false
+                                val cTitle = extractBaseSongTitle(cand.title).ifBlank { cand.title.trim() }.lowercase(Locale.ROOT)
+                                cTitle == normTargetTitle
+                            }
+                            if (best != null) {
+                                resolvedCover = best.coverUrl
+                                if (resolvedAlbum.isBlank()) {
+                                    resolvedAlbum = cleanResolvedAlbumName(best.album)
+                                }
                             }
                         }
                     }
-                }
 
-                if (isValidCloudCoverUrl(resolvedCover) || resolvedAlbum.isNotBlank()) {
-                    patches[cloudSongDedupKey(target)] = resolvedCover to resolvedAlbum
+                    if (isValidCloudCoverUrl(resolvedCover) || resolvedAlbum.isNotBlank()) {
+                        patches[cloudSongDedupKey(target)] = resolvedCover to resolvedAlbum
+                    }
                 }
             }
-        }
-    }.awaitAll()
+        }.awaitAll()
+    }
     if (patches.isNotEmpty()) {
         onPatch(patches.toMap())
     }

@@ -92,18 +92,30 @@ object LocalBlacklistFilter {
         if (blockedSongHashes.isEmpty() && blockedSongMixIds.isEmpty() &&
             blockedArtistIds.isEmpty() && blockedArtistNames.isEmpty()
         ) return false
-        val hashes = listOf(song.hash, song.hash128, song.mp3Hash128, song.hash320, song.hashFlac, song.hashHiRes)
-        if (hashes.any { it.isNotBlank() && it.trim().lowercase(Locale.ROOT) in blockedSongHashes }) {
-            return true
+        if (blockedSongHashes.isNotEmpty()) {
+            fun hitHash(raw: String): Boolean {
+                val clean = raw.trim()
+                return clean.isNotEmpty() && clean.lowercase(Locale.ROOT) in blockedSongHashes
+            }
+            if (hitHash(song.hash) || hitHash(song.hash128) || hitHash(song.mp3Hash128) ||
+                hitHash(song.hash320) || hitHash(song.hashFlac) || hitHash(song.hashHiRes)
+            ) return true
         }
-        val mix = song.mixSongId.trim()
-        if (mix.isNotEmpty() && mix in blockedSongMixIds) return true
-        if (song.albumAudioId > 0L && song.albumAudioId.toString() in blockedSongMixIds) return true
-        val aid = song.artistId.trim()
-        if (aid.isNotEmpty() && aid in blockedArtistIds) return true
+        if (blockedSongMixIds.isNotEmpty()) {
+            val mix = song.mixSongId.trim()
+            if (mix.isNotEmpty() && mix in blockedSongMixIds) return true
+            if (song.albumAudioId > 0L && song.albumAudioId.toString() in blockedSongMixIds) return true
+        }
+        if (blockedArtistIds.isNotEmpty()) {
+            val aid = song.artistId.trim()
+            if (aid.isNotEmpty() && aid in blockedArtistIds) return true
+        }
         if (blockedArtistNames.isNotEmpty() && song.artist.isNotBlank()) {
-            val singers = song.artist.split("、", "/", ",", "&").map { it.trim().lowercase(Locale.ROOT) }
-            if (singers.any { it.isNotEmpty() && it in blockedArtistNames }) return true
+            val singers = com.concept.music.data.recommendation.PersonalTasteProfileRepository
+                .splitNormalizedArtistsLower(song.artist)
+            for (i in 0 until singers.size) {
+                if (singers[i] in blockedArtistNames) return true
+            }
         }
         return false
     }

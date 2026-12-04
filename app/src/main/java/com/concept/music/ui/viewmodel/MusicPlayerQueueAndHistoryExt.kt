@@ -953,11 +953,18 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
                 lastSerializedQueueJson = it
             }
         }
-        val recentJson = gson.toJson(
-            snapshot.recentQueues.take(5).map { rq ->
-                rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") })
+        val recentJson = if (snapshot.recentQueues === lastSerializedRecentQueuesRef && lastSerializedRecentQueuesJson.isNotBlank()) {
+            lastSerializedRecentQueuesJson
+        } else {
+            gson.toJson(
+                snapshot.recentQueues.take(5).map { rq ->
+                    rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") })
+                }
+            ).also {
+                lastSerializedRecentQueuesRef = snapshot.recentQueues
+                lastSerializedRecentQueuesJson = it
             }
-        )
+        }
         putString("cover_style", snapshot.coverStyle.name)
         putString("player_bg_style", snapshot.playerBackgroundStyle.name)
         putBoolean("dynamic_cover_accent_enabled", snapshot.dynamicCoverAccentEnabled)
@@ -1004,13 +1011,21 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
         } else {
             remove("saved_current_song_json_$userScopeKey")
         }
-        PlaybackCoordinator.writePersistedQueuePayloadsInIo(
-            context = appCtx,
-            editor = this,
-            userScopeKey = userScopeKey,
-            queueJson = queueJson,
-            recentJson = recentJson
-        )
+        val queuePayloadsChanged = queueJson != lastWrittenQueueJson ||
+            recentJson != lastWrittenRecentJson ||
+            userScopeKey != lastWrittenQueueUserKey
+        if (queuePayloadsChanged) {
+            PlaybackCoordinator.writePersistedQueuePayloadsInIo(
+                context = appCtx,
+                editor = this,
+                userScopeKey = userScopeKey,
+                queueJson = queueJson,
+                recentJson = recentJson
+            )
+            lastWrittenQueueJson = queueJson
+            lastWrittenRecentJson = recentJson
+            lastWrittenQueueUserKey = userScopeKey
+        }
         putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
         putLong("saved_position_ms_$userScopeKey", latestPos)
         putString("saved_active_queue_id", snapshot.activeQueueId)

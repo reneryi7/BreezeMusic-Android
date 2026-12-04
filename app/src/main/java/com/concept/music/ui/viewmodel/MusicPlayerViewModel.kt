@@ -158,6 +158,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     internal var lastSerializedQueueJson: String = "[]"
     @Volatile
+    internal var lastSerializedRecentQueuesRef: List<SavedPlayQueue>? = null
+    @Volatile
+    internal var lastSerializedRecentQueuesJson: String = "[]"
+    @Volatile
+    internal var lastWrittenQueueJson: String? = null
+    @Volatile
+    internal var lastWrittenRecentJson: String? = null
+    @Volatile
+    internal var lastWrittenQueueUserKey: String? = null
+    @Volatile
     internal var isAppInForeground: Boolean = true
     internal var lastWidgetSongId: String = ""
     internal var lastCloudHandoffSongId: String = ""
@@ -317,7 +327,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 applyTransientCarAudioFocusMode(mode)
             }
         }
-        com.concept.music.service.CarSessionManager.init(context)
+        // 车载会话初始化与蓝牙路由快照检查移出主线程冷启动路径，消除首帧 SharedPreferences/Binder 同步阻塞
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.concept.music.service.CarSessionManager.init(context) }
+        }
         viewModelScope.launch {
             com.concept.music.service.CarSessionManager.state.collect { car ->
                 val active = com.concept.music.service.CarSessionManager.isPhoneCarFeatureSupported() && car.isCarModeActive
@@ -462,11 +475,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        // 立即回补同步一次蓝牙音频路由状态，消除冷启动时 Service 先于/晚于 ViewModel 初始化的竞态窗口
-        val initialBtConnected = PlaybackService.refreshBluetoothConnectionSnapshot(context)
-        if (mutableState.value.isBluetoothAudioConnected != initialBtConnected) {
-            mutableState.update { it.copy(isBluetoothAudioConnected = initialBtConnected) }
-            syncEffectiveLyricOffsetToBridge()
+        // 异步回补同步一次蓝牙音频路由状态，消除冷启动主线程 AudioManager Binder IPC 阻塞与竞态窗口
+        viewModelScope.launch(Dispatchers.IO) {
+            val initialBtConnected = runCatching {
+                PlaybackService.refreshBluetoothConnectionSnapshot(context)
+            }.getOrDefault(false)
+            if (mutableState.value.isBluetoothAudioConnected != initialBtConnected) {
+                mutableState.update { it.copy(isBluetoothAudioConnected = initialBtConnected) }
+                withContext(Dispatchers.Main) {
+                    syncEffectiveLyricOffsetToBridge()
+                }
+            }
         }
         viewModelScope.launch {
             PlaybackService.sleepTimerState.collect { svcSleep ->

@@ -414,7 +414,8 @@ internal fun LibraryViewModel.addSongsToPlaylistBatchImpl(
             publishCloudPlaylists(uid, updatedCloud, persistToCache = true)
             val cached = VipManager.discoverCache.getPlaylistSongs(targetPlaylist.id)
             if (cached.isNotEmpty()) {
-                val newOnes = cloudSongs.filter { s -> cached.none { isSameSong(it, s) } }
+                val cachedIdx = com.concept.music.data.repository.SongIdentityIndex.fromSongs(cached)
+                val newOnes = cloudSongs.filter { s -> !cachedIdx.contains(s) }
                 if (newOnes.isNotEmpty()) {
                     VipManager.discoverCache.savePlaylistSongs(targetPlaylist.id, newOnes + cached)
                 }
@@ -434,7 +435,8 @@ internal fun LibraryViewModel.addSongsToPlaylistBatchImpl(
         ) {
             val curCloudOnly = _librarySongs.value.filterNot { it.isLocalSong }
             val newCloudOnes = if (cloudAdded > 0) {
-                cloudSongs.filter { s -> curCloudOnly.none { isSameSong(it, s) } }
+                val curCloudIdx = com.concept.music.data.repository.SongIdentityIndex.fromSongs(curCloudOnly)
+                cloudSongs.filter { s -> !curCloudIdx.contains(s) }
             } else emptyList()
             val updatedCloudTracks = newCloudOnes + curCloudOnly
             _librarySongs.value = VipManager.localPlaylists.mergeCloudAndAttachedLocalTracks(
@@ -614,15 +616,17 @@ internal fun LibraryViewModel.removeSongsFromPlaylistBatchImpl(
             }.getOrDefault(false)
         } else false
 
+        val localRemoveIdx = if (localRemoved > 0) com.concept.music.data.repository.SongIdentityIndex.fromSongs(localSongs) else com.concept.music.data.repository.SongIdentityIndex.EMPTY
+        val cloudRemoveIdx = if (cloudRemovedOk) com.concept.music.data.repository.SongIdentityIndex.fromSongs(cloudSongs) else com.concept.music.data.repository.SongIdentityIndex.EMPTY
         val shouldRemove: (Song) -> Boolean = { candidate ->
-            (localRemoved > 0 && localSongs.any { isSameSong(it, candidate) }) ||
-                (cloudRemovedOk && cloudSongs.any { isSameSong(it, candidate) })
+            (localRemoved > 0 && localRemoveIdx.contains(candidate)) ||
+                (cloudRemovedOk && cloudRemoveIdx.contains(candidate))
         }
 
         if (localRemoved > 0 || cloudRemovedOk) {
             _librarySongs.value = _librarySongs.value.filterNot(shouldRemove)
             if (targetPlaylist.isLiked && cloudRemovedOk) {
-                _likedSongs.value = _likedSongs.value.filterNot { c -> cloudSongs.any { isSameSong(it, c) } }
+                _likedSongs.value = _likedSongs.value.filterNot { c -> cloudRemoveIdx.contains(c) }
                 VipManager.discoverCache.saveLikedSongs(uid, _likedSongs.value)
             }
             if (cloudRemovedOk) {
@@ -634,7 +638,7 @@ internal fun LibraryViewModel.removeSongsFromPlaylistBatchImpl(
                 publishCloudPlaylists(uid, updatedCloud, persistToCache = true)
                 val cached = VipManager.discoverCache.getPlaylistSongs(targetPlaylist.id)
                 val remainingCached = if (cached.isNotEmpty()) {
-                    cached.filterNot { c -> cloudSongs.any { isSameSong(it, c) } }.also {
+                    cached.filterNot { c -> cloudRemoveIdx.contains(c) }.also {
                         VipManager.discoverCache.savePlaylistSongs(targetPlaylist.id, it, allowEmpty = true)
                     }
                 } else emptyList()

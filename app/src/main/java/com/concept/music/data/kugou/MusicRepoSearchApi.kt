@@ -415,9 +415,27 @@ internal suspend fun MusicApiRepository.searchSuggestImpl(keyword: String): List
     }
 }
 
+private fun isSearchTokenCleanChar(ch: Char): Boolean {
+    if (ch.isWhitespace()) return true
+    return when (ch) {
+        '《', '》', '〈', '〉', '「', '」', '『', '』', '【', '】',
+        '(', ')', '（', '）', '[', ']', '"', '\'', '“', '”', '‘', '’',
+        '·', '-', '_', ':', '：', ',', '，', '.', '。', '!', '！', '?', '？', '/', '\\' -> true
+        else -> false
+    }
+}
+
 internal fun MusicApiRepository.normalizeSearchTokenImpl(raw: String): String {
-    return raw.trim().lowercase()
-        .replace(SEARCH_TOKEN_CLEAN_REGEX, "")
+    val len = raw.length
+    if (len == 0) return ""
+    val sb = StringBuilder(len)
+    for (i in 0 until len) {
+        val ch = raw[i]
+        if (!isSearchTokenCleanChar(ch)) {
+            sb.append(ch.lowercaseChar())
+        }
+    }
+    return sb.toString()
 }
 
 /**
@@ -494,17 +512,63 @@ internal fun MusicApiRepository.extractBaseAlbumNameImpl(rawAlbumName: String): 
 }
 
 internal fun MusicApiRepository.extractBaseSongTitleImpl(rawTitle: String): String {
-    val bookMatch = SEARCH_BOOK_TITLE_REGEX.find(rawTitle)
-    val baseCandidate = if (bookMatch != null && bookMatch.groupValues[1].isNotBlank()) {
-        bookMatch.groupValues[1]
-    } else {
-        rawTitle
+    val len = rawTitle.length
+    if (len == 0) return ""
+
+    // 1. 书名号提取（仅含 '《' 时才扫描，零正则）
+    var candStart = 0
+    var candEnd = len
+    val bookOpen = rawTitle.indexOf('《')
+    if (bookOpen >= 0) {
+        val bookClose = rawTitle.indexOf('》', bookOpen + 1)
+        if (bookClose > bookOpen + 1) {
+            var hasNonWs = false
+            for (k in (bookOpen + 1) until bookClose) {
+                if (!rawTitle[k].isWhitespace()) {
+                    hasNonWs = true
+                    break
+                }
+            }
+            if (hasNonWs) {
+                candStart = bookOpen + 1
+                candEnd = bookClose
+            }
+        }
     }
-    val stripped = baseCandidate
-        .replace(SEARCH_SONG_MODIFIER_BRACKET_REGEX, "")
-        .replace(SEARCH_BRACKET_STRIP_REGEX, "")
-        .trim()
-    return normalizeSearchToken(stripped.ifBlank { baseCandidate })
+
+    // 2. 单遍剥除括号段并直接归一化为搜索 token（合并 3 个正则 + 多次字符串分配为 1 次 StringBuilder 扫描）
+    val sb = StringBuilder(candEnd - candStart)
+    var i = candStart
+    while (i < candEnd) {
+        val ch = rawTitle[i]
+        if (ch == '(' || ch == '（' || ch == '[' || ch == '【') {
+            var closeIdx = -1
+            var j = i + 1
+            while (j < candEnd) {
+                val c = rawTitle[j]
+                if (c == ')' || c == '）' || c == ']' || c == '】') {
+                    closeIdx = j
+                    break
+                }
+                j++
+            }
+            if (closeIdx >= 0) {
+                i = closeIdx + 1
+                continue
+            }
+        }
+        if (!isSearchTokenCleanChar(ch)) {
+            sb.append(ch.lowercaseChar())
+        }
+        i++
+    }
+    if (sb.isNotEmpty()) return sb.toString()
+    // 若整标题皆位于括号内，则退回对 baseCandidate 做直接归一化
+    for (k in candStart until candEnd) {
+        val ch = rawTitle[k]
+        if (!isSearchTokenCleanChar(ch)) sb.append(ch.lowercaseChar())
+    }
+    return sb.toString()
 }
 
 internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): ComplexSearchResult = coroutineScope {

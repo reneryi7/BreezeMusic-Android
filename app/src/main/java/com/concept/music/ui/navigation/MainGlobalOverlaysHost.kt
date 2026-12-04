@@ -82,29 +82,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
     var isGlobalSheetDismissing by overlayState.isGlobalSheetDismissingState
 
-        // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉
+        // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉（局部隔离 uiState 订阅，避免歌词换句重组整个全局浮层宿主）
         if (showGlobalQueueSheet && !showNowPlaying) {
-            val playerUiState by musicPlayerViewModel.uiState.collectAsState()
-            QueueBottomSheet(
-                queue = playerUiState.playlistQueue,
-                currentIndex = playerUiState.currentIndex,
-                recentQueues = playerUiState.recentQueues,
-                activeQueueId = playerUiState.activeQueueId,
-                playMode = playerUiState.playMode,
-                climaxModeEnabled = playerUiState.climaxModeEnabled,
-                onToggleClimaxMode = { musicPlayerViewModel.toggleClimaxMode() },
-                onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
-                onSwitchRecentQueue = { musicPlayerViewModel.switchToRecentQueue(it) },
-                onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
-                onDismiss = { showGlobalQueueSheet = false },
-                onSongClick = { song ->
-                    musicPlayerViewModel.playSong(song, playerUiState.playlistQueue)
-                    showGlobalQueueSheet = false
-                },
-                onRemoveSong = { musicPlayerViewModel.removeFromQueue(it) },
-                onClear = { musicPlayerViewModel.clearQueue() },
-                onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
-                onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) }
+            GlobalQueueSheetHost(
+                musicPlayerViewModel = musicPlayerViewModel,
+                onDismiss = { showGlobalQueueSheet = false }
             )
         }
 
@@ -898,5 +880,34 @@ private fun IsolatedDesktopLyricHost(
         onNext = { viewModel.skipToNext() },
         onCyclePlayMode = { viewModel.cyclePlayMode() },
         onClickCapsule = onOpenPlayer
+    )
+}
+
+@Composable
+private fun GlobalQueueSheetHost(
+    musicPlayerViewModel: MusicPlayerViewModel,
+    onDismiss: () -> Unit
+) {
+    val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+    QueueBottomSheet(
+        queue = playerUiState.playlistQueue,
+        currentIndex = playerUiState.currentIndex,
+        recentQueues = playerUiState.recentQueues,
+        activeQueueId = playerUiState.activeQueueId,
+        playMode = playerUiState.playMode,
+        climaxModeEnabled = playerUiState.climaxModeEnabled,
+        onToggleClimaxMode = { musicPlayerViewModel.toggleClimaxMode() },
+        onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
+        onSwitchRecentQueue = { musicPlayerViewModel.switchToRecentQueue(it) },
+        onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
+        onDismiss = onDismiss,
+        onSongClick = { song ->
+            musicPlayerViewModel.playSong(song, playerUiState.playlistQueue)
+            onDismiss()
+        },
+        onRemoveSong = { musicPlayerViewModel.removeFromQueue(it) },
+        onClear = { musicPlayerViewModel.clearQueue() },
+        onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
+        onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) }
     )
 }

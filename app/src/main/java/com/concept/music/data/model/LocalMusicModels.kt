@@ -296,71 +296,322 @@ object LocalMusicQueryEngine {
         "R&B"
     )
 
-    private val COLLAB_WORD_SEPARATOR_REGEX = Regex(
-        """(?i)\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|×|x)\s+"""
-    )
-    private val COLLAB_PUNCT_SEPARATOR_REGEX = Regex(
-        """[、；;/&,，＆\\|]+"""
-    )
+    // 按首字母 a..z 分桶的保护乐队表（长度降序），彻底消灭 34 路 NFA 正则
+    private val PROTECTED_BANDS_BY_FIRST_LETTER: Array<Array<String>?> = run {
+        val buckets = Array<MutableList<String>?>(26) { null }
+        for (band in PROTECTED_BAND_NAMES.sortedByDescending { it.length }) {
+            val idx = band[0].lowercaseChar().code - 'a'.code
+            if (idx in 0 until 26) {
+                (buckets[idx] ?: ArrayList<String>(4).also { buckets[idx] = it }).add(band)
+            }
+        }
+        Array(26) { i -> buckets[i]?.toTypedArray() }
+    }
+
+    private val CHINA_COLLATOR_TL: ThreadLocal<Collator> = ThreadLocal.withInitial {
+        Collator.getInstance(Locale.CHINA).apply {
+            strength = Collator.PRIMARY
+        }
+    }
+
+    private fun chinaCollator(): Collator = CHINA_COLLATOR_TL.get()!!
+
+    private fun hasAnyCollabHint(s: String): Boolean {
+        for (i in 0 until s.length) {
+            when (s[i]) {
+                '、', '；', ';', '/', '&', ',', '，', '＆', '\\', '|',
+                '(', ')', '[', ']', '（', '）', '【', '】', ' ', '\t', '×' -> return true
+            }
+        }
+        return false
+    }
+
+    private fun isPunctCollabSep(ch: Char): Boolean = when (ch) {
+        '、', '；', ';', '/', '&', ',', '，', '＆', '\\', '|' -> true
+        else -> false
+    }
+
+    private fun isBoundaryNonLetter(s: String, idx: Int): Boolean {
+        if (idx < 0 || idx >= s.length) return true
+        return !Character.isLetter(s[idx])
+    }
+
+    private fun matchProtectedBandAt(s: String, pos: Int, end: Int): String? {
+        if (pos >= end) return null
+        val c0 = s[pos]
+        val idx = when (c0) {
+            in 'A'..'Z' -> c0.code - 'A'.code
+            in 'a'..'z' -> c0.code - 'a'.code
+            else -> return null
+        }
+        val candidates = PROTECTED_BANDS_BY_FIRST_LETTER[idx] ?: return null
+        if (!isBoundaryNonLetter(s, pos - 1)) return null
+        val avail = end - pos
+        for (k in candidates.indices) {
+            val band = candidates[k]
+            val bLen = band.length
+            if (bLen <= avail && s.regionMatches(pos, band, 0, bLen, ignoreCase = true)) {
+                if (isBoundaryNonLetter(s, pos + bLen)) {
+                    return band
+                }
+            }
+        }
+        return null
+    }
+
+    private fun matchCollabWordAfterSpace(s: String, pos: Int, end: Int): Int {
+        if (pos >= end) return -1
+        val c0 = s[pos].lowercaseChar()
+        var wordEnd = -1
+        when (c0) {
+            'f' -> {
+                if (pos + 9 <= end && s.regionMatches(pos, "featuring", 0, 9, ignoreCase = true)) {
+                    wordEnd = pos + 9
+                } else if (pos + 4 <= end && s.regionMatches(pos, "feat", 0, 4, ignoreCase = true)) {
+                    wordEnd = if (pos + 4 < end && s[pos + 4] == '.') pos + 5 else pos + 4
+                } else if (pos + 2 <= end && (s[pos + 1] == 't' || s[pos + 1] == 'T')) {
+                    wordEnd = if (pos + 2 < end && s[pos + 2] == '.') pos + 3 else pos + 2
+                }
+            }
+            'w' -> {
+                if (pos + 4 <= end && s.regionMatches(pos, "with", 0, 4, ignoreCase = true)) {
+                    wordEnd = pos + 4
+                }
+            }
+            'v' -> {
+                if (pos + 2 <= end && (s[pos + 1] == 's' || s[pos + 1] == 'S')) {
+                    wordEnd = if (pos + 2 < end && s[pos + 2] == '.') pos + 3 else pos + 2
+                }
+            }
+            'x', '×' -> {
+                wordEnd = pos + 1
+            }
+        }
+        if (wordEnd < 0 || wordEnd >= end) return -1
+        if (!s[wordEnd].isWhitespace()) return -1
+        while (wordEnd < end && s[wordEnd].isWhitespace()) wordEnd++
+        return wordEnd
+    }
+
+    private fun matchParenFeatAt(s: String, openPos: Int, end: Int): IntArray? {
+        val openCh = s[openPos]
+        if (openCh != '(' && openCh != '[' && openCh != '（' && openCh != '【') return null
+        var p = openPos + 1
+        while (p < end && s[p].isWhitespace()) p++
+        var wordEnd = -1
+        if (p + 9 <= end && s.regionMatches(p, "featuring", 0, 9, ignoreCase = true)) {
+            wordEnd = p + 9
+        } else if (p + 4 <= end && s.regionMatches(p, "feat", 0, 4, ignoreCase = true)) {
+            wordEnd = if (p + 4 < end && s[p + 4] == '.') p + 5 else p + 4
+        } else if (p + 2 <= end && (s[p] == 'f' || s[p] == 'F') && (s[p + 1] == 't' || s[p + 1] == 'T')) {
+            wordEnd = if (p + 2 < end && s[p + 2] == '.') p + 3 else p + 2
+        }
+        if (wordEnd < 0 || wordEnd >= end || !s[wordEnd].isWhitespace()) return null
+        while (wordEnd < end && s[wordEnd].isWhitespace()) wordEnd++
+        var closePos = wordEnd
+        while (closePos < end) {
+            val ch = s[closePos]
+            if (ch == ')' || ch == ']' || ch == '）' || ch == '】') {
+                return if (closePos > wordEnd) intArrayOf(wordEnd, closePos, closePos + 1) else null
+            }
+            closePos++
+        }
+        return null
+    }
+
+    private fun collapseWhitespaceLower(raw: String): String {
+        val len = raw.length
+        var start = 0
+        while (start < len && raw[start].isWhitespace()) start++
+        var end = len
+        while (end > start && raw[end - 1].isWhitespace()) end--
+        if (start >= end) return ""
+
+        // 快速路径：无连续空白且无需转换空白字符时直接 lowercase
+        var needRebuild = false
+        var prevWs = false
+        for (i in start until end) {
+            val ch = raw[i]
+            if (ch.isWhitespace()) {
+                if (prevWs || ch != ' ') {
+                    needRebuild = true
+                    break
+                }
+                prevWs = true
+            } else {
+                prevWs = false
+            }
+        }
+        if (!needRebuild) {
+            val slice = if (start == 0 && end == len) raw else raw.substring(start, end)
+            return slice.lowercase(Locale.ROOT)
+        }
+        val sb = StringBuilder(end - start)
+        prevWs = false
+        for (i in start until end) {
+            val ch = raw[i]
+            if (ch.isWhitespace()) {
+                if (!prevWs) {
+                    sb.append(' ')
+                    prevWs = true
+                }
+            } else {
+                sb.append(ch.lowercaseChar())
+                prevWs = false
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun trimArtistEdgeChars(raw: String, start: Int, end: Int): String {
+        var s = start
+        var e = end
+        while (s < e) {
+            val ch = raw[s]
+            if (ch == ' ' || ch == '-' || ch == '_' || ch == '·' || ch == '(' || ch == ')' || ch == '（' || ch == '）' || ch == '\t') s++ else break
+        }
+        while (e > s) {
+            val ch = raw[e - 1]
+            if (ch == ' ' || ch == '-' || ch == '_' || ch == '·' || ch == '(' || ch == ')' || ch == '（' || ch == '）' || ch == '\t') e-- else break
+        }
+        if (s >= e) return ""
+        return if (s == 0 && e == raw.length) raw else raw.substring(s, e)
+    }
 
     /**
-     * 严谨拆分多歌手合唱字符串：
-     * - 先保护已知含分隔符的乐队/组合名；
-     * - 支持 `、`、`/`、`&`、`,`、`，`、`;`、`feat.`、`ft.`、`×` 等常见合唱写法；
-     * - 清洗冗余空白与空段，按忽略大小写去重。
+     * 零正则单遍多歌手合唱拆分引擎：
+     * - 26 桶首字母受保护乐队名保护（如 AC/DC、Earth, Wind & Fire 等），绝不误拆；
+     * - 支持 `、`、`/`、`&`、`,`、`，`、`;`、`feat.`、`ft.`、`with`、`vs.`、`×`、`(feat. ...)` 等全部合唱写法；
+     * - 零正则、零中间字符串替换，按忽略大小写去重。
      */
     fun splitArtistNames(rawArtist: String): List<String> {
         val trimmed = rawArtist.trim()
         if (trimmed.isBlank()) return listOf("未知歌手")
 
-        val protectedTokens = linkedMapOf<String, String>()
-        var working = trimmed
-        PROTECTED_BAND_NAMES.sortedByDescending { it.length }.forEachIndexed { idx, band ->
-            val regex = Regex("(?i)(?<!\\p{L})${Regex.escape(band)}(?!\\p{L})")
-            if (regex.containsMatchIn(working)) {
-                val placeholder = "__BAND_TOKEN_${idx}__"
-                protectedTokens[placeholder] = band
-                working = regex.replace(working, placeholder)
-            }
+        // 零正则快路径：单一歌手且不含任何分隔符或括号时直接返回
+        if (!hasAnyCollabHint(trimmed)) {
+            val cleaned = trimArtistEdgeChars(trimmed, 0, trimmed.length)
+            return if (cleaned.isNotEmpty()) listOf(cleaned) else listOf(trimmed)
         }
 
-        // 将括号内的合唱标注提取出来，例如 "晴天 (feat. 某某)" -> "晴天 / 某某"
-        working = working.replace(
-            Regex("""(?i)[(\[（【]\s*(?:feat\.?|ft\.?|featuring)\s+([^)\]）】]+)[)\]）】]"""),
-            " / $1 "
-        )
+        // 整串恰好是受保护乐队名时 O(1) 直接返回规范名
+        val exactBand = matchProtectedBandAt(trimmed, 0, trimmed.length)
+        if (exactBand != null && exactBand.length == trimmed.length) {
+            return listOf(exactBand)
+        }
 
-        val step1 = COLLAB_WORD_SEPARATOR_REGEX.replace(working, " / ")
-        val parts = COLLAB_PUNCT_SEPARATOR_REGEX.split(step1)
-            .map { token ->
-                var restored = token.trim()
-                protectedTokens.forEach { (ph, original) ->
-                    restored = restored.replace(ph, original)
-                }
-                restored.trim(' ', '-', '_', '·', '(', ')', '（', '）')
-            }
-            .filter { it.isNotBlank() }
+        val result = ArrayList<String>(4)
+        var firstKey: String? = null
+        var seenKeys: HashSet<String>? = null
 
-        if (parts.isEmpty()) return listOf(trimmed)
-
-        val seenKeys = hashSetOf<String>()
-        val result = mutableListOf<String>()
-        for (name in parts) {
+        fun addCleaned(name: String) {
+            if (name.isEmpty()) return
             val key = normalizeArtistKey(name)
-            if (key.isNotBlank() && seenKeys.add(key)) {
+            if (key.isEmpty()) return
+            if (firstKey == null) {
+                firstKey = key
+                result.add(name)
+            } else if (seenKeys == null) {
+                if (key != firstKey) {
+                    seenKeys = HashSet<String>(6).apply {
+                        add(firstKey!!)
+                        add(key)
+                    }
+                    result.add(name)
+                }
+            } else if (seenKeys!!.add(key)) {
                 result.add(name)
             }
         }
-        return result.ifEmpty { listOf(trimmed) }
+
+        fun scanRange(src: String, start: Int, end: Int) {
+            var segStart = start
+            var i = start
+
+            fun flushSegment(segEnd: Int) {
+                if (segEnd <= segStart) return
+                val cleaned = trimArtistEdgeChars(src, segStart, segEnd)
+                if (cleaned.isNotEmpty()) addCleaned(cleaned)
+            }
+
+            while (i < end) {
+                if (i == segStart) {
+                    while (i < end && src[i].isWhitespace()) i++
+                    segStart = i
+                    if (i >= end) break
+                    val band = matchProtectedBandAt(src, i, end)
+                    if (band != null) {
+                        val afterBand = i + band.length
+                        var nextNonWs = afterBand
+                        while (nextNonWs < end && src[nextNonWs].isWhitespace()) nextNonWs++
+                        if (nextNonWs >= end || isPunctCollabSep(src[nextNonWs]) ||
+                            (nextNonWs > afterBand && matchCollabWordAfterSpace(src, nextNonWs, end) >= 0) ||
+                            matchParenFeatAt(src, nextNonWs, end) != null
+                        ) {
+                            addCleaned(band)
+                            i = nextNonWs
+                            if (i < end && isPunctCollabSep(src[i])) {
+                                while (i < end && isPunctCollabSep(src[i])) i++
+                            } else if (i < end && nextNonWs > afterBand) {
+                                val afterWord = matchCollabWordAfterSpace(src, i, end)
+                                if (afterWord >= 0) i = afterWord
+                            }
+                            segStart = i
+                            continue
+                        }
+                        i = afterBand
+                        continue
+                    }
+                }
+
+                val ch = src[i]
+                if (isPunctCollabSep(ch)) {
+                    flushSegment(i)
+                    while (i < end && isPunctCollabSep(src[i])) i++
+                    segStart = i
+                    continue
+                }
+
+                if (ch == '(' || ch == '[' || ch == '（' || ch == '【') {
+                    val paren = matchParenFeatAt(src, i, end)
+                    if (paren != null) {
+                        flushSegment(i)
+                        scanRange(src, paren[0], paren[1])
+                        i = paren[2]
+                        segStart = i
+                        continue
+                    }
+                }
+
+                if (ch.isWhitespace()) {
+                    var next = i + 1
+                    while (next < end && src[next].isWhitespace()) next++
+                    if (next < end) {
+                        val afterWord = matchCollabWordAfterSpace(src, next, end)
+                        if (afterWord >= 0) {
+                            flushSegment(i)
+                            i = afterWord
+                            segStart = i
+                            continue
+                        }
+                    }
+                    i = next
+                    continue
+                }
+                i++
+            }
+            flushSegment(end)
+        }
+
+        scanRange(trimmed, 0, trimmed.length)
+        return if (result.isEmpty()) listOf(trimmed) else result
     }
 
-    fun normalizeArtistKey(name: String): String {
-        return name.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
-    }
+    fun normalizeArtistKey(name: String): String = collapseWhitespaceLower(name)
 
     fun normalizeAlbumKey(name: String): String {
-        val clean = name.trim().ifBlank { "未知专辑" }
-        return clean.replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+        val clean = name.trim()
+        return if (clean.isEmpty()) "未知专辑" else collapseWhitespaceLower(clean)
     }
 
     /**
@@ -370,12 +621,15 @@ object LocalMusicQueryEngine {
      * - `MP3_AAC` 命中 MP3、AAC、M4A(AAC)
      */
     fun matchesQualityFilter(track: LocalAudioTrack, filter: LocalQualityFilter): Boolean {
-        val fmt = track.format.uppercase(Locale.ROOT)
         return when (filter) {
             LocalQualityFilter.ALL -> true
             LocalQualityFilter.HI_RES -> track.qualityTier == LocalAudioQualityTier.HI_RES
-            LocalQualityFilter.FLAC_WAV -> fmt == "FLAC" || fmt == "WAV"
-            LocalQualityFilter.MP3_AAC -> fmt == "MP3" || fmt == "AAC" || (fmt == "M4A" && track.qualityTier == LocalAudioQualityTier.LOSSY)
+            LocalQualityFilter.FLAC_WAV ->
+                track.format.equals("FLAC", ignoreCase = true) || track.format.equals("WAV", ignoreCase = true)
+            LocalQualityFilter.MP3_AAC ->
+                track.format.equals("MP3", ignoreCase = true) ||
+                    track.format.equals("AAC", ignoreCase = true) ||
+                    (track.format.equals("M4A", ignoreCase = true) && track.qualityTier == LocalAudioQualityTier.LOSSY)
         }
     }
 
@@ -384,30 +638,63 @@ object LocalMusicQueryEngine {
     }
 
     fun sortTracks(tracks: List<LocalAudioTrack>, sortOption: LocalSortOption): List<LocalAudioTrack> {
-        if (tracks.size <= 1) return tracks
-        val collator = Collator.getInstance(Locale.CHINA).apply {
-            strength = Collator.PRIMARY
-        }
+        val n = tracks.size
+        if (n <= 1) return tracks
         return when (sortOption) {
             LocalSortOption.DEFAULT -> tracks.sortedBy { it.addedOrder }
-            LocalSortOption.TITLE -> tracks.sortedWith { a, b ->
-                val cmp = collator.compare(a.title, b.title)
-                if (cmp != 0) cmp else a.addedOrder.compareTo(b.addedOrder)
+            LocalSortOption.TITLE -> {
+                val collator = chinaCollator()
+                val keys = Array(n) { collator.getCollationKey(tracks[it].title) }
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = keys[ia].compareTo(keys[ib])
+                    if (cmp != 0) cmp else tracks[ia].addedOrder.compareTo(tracks[ib].addedOrder)
+                }
+                List(n) { tracks[order[it]] }
             }
-            LocalSortOption.ARTIST -> tracks.sortedWith { a, b ->
-                val aPrimary = a.artists.firstOrNull().orEmpty().ifBlank { a.artist }
-                val bPrimary = b.artists.firstOrNull().orEmpty().ifBlank { b.artist }
-                val cmp = collator.compare(aPrimary, bPrimary)
-                if (cmp != 0) cmp else collator.compare(a.title, b.title)
+            LocalSortOption.ARTIST -> {
+                val collator = chinaCollator()
+                val artistKeys = Array(n) { i ->
+                    val t = tracks[i]
+                    val primary = t.artists.firstOrNull().orEmpty().ifBlank { t.artist }
+                    collator.getCollationKey(primary)
+                }
+                val titleKeys = Array(n) { collator.getCollationKey(tracks[it].title) }
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = artistKeys[ia].compareTo(artistKeys[ib])
+                    if (cmp != 0) cmp else titleKeys[ia].compareTo(titleKeys[ib])
+                }
+                List(n) { tracks[order[it]] }
             }
-            LocalSortOption.FILE_SIZE -> tracks.sortedWith(
-                compareByDescending<LocalAudioTrack> { it.fileSizeBytes }
-                    .thenComparator { a, b -> collator.compare(a.title, b.title) }
-            )
-            LocalSortOption.DURATION -> tracks.sortedWith(
-                compareByDescending<LocalAudioTrack> { it.durationMs }
-                    .thenComparator { a, b -> collator.compare(a.title, b.title) }
-            )
+            LocalSortOption.FILE_SIZE -> {
+                val collator = chinaCollator()
+                val titleKeys = arrayOfNulls<java.text.CollationKey>(n)
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = tracks[ib].fileSizeBytes.compareTo(tracks[ia].fileSizeBytes)
+                    if (cmp != 0) cmp else {
+                        val ka = titleKeys[ia] ?: collator.getCollationKey(tracks[ia].title).also { titleKeys[ia] = it }
+                        val kb = titleKeys[ib] ?: collator.getCollationKey(tracks[ib].title).also { titleKeys[ib] = it }
+                        ka.compareTo(kb)
+                    }
+                }
+                List(n) { tracks[order[it]] }
+            }
+            LocalSortOption.DURATION -> {
+                val collator = chinaCollator()
+                val titleKeys = arrayOfNulls<java.text.CollationKey>(n)
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = tracks[ib].durationMs.compareTo(tracks[ia].durationMs)
+                    if (cmp != 0) cmp else {
+                        val ka = titleKeys[ia] ?: collator.getCollationKey(tracks[ia].title).also { titleKeys[ia] = it }
+                        val kb = titleKeys[ib] ?: collator.getCollationKey(tracks[ib].title).also { titleKeys[ib] = it }
+                        ka.compareTo(kb)
+                    }
+                }
+                List(n) { tracks[order[it]] }
+            }
         }
     }
 
@@ -418,18 +705,25 @@ object LocalMusicQueryEngine {
         sortOption: LocalSortOption = LocalSortOption.DEFAULT,
         searchQuery: String = ""
     ): List<LocalAudioTrack> {
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        val filtered = tracks.filter { track ->
-            val folderMatch = folderId.isNullOrBlank() || track.folderId == folderId
-            val qualityMatch = matchesQualityFilter(track, qualityFilter)
-            val searchMatch = q.isBlank() ||
-                track.title.lowercase(Locale.ROOT).contains(q) ||
-                track.artist.lowercase(Locale.ROOT).contains(q) ||
-                track.artists.any { it.lowercase(Locale.ROOT).contains(q) } ||
-                track.album.lowercase(Locale.ROOT).contains(q) ||
-                track.fileName.lowercase(Locale.ROOT).contains(q) ||
-                track.folderName.lowercase(Locale.ROOT).contains(q)
-            folderMatch && qualityMatch && searchMatch
+        val hasFolder = !folderId.isNullOrBlank()
+        val hasQuality = qualityFilter != LocalQualityFilter.ALL
+        val q = searchQuery.trim()
+        val hasSearch = q.isNotEmpty()
+        val filtered = if (!hasFolder && !hasQuality && !hasSearch) {
+            tracks
+        } else {
+            tracks.filter { track ->
+                val folderMatch = !hasFolder || track.folderId == folderId
+                val qualityMatch = !hasQuality || matchesQualityFilter(track, qualityFilter)
+                val searchMatch = !hasSearch ||
+                    track.title.contains(q, ignoreCase = true) ||
+                    track.artist.contains(q, ignoreCase = true) ||
+                    track.artists.any { it.contains(q, ignoreCase = true) } ||
+                    track.album.contains(q, ignoreCase = true) ||
+                    track.fileName.contains(q, ignoreCase = true) ||
+                    track.folderName.contains(q, ignoreCase = true)
+                folderMatch && qualityMatch && searchMatch
+            }
         }
         return sortTracks(filtered, sortOption)
     }
@@ -450,52 +744,112 @@ object LocalMusicQueryEngine {
             sortOption = sortOption,
             searchQuery = ""
         )
-        val buckets = linkedMapOf<String, MutableList<LocalAudioTrack>>()
-        val displayNames = linkedMapOf<String, MutableMap<String, Int>>()
+        if (filteredTracks.isEmpty()) return emptyList()
+
+        class ArtistBucketAcc(val key: String) {
+            val list = ArrayList<LocalAudioTrack>()
+            val displayFreq = HashMap<String, Int>(2)
+            var cover = ""
+            var hiResCount = 0
+            var losslessCount = 0
+            var totalBytes = 0L
+            var totalDurationMs = 0L
+        }
+
+        val buckets = LinkedHashMap<String, ArtistBucketAcc>(minOf(filteredTracks.size, 256))
+        val addedInTrack = HashSet<String>(4)
 
         for (track in filteredTracks) {
             val resolvedArtists = track.artists.ifEmpty { splitArtistNames(track.artist) }
-            val addedInTrack = hashSetOf<String>()
+            addedInTrack.clear()
             for (artistName in resolvedArtists) {
                 val key = normalizeArtistKey(artistName)
-                if (key.isBlank() || !addedInTrack.add(key)) continue
-                buckets.getOrPut(key) { mutableListOf() }.add(track)
-                val freq = displayNames.getOrPut(key) { linkedMapOf() }
-                freq[artistName] = (freq[artistName] ?: 0) + 1
+                if (key.isEmpty() || !addedInTrack.add(key)) continue
+                val acc = buckets.getOrPut(key) { ArtistBucketAcc(key) }
+                acc.list.add(track)
+                acc.displayFreq[artistName] = (acc.displayFreq[artistName] ?: 0) + 1
+                if (acc.cover.isEmpty()) {
+                    val c = track.coverModelUrl
+                    if (c.isNotEmpty()) acc.cover = c
+                }
+                when (track.qualityTier) {
+                    LocalAudioQualityTier.HI_RES -> acc.hiResCount++
+                    LocalAudioQualityTier.LOSSLESS -> acc.losslessCount++
+                    LocalAudioQualityTier.LOSSY -> Unit
+                }
+                acc.totalBytes += track.fileSizeBytes
+                acc.totalDurationMs += track.durationMs
             }
         }
 
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        val collator = Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+        val q = searchQuery.trim()
+        val hasQuery = q.isNotEmpty()
+        val collator = chinaCollator()
 
-        return buckets.entries.mapNotNull { (key, list) ->
-            val bestName = displayNames[key]?.maxByOrNull { it.value }?.key ?: list.first().artist
-            if (q.isNotBlank() &&
-                !bestName.lowercase(Locale.ROOT).contains(q) &&
-                list.none { it.title.lowercase(Locale.ROOT).contains(q) }
-            ) {
-                return@mapNotNull null
+        class GroupSortEntry(
+            val group: LocalArtistGroup,
+            val totalBytes: Long,
+            val totalDurationMs: Long,
+            var nameKey: java.text.CollationKey? = null
+        )
+
+        val entries = ArrayList<GroupSortEntry>(buckets.size)
+        for (acc in buckets.values) {
+            var bestName = acc.list[0].artist
+            var bestCount = -1
+            for ((name, cnt) in acc.displayFreq) {
+                if (cnt > bestCount) {
+                    bestCount = cnt
+                    bestName = name
+                }
             }
-            val cover = list.firstOrNull { it.coverModelUrl.isNotBlank() }?.coverModelUrl.orEmpty()
-            LocalArtistGroup(
-                name = bestName,
-                normalizedKey = key,
-                tracks = list,
-                coverModelUrl = cover,
-                hiResCount = list.count { it.qualityTier == LocalAudioQualityTier.HI_RES },
-                losslessCount = list.count { it.qualityTier == LocalAudioQualityTier.LOSSLESS }
+            if (hasQuery &&
+                !bestName.contains(q, ignoreCase = true) &&
+                acc.list.none { it.title.contains(q, ignoreCase = true) }
+            ) {
+                continue
+            }
+            entries.add(
+                GroupSortEntry(
+                    group = LocalArtistGroup(
+                        name = bestName,
+                        normalizedKey = acc.key,
+                        tracks = acc.list,
+                        coverModelUrl = acc.cover,
+                        hiResCount = acc.hiResCount,
+                        losslessCount = acc.losslessCount
+                    ),
+                    totalBytes = acc.totalBytes,
+                    totalDurationMs = acc.totalDurationMs
+                )
             )
-        }.sortedWith { a, b ->
+        }
+
+        if (entries.size > 1) {
             when (sortOption) {
-                LocalSortOption.ARTIST, LocalSortOption.TITLE -> collator.compare(a.name, b.name)
-                LocalSortOption.FILE_SIZE -> b.tracks.sumOf { it.fileSizeBytes }.compareTo(a.tracks.sumOf { it.fileSizeBytes })
-                LocalSortOption.DURATION -> b.tracks.sumOf { it.durationMs }.compareTo(a.tracks.sumOf { it.durationMs })
+                LocalSortOption.ARTIST, LocalSortOption.TITLE -> {
+                    for (e in entries) e.nameKey = collator.getCollationKey(e.group.name)
+                    entries.sortWith { a, b -> a.nameKey!!.compareTo(b.nameKey!!) }
+                }
+                LocalSortOption.FILE_SIZE -> {
+                    entries.sortWith { a, b -> b.totalBytes.compareTo(a.totalBytes) }
+                }
+                LocalSortOption.DURATION -> {
+                    entries.sortWith { a, b -> b.totalDurationMs.compareTo(a.totalDurationMs) }
+                }
                 LocalSortOption.DEFAULT -> {
-                    val cntCmp = b.tracks.size.compareTo(a.tracks.size)
-                    if (cntCmp != 0) cntCmp else collator.compare(a.name, b.name)
+                    entries.sortWith { a, b ->
+                        val cntCmp = b.group.tracks.size.compareTo(a.group.tracks.size)
+                        if (cntCmp != 0) cntCmp else {
+                            val ka = a.nameKey ?: collator.getCollationKey(a.group.name).also { a.nameKey = it }
+                            val kb = b.nameKey ?: collator.getCollationKey(b.group.name).also { b.nameKey = it }
+                            ka.compareTo(kb)
+                        }
+                    }
                 }
             }
         }
+        return entries.map { it.group }
     }
 
     /**
@@ -514,62 +868,132 @@ object LocalMusicQueryEngine {
             sortOption = sortOption,
             searchQuery = ""
         )
-        val buckets = linkedMapOf<String, MutableList<LocalAudioTrack>>()
-        val displayNames = linkedMapOf<String, String>()
+        if (filteredTracks.isEmpty()) return emptyList()
 
+        class AlbumBucketAcc(val key: String, val displayName: String) {
+            val list = ArrayList<LocalAudioTrack>()
+            val distinctArtists = LinkedHashSet<String>(4)
+            var cover = ""
+            var hiResCount = 0
+            var losslessCount = 0
+            var totalBytes = 0L
+            var totalDurationMs = 0L
+        }
+
+        val buckets = LinkedHashMap<String, AlbumBucketAcc>(minOf(filteredTracks.size, 256))
         for (track in filteredTracks) {
             val albumName = track.album.trim().ifBlank { "未知专辑" }
             val key = normalizeAlbumKey(albumName)
-            buckets.getOrPut(key) { mutableListOf() }.add(track)
-            if (!displayNames.containsKey(key)) {
-                displayNames[key] = albumName
+            val acc = buckets.getOrPut(key) { AlbumBucketAcc(key, albumName) }
+            acc.list.add(track)
+            val resolvedArtists = track.artists.ifEmpty { splitArtistNames(track.artist) }
+            for (a in resolvedArtists) acc.distinctArtists.add(a)
+            if (acc.cover.isEmpty()) {
+                val c = track.coverModelUrl
+                if (c.isNotEmpty()) acc.cover = c
             }
+            when (track.qualityTier) {
+                LocalAudioQualityTier.HI_RES -> acc.hiResCount++
+                LocalAudioQualityTier.LOSSLESS -> acc.losslessCount++
+                LocalAudioQualityTier.LOSSY -> Unit
+            }
+            acc.totalBytes += track.fileSizeBytes
+            acc.totalDurationMs += track.durationMs
         }
 
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        val collator = Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+        val q = searchQuery.trim()
+        val hasQuery = q.isNotEmpty()
+        val collator = chinaCollator()
 
-        return buckets.entries.mapNotNull { (key, list) ->
-            val albumTitle = displayNames[key] ?: "未知专辑"
-            val distinctArtists = list.flatMap { it.artists.ifEmpty { splitArtistNames(it.artist) } }.distinct()
-            val artistSummary = when {
-                distinctArtists.isEmpty() -> "未知歌手"
-                distinctArtists.size <= 2 -> distinctArtists.joinToString(" / ")
-                else -> "${distinctArtists.take(2).joinToString(" / ")} 等 ${distinctArtists.size} 位歌手"
+        class AlbumSortEntry(
+            val group: LocalAlbumGroup,
+            val isUnknown: Boolean,
+            val totalBytes: Long,
+            val totalDurationMs: Long,
+            var primaryKey: java.text.CollationKey? = null
+        )
+
+        val entries = ArrayList<AlbumSortEntry>(buckets.size)
+        for (acc in buckets.values) {
+            val artistSummary = when (acc.distinctArtists.size) {
+                0 -> "未知歌手"
+                1 -> acc.distinctArtists.first()
+                2 -> {
+                    val it = acc.distinctArtists.iterator()
+                    "${it.next()} / ${it.next()}"
+                }
+                else -> {
+                    val it = acc.distinctArtists.iterator()
+                    "${it.next()} / ${it.next()} 等 ${acc.distinctArtists.size} 位歌手"
+                }
             }
-            if (q.isNotBlank() &&
-                !albumTitle.lowercase(Locale.ROOT).contains(q) &&
-                !artistSummary.lowercase(Locale.ROOT).contains(q) &&
-                list.none { it.title.lowercase(Locale.ROOT).contains(q) }
+            if (hasQuery &&
+                !acc.displayName.contains(q, ignoreCase = true) &&
+                !artistSummary.contains(q, ignoreCase = true) &&
+                acc.list.none { it.title.contains(q, ignoreCase = true) }
             ) {
-                return@mapNotNull null
+                continue
             }
-            val cover = list.firstOrNull { it.coverModelUrl.isNotBlank() }?.coverModelUrl.orEmpty()
-            LocalAlbumGroup(
-                name = albumTitle,
-                artistSummary = artistSummary,
-                normalizedKey = key,
-                tracks = list,
-                coverModelUrl = cover,
-                hiResCount = list.count { it.qualityTier == LocalAudioQualityTier.HI_RES },
-                losslessCount = list.count { it.qualityTier == LocalAudioQualityTier.LOSSLESS }
+            entries.add(
+                AlbumSortEntry(
+                    group = LocalAlbumGroup(
+                        name = acc.displayName,
+                        artistSummary = artistSummary,
+                        normalizedKey = acc.key,
+                        tracks = acc.list,
+                        coverModelUrl = acc.cover,
+                        hiResCount = acc.hiResCount,
+                        losslessCount = acc.losslessCount
+                    ),
+                    isUnknown = acc.displayName == "未知专辑",
+                    totalBytes = acc.totalBytes,
+                    totalDurationMs = acc.totalDurationMs
+                )
             )
-        }.sortedWith { a, b ->
-            // 未知专辑永远排在末尾
-            val aUnknown = a.name == "未知专辑"
-            val bUnknown = b.name == "未知专辑"
-            if (aUnknown != bUnknown) return@sortedWith if (aUnknown) 1 else -1
+        }
+
+        if (entries.size > 1) {
             when (sortOption) {
-                LocalSortOption.TITLE -> collator.compare(a.name, b.name)
-                LocalSortOption.ARTIST -> collator.compare(a.artistSummary, b.artistSummary)
-                LocalSortOption.FILE_SIZE -> b.tracks.sumOf { it.fileSizeBytes }.compareTo(a.tracks.sumOf { it.fileSizeBytes })
-                LocalSortOption.DURATION -> b.tracks.sumOf { it.durationMs }.compareTo(a.tracks.sumOf { it.durationMs })
+                LocalSortOption.TITLE -> {
+                    for (e in entries) e.primaryKey = collator.getCollationKey(e.group.name)
+                    entries.sortWith { a, b ->
+                        if (a.isUnknown != b.isUnknown) return@sortWith if (a.isUnknown) 1 else -1
+                        a.primaryKey!!.compareTo(b.primaryKey!!)
+                    }
+                }
+                LocalSortOption.ARTIST -> {
+                    for (e in entries) e.primaryKey = collator.getCollationKey(e.group.artistSummary)
+                    entries.sortWith { a, b ->
+                        if (a.isUnknown != b.isUnknown) return@sortWith if (a.isUnknown) 1 else -1
+                        a.primaryKey!!.compareTo(b.primaryKey!!)
+                    }
+                }
+                LocalSortOption.FILE_SIZE -> {
+                    entries.sortWith { a, b ->
+                        if (a.isUnknown != b.isUnknown) return@sortWith if (a.isUnknown) 1 else -1
+                        b.totalBytes.compareTo(a.totalBytes)
+                    }
+                }
+                LocalSortOption.DURATION -> {
+                    entries.sortWith { a, b ->
+                        if (a.isUnknown != b.isUnknown) return@sortWith if (a.isUnknown) 1 else -1
+                        b.totalDurationMs.compareTo(a.totalDurationMs)
+                    }
+                }
                 LocalSortOption.DEFAULT -> {
-                    val cntCmp = b.tracks.size.compareTo(a.tracks.size)
-                    if (cntCmp != 0) cntCmp else collator.compare(a.name, b.name)
+                    entries.sortWith { a, b ->
+                        if (a.isUnknown != b.isUnknown) return@sortWith if (a.isUnknown) 1 else -1
+                        val cntCmp = b.group.tracks.size.compareTo(a.group.tracks.size)
+                        if (cntCmp != 0) cntCmp else {
+                            val ka = a.primaryKey ?: collator.getCollationKey(a.group.name).also { a.primaryKey = it }
+                            val kb = b.primaryKey ?: collator.getCollationKey(b.group.name).also { b.primaryKey = it }
+                            ka.compareTo(kb)
+                        }
+                    }
                 }
             }
         }
+        return entries.map { it.group }
     }
 
     /**

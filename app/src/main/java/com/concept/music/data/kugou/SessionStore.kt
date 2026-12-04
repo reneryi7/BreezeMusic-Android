@@ -114,6 +114,7 @@ class EncryptedSessionStore(context: Context) : SessionStore {
     private var cachedLegacyKeyV1: SecretKey? = null
 
     private val sessionCache = ConcurrentHashMap<String, KugouSession>()
+    private val deviceLock = Any()
 
     private fun generateAes256GcmKey(alias: String): SecretKey {
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
@@ -362,41 +363,43 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         secrets.edit().remove(id).apply()
     }
 
-    @Synchronized
     override fun device(): DeviceIdentity {
         cachedDevice?.let { return it }
-        val guid = metadata.getString("guid", null).orEmpty().ifBlank {
-            KugouSigner.md5(UUID.randomUUID().toString()).also { metadata.edit().putString("guid", it).apply() }
-        }
-        val dev = metadata.getString("dev", null).orEmpty().ifBlank {
-            KugouSigner.random(10).uppercase().also { metadata.edit().putString("dev", it).apply() }
-        }
-        val mid = KugouSigner.mid(guid)
-        val rawDfid = metadata.getString("dfid", "-")?.trim().orEmpty()
-        val dfid = if (!dfidRegistered || isLegacySynthesizedDfid(guid, dev, mid, rawDfid)) {
-            "-"
-        } else {
-            rawDfid
-        }
-        return DeviceIdentity(guid, mid, dev, dfid = dfid).also {
-            cachedDevice = it
+        synchronized(deviceLock) {
+            cachedDevice?.let { return it }
+            val guid = metadata.getString("guid", null).orEmpty().ifBlank {
+                KugouSigner.md5(UUID.randomUUID().toString()).also { metadata.edit().putString("guid", it).apply() }
+            }
+            val dev = metadata.getString("dev", null).orEmpty().ifBlank {
+                KugouSigner.random(10).uppercase().also { metadata.edit().putString("dev", it).apply() }
+            }
+            val mid = KugouSigner.mid(guid)
+            val rawDfid = metadata.getString("dfid", "-")?.trim().orEmpty()
+            val dfid = if (!dfidRegistered || isLegacySynthesizedDfid(guid, dev, mid, rawDfid)) {
+                "-"
+            } else {
+                rawDfid
+            }
+            return DeviceIdentity(guid, mid, dev, dfid = dfid).also {
+                cachedDevice = it
+            }
         }
     }
 
-    @Synchronized
     override fun saveDfid(dfid: String) {
-        val clean = dfid.trim()
-        if (clean.isNotBlank() && clean != "-") {
-            cachedDevice = device().copy(dfid = clean)
-            dfidRegistered = true
-            metadata.edit().putString("dfid", clean).putBoolean("device.dfid_registered", true).apply()
-        } else {
-            cachedDevice = device().copy(dfid = "-")
-            dfidRegistered = false
-            metadata.edit().putString("dfid", "-").putBoolean("device.dfid_registered", false).apply()
+        synchronized(deviceLock) {
+            val clean = dfid.trim()
+            if (clean.isNotBlank() && clean != "-") {
+                cachedDevice = device().copy(dfid = clean)
+                dfidRegistered = true
+                metadata.edit().putString("dfid", clean).putBoolean("device.dfid_registered", true).apply()
+            } else {
+                cachedDevice = device().copy(dfid = "-")
+                dfidRegistered = false
+                metadata.edit().putString("dfid", "-").putBoolean("device.dfid_registered", false).apply()
+            }
         }
     }
 
-    @Synchronized
     override fun isDfidRegistered(): Boolean = dfidRegistered && (cachedDevice?.dfid ?: "-").let { it.isNotBlank() && it != "-" }
 }

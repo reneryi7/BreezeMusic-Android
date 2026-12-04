@@ -5,6 +5,10 @@ import com.concept.music.data.model.Song
 import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal suspend fun MusicApiRepository.userPlaylistsImpl(): List<Playlist> = auth { ctx ->
     val reqQuery = mapOf("plat" to "1")
@@ -605,16 +609,26 @@ internal suspend fun MusicApiRepository.removeSongsFromPlaylistBatchImpl(playlis
         }.getOrNull()
     }
 
+    val remoteByHash = HashMap<String, Song>()
+    val remoteByAlbumAudioId = HashMap<Long, Song>()
+    val remoteById = HashMap<String, Song>()
+    if (!remoteTracks.isNullOrEmpty()) {
+        for (t in remoteTracks) {
+            if (t.fileId <= 0L) continue
+            if (t.hash.isNotBlank()) remoteByHash.putIfAbsent(t.hash.lowercase(), t)
+            if (t.albumAudioId > 0L) remoteByAlbumAudioId.putIfAbsent(t.albumAudioId, t)
+            if (t.id.isNotBlank()) remoteById.putIfAbsent(t.id, t)
+        }
+    }
+
     val dataArr = JsonArray()
-    val seenKeys = HashSet<String>()
+    val seenKeys = HashSet<String>(cloudSongs.size * 2)
     cloudSongs.forEach { song ->
         var resolvedFileId = song.fileId
         if (resolvedFileId <= 0L && !remoteTracks.isNullOrEmpty()) {
-            val matched = remoteTracks.firstOrNull { t ->
-                (t.hash.isNotBlank() && t.hash.equals(song.hash, ignoreCase = true)) ||
-                    (t.albumAudioId > 0L && t.albumAudioId == song.albumAudioId) ||
-                    (t.id.isNotBlank() && t.id == song.id)
-            }
+            val matched = (song.hash.takeIf { it.isNotBlank() }?.let { remoteByHash[it.lowercase()] })
+                ?: (song.albumAudioId.takeIf { it > 0L }?.let { remoteByAlbumAudioId[it] })
+                ?: (song.id.takeIf { it.isNotBlank() }?.let { remoteById[it] })
             if (matched != null && matched.fileId > 0L) {
                 resolvedFileId = matched.fileId
             }
@@ -699,7 +713,8 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
     collectionId: String,
     session: KugouSession? = accounts.context()?.session,
     onProgress: ((List<Song>) -> Unit)? = null,
-    specialIdHint: String = ""
+    specialIdHint: String = "",
+    maxPages: Int = 100
 ): List<Song> {
     if (collectionId.isBlank()) return emptyList()
 
@@ -740,7 +755,8 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
     val pageSize = 200
     var pageCount = 0
     var expectedTotal = 0
-    while (pageCount < 100) {
+    val pageLimit = maxPages.coerceIn(1, 100)
+    while (pageCount < pageLimit) {
         val response = runCatching {
             transport.call(
                 "/pubsongs/v2/get_other_list_file_nofilt",
@@ -1076,22 +1092,39 @@ internal suspend fun MusicApiRepository.importExternalPlaylistImpl(name: String,
         userPlaylists().firstOrNull { it.isCreatedByMe && it.title == cleanName }
     }.getOrNull() ?: return@auth 0
 
-    val importedSongs = mutableListOf<Song>()
-    for (line in cleanLines) {
-        val matchedSong = runCatching {
-            searchSongs(line, page = 1, pageSize = 3).songs.firstOrNull()
-        }.getOrNull()
-        if (matchedSong != null) {
-            val added = runCatching { addSongToPlaylist(targetPlaylist.listId, matchedSong) }.getOrDefault(false)
-            if (added) importedSongs.add(matchedSong)
-        }
+    // 5 路有界并发搜索 + 单次批量写入歌单，将 2N 次串行 HTTP 请求压缩为 ~N/5 + 1 次
+    val matchedSongs = coroutineScope {
+        val gate = Semaphore(5)
+        cleanLines.map { line ->
+            async {
+                gate.withPermit {
+                    runCatching {
+                        searchSongs(line, page = 1, pageSize = 3).songs.firstOrNull()
+                    }.getOrNull()
+                }
+            }
+        }.mapNotNull { it.await() }
     }
-    if (importedSongs.isNotEmpty()) {
+    if (matchedSongs.isEmpty()) return@auth 0
+
+    val addedCount = runCatching {
+        addSongsToPlaylistBatch(targetPlaylist.listId, matchedSongs)
+    }.getOrElse {
+        // 批量端点降级兜底
+        var fallbackAdded = 0
+        for (song in matchedSongs) {
+            if (runCatching { addSongToPlaylist(targetPlaylist.listId, song) }.getOrDefault(false)) {
+                fallbackAdded++
+            }
+        }
+        fallbackAdded
+    }
+    if (addedCount > 0) {
         suspendRunCatching {
-            resolveLatestCloudSongCoverForPlaylistSync(importedSongs.asReversed())?.let { coverUrl ->
+            resolveLatestCloudSongCoverForPlaylistSync(matchedSongs.asReversed())?.let { coverUrl ->
                 syncPlaylistSongCoverOnCloud(targetPlaylist, coverUrl)
             }
         }
     }
-    importedSongs.size
+    addedCount
 }

@@ -46,6 +46,21 @@ class AudioRecognitionRecorder {
             if (sourceSampleRate <= TARGET_SAMPLE_RATE) {
                 return shortsToLittleEndianBytes(samples, safeCount)
             }
+            // 最常见的 16kHz -> 8kHz (2:1) 整数快速路径：纯加法右移零浮点转换
+            if (sourceSampleRate == TARGET_SAMPLE_RATE * 2) {
+                val outCount = (safeCount ushr 1).coerceAtLeast(1)
+                val out = ByteArray(outCount * 2)
+                var i = 0
+                while (i < outCount) {
+                    val s0 = samples[i shl 1].toInt()
+                    val s1 = if ((i shl 1) + 1 < safeCount) samples[(i shl 1) + 1].toInt() else s0
+                    val avg = (s0 + s1) shr 1
+                    out[i shl 1] = (avg and 0xFF).toByte()
+                    out[(i shl 1) + 1] = ((avg ushr 8) and 0xFF).toByte()
+                    i++
+                }
+                return out
+            }
             val ratio = sourceSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
             val outCount = (safeCount / ratio).toInt().coerceAtLeast(1)
             val out = ByteArray(outCount * 2)
@@ -80,12 +95,13 @@ class AudioRecognitionRecorder {
         internal fun computeNormalizedEnergy(samples: ShortArray, sampleCount: Int): Float {
             val safeCount = sampleCount.coerceIn(0, samples.size)
             if (safeCount <= 0) return 0f
-            var sumSq = 0.0
+            // 整数 Long 平方和累加，循环外仅做一次浮点除法，零重复除法与转换
+            var sumSqLong = 0L
             for (i in 0 until safeCount) {
-                val norm = samples[i].toDouble() / 32768.0
-                sumSq += norm * norm
+                val v = samples[i].toLong()
+                sumSqLong += v * v
             }
-            val rms = sqrt(sumSq / safeCount.toDouble())
+            val rms = sqrt(sumSqLong.toDouble() / (safeCount.toDouble() * 1073741824.0))
             if (rms <= 1e-5) return 0f
             // 将 -54 dBFS .. -6 dBFS 线性映射至 0f .. 1f，兼顾轻声与大声场景
             val db = 20.0 * log10(rms)

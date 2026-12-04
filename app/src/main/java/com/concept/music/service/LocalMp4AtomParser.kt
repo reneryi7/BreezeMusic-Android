@@ -72,7 +72,8 @@ internal fun LocalAudioMetadataParser.parseMp4Stream(
         bitrateKbps = bitrateKbps,
         durationMs = collector.durationMs,
         embeddedLyric = collector.lyric,
-        coverBytes = collector.coverBytes
+        coverBytes = collector.coverBytes,
+        containerMetadataParsed = true
     )
 }
 
@@ -261,9 +262,11 @@ internal fun LocalAudioMetadataParser.readExactBytes(stream: InputStream, length
     return if (got == length) out else null
 }
 
+private val SKIP_SCRATCH_TL: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(8192) }
+
 internal fun LocalAudioMetadataParser.skipFully(stream: InputStream, bytesToSkip: Long) {
     var remaining = bytesToSkip
-    val scratch = ByteArray(8192)
+    val scratch = SKIP_SCRATCH_TL.get()!!
     while (remaining > 0L) {
         val skipped = stream.skip(remaining)
         if (skipped > 0L) {
@@ -291,39 +294,62 @@ internal fun LocalAudioMetadataParser.decodeSynchsafe32(buf: ByteArray, offset: 
         (buf[offset + 3].toInt() and 0x7F)
 }
 
-internal fun LocalAudioMetadataParser.removeUnsynchronization(src: ByteArray, start: Int, end: Int): ByteArray {
-    val out = ByteArrayOutputStream(end - start)
+internal fun LocalAudioMetadataParser.hasUnsyncMarker(src: ByteArray, start: Int, end: Int): Boolean {
+    val limit = end - 1
     var i = start
+    while (i < limit) {
+        if (src[i] == 0xFF.toByte() && src[i + 1] == 0x00.toByte()) return true
+        i++
+    }
+    return false
+}
+
+internal fun LocalAudioMetadataParser.removeUnsynchronization(src: ByteArray, start: Int, end: Int): ByteArray {
+    val len = (end - start).coerceAtLeast(0)
+    if (len == 0) return ByteArray(0)
+    if (!hasUnsyncMarker(src, start, end)) return src.copyOfRange(start, end)
+    // 无锁裸数组紧凑拷贝，避免 ByteArrayOutputStream.write(int) 百万次 synchronized 锁开销
+    val out = ByteArray(len)
+    var i = start
+    var outPos = 0
     while (i < end) {
         val b = src[i]
-        out.write(b.toInt() and 0xFF)
+        out[outPos++] = b
         if (b == 0xFF.toByte() && i + 1 < end && src[i + 1] == 0x00.toByte()) {
             i += 2
         } else {
             i++
         }
     }
-    return out.toByteArray()
+    return if (outPos == out.size) out else out.copyOf(outPos)
 }
 
-internal fun LocalAudioMetadataParser.findTerminatorStart(buf: ByteArray, start: Int, isDoubleByte: Boolean): Int {
+internal fun LocalAudioMetadataParser.findTerminatorStart(buf: ByteArray, start: Int, isDoubleByte: Boolean): Int =
+    findTerminatorStart(buf, start, buf.size, isDoubleByte)
+
+internal fun LocalAudioMetadataParser.findTerminatorStart(buf: ByteArray, start: Int, end: Int, isDoubleByte: Boolean): Int {
+    val limit = min(end, buf.size)
     if (!isDoubleByte) {
-        for (i in start until buf.size) {
+        for (i in start until limit) {
             if (buf[i] == 0.toByte()) return i
         }
-        return buf.size
+        return limit
     }
     var i = start
-    while (i + 1 < buf.size) {
+    while (i + 1 < limit) {
         if (buf[i] == 0.toByte() && buf[i + 1] == 0.toByte()) return i
         i += 2
     }
-    return buf.size
+    return limit
 }
 
-internal fun LocalAudioMetadataParser.findTerminatorEnd(buf: ByteArray, start: Int, isDoubleByte: Boolean): Int {
-    val termStart = findTerminatorStart(buf, start, isDoubleByte)
-    return min(buf.size, termStart + if (isDoubleByte) 2 else 1)
+internal fun LocalAudioMetadataParser.findTerminatorEnd(buf: ByteArray, start: Int, isDoubleByte: Boolean): Int =
+    findTerminatorEnd(buf, start, buf.size, isDoubleByte)
+
+internal fun LocalAudioMetadataParser.findTerminatorEnd(buf: ByteArray, start: Int, end: Int, isDoubleByte: Boolean): Int {
+    val limit = min(end, buf.size)
+    val termStart = findTerminatorStart(buf, start, limit, isDoubleByte)
+    return min(limit, termStart + if (isDoubleByte) 2 else 1)
 }
 
 internal fun LocalAudioMetadataParser.indexOfBytes(haystack: ByteArray, needle: ByteArray): Int {

@@ -84,6 +84,10 @@ class AudioRecognizeViewModel : ViewModel() {
     private val _audioLevelFlow = MutableStateFlow(0f)
     val audioLevelFlow: StateFlow<Float> = _audioLevelFlow.asStateFlow()
 
+    // 独立高频 12.5Hz 计时流，与主 uiState 解耦以消除录制期间整页 1320 行重组
+    private val _elapsedMsFlow = MutableStateFlow(0L)
+    val elapsedMsFlow: StateFlow<Long> = _elapsedMsFlow.asStateFlow()
+
     init {
         viewModelScope.launch {
             VipManager.recognizeHistoryRepo.records.collect { records ->
@@ -141,6 +145,7 @@ class AudioRecognizeViewModel : ViewModel() {
         val fpid = System.currentTimeMillis()
         activeSessionFpid.set(fpid)
         matchInFlight.set(false)
+        _elapsedMsFlow.value = 0L
 
         _uiState.update {
             it.copy(
@@ -194,17 +199,21 @@ class AudioRecognizeViewModel : ViewModel() {
         timerJob = viewModelScope.launch {
             while (isActive && sessionSeq.get() == currentSession && recorder.isRecording) {
                 val elapsed = (System.currentTimeMillis() - startTimeMs).coerceIn(0L, maxMs)
+                _elapsedMsFlow.value = elapsed
                 val hint = when {
                     elapsed < 3_600L -> "正在聆听周围旋律…"
                     elapsed < 6_600L -> "正在提取声纹特征…"
                     elapsed < 9_600L -> "正在精准比对曲库…"
                     else -> "正在进行深度识别…"
                 }
-                _uiState.update { state ->
-                    if (state.phase == AudioRecognizePhase.LISTENING) {
-                        state.copy(elapsedMs = elapsed, statusHint = hint)
-                    } else {
-                        state
+                val cur = _uiState.value
+                if (cur.phase == AudioRecognizePhase.LISTENING && cur.statusHint != hint) {
+                    _uiState.update { state ->
+                        if (state.phase == AudioRecognizePhase.LISTENING && state.statusHint != hint) {
+                            state.copy(statusHint = hint)
+                        } else {
+                            state
+                        }
                     }
                 }
 
@@ -380,6 +389,7 @@ class AudioRecognizeViewModel : ViewModel() {
         recorder.stopAndRelease()
         _audioLevelFlow.value = 0f
         if (resetToIdle) {
+            _elapsedMsFlow.value = 0L
             _uiState.update { state ->
                 if (state.phase == AudioRecognizePhase.LISTENING || state.phase == AudioRecognizePhase.MATCHING) {
                     state.copy(

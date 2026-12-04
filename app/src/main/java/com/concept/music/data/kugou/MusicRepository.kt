@@ -359,19 +359,27 @@ class MusicApiRepository(
 
     internal fun diversifyArtistOrder(songs: List<Song>): List<Song> {
         if (songs.size <= 2) return songs
-        val remaining = songs.toMutableList()
+        val remaining = java.util.LinkedList(songs)
         val result = ArrayList<Song>(songs.size)
         while (remaining.isNotEmpty()) {
-            val prev = result.lastOrNull()
-            val nextIdx = if (prev == null) {
-                0
+            val prev = if (result.isNotEmpty()) result[result.size - 1] else null
+            if (prev == null) {
+                result.add(remaining.removeFirst())
             } else {
-                remaining.indexOfFirst { cand ->
-                    !cand.artist.equals(prev.artist, ignoreCase = true) &&
+                var picked: Song? = null
+                val iter = remaining.iterator()
+                while (iter.hasNext()) {
+                    val cand = iter.next()
+                    if (!cand.artist.equals(prev.artist, ignoreCase = true) &&
                         (cand.coverUrl.isBlank() || cand.coverUrl != prev.coverUrl)
-                }.takeIf { it >= 0 } ?: 0
+                    ) {
+                        picked = cand
+                        iter.remove()
+                        break
+                    }
+                }
+                result.add(picked ?: remaining.removeFirst())
             }
-            result.add(remaining.removeAt(nextIdx))
         }
         return result
     }
@@ -453,16 +461,35 @@ class MusicApiRepository(
      * 避免切音质或错误重试时因仅清主 hash 导致高音质缓存命中失效链接。
      */
     fun clearSongPlaybackCache(song: Song) {
-        val allHashes = listOf(
-            song.hash,
-            song.hash128,
-            song.mp3Hash128,
-            song.hash320,
-            song.hashFlac,
-            song.hashHiRes,
-            song.accompanyHash
-        ).map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-        allHashes.forEach { clearPlaybackCache(it) }
+        val needles = HashSet<String>(12)
+        fun addHash(raw: String) {
+            val clean = raw.trim().lowercase()
+            if (clean.isNotEmpty()) needles.add(clean)
+        }
+        addHash(song.hash)
+        addHash(song.hash128)
+        addHash(song.mp3Hash128)
+        addHash(song.hash320)
+        addHash(song.hashFlac)
+        addHash(song.hashHiRes)
+        addHash(song.accompanyHash)
+        if (needles.isEmpty()) return
+        // 单遍扫描缓存键，替代原先 7 遍重复遍历
+        val iter = playbackResultCache.keys.iterator()
+        while (iter.hasNext()) {
+            val key = iter.next()
+            var matched = false
+            for (needle in needles) {
+                if (key.startsWith(needle) || key.contains("_${needle}_")) {
+                    matched = true
+                    break
+                }
+            }
+            if (matched) {
+                iter.remove()
+                playbackResultCacheTimestamp.remove(key)
+            }
+        }
     }
 
     internal fun getValidCachedPlayback(cacheKey: String, legacyKey: String? = null): PlaybackResult? {
@@ -647,8 +674,9 @@ class MusicApiRepository(
     collectionId: String,
     session: KugouSession? = accounts.context()?.session,
     onProgress: ((List<Song>) -> Unit)? = null,
-    specialIdHint: String = ""
-): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint)
+    specialIdHint: String = "",
+    maxPages: Int = 100
+): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint, maxPages)
     suspend fun playlistInfo(playlistId: String): Playlist? = playlistInfoImpl(playlistId)
     suspend fun enrichSongsPrivilegeLite(songs: List<Song>): List<Song> = enrichSongsPrivilegeLiteImpl(songs)
     suspend fun enrichSongsAlbumNamesBatch(songs: List<Song>): List<Song> = enrichSongsAlbumNamesBatchImpl(songs)

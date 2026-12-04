@@ -8,6 +8,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 internal fun MusicApiRepository.parseSongsImpl(root: JsonObject): List<Song> {
@@ -675,29 +677,37 @@ internal suspend fun MusicApiRepository.fetchViperSoundEffectsImpl(): Map<String
         }
     }
 
-    // 2. 补充拉取指定模式详情 (get_mode_info)
-    listOf("1001", "1002", "1003", "1004", "1005", "1006").forEach { modeId ->
-        if (!result.containsKey(modeId)) {
-            runCatching {
-                val infoResp = transport.call(
-                    path = "/v1/get_mode_info",
-                    session = session,
-                    query = mapOf("mode_id" to modeId),
-                    headers = mapOf("x-router" to "ksyx.kugou.com")
-                )
-                val d = infoResp.data
-                val name = d.text("name") ?: d.text("mode_name")
-                if (!name.isNullOrBlank()) {
-                    result[modeId] = com.concept.music.service.ViperOnlineEffectMeta(
-                        modeId = modeId,
-                        name = name,
-                        description = d.text("intro") ?: d.text("desc") ?: "",
-                        usageText = d.text("use_count_str") ?: "官方旗舰",
-                        authorName = d.text("author_name") ?: "蝰蛇声学实验室",
-                        tuningSummary = d.text("eq_summary") ?: ""
-                    )
+    // 2. 并发补充拉取指定模式详情 (get_mode_info)，将 6 次串行网络往返压缩为 1 个 RTT
+    val missingIds = listOf("1001", "1002", "1003", "1004", "1005", "1006").filterNot { result.containsKey(it) }
+    if (missingIds.isNotEmpty()) {
+        val fetchedExtra = coroutineScope {
+            missingIds.map { modeId ->
+                async {
+                    runCatching {
+                        val infoResp = transport.call(
+                            path = "/v1/get_mode_info",
+                            session = session,
+                            query = mapOf("mode_id" to modeId),
+                            headers = mapOf("x-router" to "ksyx.kugou.com")
+                        )
+                        val d = infoResp.data
+                        val name = d.text("name") ?: d.text("mode_name")
+                        if (!name.isNullOrBlank()) {
+                            modeId to com.concept.music.service.ViperOnlineEffectMeta(
+                                modeId = modeId,
+                                name = name,
+                                description = d.text("intro") ?: d.text("desc") ?: "",
+                                usageText = d.text("use_count_str") ?: "官方旗舰",
+                                authorName = d.text("author_name") ?: "蝰蛇声学实验室",
+                                tuningSummary = d.text("eq_summary") ?: ""
+                            )
+                        } else null
+                    }.getOrNull()
                 }
-            }
+            }.mapNotNull { it.await() }
+        }
+        for ((id, meta) in fetchedExtra) {
+            result[id] = meta
         }
     }
 

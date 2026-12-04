@@ -241,10 +241,10 @@ internal object BreezeWidgetRenderer {
         alphaFactor: Float,
         isStage4x4: Boolean
     ) {
-        // 封面快速软模糊柔光铺底（纯 Kotlin BoxBlur 3x 迭代，全版本零 RenderScript 依赖）
+        // 封面快速软模糊柔光铺底（O(W·H) 滑动窗口定点 BoxBlur 3x 迭代 + 弱引用缓存，零重复模糊与 RenderScript 依赖）
         if (coverBitmap != null && !coverBitmap.isRecycled) {
-            val blurred = createFastBlurredBackdrop(coverBitmap)
-            if (blurred != null) {
+            val blurred = getOrCreateFastBlurredBackdrop(coverBitmap)
+            if (blurred != null && !blurred.isRecycled) {
                 val baseCoverOpacity = if (palette.isDarkSurface) {
                     if (isStage4x4) 0.68f else 0.60f
                 } else {
@@ -256,7 +256,6 @@ internal object BreezeWidgetRenderer {
                 val dst = RectF(0f, 0f, w, h)
                 val src = computeCenterCropSrcRect(blurred.width, blurred.height, w, h)
                 canvas.drawBitmap(blurred, src, dst, coverPaint)
-                blurred.recycle()
             }
         }
 
@@ -349,8 +348,13 @@ internal object BreezeWidgetRenderer {
         canvas.drawRect(0f, 0f, w, h, p3)
     }
 
+    private val accentBarCacheLock = Any()
+    private val accentBarCache = object : LinkedHashMap<Long, Bitmap>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bitmap>?): Boolean = size > 8
+    }
+
     /**
-     * 绘制 4×4 沉浸歌词当前句左侧的圆润竖向流光呼吸胶囊条。
+     * 绘制 4×4 沉浸歌词当前句左侧的圆润竖向流光呼吸胶囊条（同配色/尺寸直接复用缓存位图，避免切句重复绘制）。
      */
     fun renderLyricAccentBar(
         palette: BreezeWidgetPalette,
@@ -359,6 +363,15 @@ internal object BreezeWidgetRenderer {
     ): Bitmap {
         val w = widthPx.coerceIn(8, 20)
         val h = heightPx.coerceIn(32, 108)
+        val p1 = palette.accentPrimary.toArgb()
+        val p2 = palette.accentSecondary.toArgb()
+        val key = (p1.toLong() and 0xFFFFFFFFL) xor
+            ((p2.toLong() and 0xFFFFFFFFL) shl 17) xor
+            ((w.toLong() shl 8) or h.toLong()) xor
+            (if (palette.isDarkSurface) 1L shl 62 else 0L)
+        synchronized(accentBarCacheLock) {
+            accentBarCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val barW = w * 0.56f
@@ -378,12 +391,15 @@ internal object BreezeWidgetRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, rect.top, 0f, rect.bottom,
-                palette.accentPrimary.toArgb(),
-                palette.accentSecondary.toArgb(),
+                p1,
+                p2,
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRoundRect(rect, r, r, paint)
+        synchronized(accentBarCacheLock) {
+            accentBarCache[key] = out
+        }
         return out
     }
 
@@ -415,8 +431,26 @@ internal object BreezeWidgetRenderer {
         heightPx: Int = 34
     ): Bitmap = renderQualityBadgeImpl(badgeText, palette, heightPx)
 
+    private val blurCacheLock = Any()
+    private val blurBackdropCache = object : LinkedHashMap<Int, Bitmap>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean = size > 3
+    }
+
+    private fun getOrCreateFastBlurredBackdrop(source: Bitmap): Bitmap? {
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+        val key = System.identityHashCode(source) xor (source.generationId * 31)
+        synchronized(blurCacheLock) {
+            blurBackdropCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        val created = createFastBlurredBackdrop(source) ?: return null
+        synchronized(blurCacheLock) {
+            blurBackdropCache[key] = created
+        }
+        return created
+    }
+
     /**
-     * 快速纯 Kotlin 离屏低分辨率盒式均值模糊（36×36 3 次迭代 ≈ 高斯柔光，耗时 < 2ms，无废弃 API）
+     * O(W·H) 滑动窗口定点算术离屏盒式均值模糊（36×36 3 次迭代 ≈ 高斯柔光，零除法、行主序垂直遍历）
      */
     private fun createFastBlurredBackdrop(source: Bitmap): Bitmap? {
         if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
@@ -439,35 +473,73 @@ internal object BreezeWidgetRenderer {
 
     private fun boxBlurHorizontal(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
         val span = radius * 2 + 1
+        val invSpan = (1 shl 16) / span
+        val wMinus1 = w - 1
         for (y in 0 until h) {
             val row = y * w
+            val firstP = src[row]
+            var rSum = ((firstP ushr 16) and 0xFF) * (radius + 1)
+            var gSum = ((firstP ushr 8) and 0xFF) * (radius + 1)
+            var bSum = (firstP and 0xFF) * (radius + 1)
+            for (dx in 1..radius) {
+                val p = src[row + if (dx < wMinus1) dx else wMinus1]
+                rSum += (p ushr 16) and 0xFF
+                gSum += (p ushr 8) and 0xFF
+                bSum += p and 0xFF
+            }
             for (x in 0 until w) {
-                var rSum = 0; var gSum = 0; var bSum = 0
-                for (dx in -radius..radius) {
-                    val sx = (x + dx).coerceIn(0, w - 1)
-                    val p = src[row + sx]
-                    rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF
-                    bSum += p and 0xFF
-                }
-                dst[row + x] = (0xFF shl 24) or ((rSum / span) shl 16) or ((gSum / span) shl 8) or (bSum / span)
+                dst[row + x] = (0xFF shl 24) or
+                    (((rSum * invSpan) ushr 16) shl 16) or
+                    (((gSum * invSpan) ushr 16) shl 8) or
+                    ((bSum * invSpan) ushr 16)
+                val addIdx = row + (if (x + radius + 1 < wMinus1) x + radius + 1 else wMinus1)
+                val subIdx = row + (if (x - radius > 0) x - radius else 0)
+                val pAdd = src[addIdx]
+                val pSub = src[subIdx]
+                rSum += ((pAdd ushr 16) and 0xFF) - ((pSub ushr 16) and 0xFF)
+                gSum += ((pAdd ushr 8) and 0xFF) - ((pSub ushr 8) and 0xFF)
+                bSum += (pAdd and 0xFF) - (pSub and 0xFF)
             }
         }
     }
 
     private fun boxBlurVertical(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
         val span = radius * 2 + 1
+        val invSpan = (1 shl 16) / span
+        val hMinus1 = h - 1
+        val rAcc = IntArray(w)
+        val gAcc = IntArray(w)
+        val bAcc = IntArray(w)
+        // 行主序初始化窗口累加器，保证连续访存高 L1 缓存命中率
         for (x in 0 until w) {
-            for (y in 0 until h) {
-                var rSum = 0; var gSum = 0; var bSum = 0
-                for (dy in -radius..radius) {
-                    val sy = (y + dy).coerceIn(0, h - 1)
-                    val p = src[sy * w + x]
-                    rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF
-                    bSum += p and 0xFF
-                }
-                dst[y * w + x] = (0xFF shl 24) or ((rSum / span) shl 16) or ((gSum / span) shl 8) or (bSum / span)
+            val p0 = src[x]
+            rAcc[x] = ((p0 ushr 16) and 0xFF) * (radius + 1)
+            gAcc[x] = ((p0 ushr 8) and 0xFF) * (radius + 1)
+            bAcc[x] = (p0 and 0xFF) * (radius + 1)
+        }
+        for (dy in 1..radius) {
+            val rowOff = (if (dy < hMinus1) dy else hMinus1) * w
+            for (x in 0 until w) {
+                val p = src[rowOff + x]
+                rAcc[x] += (p ushr 16) and 0xFF
+                gAcc[x] += (p ushr 8) and 0xFF
+                bAcc[x] += p and 0xFF
+            }
+        }
+        for (y in 0 until h) {
+            val dstRow = y * w
+            val addRow = (if (y + radius + 1 < hMinus1) y + radius + 1 else hMinus1) * w
+            val subRow = (if (y - radius > 0) y - radius else 0) * w
+            for (x in 0 until w) {
+                dst[dstRow + x] = (0xFF shl 24) or
+                    (((rAcc[x] * invSpan) ushr 16) shl 16) or
+                    (((gAcc[x] * invSpan) ushr 16) shl 8) or
+                    ((bAcc[x] * invSpan) ushr 16)
+                val pAdd = src[addRow + x]
+                val pSub = src[subRow + x]
+                rAcc[x] += ((pAdd ushr 16) and 0xFF) - ((pSub ushr 16) and 0xFF)
+                gAcc[x] += ((pAdd ushr 8) and 0xFF) - ((pSub ushr 8) and 0xFF)
+                bAcc[x] += (pAdd and 0xFF) - (pSub and 0xFF)
             }
         }
     }

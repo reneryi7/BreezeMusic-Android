@@ -6,9 +6,11 @@ import com.concept.music.data.kugou.fetchYouthSingleCardRecommend
 import com.concept.music.data.kugou.fetchYouthTagCardRecommend
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.LocalListenStatsRepository
+import com.concept.music.data.repository.SongIdentityIndex
 import com.concept.music.data.repository.isSameMusicTrack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
@@ -59,8 +61,18 @@ class PersonalRecommendationEngine {
         val score: Double,
         val isFamiliarRediscovery: Boolean,
         val isReducedLanguageProbe: Boolean,
-        val isHabitualArtist: Boolean
+        val isHabitualArtist: Boolean,
+        val artistsLower: List<String> = emptyList()
     )
+
+    companion object {
+        private val PRECISION_SOURCES: Set<CandidateSource> = EnumSet.of(
+            CandidateSource.AI_CF_SEED,
+            CandidateSource.PERSONAL_FM,
+            CandidateSource.YOUTH_PERSONAL,
+            CandidateSource.ARTIST_DEEP_CUT
+        )
+    }
 
     /**
      * 完整端云混合推荐入口（面向「猜你喜欢」刷新、切换模式与无限续播）
@@ -243,39 +255,103 @@ class PersonalRecommendationEngine {
         extraExcludeKeys: Set<String> = emptySet(),
         random: Random = Random.Default
     ): List<Song> {
-        val familiarKeySet = snapshot.familiarRediscoveryCandidates
-            .map { PersonalTasteProfileRepository.normalizeSongKey(it) }
-            .toHashSet()
+        val familiarKeySet = if (snapshot.familiarRediscoveryCandidates.isEmpty()) {
+            emptySet()
+        } else {
+            HashSet<String>(snapshot.familiarRediscoveryCandidates.size * 2).apply {
+                for (s in snapshot.familiarRediscoveryCandidates) {
+                    add(PersonalTasteProfileRepository.normalizeSongKey(s))
+                }
+            }
+        }
         val reducedLangCodes = preference.reducedLanguageCodes()
-        val strictExcludedKeys = snapshot.cooldownSongKeys + snapshot.recentlyPlayed7dKeys + extraExcludeKeys
+        val inactiveSingersLower = if (preference.inactiveSingers.isEmpty()) {
+            emptySet()
+        } else {
+            preference.inactiveSingers.map { it.lowercase(Locale.ROOT) }.toHashSet()
+        }
+        val strictExcludedKeys = HashSet<String>(
+            (snapshot.cooldownSongKeys.size + snapshot.recentlyPlayed7dKeys.size + extraExcludeKeys.size) * 2
+        ).apply {
+            addAll(snapshot.cooldownSongKeys)
+            addAll(snapshot.recentlyPlayed7dKeys)
+            addAll(extraExcludeKeys)
+        }
 
-        val scoredStrict = mutableListOf<ScoredCandidate>()
-        val scoredRelaxedCooldown = mutableListOf<ScoredCandidate>()
+        val scoredStrict = ArrayList<ScoredCandidate>(candidates.size)
+        val scoredRelaxedCooldown = ArrayList<ScoredCandidate>()
+        val candSizeDenom = candidates.size.coerceAtLeast(1) * 1.4
+        val timeSlotEnabled = snapshot.timeSlotEnabled && snapshot.timeSlotDeltaByFeature.isNotEmpty()
+        // 预剥离 "lang:" / "style:" 前缀，消除精排热循环中数万次临时字符串拼接
+        var langSlotDeltas: HashMap<String, Double>? = null
+        var styleSlotDeltas: HashMap<String, Double>? = null
+        if (timeSlotEnabled) {
+            for ((k, v) in snapshot.timeSlotDeltaByFeature) {
+                when {
+                    k.startsWith("lang:") -> {
+                        val map = langSlotDeltas ?: HashMap<String, Double>(8).also { langSlotDeltas = it }
+                        map[k.substring(5)] = v
+                    }
+                    k.startsWith("style:") -> {
+                        val map = styleSlotDeltas ?: HashMap<String, Double>(16).also { styleSlotDeltas = it }
+                        map[k.substring(6)] = v
+                    }
+                }
+            }
+        }
+        val hasLangSlotDeltas = langSlotDeltas != null
+        val hasStyleSlotDeltas = styleSlotDeltas != null
+        val hasArtistAffinity = snapshot.artistAffinity.isNotEmpty()
+        val hasArtistPenalty = snapshot.artistPenalty.isNotEmpty()
+        val hasHabitual = snapshot.habitualTopArtistsLower.isNotEmpty()
+        val hasReducedLang = reducedLangCodes.isNotEmpty()
+        val hasFamiliarSet = familiarKeySet.isNotEmpty()
+        val hasStrictExcluded = strictExcludedKeys.isNotEmpty()
 
-        candidates.forEachIndexed { idx, (song, source) ->
-            val sk = PersonalTasteProfileRepository.normalizeSongKey(song)
+        for (idx in 0 until candidates.size) {
+            val (song, source) = candidates[idx]
             val meta = metaResolver(song)
+            // 仅拆分一次歌手列表并同时复用于硬屏蔽与打分，消除重复字符串切分
+            val artistsLower = PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist)
 
             // 硬约束（绝对底线：权重=0 语种/内容形态 + 歌曲/歌手黑名单），任何模式绝不突破
-            if (preferenceRepo.isHardBlocked(song, meta, preference)) {
-                return@forEachIndexed
+            if (preferenceRepo.isHardBlockedFast(song, meta, preference, inactiveSingersLower, artistsLower)) {
+                continue
             }
 
-            val isFamiliar = source == CandidateSource.FAMILIAR_REDISCOVERY || sk in familiarKeySet
-            val isReducedProbe = meta.languageCode.isNotBlank() && meta.languageCode in reducedLangCodes
-            val artistsLower = PersonalTasteProfileRepository.splitNormalizedArtists(song.artist)
-                .map { it.lowercase(Locale.ROOT) }
-            val isHabitual = artistsLower.any { it in snapshot.habitualTopArtistsLower }
+            val sk = PersonalTasteProfileRepository.normalizeSongKey(song)
+            val isFamiliar = source == CandidateSource.FAMILIAR_REDISCOVERY || (hasFamiliarSet && sk in familiarKeySet)
+            val isReducedProbe = hasReducedLang && meta.languageCode.isNotEmpty() && meta.languageCode in reducedLangCodes
+            var isHabitual = false
+            var artistAff = 0.0
+            var maxArtistPenalty = 0.0
+            for (i in 0 until artistsLower.size) {
+                val a = artistsLower[i]
+                if (hasHabitual && !isHabitual && a in snapshot.habitualTopArtistsLower) isHabitual = true
+                if (hasArtistAffinity) {
+                    val aff = snapshot.artistAffinity[a]
+                    if (aff != null && aff > artistAff) artistAff = aff
+                }
+                if (hasArtistPenalty) {
+                    val pen = snapshot.artistPenalty[a]
+                    if (pen != null && pen > maxArtistPenalty) maxArtistPenalty = pen
+                }
+            }
 
-            val rankPrior = (1.0 - (idx.toDouble() / (candidates.size.coerceAtLeast(1) * 1.4))).coerceIn(0.30, 1.0)
+            val rankPrior = (1.0 - (idx.toDouble() / candSizeDenom)).coerceIn(0.30, 1.0)
             val cloudScore = source.priorWeight * rankPrior
 
-            val artistAff = artistsLower.maxOfOrNull { snapshot.artistAffinity[it] ?: 0.0 } ?: 0.0
-            val langAff = if (meta.languageCode.isNotBlank()) (snapshot.languageAffinity[meta.languageCode] ?: 0.0) else 0.0
-            val styleAff = meta.styleIds.maxOfOrNull { snapshot.styleAffinity[it] ?: 0.0 } ?: 0.0
+            val langAff = if (meta.languageCode.isNotEmpty()) (snapshot.languageAffinity[meta.languageCode] ?: 0.0) else 0.0
+            var styleAff = 0.0
+            if (meta.styleIds.isNotEmpty() && snapshot.styleAffinity.isNotEmpty()) {
+                for (sid in meta.styleIds) {
+                    val sAff = snapshot.styleAffinity[sid]
+                    if (sAff != null && sAff > styleAff) styleAff = sAff
+                }
+            }
             val tasteScore = 0.55 * artistAff + 0.25 * langAff + 0.20 * styleAff
 
-            val langWeight = if (meta.languageCode.isNotBlank()) preference.weightForCode(meta.languageCode) else 50
+            val langWeight = if (meta.languageCode.isNotEmpty()) preference.weightForCode(meta.languageCode) else 50
             val langMod = when {
                 langWeight > 50 -> 0.85
                 langWeight in 1..49 -> if (mode == RecommendationMode.DISCOVERY) -0.25 else -2.80
@@ -283,28 +359,37 @@ class PersonalRecommendationEngine {
             }
 
             var contentMod = 0.0
-            for (flag in meta.contentFlags) {
-                val fw = preference.weightForCode(flag)
-                if (fw in 1..49) contentMod -= 1.60
-                else if (fw > 50) contentMod += 0.45
+            if (meta.contentFlags.isNotEmpty()) {
+                for (flag in meta.contentFlags) {
+                    val fw = preference.weightForCode(flag)
+                    if (fw in 1..49) contentMod -= 1.60
+                    else if (fw > 50) contentMod += 0.45
+                }
             }
 
-            // 4 时段轻度精排微调（严格封顶 ±0.10）
+            // 4 时段轻度精排微调（严格封顶 ±0.10，零字符串拼接分配）
             var slotDelta = 0.0
-            if (snapshot.timeSlotEnabled) {
-                val deltas = mutableListOf<Double>()
-                if (meta.languageCode.isNotBlank()) {
-                    snapshot.timeSlotDeltaByFeature["lang:${meta.languageCode}"]?.let(deltas::add)
+            if (hasLangSlotDeltas || hasStyleSlotDeltas) {
+                var deltaSum = 0.0
+                var deltaCount = 0
+                if (hasLangSlotDeltas && meta.languageCode.isNotEmpty()) {
+                    langSlotDeltas!![meta.languageCode]?.let { deltaSum += it; deltaCount++ }
                 }
-                meta.styleIds.forEach { sid ->
-                    snapshot.timeSlotDeltaByFeature["style:$sid"]?.let(deltas::add)
+                if (hasStyleSlotDeltas && meta.styleIds.isNotEmpty()) {
+                    val sMap = styleSlotDeltas!!
+                    for (sid in meta.styleIds) {
+                        sMap[sid]?.let { deltaSum += it; deltaCount++ }
+                    }
                 }
-                if (deltas.isNotEmpty()) {
-                    slotDelta = deltas.average().coerceIn(-PersonalTasteProfileRepository.TIME_SLOT_MAX_DELTA, PersonalTasteProfileRepository.TIME_SLOT_MAX_DELTA)
+                if (deltaCount > 0) {
+                    slotDelta = (deltaSum / deltaCount).coerceIn(
+                        -PersonalTasteProfileRepository.TIME_SLOT_MAX_DELTA,
+                        PersonalTasteProfileRepository.TIME_SLOT_MAX_DELTA
+                    )
                 }
             }
 
-            val skipPenalty = (artistsLower.maxOfOrNull { snapshot.artistPenalty[it] ?: 0.0 } ?: 0.0) * 0.45
+            val skipPenalty = maxArtistPenalty * 0.45
             val jitter = (random.nextDouble() - 0.5) * 0.14
 
             val totalScore = when (mode) {
@@ -324,10 +409,11 @@ class PersonalRecommendationEngine {
                 score = totalScore,
                 isFamiliarRediscovery = isFamiliar,
                 isReducedLanguageProbe = isReducedProbe,
-                isHabitualArtist = isHabitual
+                isHabitualArtist = isHabitual,
+                artistsLower = artistsLower
             )
 
-            if (sk !in strictExcludedKeys) {
+            if (!hasStrictExcluded || sk !in strictExcludedKeys) {
                 scoredStrict.add(sc)
             } else if (sk !in extraExcludeKeys) {
                 // 仅在极端小样本账号冷却池耗尽时作为二级保底（仍 100% 遵守硬屏蔽！）
@@ -348,7 +434,8 @@ class PersonalRecommendationEngine {
         }
 
         // 极端小样本保底：仅放宽冷却去重，绝不放宽硬屏蔽，尝鲜仍尽量避开熟歌与常听歌手
-        val alreadyKeys = primaryPicked.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+        val alreadyKeys = HashSet<String>(primaryPicked.size * 2)
+        for (s in primaryPicked) alreadyKeys.add(PersonalTasteProfileRepository.normalizeSongKey(s))
         val extraPool = scoredRelaxedCooldown.filterNot { it.songKey in alreadyKeys }
             .filter { cand ->
                 when (mode) {
@@ -358,10 +445,12 @@ class PersonalRecommendationEngine {
             }
             .sortedByDescending { it.score }
 
-        val merged = ArrayList<Song>(primaryPicked)
+        val merged = ArrayList<Song>(size)
+        merged.addAll(primaryPicked)
+        val mergedIndex = SongIdentityIndex.fromSongs(primaryPicked)
         for (cand in extraPool) {
             if (merged.size >= size) break
-            if (merged.none { isSameMusicTrack(it, cand.song) }) {
+            if (!mergedIndex.contains(cand.song) && merged.none { isSameMusicTrack(it, cand.song) }) {
                 merged.add(cand.song)
             }
         }
@@ -377,45 +466,54 @@ class PersonalRecommendationEngine {
     ): List<Song> {
         if (pool.isEmpty()) return emptyList()
 
-        val familiarBucket = pool
-            .filter { it.isFamiliarRediscovery && !it.isReducedLanguageProbe }
-            .sortedByDescending { it.score }
-        val precisionBucket = pool
-            .filter {
-                !it.isFamiliarRediscovery && !it.isReducedLanguageProbe &&
-                    (it.source in setOf(
-                        CandidateSource.AI_CF_SEED,
-                        CandidateSource.PERSONAL_FM,
-                        CandidateSource.YOUTH_PERSONAL,
-                        CandidateSource.ARTIST_DEEP_CUT
-                    ) || it.isHabitualArtist)
-            }
-            .sortedByDescending { it.score }
-        val freshBucket = pool
-            .filter { !it.isFamiliarRediscovery && !it.isReducedLanguageProbe }
-            .sortedByDescending { it.score }
-        val discoveryStrictFreshBucket = freshBucket.filterNot { it.isHabitualArtist }
-        val probeBucket = pool
-            .filter { it.isReducedLanguageProbe && !it.isFamiliarRediscovery && !it.isHabitualArtist }
-            .sortedByDescending { it.score }
+        // 单遍降序排序后再单遍分桶（避免原先对同一池做 4 次独立过滤 + 4 次独立排序）
+        val sortedPool = pool.sortedByDescending { it.score }
+        val familiarBucket = ArrayList<ScoredCandidate>()
+        val precisionBucket = ArrayList<ScoredCandidate>(sortedPool.size)
+        val freshBucket = ArrayList<ScoredCandidate>(sortedPool.size)
+        val discoveryStrictFreshBucket = ArrayList<ScoredCandidate>(sortedPool.size)
+        val probeBucket = ArrayList<ScoredCandidate>()
 
-        val chosenKeys = HashSet<String>()
-        val artistCount = HashMap<String, Int>()
+        for (i in 0 until sortedPool.size) {
+            val c = sortedPool[i]
+            if (c.isReducedLanguageProbe) {
+                if (!c.isFamiliarRediscovery && !c.isHabitualArtist) {
+                    probeBucket.add(c)
+                }
+            } else if (c.isFamiliarRediscovery) {
+                familiarBucket.add(c)
+            } else {
+                freshBucket.add(c)
+                if (!c.isHabitualArtist) {
+                    discoveryStrictFreshBucket.add(c)
+                }
+                if (c.source in PRECISION_SOURCES || c.isHabitualArtist) {
+                    precisionBucket.add(c)
+                }
+            }
+        }
+
+        val chosenKeys = HashSet<String>(targetSize * 2)
+        val artistCount = HashMap<String, Int>(targetSize * 2)
         val maxPerArtist = if (mode == RecommendationMode.DISCOVERY) 1 else 2
 
-        fun canTakeArtist(song: Song, relaxArtistCap: Boolean): Boolean {
-            val artists = PersonalTasteProfileRepository.splitNormalizedArtists(song.artist)
-                .map { it.lowercase(Locale.ROOT) }
+        fun canTakeArtist(cand: ScoredCandidate, relaxArtistCap: Boolean): Boolean {
+            val artists = cand.artistsLower
             if (artists.isEmpty()) return true
             val limit = if (relaxArtistCap) maxPerArtist + 1 else maxPerArtist
-            return artists.all { (artistCount[it] ?: 0) < limit }
+            for (i in 0 until artists.size) {
+                if ((artistCount[artists[i]] ?: 0) >= limit) return false
+            }
+            return true
         }
 
         fun markTaken(cand: ScoredCandidate) {
             chosenKeys.add(cand.songKey)
-            PersonalTasteProfileRepository.splitNormalizedArtists(cand.song.artist)
-                .map { it.lowercase(Locale.ROOT) }
-                .forEach { a -> artistCount[a] = (artistCount[a] ?: 0) + 1 }
+            val artists = cand.artistsLower
+            for (i in 0 until artists.size) {
+                val a = artists[i]
+                artistCount[a] = (artistCount[a] ?: 0) + 1
+            }
         }
 
         fun pickFrom(
@@ -425,10 +523,11 @@ class PersonalRecommendationEngine {
         ): List<ScoredCandidate> {
             if (quota <= 0 || candidates.isEmpty()) return emptyList()
             val picked = ArrayList<ScoredCandidate>(quota)
-            for (c in candidates) {
+            for (i in 0 until candidates.size) {
                 if (picked.size >= quota) break
+                val c = candidates[i]
                 if (c.songKey in chosenKeys) continue
-                if (!canTakeArtist(c.song, relaxArtistCap)) continue
+                if (!canTakeArtist(c, relaxArtistCap)) continue
                 markTaken(c)
                 picked.add(c)
             }
@@ -559,29 +658,53 @@ class PersonalRecommendationEngine {
         minGap: Int
     ): List<Song> {
         if (candidates.size <= 2) return candidates.map { it.song }
-        val remaining = candidates.toMutableList()
+        val remaining = ArrayList<ScoredCandidate>(candidates)
         val result = ArrayList<ScoredCandidate>(candidates.size)
-        while (remaining.isNotEmpty()) {
-            val recentWindow = result.takeLast(minGap)
-            val recentArtists = recentWindow
-                .flatMap { PersonalTasteProfileRepository.splitNormalizedArtists(it.song.artist) }
-                .map { it.lowercase(Locale.ROOT) }
-                .toHashSet()
-            val prevCover = result.lastOrNull()?.song?.coverUrl.orEmpty()
-            val pickIdx = remaining.indexOfFirst { cand ->
-                val cArtists = PersonalTasteProfileRepository.splitNormalizedArtists(cand.song.artist)
-                    .map { it.lowercase(Locale.ROOT) }
-                val artistOk = cArtists.none { it in recentArtists }
-                val coverOk = prevCover.isBlank() || cand.song.coverUrl != prevCover
-                artistOk && coverOk
-            }.takeIf { it >= 0 } ?: remaining.indexOfFirst { cand ->
-                val cArtists = PersonalTasteProfileRepository.splitNormalizedArtists(cand.song.artist)
-                    .map { it.lowercase(Locale.ROOT) }
-                cArtists.none { it in recentArtists }
-            }.takeIf { it >= 0 } ?: 0
-            result.add(remaining.removeAt(pickIdx))
+        val recentArtistCounts = HashMap<String, Int>(minGap * 3)
+
+        fun hasArtistConflict(cand: ScoredCandidate): Boolean {
+            val artists = cand.artistsLower
+            for (i in 0 until artists.size) {
+                if ((recentArtistCounts[artists[i]] ?: 0) > 0) return true
+            }
+            return false
         }
-        return result.map { it.song }
+
+        while (remaining.isNotEmpty()) {
+            val prevCover = if (result.isNotEmpty()) result[result.size - 1].song.coverUrl else ""
+            var pickIdx = -1
+            var fallbackArtistOnlyIdx = -1
+            for (i in 0 until remaining.size) {
+                val cand = remaining[i]
+                if (!hasArtistConflict(cand)) {
+                    if (fallbackArtistOnlyIdx < 0) fallbackArtistOnlyIdx = i
+                    if (prevCover.isBlank() || cand.song.coverUrl != prevCover) {
+                        pickIdx = i
+                        break
+                    }
+                }
+            }
+            val chosenIdx = when {
+                pickIdx >= 0 -> pickIdx
+                fallbackArtistOnlyIdx >= 0 -> fallbackArtistOnlyIdx
+                else -> 0
+            }
+            val picked = remaining.removeAt(chosenIdx)
+            result.add(picked)
+            for (a in picked.artistsLower) {
+                recentArtistCounts[a] = (recentArtistCounts[a] ?: 0) + 1
+            }
+            if (minGap > 0 && result.size > minGap) {
+                val expired = result[result.size - 1 - minGap]
+                for (a in expired.artistsLower) {
+                    val nextCnt = (recentArtistCounts[a] ?: 0) - 1
+                    if (nextCnt <= 0) recentArtistCounts.remove(a) else recentArtistCounts[a] = nextCnt
+                }
+            }
+        }
+        return ArrayList<Song>(result.size).apply {
+            for (i in 0 until result.size) add(result[i].song)
+        }
     }
 
     private fun resolveEverydayStyleTagArg(

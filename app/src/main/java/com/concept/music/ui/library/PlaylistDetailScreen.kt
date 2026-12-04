@@ -98,12 +98,33 @@ enum class PlaylistSortMode(val label: String) {
     DURATION_DESC("时长最长")
 }
 
-private val LEADING_SORT_PUNCTUATION_REGEX = Regex("""^[\s《》〈〉「」『』【】()（）\[\]"'“”‘’·\-_:：]+""")
+private val PLAYLIST_ZH_COLLATOR_TL: java.lang.ThreadLocal<Collator> =
+    java.lang.ThreadLocal.withInitial { Collator.getInstance(Locale.CHINA) }
+
+private fun isLeadingSortPunctuation(ch: Char): Boolean {
+    if (ch.isWhitespace()) return true
+    return when (ch) {
+        '《', '》', '〈', '〉', '「', '」', '『', '』', '【', '】',
+        '(', ')', '（', '）', '[', ']', '"', '\'', '“', '”', '‘', '’',
+        '·', '-', '_', ':', '：' -> true
+        else -> false
+    }
+}
 
 private fun normalizeSortText(raw: String): String {
-    val trimmed = raw.trim()
-    val stripped = LEADING_SORT_PUNCTUATION_REGEX.replace(trimmed, "").trim()
-    return stripped.ifBlank { trimmed }
+    val len = raw.length
+    var start = 0
+    while (start < len && raw[start].isWhitespace()) start++
+    var end = len
+    while (end > start && raw[end - 1].isWhitespace()) end--
+    if (start >= end) return ""
+    var strippedStart = start
+    while (strippedStart < end && isLeadingSortPunctuation(raw[strippedStart])) strippedStart++
+    return if (strippedStart < end) {
+        if (strippedStart == 0 && end == len) raw else raw.substring(strippedStart, end)
+    } else {
+        if (start == 0 && end == len) raw else raw.substring(start, end)
+    }
 }
 
 internal fun sortPlaylistSongs(songs: List<Song>, sortMode: PlaylistSortMode): List<Song> {
@@ -143,17 +164,40 @@ internal fun sortPlaylistSongs(songs: List<Song>, sortMode: PlaylistSortMode): L
             }
         }
         PlaylistSortMode.TITLE_AZ -> {
-            val collator = Collator.getInstance(Locale.CHINA)
-            songs.sortedWith { a, b ->
-                val cmp = collator.compare(normalizeSortText(a.title), normalizeSortText(b.title))
-                if (cmp != 0) cmp else collator.compare(normalizeSortText(a.artist), normalizeSortText(b.artist))
+            // Schwartzian 预计算 CollationKey：将 O(N log N) 次中文排序键解析与正则清洗压缩至 O(N)
+            val collator = PLAYLIST_ZH_COLLATOR_TL.get() ?: Collator.getInstance(Locale.CHINA)
+            val keyed = Array(songs.size) { i ->
+                val s = songs[i]
+                Triple(
+                    collator.getCollationKey(normalizeSortText(s.title)),
+                    collator.getCollationKey(normalizeSortText(s.artist)),
+                    s
+                )
+            }
+            keyed.sortWith { a, b ->
+                val cmp = a.first.compareTo(b.first)
+                if (cmp != 0) cmp else a.second.compareTo(b.second)
+            }
+            ArrayList<Song>(keyed.size).apply {
+                for (entry in keyed) add(entry.third)
             }
         }
         PlaylistSortMode.ARTIST_AZ -> {
-            val collator = Collator.getInstance(Locale.CHINA)
-            songs.sortedWith { a, b ->
-                val cmp = collator.compare(normalizeSortText(a.artist), normalizeSortText(b.artist))
-                if (cmp != 0) cmp else collator.compare(normalizeSortText(a.title), normalizeSortText(b.title))
+            val collator = PLAYLIST_ZH_COLLATOR_TL.get() ?: Collator.getInstance(Locale.CHINA)
+            val keyed = Array(songs.size) { i ->
+                val s = songs[i]
+                Triple(
+                    collator.getCollationKey(normalizeSortText(s.artist)),
+                    collator.getCollationKey(normalizeSortText(s.title)),
+                    s
+                )
+            }
+            keyed.sortWith { a, b ->
+                val cmp = a.first.compareTo(b.first)
+                if (cmp != 0) cmp else a.second.compareTo(b.second)
+            }
+            ArrayList<Song>(keyed.size).apply {
+                for (entry in keyed) add(entry.third)
             }
         }
         PlaylistSortMode.DURATION_DESC -> songs.sortedByDescending { it.durationMs }

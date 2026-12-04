@@ -132,6 +132,14 @@ internal class NativeDesktopLyricView(
     private var cachedKaraokeUnplayedColor = 0
     private var cachedKaraokeUnitShader: LinearGradient? = null
 
+    // 预缓存 6 颗色球 LinearGradient，消除展开设置面板时 60fps 每帧新建 6 个 Shader 对象
+    private var cachedSwatchStartLeft = -1f
+    private var cachedSwatchStep = -1f
+    private var cachedSwatchRowCy = -1f
+    private var cachedSwatchAlphaInt = -1
+    private var cachedSwatchCoverHex = 0L
+    private var cachedSwatchShaders: Array<LinearGradient?>? = null
+
     private fun obtainKaraokeUnitShader(startColor: Int, endColor: Int, unplayedColor: Int): LinearGradient {
         val existing = cachedKaraokeUnitShader
         if (existing != null &&
@@ -361,7 +369,11 @@ internal class NativeDesktopLyricView(
         val currentLine = lines.getOrNull(safeIdx)
         val nextLine = lines.getOrNull(safeIdx + 1)
         val song = SystemLyricBridge.currentSongSnapshot
-        val fallbackTitle = if (song != null) "${song.title} - ${song.artist}" else "微风音乐 · 酷狗概念版"
+        val fallbackTitle = if (currentLine == null) {
+            if (song != null) "${song.title} - ${song.artist}" else "微风音乐 · 酷狗概念版"
+        } else {
+            ""
+        }
 
         val mainFontSizePx = st.desktopFontSize * sp
         val subFontSizePx = (st.desktopFontSize * 0.82f).coerceAtLeast(13f) * sp
@@ -639,11 +651,10 @@ internal class NativeDesktopLyricView(
 
     private fun ellipsizeToWidth(text: String, paint: Paint, maxWidth: Float): String {
         if (paint.measureText(text) <= maxWidth) return text
-        var end = text.length
-        while (end > 4 && paint.measureText(text, 0, end) + 18f > maxWidth) {
-            end--
-        }
-        return text.substring(0, end) + "…"
+        val ellipsisW = paint.measureText("…")
+        val targetW = (maxWidth - ellipsisW).coerceAtLeast(1f)
+        val fitChars = paint.breakText(text, true, targetW, null).coerceAtLeast(1)
+        return if (fitChars >= text.length) text else text.substring(0, fitChars) + "…"
     }
 
     /**
@@ -957,12 +968,43 @@ internal class NativeDesktopLyricView(
         val swatchAvailableW = (contentRight - swatchStartLeft).coerceAtLeast(140f * d)
         val swatchStep = swatchAvailableW / schemes.size.toFloat()
         val swatchR = 9.5f * d
+        var dynamicHexSig = 17L
+        for (item in schemes) {
+            dynamicHexSig = dynamicHexSig * 31L + state.swatchStartHex(item)
+            dynamicHexSig = dynamicHexSig * 31L + state.swatchEndHex(item)
+        }
+        val shaders = if (cachedSwatchShaders != null &&
+            cachedSwatchShaders!!.size == schemes.size &&
+            abs(cachedSwatchStartLeft - swatchStartLeft) < 0.5f &&
+            abs(cachedSwatchStep - swatchStep) < 0.5f &&
+            abs(cachedSwatchRowCy - row1Cy) < 0.5f &&
+            cachedSwatchAlphaInt == alphaInt &&
+            cachedSwatchCoverHex == dynamicHexSig
+        ) {
+            cachedSwatchShaders!!
+        } else {
+            Array<LinearGradient?>(schemes.size) { idx ->
+                val item = schemes[idx]
+                val scx = swatchStartLeft + swatchStep * (idx + 0.5f)
+                val cStart = (alphaInt shl 24) or (state.swatchStartHex(item).toInt() and 0x00FFFFFF)
+                val cEnd = (alphaInt shl 24) or (state.swatchEndHex(item).toInt() and 0x00FFFFFF)
+                LinearGradient(
+                    scx - swatchR, row1Cy - swatchR, scx + swatchR, row1Cy + swatchR,
+                    cStart, cEnd, Shader.TileMode.CLAMP
+                )
+            }.also {
+                cachedSwatchStartLeft = swatchStartLeft
+                cachedSwatchStep = swatchStep
+                cachedSwatchRowCy = row1Cy
+                cachedSwatchAlphaInt = alphaInt
+                cachedSwatchCoverHex = dynamicHexSig
+                cachedSwatchShaders = it
+            }
+        }
 
         schemes.forEachIndexed { idx, item ->
             val scx = swatchStartLeft + swatchStep * (idx + 0.5f)
             val selected = state.desktopColorScheme == item
-            val cStart = ((alphaInt) shl 24) or (state.swatchStartHex(item).toInt() and 0x00FFFFFF)
-            val cEnd = ((alphaInt) shl 24) or (state.swatchEndHex(item).toInt() and 0x00FFFFFF)
 
             if (selected) {
                 iconStrokePaint.color = ((alpha * 235).roundToInt() shl 24) or 0xFFFFFF
@@ -970,10 +1012,7 @@ internal class NativeDesktopLyricView(
                 canvas.drawCircle(scx, row1Cy, swatchR + 3.2f * d, iconStrokePaint)
             }
 
-            swatchPaint.shader = LinearGradient(
-                scx - swatchR, row1Cy - swatchR, scx + swatchR, row1Cy + swatchR,
-                cStart, cEnd, Shader.TileMode.CLAMP
-            )
+            swatchPaint.shader = shaders[idx]
             canvas.drawCircle(scx, row1Cy, swatchR, swatchPaint)
             swatchPaint.shader = null
 

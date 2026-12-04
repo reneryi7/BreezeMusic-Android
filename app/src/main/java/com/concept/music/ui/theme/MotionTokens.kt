@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -198,6 +199,14 @@ internal fun computeSoftCategoryBlurPx(
     return if (blurPx < 0.55f) 0f else blurPx.coerceAtMost(16f)
 }
 
+// 缓存量化后的 GPU RenderEffect（0.5px 粒度，64 项 LRU），消除 120Hz 过渡帧高频 JNI 创建
+private val directionalBlurEffectLock = Any()
+private val directionalBlurEffectCache = object : LinkedHashMap<Int, RenderEffect>(80, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, RenderEffect>?): Boolean {
+        return size > 64
+    }
+}
+
 /**
  * 120Hz RenderNode 硬件加速方向性动态虚化 (Directional Motion Blur)：
  * - 仅在运动过渡途中 (`blurX > 0.45f || blurY > 0.45f`) 挂载 GPU RenderEffect；
@@ -211,11 +220,16 @@ fun GraphicsLayerScope.applyDirectionalMotionBlur(
         val bx = blurX.coerceIn(0f, 28f)
         val by = blurY.coerceIn(0f, 20f)
         renderEffect = if (bx > 0.45f || by > 0.45f) {
-            AndroidRenderEffect.createBlurEffect(
-                bx.coerceAtLeast(0.5f),
-                by.coerceAtLeast(0.5f),
-                Shader.TileMode.CLAMP
-            ).asComposeRenderEffect()
+            val qx = kotlin.math.round(bx.coerceAtLeast(0.5f) * 2f).toInt()
+            val qy = kotlin.math.round(by.coerceAtLeast(0.5f) * 2f).toInt()
+            val key = (qx shl 8) or qy
+            synchronized(directionalBlurEffectLock) {
+                directionalBlurEffectCache[key] ?: AndroidRenderEffect.createBlurEffect(
+                    qx * 0.5f,
+                    qy * 0.5f,
+                    Shader.TileMode.CLAMP
+                ).asComposeRenderEffect().also { directionalBlurEffectCache[key] = it }
+            }
         } else {
             null
         }

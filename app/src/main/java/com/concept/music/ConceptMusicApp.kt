@@ -24,7 +24,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
@@ -55,6 +57,8 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 launch { runCatching { VipManager.accounts.restore() } }
             }
             runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
+            // 统一在后台 IO 预热 Coil ImageLoader（不受 autoPlayOnStartup 开关限制），消除首帧主线程构建 OkHttp+DiskCache 卡顿
+            launch { runCatching { imageLoader } }
             if (autoPlayOnStartup) {
                 runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs) }
             }
@@ -160,12 +164,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
         }
 
-        // 未命中本地音频缓存、确需联网解析播放链接时，若账号正处于冷启动 RESTORING 刷新阶段，避让最多 1200ms 等待 t=0ms 发起的会话刷新落定，
-        // 彻底避免隔夜/长时间静置后拿昨天旧 Token 请求 /v6/priv_url 撞车降级试听
-        var waitedMs = 0L
-        while (waitedMs < 1_200L && VipManager.accounts.state.value.auth == com.concept.music.data.kugou.AuthState.RESTORING) {
-            delay(40L)
-            waitedMs += 40L
+        // 未命中本地音频缓存、确需联网解析播放链接时，事件驱动等待 t=0ms 发起的会话刷新落定（最多 1200ms，零 40ms 轮询）
+        if (VipManager.accounts.state.value.auth == com.concept.music.data.kugou.AuthState.RESTORING) {
+            withTimeoutOrNull(1_200L) {
+                VipManager.accounts.state.first { it.auth != com.concept.music.data.kugou.AuthState.RESTORING }
+            }
         }
 
         val savedQualityName = prefs.getString("preferred_quality_v2", com.concept.music.data.model.AudioQuality.HIGH.name)

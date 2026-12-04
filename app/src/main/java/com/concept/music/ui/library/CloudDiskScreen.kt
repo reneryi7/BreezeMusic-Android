@@ -609,7 +609,10 @@ fun CloudDiskScreen(
                     }
                 }
 
-                if (pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing) {
+                val showCloudPagePullRefresh by remember(pullRefreshState) {
+                    derivedStateOf { pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing }
+                }
+                if (showCloudPagePullRefresh) {
                     PullToRefreshContainer(
                         state = pullRefreshState,
                         modifier = Modifier.align(Alignment.TopCenter),

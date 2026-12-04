@@ -43,6 +43,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -93,6 +94,7 @@ import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.AudioRecognizePhase
 import com.concept.music.ui.viewmodel.AudioRecognizeUiState
 import com.concept.music.ui.viewmodel.AudioRecognizeViewModel
+import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -290,6 +292,7 @@ fun AudioRecognizeScreen(
                     ) {
                         RecognizePrimaryStageSection(
                             uiState = uiState,
+                            elapsedMsFlow = viewModel.elapsedMsFlow,
                             audioLevelProvider = { audioLevelState.value },
                             isLifecycleStarted = isLifecycleStarted,
                             isDark = isDark,
@@ -432,6 +435,7 @@ fun AudioRecognizeScreen(
                             } else {
                                 RecognizePrimaryStageSection(
                                     uiState = uiState,
+                                    elapsedMsFlow = viewModel.elapsedMsFlow,
                                     audioLevelProvider = { audioLevelState.value },
                                     isLifecycleStarted = isLifecycleStarted,
                                     isDark = isDark,
@@ -549,6 +553,7 @@ fun AudioRecognizeScreen(
 @Composable
 private fun RecognizePrimaryStageSection(
     uiState: AudioRecognizeUiState,
+    elapsedMsFlow: StateFlow<Long>,
     audioLevelProvider: () -> Float,
     isLifecycleStarted: Boolean,
     isDark: Boolean,
@@ -578,16 +583,6 @@ private fun RecognizePrimaryStageSection(
         remember { mutableFloatStateOf(0f) }
     }
 
-    val targetProgress = if (uiState.maxDurationMs > 0L) {
-        (uiState.elapsedMs.toFloat() / uiState.maxDurationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val smoothProgressState = animateFloatAsState(
-        targetValue = if (uiState.phase == AudioRecognizePhase.MATCHING) 1f else targetProgress,
-        animationSpec = tween(durationMillis = 120, easing = LinearEasing),
-        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
-        label = "recognizeProgress"
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -599,66 +594,15 @@ private fun RecognizePrimaryStageSection(
             modifier = Modifier.size(236.dp),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                val maxR = size.minDimension * 0.48f
-                val coreR = 54.dp.toPx()
-                val level = if (uiState.phase == AudioRecognizePhase.LISTENING) audioLevelProvider().coerceIn(0f, 1f) else 0f
-                val phase = wavePhaseState.value
-
-                // 柔和静态氛围光晕底衬
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ConceptPrimary.copy(alpha = if (isActive) (0.18f + level * 0.14f) else 0.08f),
-                            ConceptCyanAccent.copy(alpha = if (isActive) 0.06f else 0.02f),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = maxR
-                    ),
-                    radius = maxR,
-                    center = center
-                )
-
-                // 3 层同心扩散涟漪（Draw-Phase 零重组）
-                if (isActive) {
-                    val ringCount = 3
-                    for (i in 0 until ringCount) {
-                        val t = (phase + i.toFloat() / ringCount) % 1f
-                        val r = coreR + (maxR - coreR) * t + level * 12.dp.toPx() * (1f - t * 0.5f)
-                        val alpha = ((1f - t) * (1f - t) * (0.42f + level * 0.35f)).coerceIn(0f, 0.75f)
-                        drawCircle(
-                            color = if (i % 2 == 0) ConceptPrimary.copy(alpha = alpha) else ConceptCyanAccent.copy(alpha = alpha),
-                            radius = r,
-                            center = center,
-                            style = Stroke(width = (2.2.dp.toPx() * (1f - t * 0.45f)).coerceAtLeast(1f))
-                        )
-                    }
-
-                    // 紧贴核心圆外的实时进度弧（0..12s）
-                    val progressR = coreR + 8.dp.toPx()
-                    val trackColor = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
-                    drawCircle(
-                        color = trackColor,
-                        radius = progressR,
-                        center = center,
-                        style = Stroke(width = 3.dp.toPx())
-                    )
-                    val sweep = (smoothProgressState.value * 360f).coerceIn(4f, 360f)
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(ConceptPrimary, ConceptCyanAccent, ConceptMintAccent, ConceptPrimary)
-                        ),
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = Offset(center.x - progressR, center.y - progressR),
-                        size = Size(progressR * 2f, progressR * 2f),
-                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-            }
+            RecognizeWaveAndProgressCanvas(
+                phase = uiState.phase,
+                isActive = isActive,
+                isDark = isDark,
+                maxDurationMs = uiState.maxDurationMs,
+                elapsedMsFlow = elapsedMsFlow,
+                wavePhaseProvider = { wavePhaseState.value },
+                audioLevelProvider = audioLevelProvider
+            )
 
             // 中央可点核心按钮
             val isPermissionBlocked = uiState.phase == AudioRecognizePhase.PERMISSION_REQUIRED ||
@@ -744,23 +688,11 @@ private fun RecognizePrimaryStageSection(
                 textAlign = TextAlign.Center
             )
             if (uiState.phase == AudioRecognizePhase.LISTENING) {
-                val sec = ((uiState.elapsedMs + 500L) / 1_000L).coerceIn(0L, 12L)
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = ConceptPrimary.copy(alpha = if (isDark) 0.18f else 0.12f),
-                    shadowElevation = 0.dp
-                ) {
-                    Text(
-                        text = "${sec}s / 12s",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            color = ConceptPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        ),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                    )
-                }
+                RecognizeElapsedSecondsBadge(
+                    elapsedMsFlow = elapsedMsFlow,
+                    isDark = isDark
+                )
             }
         }
 
@@ -1309,12 +1241,148 @@ private fun RecognizeTipsCard(isDark: Boolean) {
     }
 }
 
+private val RECOGNIZE_TIME_HHMM_TL: java.lang.ThreadLocal<SimpleDateFormat> =
+    java.lang.ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+private val RECOGNIZE_TIME_MMDD_TL: java.lang.ThreadLocal<SimpleDateFormat> =
+    java.lang.ThreadLocal.withInitial { SimpleDateFormat("MM-dd", Locale.getDefault()) }
+
 private fun formatRecognizedTimeLabel(timestampMs: Long): String {
     val diffMs = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
     return when {
         diffMs < 60_000L -> "刚刚"
         diffMs < 3_600_000L -> "${diffMs / 60_000L}分钟前"
-        diffMs < 86_400_000L -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMs))
-        else -> SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(timestampMs))
+        diffMs < 86_400_000L -> RECOGNIZE_TIME_HHMM_TL.get()?.format(Date(timestampMs)) ?: ""
+        else -> RECOGNIZE_TIME_MMDD_TL.get()?.format(Date(timestampMs)) ?: ""
+    }
+}
+
+@Composable
+private fun RecognizeWaveAndProgressCanvas(
+    phase: AudioRecognizePhase,
+    isActive: Boolean,
+    isDark: Boolean,
+    maxDurationMs: Long,
+    elapsedMsFlow: StateFlow<Long>,
+    wavePhaseProvider: () -> Float,
+    audioLevelProvider: () -> Float
+) {
+    val elapsedMs by elapsedMsFlow.collectAsState()
+    val targetProgress = if (maxDurationMs > 0L) {
+        (elapsedMs.toFloat() / maxDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val smoothProgressState = animateFloatAsState(
+        targetValue = if (phase == AudioRecognizePhase.MATCHING) 1f else targetProgress,
+        animationSpec = tween(durationMillis = 120, easing = LinearEasing),
+        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
+        label = "recognizeProgress"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                val maxR = size.minDimension * 0.48f
+                val coreR = 54.dp.toPx()
+                val progressR = coreR + 8.dp.toPx()
+                val progressTopLeft = Offset(center.x - progressR, center.y - progressR)
+                val progressArcSize = Size(progressR * 2f, progressR * 2f)
+                val trackColor = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
+                val trackStroke = Stroke(width = 3.dp.toPx())
+                val arcStroke = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                val arcBrush = Brush.sweepGradient(
+                    colors = listOf(ConceptPrimary, ConceptCyanAccent, ConceptMintAccent, ConceptPrimary),
+                    center = center
+                )
+                val idleGlowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        ConceptPrimary.copy(alpha = 0.08f),
+                        ConceptCyanAccent.copy(alpha = 0.02f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = maxR
+                )
+                val activeBaseGlowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        ConceptPrimary.copy(alpha = 0.24f),
+                        ConceptCyanAccent.copy(alpha = 0.06f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = maxR
+                )
+                val rippleAmpPx = 12.dp.toPx()
+                val baseRippleWidthPx = 2.2.dp.toPx()
+
+                onDrawBehind {
+                    val level = if (phase == AudioRecognizePhase.LISTENING) audioLevelProvider().coerceIn(0f, 1f) else 0f
+                    val wavePhase = wavePhaseProvider()
+
+                    drawCircle(
+                        brush = if (isActive) activeBaseGlowBrush else idleGlowBrush,
+                        radius = maxR,
+                        center = center,
+                        alpha = if (isActive) (0.75f + level * 0.25f).coerceIn(0f, 1f) else 1f
+                    )
+
+                    if (isActive) {
+                        val ringCount = 3
+                        for (i in 0 until ringCount) {
+                            val t = (wavePhase + i.toFloat() / ringCount) % 1f
+                            val r = coreR + (maxR - coreR) * t + level * rippleAmpPx * (1f - t * 0.5f)
+                            val alpha = ((1f - t) * (1f - t) * (0.42f + level * 0.35f)).coerceIn(0f, 0.75f)
+                            drawCircle(
+                                color = if (i % 2 == 0) ConceptPrimary.copy(alpha = alpha) else ConceptCyanAccent.copy(alpha = alpha),
+                                radius = r,
+                                center = center,
+                                style = Stroke(width = (baseRippleWidthPx * (1f - t * 0.45f)).coerceAtLeast(1f))
+                            )
+                        }
+
+                        drawCircle(
+                            color = trackColor,
+                            radius = progressR,
+                            center = center,
+                            style = trackStroke
+                        )
+                        val sweep = (smoothProgressState.value * 360f).coerceIn(4f, 360f)
+                        drawArc(
+                            brush = arcBrush,
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = progressTopLeft,
+                            size = progressArcSize,
+                            style = arcStroke
+                        )
+                    }
+                }
+            }
+    )
+}
+
+@Composable
+private fun RecognizeElapsedSecondsBadge(
+    elapsedMsFlow: StateFlow<Long>,
+    isDark: Boolean
+) {
+    val elapsedMsState = elapsedMsFlow.collectAsState()
+    val sec by remember {
+        derivedStateOf { ((elapsedMsState.value + 500L) / 1_000L).coerceIn(0L, 12L) }
+    }
+    Surface(
+        shape = CircleShape,
+        color = ConceptPrimary.copy(alpha = if (isDark) 0.18f else 0.12f),
+        shadowElevation = 0.dp
+    ) {
+        Text(
+            text = "${sec}s / 12s",
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = ConceptPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            ),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+        )
     }
 }

@@ -113,6 +113,26 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     private var hasActiveVocalFilter = false
     private var hasActiveWarmthFilter = false
 
+    // 块化 64-bit DSP 零堆分配工作区（每块 512 帧，将全部活跃滤波器压实为紧凑数组连续块主序运行）
+    private val blockL = DoubleArray(BLOCK_FRAMES)
+    private val blockR = DoubleArray(BLOCK_FRAMES)
+    private val activeBiquads = arrayOfNulls<BiquadStereoFilter>(25)
+    private var activeBiquadCount = 0
+    private val probePeqDbScratch = FloatArray(PROBE_FREQS.size)
+
+    companion object {
+        private const val BLOCK_FRAMES = 512
+        private const val CAR_ITD_MASK = 1023
+        private const val HAAS_MASK = 511
+        private const val INV_32768 = 1.0 / 32768.0
+        private const val INV_8388608 = 1.0 / 8388608.0
+        private const val INV_2147483648 = 1.0 / 2147483648.0
+        private val PROBE_FREQS = doubleArrayOf(
+            31.5, 45.0, 63.0, 90.0, 125.0, 175.0, 250.0,
+            500.0, 1000.0, 2750.0, 4000.0, 8000.0, 12500.0, 16000.0
+        )
+    }
+
     // 实时音频律动遥测状态（低频/中频/高频分频包络与节拍脉冲检测）
     private var telLpBass = 0f
     private var telLpMid = 0f
@@ -239,6 +259,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             hasActiveBassFilter = false
             hasActiveVocalFilter = false
             hasActiveWarmthFilter = false
+            activeBiquadCount = 0
             AudioRhythmTelemetry.headroomGainDb = 0f
             return
         }
@@ -395,11 +416,14 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
         // 7. 智能动态余量校准 (Smart Transparent Headroom Calibration)：
         // 仅在频段综合增益超出安全阈值时执行温和预衰减（最高不超过 -3.2 dB），既避免低频满载破音，又绝不造成预设音量骤降
-        val probeFreqs = doubleArrayOf(31.5, 45.0, 63.0, 90.0, 125.0, 175.0, 250.0, 500.0, 1000.0, 2750.0, 4000.0, 8000.0, 12500.0, 16000.0)
         var maxCascadeBoostDb = 0.0
         if (dspActive || carCabinActive) {
-            for (pf in probeFreqs) {
-                val peqDb = if (dspActive) AudioEffectManager.evaluatePeqMagnitudeDbAtFrequency(pf, state, sr.toDouble()).toDouble() else 0.0
+            if (dspActive) {
+                AudioEffectManager.evaluatePeqMagnitudesBatch(PROBE_FREQS, state, sr.toDouble(), probePeqDbScratch)
+            }
+            for (idx in PROBE_FREQS.indices) {
+                val pf = PROBE_FREQS[idx]
+                val peqDb = if (dspActive) probePeqDbScratch[idx].toDouble() else 0.0
                 val extraBassDb = if (pf <= 110.0) (shelfGainDb * 0.70 + punchGainDb * 0.55) else 0.0
                 val extraVocalDb = if (pf in 2000.0..4500.0) (vocalPresenceDb * 0.75) else if (pf >= 9000.0) maxOf(0.0, netAirShelfDb * 0.65) else 0.0
                 val extraWarmthDb = if (pf in 120.0..380.0) (warmthNorm * 2.2) else 0.0
@@ -434,12 +458,33 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         hasActiveBassFilter = !bassShelfFilter.isBypass || !bassPunchFilter.isBypass || !bassCleanDipFilter.isBypass || !transientPresenceFilter.isBypass
         hasActiveVocalFilter = !vocalMudCutFilter.isBypass || !vocalPresenceFilter.isBypass || !deEsserFilter.isBypass || !vocalAirShelfFilter.isBypass
         hasActiveWarmthFilter = !warmthBodyFilter.isBypass || !warmthLowMidFilter.isBypass
+
+        // 压实活跃 64-bit Biquad 滤波器列表，音频块处理期间零无效分支判断
+        var nActive = 0
+        fun addIfActive(f: BiquadStereoFilter) {
+            if (!f.isBypass) activeBiquads[nActive++] = f
+        }
+        addIfActive(hpfFilter)
+        addIfActive(lpfFilter)
+        for (i in 0 until 10) addIfActive(eqFilters[i])
+        addIfActive(bassShelfFilter)
+        addIfActive(bassPunchFilter)
+        addIfActive(bassCleanDipFilter)
+        addIfActive(transientPresenceFilter)
+        addIfActive(vocalMudCutFilter)
+        addIfActive(vocalPresenceFilter)
+        addIfActive(deEsserFilter)
+        addIfActive(vocalAirShelfFilter)
+        addIfActive(warmthBodyFilter)
+        addIfActive(warmthLowMidFilter)
+        addIfActive(carRoadBassFilter)
+        addIfActive(carDoorAntiBoomFilter)
+        addIfActive(carStageLiftFilter)
+        activeBiquadCount = nActive
     }
 
-    private val reverbScratchPair = FloatArray(2)
-
     /**
-     * 只读采样当前音频帧的三频能量与节拍脉冲（即使音效处于 OFF 直通模式也照常运行，驱动「律动光晕」背景与 PEQ 实时频谱）
+     * 只读采样当前音频帧的三频能量与节拍脉冲（绝对偏移读取，零 ByteBuffer.duplicate() 堆分配）
      */
     private fun sampleRhythmTelemetryFromBuffer(buf: ByteBuffer, encoding: Int, channels: Int, sampleRate: Int) {
         val bytesPerSample = when (encoding) {
@@ -449,10 +494,10 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             else -> 2
         }
         val frameSize = bytesPerSample * channels
-        val totalFrames = buf.remaining() / frameSize
+        val basePos = buf.position()
+        val totalFrames = (buf.limit() - basePos) / frameSize
         if (totalFrames <= 0) return
 
-        val dup = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val stride = (totalFrames / 64).coerceAtLeast(1)
         val alphaBass = ((2.0 * PI * 130.0 * stride) / sampleRate).coerceIn(0.02, 0.45).toFloat()
         val alphaMid = ((2.0 * PI * 1800.0 * stride) / sampleRate).coerceIn(0.08, 0.75).toFloat()
@@ -461,20 +506,21 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         var sumMidSq = 0f
         var sumHighSq = 0f
         var count = 0
+        var lpBass = telLpBass
+        var lpMid = telLpMid
 
         var frameIdx = 0
-        while (frameIdx < totalFrames && dup.remaining() >= frameSize) {
-            val pos = buf.position() + frameIdx * frameSize
-            dup.position(pos)
-            val sL = readNormalizedSample(dup, encoding)
-            val sR = if (channels == 2) readNormalizedSample(dup, encoding) else sL
+        while (frameIdx < totalFrames) {
+            val pos = basePos + frameIdx * frameSize
+            val sL = readNormalizedSampleAt(buf, pos, encoding)
+            val sR = if (channels == 2) readNormalizedSampleAt(buf, pos + bytesPerSample, encoding) else sL
             val mono = (sL + sR) * 0.5f
 
-            telLpBass += alphaBass * (mono - telLpBass)
-            telLpMid += alphaMid * (mono - telLpMid)
-            val bassComp = telLpBass
-            val midComp = telLpMid - telLpBass
-            val highComp = mono - telLpMid
+            lpBass += alphaBass * (mono - lpBass)
+            lpMid += alphaMid * (mono - lpMid)
+            val bassComp = lpBass
+            val midComp = lpMid - lpBass
+            val highComp = mono - lpMid
 
             sumBassSq += bassComp * bassComp
             sumMidSq += midComp * midComp
@@ -482,6 +528,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             count++
             frameIdx += stride
         }
+        telLpBass = lpBass
+        telLpMid = lpMid
 
         if (count > 0) {
             val rawBass = (sqrt(sumBassSq / count) * 4.2f).coerceIn(0f, 1f)
@@ -589,8 +637,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        // 极简响度均衡快路径：当仅默认音量均衡开启、无任何蝰蛇/车载/等响/平衡/闪避滤波激活时，
-        // 跳过 20+ 路母带分支判断，大幅减轻冷启动 JIT 预热阶段的音频线程 CPU 负载
+        // 极简响度均衡快路径：外提 encoding/channels 分发并寄存器化，大幅降低音频线程 CPU 负载
         if (volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && duckEnvelopeSettled) {
             currentDuckEnvelope = 1.0f
             val fastBytesPerSample = when (encoding) {
@@ -600,32 +647,68 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 else -> 2
             }
             val fastFrameSize = fastBytesPerSample * channels
+            val totalFastFrames = remaining / fastFrameSize
             val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
-            while (inputBuffer.remaining() >= fastFrameSize) {
-                val rawL = readNormalizedSample(inputBuffer, encoding)
-                val rawR = if (channels == 2) readNormalizedSample(inputBuffer, encoding) else rawL
-                val frameEnergy = (abs(rawL) + abs(rawR)) * 0.5f
-                if (frameEnergy > 0.012f) {
-                    val alpha = if (frameEnergy > smoothedEnvelope) 0.0005f else 0.00014f
-                    smoothedEnvelope += alpha * (frameEnergy - smoothedEnvelope)
-                    val desiredGain = (0.24f / smoothedEnvelope.coerceAtLeast(0.05f)).coerceIn(0.65f, 1.45f)
-                    currentNormGain += 0.0004f * (desiredGain - currentNormGain)
-                }
-                var sL = rawL * currentNormGain
-                var sR = rawR * currentNormGain
-                if (antiClip) {
-                    val peak = maxOf(abs(sL), abs(sR))
-                    if (peak > 0.96f) {
-                        val comp = 0.96f / peak
-                        sL *= comp
-                        sR *= comp
+            var env = smoothedEnvelope
+            var normG = currentNormGain
+            if (encoding == C.ENCODING_PCM_16BIT && channels == 2) {
+                val inv32k = 1f / 32768f
+                var f = 0
+                while (f < totalFastFrames) {
+                    val rawL = inputBuffer.short * inv32k
+                    val rawR = inputBuffer.short * inv32k
+                    val frameEnergy = (abs(rawL) + abs(rawR)) * 0.5f
+                    if (frameEnergy > 0.012f) {
+                        val alpha = if (frameEnergy > env) 0.0005f else 0.00014f
+                        env += alpha * (frameEnergy - env)
+                        val desiredGain = (0.24f / if (env > 0.05f) env else 0.05f).coerceIn(0.65f, 1.45f)
+                        normG += 0.0004f * (desiredGain - normG)
                     }
+                    var sL = rawL * normG
+                    var sR = rawR * normG
+                    if (antiClip) {
+                        val peak = maxOf(abs(sL), abs(sR))
+                        if (peak > 0.96f) {
+                            val comp = 0.96f / peak
+                            sL *= comp
+                            sR *= comp
+                        }
+                    }
+                    out.putShort((sL.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    out.putShort((sR.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    f++
                 }
-                writeNormalizedSample(out, sL.coerceIn(-1f, 1f), encoding)
-                if (channels == 2) {
-                    writeNormalizedSample(out, sR.coerceIn(-1f, 1f), encoding)
+            } else {
+                var f = 0
+                while (f < totalFastFrames) {
+                    val rawL = readNormalizedSample(inputBuffer, encoding)
+                    val rawR = if (channels == 2) readNormalizedSample(inputBuffer, encoding) else rawL
+                    val frameEnergy = (abs(rawL) + abs(rawR)) * 0.5f
+                    if (frameEnergy > 0.012f) {
+                        val alpha = if (frameEnergy > env) 0.0005f else 0.00014f
+                        env += alpha * (frameEnergy - env)
+                        val desiredGain = (0.24f / if (env > 0.05f) env else 0.05f).coerceIn(0.65f, 1.45f)
+                        normG += 0.0004f * (desiredGain - normG)
+                    }
+                    var sL = rawL * normG
+                    var sR = rawR * normG
+                    if (antiClip) {
+                        val peak = maxOf(abs(sL), abs(sR))
+                        if (peak > 0.96f) {
+                            val comp = 0.96f / peak
+                            sL *= comp
+                            sR *= comp
+                        }
+                    }
+                    writeNormalizedSample(out, sL.coerceIn(-1f, 1f), encoding)
+                    if (channels == 2) {
+                        writeNormalizedSample(out, sR.coerceIn(-1f, 1f), encoding)
+                    }
+                    f++
                 }
             }
+            smoothedEnvelope = env
+            currentNormGain = normG
             AudioRhythmTelemetry.limiterGainReductionDb = 0f
             out.flip()
             return
@@ -693,215 +776,247 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             else -> 2
         }
         val frameSize = bytesPerSample * channels
+        var remainingFrames = inputBuffer.remaining() / frameSize
         var maxGainReductionLinear = 1.0f
 
-        while (inputBuffer.remaining() >= frameSize) {
-            val rawL = readNormalizedSample(inputBuffer, encoding)
-            val rawR = if (channels == 2) readNormalizedSample(inputBuffer, encoding) else rawL
+        val dspPipelineEnabled = dspActive || carCabinActive || eqLoudnessComp
+        val hasSpatialStage = channels == 2 && (widthFactor > 0.01f || crossfeedMix > 0.01f || depthMix > 0.01f)
+        val hasRotationStage = phaseStep > 0.0 && channels == 2
+        val hasReverbStage = reverbMode != ReverbMode.NONE && reverbWet > 0.01f
+        val hasCarItdStage = channels == 2 && activeCarLeftItdDelaySamples > 0
+        val hasNavDuckFilter = !navSpectralDuckFilter.isBypass
+        val rotCosStep = if (hasRotationStage) cos(phaseStep) else 1.0
+        val rotSinStep = if (hasRotationStage) sin(phaseStep) else 0.0
+        val minVolClamp = if (dspActive || carCabinActive) 0.78f else 0.65f
+        val maxVolClamp = if (dspActive || carCabinActive) 1.24f else 1.45f
 
-            // 平滑增益过渡（消除切换预设或拖动滑杆时的阶跃爆音）+ 非对称导航平滑闪避包络
-            smoothLeftGain += (targetLeftBaseGain - smoothLeftGain) * 0.005f
-            smoothRightGain += (targetRightBaseGain - smoothRightGain) * 0.005f
-            val envAlpha = if (focusDuckGain < currentDuckEnvelope) duckAttackAlpha else duckReleaseAlpha
-            currentDuckEnvelope += (focusDuckGain - currentDuckEnvelope) * envAlpha
+        val bL = blockL
+        val bR = blockR
 
-            val normGain = if (volNorm) {
-                val frameEnergy = (abs(rawL) + abs(rawR)) * 0.5f
-                if (frameEnergy > 0.012f) {
-                    val alpha = if (frameEnergy > smoothedEnvelope) 0.0005f else 0.00014f
-                    smoothedEnvelope += alpha * (frameEnergy - smoothedEnvelope)
-                    val targetEnv = 0.24f
-                    val minClamp = if (dspActive || carCabinActive) 0.78f else 0.65f
-                    val maxClamp = if (dspActive || carCabinActive) 1.24f else 1.45f
-                    val desiredGain = (targetEnv / smoothedEnvelope.coerceAtLeast(0.05f)).coerceIn(minClamp, maxClamp)
-                    currentNormGain += 0.0004f * (desiredGain - currentNormGain)
+        while (remainingFrames > 0) {
+            val n = if (remainingFrames > BLOCK_FRAMES) BLOCK_FRAMES else remainingFrames
+            remainingFrames -= n
+
+            // 1. 批量解包读取为 64-bit Double（外提 encoding/channels 分发）
+            readBlockNormalized(inputBuffer, encoding, channels, bL, bR, n)
+
+            // 2. 平滑增益过渡 + 导航闪避包络 + 可选音量均衡
+            var sLGain = smoothLeftGain
+            var sRGain = smoothRightGain
+            var duckEnv = currentDuckEnvelope
+            if (!volNorm &&
+                abs(targetLeftBaseGain - sLGain) < 1e-6f &&
+                abs(targetRightBaseGain - sRGain) < 1e-6f &&
+                abs(focusDuckGain - duckEnv) < 1e-6f
+            ) {
+                val gL = (sLGain * duckEnv).toDouble()
+                val gR = (sRGain * duckEnv).toDouble()
+                if (abs(gL - 1.0) > 1e-6 || abs(gR - 1.0) > 1e-6) {
+                    var i = 0
+                    while (i < n) {
+                        bL[i] *= gL
+                        bR[i] *= gR
+                        i++
+                    }
                 }
-                currentNormGain
-            } else 1.0f
+            } else {
+                var env = smoothedEnvelope
+                var normG = currentNormGain
+                var i = 0
+                while (i < n) {
+                    val rawL = bL[i]
+                    val rawR = bR[i]
+                    sLGain += (targetLeftBaseGain - sLGain) * 0.005f
+                    sRGain += (targetRightBaseGain - sRGain) * 0.005f
+                    val envAlpha = if (focusDuckGain < duckEnv) duckAttackAlpha else duckReleaseAlpha
+                    duckEnv += (focusDuckGain - duckEnv) * envAlpha
 
-            var sL = rawL * normGain * smoothLeftGain * currentDuckEnvelope
-            var sR = rawR * normGain * smoothRightGain * currentDuckEnvelope
+                    val ng = if (volNorm) {
+                        val frameEnergy = ((abs(rawL) + abs(rawR)) * 0.5).toFloat()
+                        if (frameEnergy > 0.012f) {
+                            val alpha = if (frameEnergy > env) 0.0005f else 0.00014f
+                            env += alpha * (frameEnergy - env)
+                            val desiredGain = (0.24f / if (env > 0.05f) env else 0.05f).coerceIn(minVolClamp, maxVolClamp)
+                            normG += 0.0004f * (desiredGain - normG)
+                        }
+                        normG
+                    } else 1.0f
 
-            if (!navSpectralDuckFilter.isBypass) {
-                sL = navSpectralDuckFilter.processLeft(sL)
-                sR = navSpectralDuckFilter.processRight(sR)
+                    val common = (ng * duckEnv).toDouble()
+                    bL[i] = rawL * (common * sLGain.toDouble())
+                    bR[i] = rawR * (common * sRGain.toDouble())
+                    i++
+                }
+                smoothedEnvelope = env
+                currentNormGain = normG
+                smoothLeftGain = sLGain
+                smoothRightGain = sRGain
+                currentDuckEnvelope = duckEnv
             }
 
-            if (dspActive || carCabinActive || eqLoudnessComp) {
-                // 0. 高通 (HPF) 与低通 (LPF) 边界滤波
-                if (hasActiveHpfLpf) {
-                    if (!hpfFilter.isBypass) {
-                        sL = hpfFilter.processLeft(sL)
-                        sR = hpfFilter.processRight(sR)
+            if (hasNavDuckFilter) {
+                navSpectralDuckFilter.processBlockStereo(bL, bR, n)
+            }
+
+            if (dspPipelineEnabled) {
+                // 3. 连续运行全部活跃 64-bit Biquad 滤波器（纯双精度寄存器块主序级联）
+                val count = activeBiquadCount
+                var fIdx = 0
+                while (fIdx < count) {
+                    activeBiquads[fIdx]!!.processBlockStereo(bL, bR, n)
+                    fIdx++
+                }
+
+                // 4. 主驾左声道 ITD 微延迟（位掩码代替取模）
+                if (hasCarItdStage) {
+                    val itdBuf = carDriverItdBufferL
+                    val itdOffset = maxCarItdSamples - activeCarLeftItdDelaySamples
+                    var wIdx = carDriverItdWriteIdx
+                    var i = 0
+                    while (i < n) {
+                        itdBuf[wIdx] = bL[i].toFloat()
+                        bL[i] = itdBuf[(wIdx + itdOffset) and CAR_ITD_MASK].toDouble()
+                        wIdx = (wIdx + 1) and CAR_ITD_MASK
+                        i++
                     }
-                    if (!lpfFilter.isBypass) {
-                        sL = lpfFilter.processLeft(sL)
-                        sR = lpfFilter.processRight(sR)
-                    }
-                }
-
-                // 1. 10段 64-bit Biquad 参量均衡滤波级联（当 10 段均为 0dB 平直时直接整组短路跳过）
-                if (hasActiveEqBands) {
-                    for (b in 0 until 10) {
-                        val f = eqFilters[b]
-                        if (!f.isBypass) {
-                            sL = f.processLeft(sL)
-                            sR = f.processRight(sR)
-                        }
-                    }
-                }
-
-                // 2. 纯线性 LTI 重低音与瞬态滤波：低架下潜 + 瞬态弹性冲击 + 235Hz 防浑浊净空 + 3.15kHz 瞬态清晰度
-                if (hasActiveBassFilter) {
-                    sL = transientPresenceFilter.processLeft(
-                        bassCleanDipFilter.processLeft(
-                            bassPunchFilter.processLeft(
-                                bassShelfFilter.processLeft(sL)
-                            )
-                        )
-                    )
-                    sR = transientPresenceFilter.processRight(
-                        bassCleanDipFilter.processRight(
-                            bassPunchFilter.processRight(
-                                bassShelfFilter.processRight(sR)
-                            )
-                        )
-                    )
-                }
-
-                // 3. 纯线性 LTI 人声通透去浊 (265Hz)、贴耳存在感 (2.75kHz)、齿音柔化 (6.2kHz De-Esser) 与极高频空气泛音 (11.5kHz)
-                if (hasActiveVocalFilter) {
-                    sL = vocalAirShelfFilter.processLeft(
-                        deEsserFilter.processLeft(
-                            vocalPresenceFilter.processLeft(
-                                vocalMudCutFilter.processLeft(sL)
-                            )
-                        )
-                    )
-                    sR = vocalAirShelfFilter.processRight(
-                        deEsserFilter.processRight(
-                            vocalPresenceFilter.processRight(
-                                vocalMudCutFilter.processRight(sR)
-                            )
-                        )
-                    )
-                }
-
-                // 4. 纯线性 LTI 黑胶与黄金胆机温暖度（170Hz + 350Hz 双二阶丰满度润色，100% 零谐波失真）
-                if (hasActiveWarmthFilter) {
-                    sL = warmthLowMidFilter.processLeft(warmthBodyFilter.processLeft(sL))
-                    sR = warmthLowMidFilter.processRight(warmthBodyFilter.processRight(sR))
-                }
-
-                // 4.5. 64-bit 车载座舱专属声学滤波（62Hz 胎噪补偿 + 235Hz 车门防共振净空 + 3.45kHz 仪表台声像抬升 + 主驾左声道 ITD 微延迟）
-                if (hasActiveCarCabinFilter) {
-                    sL = carStageLiftFilter.processLeft(
-                        carDoorAntiBoomFilter.processLeft(
-                            carRoadBassFilter.processLeft(sL)
-                        )
-                    )
-                    sR = carStageLiftFilter.processRight(
-                        carDoorAntiBoomFilter.processRight(
-                            carRoadBassFilter.processRight(sR)
-                        )
-                    )
-                }
-                if (channels == 2 && activeCarLeftItdDelaySamples > 0) {
-                    carDriverItdBufferL[carDriverItdWriteIdx] = sL
-                    val delayedReadIdx = (carDriverItdWriteIdx - activeCarLeftItdDelaySamples + maxCarItdSamples) % maxCarItdSamples
-                    sL = carDriverItdBufferL[delayedReadIdx]
-                    carDriverItdWriteIdx = (carDriverItdWriteIdx + 1) % maxCarItdSamples
+                    carDriverItdWriteIdx = wIdx
                 }
 
                 // 5. 全维空间声场处理 (M/S 低频锚定拓宽 + Haas 微延迟 + Bauer 耳机交叉馈送 + 舞台纵深早期反射)
-                if (channels == 2 && (widthFactor > 0.01f || crossfeedMix > 0.01f || depthMix > 0.01f)) {
-                    haasBufferL[haasWriteIdx] = sL
-                    haasBufferR[haasWriteIdx] = sR
+                if (hasSpatialStage) {
+                    val hBufL = haasBufferL
+                    val hBufR = haasBufferR
+                    var hWrite = haasWriteIdx
+                    var sLp = sideLowpass
+                    var cfLpL = crossfeedLpL
+                    var cfLpR = crossfeedLpR
+                    val doCross = crossfeedMix > 0.01f
+                    val doWidth = widthFactor > 0.01f
+                    val doDepth = depthMix > 0.01f
+                    val cfOffset = maxHaasSamples - crossDelay
+                    val haasOffset = maxHaasSamples - haasDelay
+                    val depthOffsetL = maxHaasSamples - depthDelayL
+                    val depthOffsetR = maxHaasSamples - depthDelayR
+                    val crossDry = 1f - crossfeedMix * 0.26f
+                    val widthGain = 1f + widthFactor
+                    val depthDry = 1f - depthMix * 0.16f
 
-                    if (crossfeedMix > 0.01f) {
-                        val cfIdx = (haasWriteIdx - crossDelay + maxHaasSamples) % maxHaasSamples
-                        crossfeedLpL += crossfeedAlpha * (haasBufferL[cfIdx] - crossfeedLpL)
-                        crossfeedLpR += crossfeedAlpha * (haasBufferR[cfIdx] - crossfeedLpR)
-                        val nextL = sL * (1f - crossfeedMix * 0.26f) + crossfeedLpR * crossfeedMix
-                        val nextR = sR * (1f - crossfeedMix * 0.26f) + crossfeedLpL * crossfeedMix
-                        sL = nextL
-                        sR = nextR
+                    var i = 0
+                    while (i < n) {
+                        var sL = bL[i].toFloat()
+                        var sR = bR[i].toFloat()
+                        hBufL[hWrite] = sL
+                        hBufR[hWrite] = sR
+
+                        if (doCross) {
+                            val cfIdx = (hWrite + cfOffset) and HAAS_MASK
+                            cfLpL += crossfeedAlpha * (hBufL[cfIdx] - cfLpL)
+                            cfLpR += crossfeedAlpha * (hBufR[cfIdx] - cfLpR)
+                            val nextL = sL * crossDry + cfLpR * crossfeedMix
+                            val nextR = sR * crossDry + cfLpL * crossfeedMix
+                            sL = nextL
+                            sR = nextR
+                        }
+
+                        if (doWidth) {
+                            val readIdx = (hWrite + haasOffset) and HAAS_MASK
+                            val delayedL = hBufL[readIdx]
+                            val delayedR = hBufR[readIdx]
+                            val mid = (sL + sR) * 0.5f
+                            val rawSide = (sL - sR) * 0.5f
+                            sLp += sideLpAlpha * (rawSide - sLp)
+                            val highSide = rawSide - sLp
+                            val haasDiff = (delayedL - delayedR) * 0.5f * haasMix
+                            val expandedSide = sLp + highSide * widthGain + haasDiff
+                            sL = (mid + expandedSide) * widthEnergyComp
+                            sR = (mid - expandedSide) * widthEnergyComp
+                        }
+
+                        if (doDepth) {
+                            val dIdxL = (hWrite + depthOffsetL) and HAAS_MASK
+                            val dIdxR = (hWrite + depthOffsetR) and HAAS_MASK
+                            val earlyL = hBufL[dIdxL] * 0.65f - hBufR[dIdxR] * 0.35f
+                            val earlyR = hBufR[dIdxR] * 0.65f - hBufL[dIdxL] * 0.35f
+                            sL = sL * depthDry + earlyL * depthMix
+                            sR = sR * depthDry + earlyR * depthMix
+                        }
+
+                        bL[i] = sL.toDouble()
+                        bR[i] = sR.toDouble()
+                        hWrite = (hWrite + 1) and HAAS_MASK
+                        i++
                     }
-
-                    if (widthFactor > 0.01f) {
-                        val readIdx = (haasWriteIdx - haasDelay + maxHaasSamples) % maxHaasSamples
-                        val delayedL = haasBufferL[readIdx]
-                        val delayedR = haasBufferR[readIdx]
-
-                        val mid = (sL + sR) * 0.5f
-                        val rawSide = (sL - sR) * 0.5f
-                        sideLowpass += sideLpAlpha * (rawSide - sideLowpass)
-                        val highSide = rawSide - sideLowpass
-                        val haasDiff = (delayedL - delayedR) * 0.5f * haasMix
-                        val expandedSide = sideLowpass + highSide * (1f + widthFactor) + haasDiff
-                        sL = (mid + expandedSide) * widthEnergyComp
-                        sR = (mid - expandedSide) * widthEnergyComp
-                    }
-
-                    if (depthMix > 0.01f) {
-                        val dIdxL = (haasWriteIdx - depthDelayL + maxHaasSamples) % maxHaasSamples
-                        val dIdxR = (haasWriteIdx - depthDelayR + maxHaasSamples) % maxHaasSamples
-                        val earlyL = haasBufferL[dIdxL] * 0.65f - haasBufferR[dIdxR] * 0.35f
-                        val earlyR = haasBufferR[dIdxR] * 0.65f - haasBufferL[dIdxL] * 0.35f
-                        sL = sL * (1f - depthMix * 0.16f) + earlyL * depthMix
-                        sR = sR * (1f - depthMix * 0.16f) + earlyR * depthMix
-                    }
-
-                    haasWriteIdx = (haasWriteIdx + 1) % maxHaasSamples
+                    haasWriteIdx = hWrite
+                    sideLowpass = if (abs(sLp) < 1e-18f) 0f else sLp
+                    crossfeedLpL = if (abs(cfLpL) < 1e-18f) 0f else cfLpL
+                    crossfeedLpR = if (abs(cfLpR) < 1e-18f) 0f else cfLpR
                 }
 
-                // 6. 360° 动态轨迹声场旋转
-                if (phaseStep > 0.0 && channels == 2) {
-                    rotationPhase += phaseStep
-                    if (rotationPhase > 2.0 * PI) rotationPhase -= 2.0 * PI
-                    val pan = sin(rotationPhase).toFloat() * 0.35f
-                    val depthMod = (0.95f + 0.05f * cos(rotationPhase).toFloat())
-                    sL *= (1f - pan.coerceAtLeast(0f)) * depthMod
-                    sR *= (1f + pan.coerceAtMost(0f)) * depthMod
+                // 6. 360° 动态轨迹声场旋转（复相量递推振荡器：块首算 1 次 cos/sin，循环内零三角函数）
+                if (hasRotationStage) {
+                    var rCos = cos(rotationPhase)
+                    var rSin = sin(rotationPhase)
+                    var i = 0
+                    while (i < n) {
+                        val nextCos = rCos * rotCosStep - rSin * rotSinStep
+                        val nextSin = rSin * rotCosStep + rCos * rotSinStep
+                        rCos = nextCos
+                        rSin = nextSin
+                        val pan = rSin * 0.35
+                        val depthMod = 0.95 + 0.05 * rCos
+                        val gainL = (if (pan > 0.0) 1.0 - pan else 1.0) * depthMod
+                        val gainR = (if (pan < 0.0) 1.0 + pan else 1.0) * depthMod
+                        bL[i] *= gainL
+                        bR[i] *= gainR
+                        i++
+                    }
+                    rotationPhase = (rotationPhase + phaseStep * n) % (2.0 * PI)
                 }
 
-                // 7. 立体声空间混响（含带通净化与独立 Pre-Delay）
-                if (reverbMode != ReverbMode.NONE && reverbWet > 0.01f) {
-                    stereoReverb.processStereo(sL, sR, reverbMode, reverbScratchPair)
-                    sL = reverbScratchPair[0]
-                    sR = reverbScratchPair[1]
+                // 7. 立体声空间混响块主序处理
+                if (hasReverbStage) {
+                    stereoReverb.processBlockStereo(bL, bR, n, reverbMode)
                 }
             }
 
-            // 8. 双声道耦合真包络峰值限制器 (True Stereo-Linked Envelope Peak Limiter)
-            var outL = sL
-            var outR = sR
+            // 8. 双声道耦合真包络峰值限制器（纯 Double 域运算，零 Float↔Double 往返转换）
             if (antiClip) {
-                val peak = maxOf(abs(outL), abs(outR))
-                val coeff = if (peak > limiterEnvelope) limAttackCoeff else limReleaseCoeff
-                limiterEnvelope += coeff * (peak - limiterEnvelope)
-                if (limiterEnvelope > limThreshold) {
-                    val envGain = (limThreshold / limiterEnvelope).coerceIn(0.35f, 1.0f)
-                    if (envGain < maxGainReductionLinear) {
-                        maxGainReductionLinear = envGain
+                var limEnv = limiterEnvelope.toDouble()
+                val limAttD = limAttackCoeff.toDouble()
+                val limRelD = limReleaseCoeff.toDouble()
+                val limThrD = limThreshold.toDouble()
+                var minGrD = maxGainReductionLinear.toDouble()
+                var i = 0
+                while (i < n) {
+                    var outL = bL[i]
+                    var outR = bR[i]
+                    val aL = if (outL < 0.0) -outL else outL
+                    val aR = if (outR < 0.0) -outR else outR
+                    val peak = if (aL >= aR) aL else aR
+                    val coeff = if (peak > limEnv) limAttD else limRelD
+                    limEnv += coeff * (peak - limEnv)
+                    if (limEnv > limThrD) {
+                        var envGain = limThrD / limEnv
+                        if (envGain < 0.35) envGain = 0.35 else if (envGain > 1.0) envGain = 1.0
+                        if (envGain < minGrD) minGrD = envGain
+                        outL *= envGain
+                        outR *= envGain
+                        if (abs(outL) > 0.94) outL = softLimit(outL.toFloat()).toDouble()
+                        if (abs(outR) > 0.94) outR = softLimit(outR.toFloat()).toDouble()
+                        bL[i] = outL
+                        bR[i] = outR
+                    } else if (peak > 0.94) {
+                        if (aL > 0.94) bL[i] = softLimit(outL.toFloat()).toDouble()
+                        if (aR > 0.94) bR[i] = softLimit(outR.toFloat()).toDouble()
                     }
-                    outL *= envGain
-                    outR *= envGain
+                    i++
                 }
-                outL = softLimit(outL)
-                outR = softLimit(outR)
-            } else {
-                outL = outL.coerceIn(-1f, 1f)
-                outR = outR.coerceIn(-1f, 1f)
+                maxGainReductionLinear = minGrD.toFloat()
+                limiterEnvelope = if (abs(limEnv) < 1e-18) 0f else limEnv.toFloat()
             }
 
-            if (channels == 1) {
-                val monoOut = (outL + outR) * 0.5f
-                writeNormalizedSample(out, monoOut, encoding)
-            } else {
-                writeNormalizedSample(out, outL, encoding)
-                writeNormalizedSample(out, outR, encoding)
-            }
+            // 9. 外提 encoding/channels 分发批量量化写回输出缓冲
+            writeBlockNormalized(out, encoding, channels, bL, bR, n)
         }
 
         AudioRhythmTelemetry.limiterGainReductionDb = if (maxGainReductionLinear < 0.999f) {
@@ -912,6 +1027,226 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             out.put(inputBuffer.get())
         }
         out.flip()
+    }
+
+    private fun readBlockNormalized(
+        buf: ByteBuffer,
+        encoding: Int,
+        channels: Int,
+        dstL: DoubleArray,
+        dstR: DoubleArray,
+        frames: Int
+    ) {
+        when (encoding) {
+            C.ENCODING_PCM_16BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        dstL[i] = buf.short.toDouble() * INV_32768
+                        dstR[i] = buf.short.toDouble() * INV_32768
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val v = buf.short.toDouble() * INV_32768
+                        dstL[i] = v
+                        dstR[i] = v
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_FLOAT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        dstL[i] = buf.float.coerceIn(-1f, 1f).toDouble()
+                        dstR[i] = buf.float.coerceIn(-1f, 1f).toDouble()
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val v = buf.float.coerceIn(-1f, 1f).toDouble()
+                        dstL[i] = v
+                        dstR[i] = v
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_24BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        val l0 = buf.get().toInt() and 0xFF
+                        val l1 = buf.get().toInt() and 0xFF
+                        val l2 = buf.get().toInt()
+                        dstL[i] = ((l2 shl 16) or (l1 shl 8) or l0).toDouble() * INV_8388608
+                        val r0 = buf.get().toInt() and 0xFF
+                        val r1 = buf.get().toInt() and 0xFF
+                        val r2 = buf.get().toInt()
+                        dstR[i] = ((r2 shl 16) or (r1 shl 8) or r0).toDouble() * INV_8388608
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val b0 = buf.get().toInt() and 0xFF
+                        val b1 = buf.get().toInt() and 0xFF
+                        val b2 = buf.get().toInt()
+                        val v = ((b2 shl 16) or (b1 shl 8) or b0).toDouble() * INV_8388608
+                        dstL[i] = v
+                        dstR[i] = v
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_32BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        dstL[i] = buf.int.toDouble() * INV_2147483648
+                        dstR[i] = buf.int.toDouble() * INV_2147483648
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val v = buf.int.toDouble() * INV_2147483648
+                        dstL[i] = v
+                        dstR[i] = v
+                        i++
+                    }
+                }
+            }
+            else -> {
+                var i = 0
+                while (i < frames) {
+                    val l = buf.short.toDouble() * INV_32768
+                    dstL[i] = l
+                    dstR[i] = if (channels == 2) buf.short.toDouble() * INV_32768 else l
+                    i++
+                }
+            }
+        }
+    }
+
+    private fun writeBlockNormalized(
+        out: ByteBuffer,
+        encoding: Int,
+        channels: Int,
+        srcL: DoubleArray,
+        srcR: DoubleArray,
+        frames: Int
+    ) {
+        when (encoding) {
+            C.ENCODING_PCM_16BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        var vL = srcL[i]
+                        if (vL > 1.0) vL = 1.0 else if (vL < -1.0) vL = -1.0
+                        var vR = srcR[i]
+                        if (vR > 1.0) vR = 1.0 else if (vR < -1.0) vR = -1.0
+                        out.putShort((vL * 32767.0 + if (vL >= 0.0) 0.5 else -0.5).toInt().toShort())
+                        out.putShort((vR * 32767.0 + if (vR >= 0.0) 0.5 else -0.5).toInt().toShort())
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        var mono = (srcL[i] + srcR[i]) * 0.5
+                        if (mono > 1.0) mono = 1.0 else if (mono < -1.0) mono = -1.0
+                        out.putShort((mono * 32767.0 + if (mono >= 0.0) 0.5 else -0.5).toInt().toShort())
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_FLOAT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        out.putFloat(srcL[i].toFloat().coerceIn(-1f, 1f))
+                        out.putFloat(srcR[i].toFloat().coerceIn(-1f, 1f))
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        out.putFloat(((srcL[i] + srcR[i]) * 0.5).toFloat().coerceIn(-1f, 1f))
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_24BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        val vL = (srcL[i].coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        out.put((vL and 0xFF).toByte())
+                        out.put(((vL shr 8) and 0xFF).toByte())
+                        out.put(((vL shr 16) and 0xFF).toByte())
+                        val vR = (srcR[i].coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        out.put((vR and 0xFF).toByte())
+                        out.put(((vR shr 8) and 0xFF).toByte())
+                        out.put(((vR shr 16) and 0xFF).toByte())
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val v = (((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        out.put((v and 0xFF).toByte())
+                        out.put(((v shr 8) and 0xFF).toByte())
+                        out.put(((v shr 16) and 0xFF).toByte())
+                        i++
+                    }
+                }
+            }
+            C.ENCODING_PCM_32BIT -> {
+                if (channels == 2) {
+                    var i = 0
+                    while (i < frames) {
+                        out.putInt((srcL[i].coerceIn(-1.0, 1.0) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
+                        out.putInt((srcR[i].coerceIn(-1.0, 1.0) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
+                        i++
+                    }
+                } else {
+                    var i = 0
+                    while (i < frames) {
+                        val mono = ((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0)
+                        out.putInt((mono * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
+                        i++
+                    }
+                }
+            }
+            else -> {
+                var i = 0
+                while (i < frames) {
+                    if (channels == 1) {
+                        val mono = ((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0)
+                        out.putShort((mono * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                    } else {
+                        out.putShort((srcL[i].coerceIn(-1.0, 1.0) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                        out.putShort((srcR[i].coerceIn(-1.0, 1.0) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                    }
+                    i++
+                }
+            }
+        }
+    }
+
+    private fun readNormalizedSampleAt(buf: ByteBuffer, pos: Int, encoding: Int): Float = when (encoding) {
+        C.ENCODING_PCM_16BIT -> buf.getShort(pos).toFloat() / 32768f
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = buf.get(pos).toInt() and 0xFF
+            val b1 = buf.get(pos + 1).toInt() and 0xFF
+            val b2 = buf.get(pos + 2).toInt()
+            ((b2 shl 16) or (b1 shl 8) or b0).toFloat() / 8388608f
+        }
+        C.ENCODING_PCM_32BIT -> (buf.getInt(pos).toDouble() * INV_2147483648).toFloat()
+        C.ENCODING_PCM_FLOAT -> buf.getFloat(pos).coerceIn(-1f, 1f)
+        else -> buf.getShort(pos).toFloat() / 32768f
     }
 
     private fun readNormalizedSample(buf: ByteBuffer, encoding: Int): Float = when (encoding) {

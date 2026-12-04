@@ -143,8 +143,28 @@ data class LyricData(
     val rawText: String = "",
     val isKrc: Boolean = false
 ) {
-    val hasTranslation: Boolean get() = lines.any { !it.translation.isNullOrBlank() }
-    val hasPhonetic: Boolean get() = lines.any { !it.phonetic.isNullOrBlank() }
+    @Transient
+    private var _hasTranslationCache: Int = -1
+    @Transient
+    private var _hasPhoneticCache: Int = -1
+
+    val hasTranslation: Boolean
+        get() {
+            val cached = _hasTranslationCache
+            if (cached >= 0) return cached == 1
+            val computed = lines.any { !it.translation.isNullOrBlank() }
+            _hasTranslationCache = if (computed) 1 else 0
+            return computed
+        }
+
+    val hasPhonetic: Boolean
+        get() {
+            val cached = _hasPhoneticCache
+            if (cached >= 0) return cached == 1
+            val computed = lines.any { !it.phonetic.isNullOrBlank() }
+            _hasPhoneticCache = if (computed) 1 else 0
+            return computed
+        }
 
     fun getLineIndexAt(positionMs: Long): Int {
         if (lines.isEmpty()) return -1

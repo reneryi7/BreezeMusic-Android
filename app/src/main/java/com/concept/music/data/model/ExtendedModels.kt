@@ -143,40 +143,65 @@ enum class CloudDiskSortOption(
  * 云盘曲目纯函数查询、筛选、排序与体积统计引擎（零 Android 依赖，供 UI 与单测共用）
  */
 object CloudDiskQueryEngine {
+    private val CHINA_COLLATOR_TL: ThreadLocal<java.text.Collator> = ThreadLocal.withInitial {
+        java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+    }
+
     fun filterAndSort(
         items: List<CloudSongItem>,
         searchQuery: String = "",
         sortOption: CloudDiskSortOption = CloudDiskSortOption.LATEST
     ): List<CloudSongItem> {
-        val kw = searchQuery.trim().lowercase(java.util.Locale.ROOT)
+        val kw = searchQuery.trim()
         val filtered = if (kw.isEmpty()) {
             items
         } else {
             items.filter { item ->
-                item.title.lowercase(java.util.Locale.ROOT).contains(kw) ||
-                    item.artist.lowercase(java.util.Locale.ROOT).contains(kw) ||
-                    item.album.lowercase(java.util.Locale.ROOT).contains(kw) ||
-                    item.extName.lowercase(java.util.Locale.ROOT).contains(kw) ||
-                    item.name.lowercase(java.util.Locale.ROOT).contains(kw)
+                item.title.contains(kw, ignoreCase = true) ||
+                    item.artist.contains(kw, ignoreCase = true) ||
+                    item.album.contains(kw, ignoreCase = true) ||
+                    item.extName.contains(kw, ignoreCase = true) ||
+                    item.name.contains(kw, ignoreCase = true)
             }
         }
-        if (filtered.size <= 1) return filtered
-        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
-            strength = java.text.Collator.PRIMARY
-        }
+        val n = filtered.size
+        if (n <= 1 || sortOption == CloudDiskSortOption.LATEST) return filtered
+        val collator = CHINA_COLLATOR_TL.get()!!
         return when (sortOption) {
             CloudDiskSortOption.LATEST -> filtered
-            CloudDiskSortOption.FILE_SIZE -> filtered.sortedWith(
-                compareByDescending<CloudSongItem> { it.fileSize }
-                    .thenComparator { a, b -> collator.compare(a.title, b.title) }
-            )
-            CloudDiskSortOption.TITLE -> filtered.sortedWith { a, b ->
-                val cmp = collator.compare(a.title, b.title)
-                if (cmp != 0) cmp else b.addTimestampSec.compareTo(a.addTimestampSec)
+            CloudDiskSortOption.FILE_SIZE -> {
+                val titleKeys = arrayOfNulls<java.text.CollationKey>(n)
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = filtered[ib].fileSize.compareTo(filtered[ia].fileSize)
+                    if (cmp != 0) cmp else {
+                        val ka = titleKeys[ia] ?: collator.getCollationKey(filtered[ia].title).also { titleKeys[ia] = it }
+                        val kb = titleKeys[ib] ?: collator.getCollationKey(filtered[ib].title).also { titleKeys[ib] = it }
+                        ka.compareTo(kb)
+                    }
+                }
+                List(n) { filtered[order[it]] }
             }
-            CloudDiskSortOption.ARTIST -> filtered.sortedWith { a, b ->
-                val cmp = collator.compare(a.artist, b.artist)
-                if (cmp != 0) cmp else collator.compare(a.title, b.title)
+            CloudDiskSortOption.TITLE -> {
+                val titleKeys = Array(n) { collator.getCollationKey(filtered[it].title) }
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = titleKeys[ia].compareTo(titleKeys[ib])
+                    if (cmp != 0) cmp else filtered[ib].addTimestampSec.compareTo(filtered[ia].addTimestampSec)
+                }
+                List(n) { filtered[order[it]] }
+            }
+            CloudDiskSortOption.ARTIST -> {
+                val artistKeys = Array(n) { collator.getCollationKey(filtered[it].artist) }
+                val titleKeys = Array(n) { collator.getCollationKey(filtered[it].title) }
+                val order = Array(n) { it }
+                order.sortWith { ia, ib ->
+                    val cmp = artistKeys[ia].compareTo(artistKeys[ib])
+                    if (cmp != 0) cmp else titleKeys[ia].compareTo(titleKeys[ib])
+                }
+                List(n) { filtered[order[it]] }
             }
         }
     }

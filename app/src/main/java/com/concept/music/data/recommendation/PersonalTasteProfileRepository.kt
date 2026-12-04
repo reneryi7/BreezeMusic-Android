@@ -97,6 +97,8 @@ open class PersonalTasteProfileRepository(
         private const val MAX_COOLDOWN_ENTRIES = 1_600
         private const val MAX_FM_POSITIVES = 120
         private val CHINA_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
+        private val SAFE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_.-]")
+        private val ARTIST_SPLIT_DELIMS = arrayOf("、", "/", "&", ",", "，", "feat.", "Feat.", "FT.")
 
         /**
          * 时间衰减公式：w(t) = 0.25 + 0.75 * 2^(-Δd / 45)
@@ -114,22 +116,123 @@ open class PersonalTasteProfileRepository(
             return PROBE_DECAY_BASE.pow(rejectStreak.coerceAtMost(8))
         }
 
+        private fun validHash32LowerOrNull(raw: String): String? {
+            val len = raw.length
+            if (len < 32) return null
+            if (len == 32 && raw[0] > ' ' && raw[31] > ' ') {
+                var hasUpper = false
+                for (i in 0 until 32) {
+                    if (raw[i] in 'A'..'Z') {
+                        hasUpper = true
+                        break
+                    }
+                }
+                return if (!hasUpper) raw else raw.lowercase(Locale.ROOT)
+            }
+            val t = raw.trim()
+            return if (t.length == 32) t.lowercase(Locale.ROOT) else null
+        }
+
         fun normalizeSongKey(song: Song): String {
-            val h = listOf(song.hash, song.hashHiRes, song.hashFlac, song.hash320, song.hash128)
-                .map { it.trim().lowercase(Locale.ROOT) }
-                .firstOrNull { it.length == 32 }
-            if (!h.isNullOrBlank()) return "h:$h"
+            validHash32LowerOrNull(song.hash)?.let { return "h:$it" }
+            validHash32LowerOrNull(song.hashHiRes)?.let { return "h:$it" }
+            validHash32LowerOrNull(song.hashFlac)?.let { return "h:$it" }
+            validHash32LowerOrNull(song.hash320)?.let { return "h:$it" }
+            validHash32LowerOrNull(song.hash128)?.let { return "h:$it" }
             if (song.albumAudioId > 0L) return "aa:${song.albumAudioId}"
             if (song.audioId > 0L) return "a:${song.audioId}"
             if (song.id.isNotBlank()) return "id:${song.id.trim().lowercase(Locale.ROOT)}"
             return "ta:${song.title.trim().lowercase(Locale.ROOT)}|${song.artist.trim().lowercase(Locale.ROOT)}"
         }
 
-        fun splitNormalizedArtists(rawArtist: String): List<String> =
-            rawArtist.split("、", "/", "&", ",", "，", "feat.", "Feat.", "FT.")
+        private fun hasArtistSplitSeparator(s: String): Boolean {
+            for (i in 0 until s.length) {
+                val ch = s[i]
+                if (ch == '、' || ch == '/' || ch == '&' || ch == ',' || ch == '，' || ch == '.') {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun isIgnoredArtistToken(s: String): Boolean =
+            s.isEmpty() || s == "未知歌手" || s == "群星" || s == "云盘曲目"
+
+        private fun lowercaseFast(s: String): String {
+            for (i in 0 until s.length) {
+                if (s[i] in 'A'..'Z') return s.lowercase(Locale.ROOT)
+            }
+            return s
+        }
+
+        fun splitNormalizedArtists(rawArtist: String): List<String> {
+            val trimmed = rawArtist.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            if (!hasArtistSplitSeparator(trimmed)) {
+                return if (isIgnoredArtistToken(trimmed)) emptyList() else listOf(trimmed)
+            }
+            return trimmed.split(*ARTIST_SPLIT_DELIMS)
                 .map { it.trim() }
-                .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" && it != "云盘曲目" }
-                .distinctBy { it.lowercase(Locale.ROOT) }
+                .filter { !isIgnoredArtistToken(it) }
+                .distinctBy { lowercaseFast(it) }
+        }
+
+        /**
+         * 零正则单遍手写歌手名拆分与小写归一化（消除高频精排中 `String.split(*vararg)` 的临时对象风暴）。
+         */
+        internal fun splitNormalizedArtistsLower(rawArtist: String): List<String> {
+            val len = rawArtist.length
+            var start = 0
+            while (start < len && rawArtist[start] <= ' ') start++
+            var end = len
+            while (end > start && rawArtist[end - 1] <= ' ') end--
+            if (start >= end) return emptyList()
+
+            val result = ArrayList<String>(2)
+            var segStart = start
+            var i = start
+
+            fun flush(segEnd: Int) {
+                var s = segStart
+                var e = segEnd
+                while (s < e && rawArtist[s] <= ' ') s++
+                while (e > s && rawArtist[e - 1] <= ' ') e--
+                if (s >= e) return
+                val tok = if (s == 0 && e == len) rawArtist else rawArtist.substring(s, e)
+                if (isIgnoredArtistToken(tok)) return
+                val low = lowercaseFast(tok)
+                if (result.isEmpty() || (result.size == 1 && result[0] != low) || low !in result) {
+                    result.add(low)
+                }
+            }
+
+            while (i < end) {
+                val ch = rawArtist[i]
+                if (ch == '、' || ch == '/' || ch == '&' || ch == ',' || ch == '，') {
+                    flush(i)
+                    i++
+                    segStart = i
+                    continue
+                }
+                if ((ch == 'f' || ch == 'F') && i + 5 <= end &&
+                    (rawArtist.regionMatches(i, "feat.", 0, 5) || rawArtist.regionMatches(i, "Feat.", 0, 5))
+                ) {
+                    flush(i)
+                    i += 5
+                    segStart = i
+                    continue
+                }
+                if (ch == 'F' && i + 3 <= end && rawArtist.regionMatches(i, "FT.", 0, 3)) {
+                    flush(i)
+                    i += 3
+                    segStart = i
+                    continue
+                }
+                i++
+            }
+            flush(end)
+            return result
+        }
     }
 
     private val storeDir: File? by lazy {
@@ -153,7 +256,7 @@ open class PersonalTasteProfileRepository(
     private fun fileFor(key: String): File? {
         val dir = storeDir ?: return null
         if (!dir.exists()) runCatching { dir.mkdirs() }
-        val safe = key.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val safe = key.replace(SAFE_FILE_KEY_REGEX, "_")
         return File(dir, "$safe.json")
     }
 
@@ -164,7 +267,9 @@ open class PersonalTasteProfileRepository(
         val loaded = runCatching {
             val f = fileFor(key)
             if (f != null && f.exists()) {
-                val parsed = KugouSigner.gson.fromJson(f.readText(Charsets.UTF_8), PersistedTasteProfile::class.java)
+                val parsed = f.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, PersistedTasteProfile::class.java)
+                }
                 if (parsed != null) {
                     PersistedTasteProfile(
                         version = parsed.version.coerceAtLeast(1),
@@ -502,8 +607,8 @@ open class PersonalTasteProfileRepository(
         nowMs: Long = System.currentTimeMillis()
     ): TasteScoringSnapshot {
         val profile = loadProfile(userId)
-        val allRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_ALL, nowMs = nowMs)
-        val weekRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_WEEK, nowMs = nowMs)
+        val allRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_ALL, nowMs = nowMs, includeArtists = false)
+        val weekRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_WEEK, nowMs = nowMs, includeArtists = false)
 
         val artistScoreAcc = LinkedHashMap<String, Double>()
         val artistDisplayNames = LinkedHashMap<String, String>()

@@ -29,26 +29,54 @@ private val ARTIST_NORM_CLEAN_REGEX = Regex("[.\\s·]+")
 private fun sanitizeAndOverlayLocalUploadedCovers(summary: CloudDiskSummary): CloudDiskSummary {
     val appCtx = VipManager.appContext
     val localTracksSnapshot = runCatching { VipManager.localMusic.tracks.value }.getOrDefault(emptyList())
+    // O(L) 预建本地封面双索引（按 title+artist 与按 title），彻底消除 O(C·L) 嵌套扫描
+    var localCoverByTitleArtist: HashMap<String, String>? = null
+    var localCoverByTitle: HashMap<String, String>? = null
+    if (localTracksSnapshot.isNotEmpty() && summary.songs.any { !isValidCloudCoverUrl(it.coverUrl) }) {
+        val byTa = HashMap<String, String>(localTracksSnapshot.size * 2)
+        val byT = HashMap<String, String>(localTracksSnapshot.size * 2)
+        for (lt in localTracksSnapshot) {
+            val cover = lt.coverModelUrl
+            if (cover.isBlank()) continue
+            val tKey = lt.title.trim().lowercase(Locale.ROOT)
+            if (tKey.isEmpty()) continue
+            byT.putIfAbsent(tKey, cover)
+            val aKey = lt.artist.trim().lowercase(Locale.ROOT)
+            if (aKey.isNotEmpty()) {
+                byTa.putIfAbsent("$tKey\u0000$aKey", cover)
+            }
+        }
+        localCoverByTitleArtist = byTa
+        localCoverByTitle = byT
+    }
+
+    var anyChanged = false
     val updatedSongs = summary.songs.map { item ->
         val validExisting = item.coverUrl.takeIf { isValidCloudCoverUrl(it) }.orEmpty()
         if (validExisting.isNotBlank()) {
-            if (validExisting == item.coverUrl) item else item.copy(coverUrl = validExisting)
+            if (validExisting == item.coverUrl) item else {
+                anyChanged = true
+                item.copy(coverUrl = validExisting)
+            }
         } else {
             val persistedLocalCover = CloudUploadedCoverStore.resolveCoverUriForHash(appCtx, item.hash)
-            val matchedLibraryCover = if (persistedLocalCover.isBlank() && localTracksSnapshot.isNotEmpty()) {
+            val matchedLibraryCover = if (persistedLocalCover.isBlank() && localCoverByTitle != null) {
                 val tKey = item.title.trim().lowercase(Locale.ROOT)
                 val aKey = item.artist.trim().takeIf { it != "云盘曲目" && it != "未知歌手" }?.lowercase(Locale.ROOT).orEmpty()
-                localTracksSnapshot.firstOrNull { lt ->
-                    lt.coverModelUrl.isNotBlank() &&
-                        lt.title.trim().equals(tKey, ignoreCase = true) &&
-                        (aKey.isBlank() || lt.artist.trim().equals(aKey, ignoreCase = true))
-                }?.coverModelUrl.orEmpty()
+                if (aKey.isNotEmpty()) {
+                    localCoverByTitleArtist?.get("$tKey\u0000$aKey").orEmpty()
+                } else {
+                    localCoverByTitle[tKey].orEmpty()
+                }
             } else ""
             val resolved = persistedLocalCover.ifBlank { matchedLibraryCover }
-            if (resolved != item.coverUrl) item.copy(coverUrl = resolved) else item
+            if (resolved != item.coverUrl) {
+                anyChanged = true
+                item.copy(coverUrl = resolved)
+            } else item
         }
     }
-    return if (updatedSongs == summary.songs) summary else summary.copy(songs = updatedSongs)
+    return if (!anyChanged) summary else summary.copy(songs = updatedSongs)
 }
 
 internal fun LibraryViewModel.scheduleCloudDiskCoverEnrichment(uid: String?, items: List<CloudSongItem>) {
@@ -834,10 +862,9 @@ internal fun LibraryViewModel.removeLocalTracksBatchImpl(
 ) {
     if (trackIds.isEmpty()) return
     viewModelScope.launch {
-        trackIds.forEach { id ->
-            VipManager.localMusic.removeTrack(id)
-        }
-        onResult("已从本地曲库列表移除 ${trackIds.size} 首歌曲（未删除原文件）")
+        val removed = VipManager.localMusic.removeTracksBatch(trackIds)
+        val count = if (removed > 0) removed else trackIds.size
+        onResult("已从本地曲库列表移除 $count 首歌曲（未删除原文件）")
     }
 }
 

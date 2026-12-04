@@ -725,7 +725,10 @@ fun HomeScreen(
             }
         }
 
-        if (pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing) {
+        val showHomePullRefresh by remember(pullRefreshState) {
+            derivedStateOf { pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing }
+        }
+        if (showHomePullRefresh) {
             PullToRefreshContainer(
                 state = pullRefreshState,
                 modifier = Modifier

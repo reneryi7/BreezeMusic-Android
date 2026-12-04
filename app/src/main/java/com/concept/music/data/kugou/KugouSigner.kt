@@ -50,31 +50,109 @@ object KugouSigner {
             }
         })
         .create()
-    fun md5(text: String): String = hex(MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8)))
+    private val HEX_CHARS = charArrayOf(
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    )
+    private val ANDROID_SALT_BYTES = ANDROID_SALT.toByteArray(Charsets.UTF_8)
+    private val WEB_SALT_BYTES = WEB_SALT.toByteArray(Charsets.UTF_8)
+    private val STANDARD_SALT_BYTES = STANDARD_SALT.toByteArray(Charsets.UTF_8)
+    private val SIMULATE_AES_IV_SPEC = IvParameterSpec(SIMULATE_AES_IV.toByteArray(Charsets.UTF_8))
+    private val sharedSecureRandom = SecureRandom()
+    private val md5ThreadLocal: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
+        MessageDigest.getInstance("MD5")
+    }
+    private val aesCbcCipherThreadLocal: ThreadLocal<Cipher> = ThreadLocal.withInitial {
+        Cipher.getInstance("AES/CBC/PKCS5Padding")
+    }
+    private val rsaLitePublicKey: RSAPublicKey by lazy {
+        KeyFactory.getInstance("RSA")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY))) as RSAPublicKey
+    }
+    private val rsaStandardPublicKey: RSAPublicKey by lazy {
+        KeyFactory.getInstance("RSA")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY_STANDARD))) as RSAPublicKey
+    }
+    private val rsaSimulateOaepPublicKey: java.security.PublicKey by lazy {
+        KeyFactory.getInstance("RSA")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY_SIMULATE_OAEP)))
+    }
+    private val simulateOaepSpec = javax.crypto.spec.OAEPParameterSpec(
+        "SHA-256",
+        "MGF1",
+        java.security.spec.MGF1ParameterSpec.SHA256,
+        javax.crypto.spec.PSource.PSpecified.DEFAULT
+    )
+
+    private fun borrowMd5(): MessageDigest = md5ThreadLocal.get()!!.apply { reset() }
+
+    private fun updateOrderedParams(digest: MessageDigest, params: Map<String, String>, web: Boolean) {
+        if (params.isEmpty()) return
+        if (web) {
+            val formatted = ArrayList<String>(params.size)
+            for ((k, v) in params) formatted.add("$k=$v")
+            formatted.sort()
+            for (entry in formatted) {
+                digest.update(entry.toByteArray(Charsets.UTF_8))
+            }
+        } else {
+            val entries = params.entries.toTypedArray()
+            java.util.Arrays.sort(entries, Comparator { a, b -> a.key.compareTo(b.key) })
+            val eq = '='.code.toByte()
+            for (e in entries) {
+                digest.update(e.key.toByteArray(Charsets.UTF_8))
+                digest.update(eq)
+                digest.update(e.value.toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
+    private fun hexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c.code - '0'.code
+        in 'a'..'f' -> c.code - 'a'.code + 10
+        in 'A'..'F' -> c.code - 'A'.code + 10
+        else -> throw NumberFormatException("Invalid hex char: $c")
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val pairCount = hex.length / 2
+        val out = ByteArray(pairCount)
+        var i = 0
+        var j = 0
+        while (j < pairCount) {
+            out[j++] = ((hexNibble(hex[i]) shl 4) or hexNibble(hex[i + 1])).toByte()
+            i += 2
+        }
+        return out
+    }
+
+    fun md5(text: String): String = hex(borrowMd5().digest(text.toByteArray(Charsets.UTF_8)))
     fun mid(guid: String): String = BigInteger(md5(guid), 16).toString()
     fun random(length: Int): String {
         val alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
-        val random = SecureRandom()
-        return buildString { repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) } }
+        val out = CharArray(length)
+        for (i in 0 until length) {
+            out[i] = alphabet[sharedSecureRandom.nextInt(alphabet.length)]
+        }
+        return String(out)
     }
     fun signature(params: Map<String, String>, body: String = "", web: Boolean = false): String {
-        val salt = if (web) WEB_SALT else ANDROID_SALT
-        val ordered = if (web) params.map { "${it.key}=${it.value}" }.sorted().joinToString("")
-            else params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
-        return md5(salt + ordered + body + salt)
+        val saltBytes = if (web) WEB_SALT_BYTES else ANDROID_SALT_BYTES
+        val digest = borrowMd5()
+        digest.update(saltBytes)
+        updateOrderedParams(digest, params, web)
+        if (body.isNotEmpty()) digest.update(body.toByteArray(Charsets.UTF_8))
+        digest.update(saltBytes)
+        return hex(digest.digest())
     }
     /**
      * 对齐 MakcRe/KuGouMusicApi util/helper.js Buffer 分支：
      * 二进制请求体（如听歌识曲 PCM 裸流）必须直接以原始字节喂入 MD5，严禁经字符串转 UTF-8 导致高位字节篡改。
      */
     fun signatureBytes(params: Map<String, String>, body: ByteArray, web: Boolean = false): String {
-        val salt = if (web) WEB_SALT else ANDROID_SALT
-        val ordered = if (web) params.map { "${it.key}=${it.value}" }.sorted().joinToString("")
-            else params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
-        val digest = MessageDigest.getInstance("MD5")
-        val saltBytes = salt.toByteArray(Charsets.UTF_8)
+        val saltBytes = if (web) WEB_SALT_BYTES else ANDROID_SALT_BYTES
+        val digest = borrowMd5()
         digest.update(saltBytes)
-        digest.update(ordered.toByteArray(Charsets.UTF_8))
+        updateOrderedParams(digest, params, web)
         if (body.isNotEmpty()) {
             digest.update(body)
         }
@@ -87,9 +165,11 @@ object KugouSigner {
     fun bssVerifyCode(bucket: String = "musicclound", appId: Int = APP_ID): String =
         md5("$appId${bucket}8ae10344e9738dcb")
     fun randomHex(length: Int): String {
-        val alphabet = "0123456789abcdef"
-        val random = SecureRandom()
-        return buildString(length) { repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) } }
+        val out = CharArray(length)
+        for (i in 0 until length) {
+            out[i] = HEX_CHARS[sharedSecureRandom.nextInt(16)]
+        }
+        return String(out)
     }
     fun rsaNoPadLiteToken(rawToken: String): String {
         val encrypted = rsa("moc.uoguk.59::$rawToken", useStandardKey = false).uppercase()
@@ -98,8 +178,12 @@ object KugouSigner {
     fun paramsKeyStandard(time: Long, appId: Int = 1005, clientVer: Int = 20489, extra: String = ""): String =
         md5("$appId$STANDARD_SALT$clientVer$time$extra")
     fun signatureStandard(params: Map<String, String>, body: String = ""): String {
-        val ordered = params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
-        return md5(STANDARD_SALT + ordered + body + STANDARD_SALT)
+        val digest = borrowMd5()
+        digest.update(STANDARD_SALT_BYTES)
+        updateOrderedParams(digest, params, web = false)
+        if (body.isNotEmpty()) digest.update(body.toByteArray(Charsets.UTF_8))
+        digest.update(STANDARD_SALT_BYTES)
+        return hex(digest.digest())
     }
     data class Encrypted(val ciphertext: String, val key: String)
     fun encrypt(text: String, temporaryKey: String = random(16)): Encrypted {
@@ -107,19 +191,18 @@ object KugouSigner {
         return Encrypted(aes(text, key, key.takeLast(16)), temporaryKey)
     }
     fun aes(text: String, key: String, iv: String): String {
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val cipher = aesCbcCipherThreadLocal.get()!!
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"), IvParameterSpec(iv.toByteArray(Charsets.UTF_8)))
         return hex(cipher.doFinal(text.toByteArray(Charsets.UTF_8)))
     }
     fun decrypt(hex: String, temporaryKey: String): String {
         val key = md5(temporaryKey)
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val cipher = aesCbcCipherThreadLocal.get()!!
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"), IvParameterSpec(key.takeLast(16).toByteArray(Charsets.UTF_8)))
-        return cipher.doFinal(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).toString(Charsets.UTF_8)
+        return cipher.doFinal(hexToBytes(hex)).toString(Charsets.UTF_8)
     }
     fun rsa(text: String, useStandardKey: Boolean = false): String {
-        val pubKeyB64 = if (useStandardKey) PUBLIC_KEY_STANDARD else PUBLIC_KEY
-        val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(pubKeyB64))) as RSAPublicKey
+        val key = if (useStandardKey) rsaStandardPublicKey else rsaLitePublicKey
         val size = (key.modulus.bitLength() + 7) / 8
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= size) { "登录加密数据长度超限" }
@@ -127,8 +210,7 @@ object KugouSigner {
         return BigInteger(1, bytes.copyOf(size)).modPow(key.publicExponent, key.modulus).toString(16).padStart(size * 2, '0')
     }
     fun rsaPkcs1(payload: String, lite: Boolean = true): String {
-        val pubKeyB64 = if (lite) PUBLIC_KEY else PUBLIC_KEY_STANDARD
-        val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(pubKeyB64)))
+        val key = if (lite) rsaLitePublicKey else rsaStandardPublicKey
         val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         return hex(cipher.doFinal(payload.toByteArray(Charsets.UTF_8)))
@@ -140,14 +222,15 @@ object KugouSigner {
 
     fun playlistAesEncryptBytes(data: String): Pair<String, ByteArray> {
         val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        val sr = SecureRandom()
-        val key = buildString(6) {
-            repeat(6) { append(alphabet[sr.nextInt(alphabet.length)]) }
+        val keyChars = CharArray(6)
+        for (i in 0 until 6) {
+            keyChars[i] = alphabet[sharedSecureRandom.nextInt(alphabet.length)]
         }
+        val key = String(keyChars)
         val md = md5(key)
         val encKey = md.substring(0, 16)
         val iv = md.substring(16, 32)
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val cipher = aesCbcCipherThreadLocal.get()!!
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(encKey.toByteArray(Charsets.UTF_8), "AES"), IvParameterSpec(iv.toByteArray(Charsets.UTF_8)))
         val encrypted = cipher.doFinal(data.toByteArray(Charsets.UTF_8))
         return Pair(key, encrypted)
@@ -161,7 +244,7 @@ object KugouSigner {
         val md = md5(key)
         val encKey = md.substring(0, 16)
         val iv = md.substring(16, 32)
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val cipher = aesCbcCipherThreadLocal.get()!!
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(encKey.toByteArray(Charsets.UTF_8), "AES"), IvParameterSpec(iv.toByteArray(Charsets.UTF_8)))
         val decrypted = cipher.doFinal(cipherBytes)
         return String(decrypted, Charsets.UTF_8)
@@ -179,7 +262,7 @@ object KugouSigner {
         dfid: String = "-",
         webglHash: String = md5("kugou_webgl_${mid}_$userId")
     ): SimulatedSidEdt {
-        val rnd = SecureRandom()
+        val rnd = sharedSecureRandom
         fun ri(min: Int, max: Int): Int = min + rnd.nextInt((max - min + 1).coerceAtLeast(1))
         val sentinel = 0xFFFFFFFFL - rnd.nextInt(20).toLong()
         val key16 = md5(random(16)).substring(0, 16)
@@ -194,7 +277,7 @@ object KugouSigner {
         val c2x = sx + (ex - sx) * 0.7 + ri(-60, 60)
         val c2y = sy + (ey - sy) * 0.8 + ri(-40, 40)
 
-        val entries = mutableListOf<String>()
+        val entries = ArrayList<String>(points * 2 + 24)
         var ts = 0
         var ei = 0
         entries.add("5,0,0")
@@ -247,25 +330,18 @@ object KugouSigner {
         val nowMs = System.currentTimeMillis()
         val sidPlaintext = "mid=$safeMid;userid=$safeUid;dfid=$safeDfid;webgl=$webglHash;webdriver=0;ts=$nowMs;data=${entries.joinToString(":")}"
 
-        val aesCipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        val key16Bytes = key16.toByteArray(Charsets.UTF_8)
+        val aesCipher = aesCbcCipherThreadLocal.get()!!
         aesCipher.init(
             Cipher.ENCRYPT_MODE,
-            SecretKeySpec(key16.toByteArray(Charsets.UTF_8), "AES"),
-            IvParameterSpec(SIMULATE_AES_IV.toByteArray(Charsets.UTF_8))
+            SecretKeySpec(key16Bytes, "AES"),
+            SIMULATE_AES_IV_SPEC
         )
         val edtBase64 = Base64.getEncoder().encodeToString(aesCipher.doFinal(sidPlaintext.toByteArray(Charsets.UTF_8)))
 
-        val pubKey = KeyFactory.getInstance("RSA")
-            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY_SIMULATE_OAEP)))
         val rsaCipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-        val oaepSpec = javax.crypto.spec.OAEPParameterSpec(
-            "SHA-256",
-            "MGF1",
-            java.security.spec.MGF1ParameterSpec.SHA256,
-            javax.crypto.spec.PSource.PSpecified.DEFAULT
-        )
-        rsaCipher.init(Cipher.ENCRYPT_MODE, pubKey, oaepSpec)
-        val sidBase64 = Base64.getEncoder().encodeToString(rsaCipher.doFinal(key16.toByteArray(Charsets.UTF_8)))
+        rsaCipher.init(Cipher.ENCRYPT_MODE, rsaSimulateOaepPublicKey, simulateOaepSpec)
+        val sidBase64 = Base64.getEncoder().encodeToString(rsaCipher.doFinal(key16Bytes))
 
         return SimulatedSidEdt(sid = sidBase64, edt = edtBase64)
     }
@@ -279,5 +355,13 @@ object KugouSigner {
         return hash and 0x7FFFFFFF
     }
 
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun hex(bytes: ByteArray): String {
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i shl 1] = HEX_CHARS[v ushr 4]
+            out[(i shl 1) + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
+    }
 }

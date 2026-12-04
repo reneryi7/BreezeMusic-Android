@@ -857,9 +857,6 @@ object BreezeWidgetManager {
     }
 
     private fun isScreenInteractive(context: Context): Boolean {
-        return runCatching {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isInteractive ?: true
-        }.getOrDefault(true)
+        return com.concept.music.service.SystemLyricBridge.isScreenInteractive(context)
     }
 }

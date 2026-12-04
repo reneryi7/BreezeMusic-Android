@@ -74,10 +74,14 @@ open class RecommendationPreferenceRepository(
     private fun userKey(userId: String?): String =
         "pref_${userId?.trim()?.takeIf { it.isNotBlank() } ?: "guest"}"
 
+    companion object {
+        private val SAFE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_.-]")
+    }
+
     private fun fileFor(key: String): File? {
         val dir = storeDir ?: return null
         if (!dir.exists()) runCatching { dir.mkdirs() }
-        val safe = key.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val safe = key.replace(SAFE_FILE_KEY_REGEX, "_")
         return File(dir, "$safe.json")
     }
 
@@ -489,11 +493,39 @@ open class RecommendationPreferenceRepository(
         meta: SongTagMeta,
         preference: StructuredListeningPreference = currentPreference()
     ): Boolean {
+        val inactiveLower = if (preference.inactiveSingers.isEmpty()) {
+            emptySet()
+        } else {
+            preference.inactiveSingers.map { it.lowercase(Locale.ROOT) }.toHashSet()
+        }
+        return isHardBlockedFast(song, meta, preference, inactiveLower)
+    }
+
+    internal fun isHardBlockedFast(
+        song: Song,
+        meta: SongTagMeta,
+        preference: StructuredListeningPreference,
+        inactiveLower: Set<String>,
+        precomputedArtistsLower: List<String>? = null
+    ): Boolean {
         if (LocalBlacklistFilter.isBlocked(song)) return true
-        if (preference.inactiveSingers.isNotEmpty() && song.artist.isNotBlank()) {
-            val inactiveLower = preference.inactiveSingers.map { it.lowercase(Locale.ROOT) }.toSet()
-            val singers = song.artist.split("、", "/", ",", "&").map { it.trim().lowercase(Locale.ROOT) }
-            if (singers.any { it.isNotBlank() && it in inactiveLower }) return true
+        if (inactiveLower.isNotEmpty() && song.artist.isNotBlank()) {
+            if (precomputedArtistsLower != null) {
+                val rawTrimmed = song.artist.trim()
+                if (precomputedArtistsLower.size > 1 && rawTrimmed.lowercase(Locale.ROOT) in inactiveLower) {
+                    return true
+                }
+                for (i in 0 until precomputedArtistsLower.size) {
+                    if (precomputedArtistsLower[i] in inactiveLower) return true
+                }
+            } else {
+                val rawArtist = song.artist.trim()
+                if (rawArtist.lowercase(Locale.ROOT) in inactiveLower) return true
+                val artists = PersonalTasteProfileRepository.splitNormalizedArtistsLower(rawArtist)
+                for (i in 0 until artists.size) {
+                    if (artists[i] in inactiveLower) return true
+                }
+            }
         }
         // 内容形态硬屏蔽（S9 DJ / T1 翻唱 / N2 现场 / S28 AI / L6 纯音乐）
         for (flag in meta.contentFlags) {
@@ -501,7 +533,7 @@ open class RecommendationPreferenceRepository(
         }
         // 语种硬屏蔽（L1~L6）
         val lang = meta.languageCode
-        if (lang.isNotBlank() && preference.weightForCode(lang) <= 0) {
+        if (lang.isNotEmpty() && preference.weightForCode(lang) <= 0) {
             if (!meta.isInferredLanguage) {
                 return true
             }

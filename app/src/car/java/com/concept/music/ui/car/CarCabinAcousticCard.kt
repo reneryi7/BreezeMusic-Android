@@ -62,7 +62,7 @@ internal fun CarCabinAcousticOverlayCard(
     val isStarted = rememberIsLifecycleStarted()
     val animateWaves = isStarted && renderCaps.enableAnimatedBackground
 
-    val wavePhase = if (animateWaves) {
+    val wavePhaseState = if (animateWaves) {
         val infinite = rememberInfiniteTransition(label = "carCabinWave")
         infinite.animateFloat(
             initialValue = 0f,
@@ -72,9 +72,9 @@ internal fun CarCabinAcousticOverlayCard(
                 repeatMode = RepeatMode.Restart
             ),
             label = "carCabinWavePhase"
-        ).value
+        )
     } else {
-        0.35f
+        remember { androidx.compose.runtime.mutableFloatStateOf(0.35f) }
     }
 
     Box(
@@ -182,7 +182,7 @@ internal fun CarCabinAcousticOverlayCard(
                     ) {
                         CabinTopDownAcousticCanvas(
                             mode = carState.cabinAcousticMode,
-                            wavePhase = wavePhase,
+                            wavePhaseProvider = { wavePhaseState.value },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(16.dp)
@@ -370,7 +370,7 @@ internal fun CarCabinAcousticOverlayCard(
 @Composable
 private fun CabinTopDownAcousticCanvas(
     mode: CarCabinAcousticMode,
-    wavePhase: Float,
+    wavePhaseProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -404,41 +404,66 @@ private fun CabinTopDownAcousticCanvas(
             val cabinCenter = Offset(w * 0.5f, bodyTop + bodyH * 0.52f)
             val trunkCenter = Offset(w * 0.5f, bodyBottom - bodyH * 0.12f)
 
+            // 预缓存不变的几何与画笔，onDrawBehind 120Hz 绘制阶段 0 对象分配
+            val bodyTopLeft = Offset(bodyLeft, bodyTop)
+            val bodySize = Size(bodyW, bodyH)
+            val bodyCorner = CornerRadius(bodyW * 0.32f, bodyW * 0.32f)
+            val seatSize = Size(seatW, seatH)
+            val seatCorner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+            val seatPositions = arrayOf(
+                Offset(leftSeatX, frontY),
+                Offset(rightSeatX, frontY),
+                Offset(leftSeatX, rearY),
+                Offset(rightSeatX, rearY)
+            )
+            val bodyStroke = Stroke(width = 1.6.dp.toPx())
+            val windshieldStroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            val rearGlassStroke = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+            val seatStroke = Stroke(width = 1.1.dp.toPx())
+            val waveStroke = Stroke(width = 2.dp.toPx())
+            val subWaveStroke = Stroke(width = 2.6.dp.toPx())
+            val driverArcStroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            val bypassStroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            val dotRadiusPx = 5.dp.toPx()
+            val leftDoorCenter = Offset(bodyLeft + 6.dp.toPx(), frontY + seatH * 0.5f)
+            val rightDoorCenter = Offset(bodyRight - 6.dp.toPx(), frontY + seatH * 0.5f)
+            val bypassStartX = bodyLeft + 14.dp.toPx()
+            val bypassEndX = bodyRight - 14.dp.toPx()
+            val bypassAmpPx = 10.dp.toPx()
+            val reusableWavePath = Path()
+
             onDrawBehind {
+                val wavePhase = wavePhaseProvider()
                 // 车身外轮廓
                 drawRoundRect(
                     color = Color.White.copy(alpha = 0.05f),
-                    topLeft = Offset(bodyLeft, bodyTop),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = CornerRadius(bodyW * 0.32f, bodyW * 0.32f)
+                    topLeft = bodyTopLeft,
+                    size = bodySize,
+                    cornerRadius = bodyCorner
                 )
                 drawRoundRect(
                     color = Color.White.copy(alpha = 0.24f),
-                    topLeft = Offset(bodyLeft, bodyTop),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = CornerRadius(bodyW * 0.32f, bodyW * 0.32f),
-                    style = Stroke(width = 1.6.dp.toPx())
+                    topLeft = bodyTopLeft,
+                    size = bodySize,
+                    cornerRadius = bodyCorner,
+                    style = bodyStroke
                 )
                 // 前后风挡弧线
                 drawPath(
                     path = windshieldPath,
                     color = Color.White.copy(alpha = 0.22f),
-                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    style = windshieldStroke
                 )
                 drawPath(
                     path = rearGlassPath,
                     color = Color.White.copy(alpha = 0.15f),
-                    style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                    style = rearGlassStroke
                 )
 
                 // 四张座椅轮廓
-                val seats = listOf(
-                    Offset(leftSeatX, frontY) to true,
-                    Offset(rightSeatX, frontY) to false,
-                    Offset(leftSeatX, rearY) to false,
-                    Offset(rightSeatX, rearY) to false
-                )
-                seats.forEach { (topLeft, isDriver) ->
+                for (seatIdx in seatPositions.indices) {
+                    val topLeft = seatPositions[seatIdx]
+                    val isDriver = seatIdx == 0
                     val seatHighlight = when {
                         mode == CarCabinAcousticMode.DRIVER_SWEET_SPOT && isDriver -> ConceptCyanAccent
                         mode == CarCabinAcousticMode.FULL_CABIN_SURROUND -> ConceptMintAccent
@@ -448,15 +473,15 @@ private fun CabinTopDownAcousticCanvas(
                     drawRoundRect(
                         color = seatHighlight.copy(alpha = if (isDriver || mode == CarCabinAcousticMode.FULL_CABIN_SURROUND) 0.24f else 0.08f),
                         topLeft = topLeft,
-                        size = Size(seatW, seatH),
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                        size = seatSize,
+                        cornerRadius = seatCorner
                     )
                     drawRoundRect(
                         color = seatHighlight.copy(alpha = 0.55f),
                         topLeft = topLeft,
-                        size = Size(seatW, seatH),
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                        style = Stroke(width = 1.1.dp.toPx())
+                        size = seatSize,
+                        cornerRadius = seatCorner,
+                        style = seatStroke
                     )
                 }
 
@@ -471,18 +496,18 @@ private fun CabinTopDownAcousticCanvas(
                                 color = ConceptCyanAccent.copy(alpha = a),
                                 radius = r,
                                 center = driverCenter,
-                                style = Stroke(width = 2.dp.toPx())
+                                style = waveStroke
                             )
                         }
                         // 仪表台声像抬升光弧
                         drawPath(
                             path = windshieldPath,
                             color = ConceptCyanAccent.copy(alpha = 0.72f),
-                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                            style = driverArcStroke
                         )
                         drawCircle(
                             color = ConceptCyanAccent,
-                            radius = 5.dp.toPx(),
+                            radius = dotRadiusPx,
                             center = driverCenter
                         )
                     }
@@ -495,12 +520,12 @@ private fun CabinTopDownAcousticCanvas(
                                 color = ConceptMintAccent.copy(alpha = a),
                                 radius = r,
                                 center = cabinCenter,
-                                style = Stroke(width = 2.dp.toPx())
+                                style = waveStroke
                             )
                         }
                         drawCircle(
                             color = ConceptMintAccent,
-                            radius = 5.dp.toPx(),
+                            radius = dotRadiusPx,
                             center = cabinCenter
                         )
                     }
@@ -513,30 +538,27 @@ private fun CabinTopDownAcousticCanvas(
                                 color = ConceptCoralAccent.copy(alpha = a),
                                 radius = r,
                                 center = trunkCenter,
-                                style = Stroke(width = 2.6.dp.toPx())
+                                style = subWaveStroke
                             )
                         }
                         // 左右车门低频共鸣光点
-                        drawCircle(ConceptCoralAccent.copy(alpha = 0.75f), 5.dp.toPx(), Offset(bodyLeft + 6.dp.toPx(), frontY + seatH * 0.5f))
-                        drawCircle(ConceptCoralAccent.copy(alpha = 0.75f), 5.dp.toPx(), Offset(bodyRight - 6.dp.toPx(), frontY + seatH * 0.5f))
+                        drawCircle(ConceptCoralAccent.copy(alpha = 0.75f), dotRadiusPx, leftDoorCenter)
+                        drawCircle(ConceptCoralAccent.copy(alpha = 0.75f), dotRadiusPx, rightDoorCenter)
                     }
                     CarCabinAcousticMode.DIRECT_BYPASS -> {
                         val y = cabinCenter.y
-                        val wavePath = Path().apply {
-                            val startX = bodyLeft + 14.dp.toPx()
-                            val endX = bodyRight - 14.dp.toPx()
-                            val steps = 28
-                            for (i in 0..steps) {
-                                val t = i / steps.toFloat()
-                                val x = startX + (endX - startX) * t
-                                val amp = 10.dp.toPx() * sin((t * 3f + wavePhase * 2f) * Math.PI).toFloat()
-                                if (i == 0) moveTo(x, y + amp) else lineTo(x, y + amp)
-                            }
+                        reusableWavePath.reset()
+                        val steps = 28
+                        for (i in 0..steps) {
+                            val t = i / steps.toFloat()
+                            val x = bypassStartX + (bypassEndX - bypassStartX) * t
+                            val amp = bypassAmpPx * sin((t * 3f + wavePhase * 2f) * Math.PI).toFloat()
+                            if (i == 0) reusableWavePath.moveTo(x, y + amp) else reusableWavePath.lineTo(x, y + amp)
                         }
                         drawPath(
-                            path = wavePath,
+                            path = reusableWavePath,
                             color = ConceptPrimary.copy(alpha = 0.85f),
-                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                            style = bypassStroke
                         )
                     }
                 }

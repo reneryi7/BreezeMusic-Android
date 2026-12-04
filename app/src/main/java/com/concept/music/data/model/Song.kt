@@ -17,10 +17,23 @@ enum class AudioQuality(val apiValue: String, val label: String) {
         }
 }
 
-private val KNOWN_AUDIO_EXTENSION_REGEX = Regex(
-    """\.(mp3|flac|wav|m4a|aac|ogg|ape|dsf|dff|wma|alac|opus)$""",
-    RegexOption.IGNORE_CASE
-)
+private fun isKnownAudioExtension(s: String, extStart: Int, extLen: Int): Boolean {
+    return when (extLen) {
+        3 -> s.regionMatches(extStart, "mp3", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "wav", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "m4a", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "aac", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "ogg", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "ape", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "dsf", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "dff", 0, 3, ignoreCase = true) ||
+            s.regionMatches(extStart, "wma", 0, 3, ignoreCase = true)
+        4 -> s.regionMatches(extStart, "flac", 0, 4, ignoreCase = true) ||
+            s.regionMatches(extStart, "alac", 0, 4, ignoreCase = true) ||
+            s.regionMatches(extStart, "opus", 0, 4, ignoreCase = true)
+        else -> false
+    }
+}
 
 /**
  * 剥离酷狗私有云歌单/云盘曲目名末尾附带的音频文件扩展名（如 .mp3 / .flac / .wav），
@@ -28,8 +41,14 @@ private val KNOWN_AUDIO_EXTENSION_REGEX = Regex(
  */
 fun stripKnownAudioFileExtension(raw: String): String {
     val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    val stripped = KNOWN_AUDIO_EXTENSION_REGEX.replace(trimmed, "").trim()
+    val len = trimmed.length
+    if (len == 0) return ""
+    val dot = trimmed.lastIndexOf('.')
+    if (dot <= 0) return trimmed
+    val extLen = len - dot - 1
+    if (extLen != 3 && extLen != 4) return trimmed
+    if (!isKnownAudioExtension(trimmed, dot + 1, extLen)) return trimmed
+    val stripped = trimmed.substring(0, dot).trim()
     return stripped.ifBlank { trimmed }
 }
 
@@ -197,6 +216,50 @@ data class Song(
         val resolvedMix = rawMix.ifBlank {
             (albumAudioId.takeIf { it > 0L } ?: audioId.takeIf { it > 0L })?.toString().orEmpty()
         }
+        val safeTitleRaw = (title as String?) ?: ""
+        val cleanTitle = stripKnownAudioFileExtension(safeTitleRaw)
+        // 快路径：已由 Kotlin 正常构造且无缺失/需清洗字段时零分配直接返回 this
+        if ((id as String?) != null &&
+            (hash as String?) != null &&
+            (hash128 as String?) != null &&
+            (mp3Hash128 as String?) != null &&
+            (hash320 as String?) != null &&
+            (hashFlac as String?) != null &&
+            (hashHiRes as String?) != null &&
+            (accompanyHash as String?) != null &&
+            cleanTitle === safeTitleRaw &&
+            (artist as String?) != null &&
+            (artistId as String?) != null &&
+            (album as String?) != null &&
+            (albumId as String?) != null &&
+            (coverUrl as String?) != null &&
+            (playUrl as String?) != null &&
+            resolvedMix == (mixSongId as String?) &&
+            (quality as String?) != null &&
+            (availableQualities as List<AudioQuality?>?) != null &&
+            (publishDate as String?) != null &&
+            (matchedLyricSnippet as String?) != null &&
+            (cloudExtName as String?) != null &&
+            (versionTag as String?) != null &&
+            (sourceDeviceLabel as String?) != null &&
+            (localUri as String?) != null &&
+            (localFolderId as String?) != null &&
+            (localFolderName as String?) != null &&
+            (localFormat as String?) != null &&
+            (localLyricUri as String?) != null &&
+            heatLevel >= 0 &&
+            ownerCount >= 0
+        ) {
+            var hasNullQuality = false
+            val qList = availableQualities as List<AudioQuality?>
+            for (qi in 0 until qList.size) {
+                if (qList[qi] == null) {
+                    hasNullQuality = true
+                    break
+                }
+            }
+            if (!hasNullQuality) return this
+        }
         return Song(
             id = (id as String?) ?: "",
             hash = (hash as String?) ?: "",
@@ -209,7 +272,7 @@ data class Song(
             fileSize128 = fileSize128,
             fileSize320 = fileSize320,
             fileSizeFlac = fileSizeFlac,
-            title = stripKnownAudioFileExtension((title as String?) ?: ""),
+            title = cleanTitle,
             artist = (artist as String?) ?: "",
             artistId = (artistId as String?) ?: "",
             album = (album as String?) ?: "",

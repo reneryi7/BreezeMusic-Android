@@ -544,7 +544,8 @@ fun QueueBottomSheet(
                                         val isDraggingThis = isReorderActive && index == activeStartIdx
                                         val currentIdxState by rememberUpdatedState(index)
 
-                                        val stridePx = resolveRowStridePx()
+                                        // 仅在拖拽排序激活时读取 listState.layoutInfo 行步距，避免 120Hz 常规滚动触发全可见行重组
+                                        val stridePx = if (isReorderActive) resolveRowStridePx() else 0f
                                         val targetNeighborShiftPx = when {
                                             !isReorderActive || activeStartIdx == null || activeTargetIdx == null -> 0f
                                             index == activeStartIdx -> 0f

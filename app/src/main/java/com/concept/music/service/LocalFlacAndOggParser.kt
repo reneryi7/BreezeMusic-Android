@@ -118,7 +118,8 @@ internal fun LocalAudioMetadataParser.parseFlacStream(stream: InputStream, fileS
         bitrateKbps = bitrateKbps,
         durationMs = durationMs,
         embeddedLyric = lyric,
-        coverBytes = coverBytes
+        coverBytes = coverBytes,
+        containerMetadataParsed = true
     )
 }
 
@@ -225,13 +226,18 @@ internal fun LocalAudioMetadataParser.parseAdtsAacStream(stream: InputStream, fi
     return ParsedLocalAudioMetadata(format = "AAC", sampleRateHz = sr)
 }
 
+private val VORBIS_ID_HEADER = byteArrayOf(1, 'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(), 'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte())
+private val VORBIS_COMMENT_HEADER = byteArrayOf(3, 'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(), 'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte())
+private val OPUS_HEAD_MARKER = "OpusHead".toByteArray(Charsets.ISO_8859_1)
+private val OPUS_TAGS_MARKER = "OpusTags".toByteArray(Charsets.ISO_8859_1)
+
 internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSizeBytes: Long): ParsedLocalAudioMetadata {
     val buf = ByteArray(256 * 1024)
     val n = readUpTo(stream, buf, 0, buf.size)
     if (n < 32) return ParsedLocalAudioMetadata(format = "OGG")
 
     // 拼接前若干个 Ogg 页面负载，查找 Vorbis / Opus 头和评论块
-    val packets = ByteArrayOutputStream()
+    val packets = ByteArrayOutputStream(minOf(n, 65536))
     var pos = 0
     var pageCount = 0
     while (pos + 27 <= n && pageCount++ < 16) {
@@ -254,18 +260,18 @@ internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSi
     var format = "OGG"
     var comments = VorbisParsed()
 
-    val vorbisIdIdx = indexOfBytes(combined, byteArrayOf(1, 'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(), 'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte()))
+    val vorbisIdIdx = indexOfBytes(combined, VORBIS_ID_HEADER)
     if (vorbisIdIdx >= 0 && vorbisIdIdx + 16 <= combined.size) {
         sampleRate = readInt32LE(combined, vorbisIdIdx + 12)
     }
-    val opusHeadIdx = indexOfBytes(combined, "OpusHead".toByteArray(Charsets.ISO_8859_1))
+    val opusHeadIdx = indexOfBytes(combined, OPUS_HEAD_MARKER)
     if (opusHeadIdx >= 0) {
         format = "OPUS"
         sampleRate = 48000
     }
 
-    val vorbisCommentIdx = indexOfBytes(combined, byteArrayOf(3, 'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(), 'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte()))
-    val opusTagsIdx = indexOfBytes(combined, "OpusTags".toByteArray(Charsets.ISO_8859_1))
+    val vorbisCommentIdx = indexOfBytes(combined, VORBIS_COMMENT_HEADER)
+    val opusTagsIdx = indexOfBytes(combined, OPUS_TAGS_MARKER)
     when {
         vorbisCommentIdx >= 0 && vorbisCommentIdx + 15 <= combined.size -> {
             comments = parseVorbisCommentBytes(combined.copyOfRange(vorbisCommentIdx + 7, combined.size))
@@ -283,6 +289,7 @@ internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSi
         format = format,
         sampleRateHz = sampleRate,
         embeddedLyric = comments.lyric,
-        coverBytes = comments.pictureBytes
+        coverBytes = comments.pictureBytes,
+        containerMetadataParsed = true
     )
 }

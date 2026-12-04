@@ -8,7 +8,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 64-bit 双精度系数双二阶滤波器 (Direct Form II Transposed Biquad Filter)
+ * 64-bit 双精度系数双二阶滤波器 (Direct Form I Biquad Filter)
  * 用于 10 段参量均衡器 (PEQ)、重低音截止谐振 (45/60/85Hz)、人声通透激励与胆机温暖度塑形
  */
 internal class BiquadStereoFilter {
@@ -59,12 +59,12 @@ internal class BiquadStereoFilter {
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.25, 10.0))
 
-        val a0 = 1.0 + alpha / a
-        b0 = (1.0 + alpha * a) / a0
-        b1 = (-2.0 * cosW0) / a0
-        b2 = (1.0 - alpha * a) / a0
-        a1 = (-2.0 * cosW0) / a0
-        a2 = (1.0 - alpha / a) / a0
+        val invA0 = 1.0 / (1.0 + alpha / a)
+        b0 = (1.0 + alpha * a) * invA0
+        b1 = (-2.0 * cosW0) * invA0
+        b2 = (1.0 - alpha * a) * invA0
+        a1 = (-2.0 * cosW0) * invA0
+        a2 = (1.0 - alpha / a) * invA0
         isBypass = false
     }
 
@@ -83,12 +83,12 @@ internal class BiquadStereoFilter {
         val alpha = (sinW0 / 2.0) * sqrt((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
 
-        val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
-        b0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
-        b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
-        b2 = (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0
-        a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) / a0
-        a2 = ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0
+        val invA0 = 1.0 / ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+        b0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0
+        b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0
+        b2 = (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0
+        a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0
+        a2 = ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
         isBypass = false
     }
 
@@ -107,12 +107,12 @@ internal class BiquadStereoFilter {
         val alpha = (sinW0 / 2.0) * sqrt((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
 
-        val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
-        b0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0
-        b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) / a0
-        b2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0
-        a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) / a0
-        a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0
+        val invA0 = 1.0 / ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+        b0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0
+        b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0
+        b2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0
+        a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0
+        a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
         isBypass = false
     }
 
@@ -136,12 +136,12 @@ internal class BiquadStereoFilter {
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.4, 4.0))
 
-        val a0 = 1.0 + alpha
-        b0 = ((1.0 - cosW0) * 0.5) / a0
-        b1 = (1.0 - cosW0) / a0
-        b2 = ((1.0 - cosW0) * 0.5) / a0
-        a1 = (-2.0 * cosW0) / a0
-        a2 = (1.0 - alpha) / a0
+        val invA0 = 1.0 / (1.0 + alpha)
+        b0 = ((1.0 - cosW0) * 0.5) * invA0
+        b1 = (1.0 - cosW0) * invA0
+        b2 = ((1.0 - cosW0) * 0.5) * invA0
+        a1 = (-2.0 * cosW0) * invA0
+        a2 = (1.0 - alpha) * invA0
         isBypass = false
     }
 
@@ -156,35 +156,144 @@ internal class BiquadStereoFilter {
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.4, 4.0))
 
-        val a0 = 1.0 + alpha
-        b0 = ((1.0 + cosW0) * 0.5) / a0
-        b1 = -(1.0 + cosW0) / a0
-        b2 = ((1.0 + cosW0) * 0.5) / a0
-        a1 = (-2.0 * cosW0) / a0
-        a2 = (1.0 - alpha) / a0
+        val invA0 = 1.0 / (1.0 + alpha)
+        b0 = ((1.0 + cosW0) * 0.5) * invA0
+        b1 = -(1.0 + cosW0) * invA0
+        b2 = ((1.0 + cosW0) * 0.5) * invA0
+        a1 = (-2.0 * cosW0) * invA0
+        a2 = (1.0 - alpha) * invA0
         isBypass = false
+    }
+
+    /**
+     * 全链路 64-bit 双精度块主序立体声滤波（L/R 交错释放 CPU 双通道 FMA 指令级并行 ILP=2，
+     * 5 系数 + 8 状态全驻寄存器，零内循环分支并在块尾执行非规格化数清理与极端越界保护）。
+     */
+    fun processBlockStereo(bufL: DoubleArray, bufR: DoubleArray, frames: Int) {
+        if (isBypass || frames <= 0) return
+        val lb0 = b0
+        val lb1 = b1
+        val lb2 = b2
+        val la1 = a1
+        val la2 = a2
+
+        var lx1 = x1L
+        var lx2 = x2L
+        var ly1 = y1L
+        var ly2 = y2L
+
+        var rx1 = x1R
+        var rx2 = x2R
+        var ry1 = y1R
+        var ry2 = y2R
+
+        var i = 0
+        while (i < frames) {
+            val inL = bufL[i]
+            val inR = bufR[i]
+            val outL = lb0 * inL + lb1 * lx1 + lb2 * lx2 - la1 * ly1 - la2 * ly2
+            val outR = lb0 * inR + lb1 * rx1 + lb2 * rx2 - la1 * ry1 - la2 * ry2
+            lx2 = lx1
+            lx1 = inL
+            ly2 = ly1
+            ly1 = outL
+            rx2 = rx1
+            rx1 = inR
+            ry2 = ry1
+            ry1 = outR
+            bufL[i] = outL
+            bufR[i] = outR
+            i++
+        }
+
+        // 极端输入防发散自愈保护（常规输入下零触发，避免每样本分支打断流水线）
+        if (!(ly1 >= -4.0 && ly1 <= 4.0) || !(ry1 >= -4.0 && ry1 <= 4.0)) {
+            for (k in 0 until frames) {
+                val vl = bufL[k]
+                if (!(vl >= -4.0 && vl <= 4.0)) bufL[k] = if (vl.isFinite()) vl.coerceIn(-4.0, 4.0) else 0.0
+                val vr = bufR[k]
+                if (!(vr >= -4.0 && vr <= 4.0)) bufR[k] = if (vr.isFinite()) vr.coerceIn(-4.0, 4.0) else 0.0
+            }
+            if (!(ly1 >= -4.0 && ly1 <= 4.0)) ly1 = if (ly1.isFinite()) ly1.coerceIn(-4.0, 4.0) else 0.0
+            if (!(ly2 >= -4.0 && ly2 <= 4.0)) ly2 = if (ly2.isFinite()) ly2.coerceIn(-4.0, 4.0) else 0.0
+            if (!(ry1 >= -4.0 && ry1 <= 4.0)) ry1 = if (ry1.isFinite()) ry1.coerceIn(-4.0, 4.0) else 0.0
+            if (!(ry2 >= -4.0 && ry2 <= 4.0)) ry2 = if (ry2.isFinite()) ry2.coerceIn(-4.0, 4.0) else 0.0
+        }
+
+        // 块尾清除 IEEE-754 次正规数 (Denormal Flush)
+        x1L = if (abs(lx1) < 1e-18) 0.0 else lx1
+        x2L = if (abs(lx2) < 1e-18) 0.0 else lx2
+        y1L = if (abs(ly1) < 1e-18) 0.0 else ly1
+        y2L = if (abs(ly2) < 1e-18) 0.0 else ly2
+        x1R = if (abs(rx1) < 1e-18) 0.0 else rx1
+        x2R = if (abs(rx2) < 1e-18) 0.0 else rx2
+        y1R = if (abs(ry1) < 1e-18) 0.0 else ry1
+        y2R = if (abs(ry2) < 1e-18) 0.0 else ry2
+    }
+
+    /**
+     * 单声道 64-bit 块主序滤波。
+     */
+    fun processBlockMono(buf: DoubleArray, frames: Int) {
+        if (isBypass || frames <= 0) return
+        val lb0 = b0
+        val lb1 = b1
+        val lb2 = b2
+        val la1 = a1
+        val la2 = a2
+
+        var lx1 = x1L
+        var lx2 = x2L
+        var ly1 = y1L
+        var ly2 = y2L
+
+        var i = 0
+        while (i < frames) {
+            val inL = buf[i]
+            var outL = lb0 * inL + lb1 * lx1 + lb2 * lx2 - la1 * ly1 - la2 * ly2
+            if (!(outL >= -4.0 && outL <= 4.0)) {
+                outL = if (outL.isFinite()) outL.coerceIn(-4.0, 4.0) else 0.0
+            }
+            lx2 = lx1
+            lx1 = inL
+            ly2 = ly1
+            ly1 = outL
+            buf[i] = outL
+            i++
+        }
+
+        x1L = if (abs(lx1) < 1e-18) 0.0 else lx1
+        x2L = if (abs(lx2) < 1e-18) 0.0 else lx2
+        y1L = if (abs(ly1) < 1e-18) 0.0 else ly1
+        y2L = if (abs(ly2) < 1e-18) 0.0 else ly2
     }
 
     fun processLeft(x: Float): Float {
         if (isBypass) return x
         val inD = x.toDouble()
-        val y = b0 * inD + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+        var y = b0 * inD + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+        if (!(y >= -4.0 && y <= 4.0)) {
+            y = if (y.isFinite()) y.coerceIn(-4.0, 4.0) else 0.0
+        }
         x2L = x1L
         x1L = inD
         y2L = y1L
-        y1L = if (y.isFinite()) y.coerceIn(-4.0, 4.0) else 0.0
-        return y1L.toFloat()
+        y1L = y
+        return y.toFloat()
     }
 
     fun processRight(x: Float): Float {
         if (isBypass) return x
         val inD = x.toDouble()
-        val y = b0 * inD + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
+        var y = b0 * inD + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
+        if (!(y >= -4.0 && y <= 4.0)) {
+            y = if (y.isFinite()) y.coerceIn(-4.0, 4.0) else 0.0
+        }
         x2R = x1R
         x1R = inD
         y2R = y1R
-        y1R = if (y.isFinite()) y.coerceIn(-4.0, 4.0) else 0.0
-        return y1R.toFloat()
+        y1R = y
+        return y.toFloat()
     }
 }
 
@@ -196,6 +305,7 @@ internal class StereoSchroederReverb {
     private val reverbInputLpf = BiquadStereoFilter()
 
     private val maxPreDelaySamples = 8192
+    private val preDelayMask = maxPreDelaySamples - 1
     private val preDelayBuffer = FloatArray(maxPreDelaySamples)
     private var preDelayWriteIdx = 0
     private var activePreDelaySamples = 790
@@ -218,11 +328,28 @@ internal class StereoSchroederReverb {
     private val allpassEffectiveLenL = IntArray(2) { 556 }
     private val allpassEffectiveLenR = IntArray(2) { 579 }
 
+    // 块化混响复用工作区（零堆分配）
+    private var blockCleanL = DoubleArray(512)
+    private var blockCleanR = DoubleArray(512)
+    private var blockMonoIn = FloatArray(512)
+    private var blockAccL = FloatArray(512)
+    private var blockAccR = FloatArray(512)
+
     var cachedReverbMode: ReverbMode = ReverbMode.NONE
         private set
     var cachedReverbWet: Float = 0f
         private set
     private var cachedReverbDamping = 0.35f
+
+    private fun ensureBlockCapacity(frames: Int) {
+        if (blockMonoIn.size < frames) {
+            blockCleanL = DoubleArray(frames)
+            blockCleanR = DoubleArray(frames)
+            blockMonoIn = FloatArray(frames)
+            blockAccL = FloatArray(frames)
+            blockAccR = FloatArray(frames)
+        }
+    }
 
     fun resetAll() {
         reverbInputHpf.resetState()
@@ -297,15 +424,152 @@ internal class StereoSchroederReverb {
         }
     }
 
+    /**
+     * 滤波器外循环、采样内循环的块主序立体声混响处理（极高 L1 缓存局部性，零堆分配，位掩码延迟索引）。
+     */
+    fun processBlockStereo(bufL: DoubleArray, bufR: DoubleArray, frames: Int, mode: ReverbMode) {
+        if (frames <= 0) return
+        ensureBlockCapacity(frames)
+        val cleanL = blockCleanL
+        val cleanR = blockCleanR
+        System.arraycopy(bufL, 0, cleanL, 0, frames)
+        System.arraycopy(bufR, 0, cleanR, 0, frames)
+
+        reverbInputHpf.processBlockStereo(cleanL, cleanR, frames)
+        reverbInputLpf.processBlockStereo(cleanL, cleanR, frames)
+
+        val monoIn = blockMonoIn
+        val pdBuf = preDelayBuffer
+        val pdMask = preDelayMask
+        val pdOffset = maxPreDelaySamples - activePreDelaySamples
+        var pdWrite = preDelayWriteIdx
+        var i = 0
+        while (i < frames) {
+            val rawMono = ((cleanL[i] + cleanR[i]) * 0.24).toFloat()
+            monoIn[i] = pdBuf[(pdWrite + pdOffset) and pdMask]
+            pdBuf[pdWrite] = rawMono
+            pdWrite = (pdWrite + 1) and pdMask
+            i++
+        }
+        preDelayWriteIdx = pdWrite
+
+        val accL = blockAccL
+        val accR = blockAccR
+        accL.fill(0f, 0, frames)
+        accR.fill(0f, 0, frames)
+
+        val feedback = mode.decayFeedback.coerceIn(0.25f, 0.84f)
+        val damp1 = cachedReverbDamping
+        val damp2 = 1f - damp1
+
+        // L/R 交错 + 分段零回绕分支梳状滤波：同时释放双通道指令级并行（ILP=2）并消除内循环回绕分支
+        for (c in 0 until 4) {
+            val cBufL = combBuffersL[c]
+            val cLenL = combEffectiveLenL[c]
+            var cIdxL = combWriteIdxL[c]
+            var cStoreL = combFilterStoreL[c]
+
+            val cBufR = combBuffersR[c]
+            val cLenR = combEffectiveLenR[c]
+            var cIdxR = combWriteIdxR[c]
+            var cStoreR = combFilterStoreR[c]
+
+            var k = 0
+            while (k < frames) {
+                val remL = cLenL - cIdxL
+                val remR = cLenR - cIdxR
+                var seg = frames - k
+                if (remL < seg) seg = remL
+                if (remR < seg) seg = remR
+                val kEnd = k + seg
+                while (k < kEnd) {
+                    val mIn = monoIn[k]
+                    val delayedL = cBufL[cIdxL]
+                    val delayedR = cBufR[cIdxR]
+                    cStoreL = delayedL * damp2 + cStoreL * damp1
+                    cStoreR = delayedR * damp2 + cStoreR * damp1
+                    cBufL[cIdxL] = mIn + cStoreL * feedback
+                    cBufR[cIdxR] = mIn + cStoreR * feedback
+                    accL[k] += delayedL
+                    accR[k] += delayedR
+                    cIdxL++
+                    cIdxR++
+                    k++
+                }
+                if (cIdxL >= cLenL) cIdxL = 0
+                if (cIdxR >= cLenR) cIdxR = 0
+            }
+            combWriteIdxL[c] = cIdxL
+            combFilterStoreL[c] = if (abs(cStoreL) < 1e-18f) 0f else cStoreL
+            combWriteIdxR[c] = cIdxR
+            combFilterStoreR[c] = if (abs(cStoreR) < 1e-18f) 0f else cStoreR
+        }
+
+        // 归一化 4 路梳状和
+        i = 0
+        while (i < frames) {
+            accL[i] *= 0.26f
+            accR[i] *= 0.26f
+            i++
+        }
+
+        // 2 级全通扩散器：L/R 交错 + 分段零回绕分支
+        for (a in 0 until 2) {
+            val apBufL = allpassBuffersL[a]
+            val apLenL = allpassEffectiveLenL[a]
+            var apIdxL = allpassWriteIdxL[a]
+
+            val apBufR = allpassBuffersR[a]
+            val apLenR = allpassEffectiveLenR[a]
+            var apIdxR = allpassWriteIdxR[a]
+
+            var k = 0
+            while (k < frames) {
+                val remL = apLenL - apIdxL
+                val remR = apLenR - apIdxR
+                var seg = frames - k
+                if (remL < seg) seg = remL
+                if (remR < seg) seg = remR
+                val kEnd = k + seg
+                while (k < kEnd) {
+                    val revL = accL[k]
+                    val revR = accR[k]
+                    val bufOutL = apBufL[apIdxL]
+                    val bufOutR = apBufR[apIdxR]
+                    apBufL[apIdxL] = revL + bufOutL * 0.5f
+                    apBufR[apIdxR] = revR + bufOutR * 0.5f
+                    accL[k] = bufOutL - revL * 0.5f
+                    accR[k] = bufOutR - revR * 0.5f
+                    apIdxL++
+                    apIdxR++
+                    k++
+                }
+                if (apIdxL >= apLenL) apIdxL = 0
+                if (apIdxR >= apLenR) apIdxR = 0
+            }
+            allpassWriteIdxL[a] = apIdxL
+            allpassWriteIdxR[a] = apIdxR
+        }
+
+        val wet = cachedReverbWet.toDouble()
+        val dry = 1.0 - wet * 0.22
+        i = 0
+        while (i < frames) {
+            bufL[i] = bufL[i] * dry + accL[i].toDouble() * wet
+            bufR[i] = bufR[i] * dry + accR[i].toDouble() * wet
+            i++
+        }
+    }
+
     fun processStereo(inL: Float, inR: Float, mode: ReverbMode, outPair: FloatArray) {
         val cleanL = reverbInputLpf.processLeft(reverbInputHpf.processLeft(inL))
         val cleanR = reverbInputLpf.processRight(reverbInputHpf.processRight(inR))
         val rawMono = (cleanL + cleanR) * 0.24f
 
-        val preDelayReadIdx = (preDelayWriteIdx - activePreDelaySamples + maxPreDelaySamples) % maxPreDelaySamples
+        val preDelayReadIdx = (preDelayWriteIdx - activePreDelaySamples + maxPreDelaySamples) and preDelayMask
         val inputMono = preDelayBuffer[preDelayReadIdx]
         preDelayBuffer[preDelayWriteIdx] = rawMono
-        preDelayWriteIdx = (preDelayWriteIdx + 1) % maxPreDelaySamples
+        preDelayWriteIdx = (preDelayWriteIdx + 1) and preDelayMask
 
         val feedback = mode.decayFeedback.coerceIn(0.25f, 0.84f)
         val damp1 = cachedReverbDamping

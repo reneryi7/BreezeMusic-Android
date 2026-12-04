@@ -116,26 +116,62 @@ object KugouCommentEmojiParser {
     fun parseEmojiContent(raw: String): String = formatContent(raw)
 
     /**
+     * 定位微博串联回复分隔符 `//\s*@`，返回 `//` 的起始下标；未命中返回 -1。
+     */
+    private fun findWeiboSplitIndex(s: String, fromIndex: Int): Int {
+        val len = s.length
+        var idx = fromIndex
+        while (idx < len - 2) {
+            val slash = s.indexOf("//", idx)
+            if (slash < 0) return -1
+            var p = slash + 2
+            while (p < len && s[p].isWhitespace()) p++
+            if (p < len && s[p] == '@') return slash
+            idx = slash + 2
+        }
+        return -1
+    }
+
+    /**
      * 剥离酷狗楼中楼评论中的微博式后缀（如 `我的回复内容//@用户名:被回复的原评论//@更早用户:更早评论`），
      * 返回纯净的当前回复正文以及被回复的目标用户名与原评引用链。
      */
     fun parseWeiboReplyChain(raw: String): ParsedWeiboReplyContent {
         val emojiFormatted = formatEmojiOnly(raw)
-        if (emojiFormatted.isBlank()) return ParsedWeiboReplyContent("")
+        if (emojiFormatted.isEmpty()) return ParsedWeiboReplyContent("")
 
-        if (emojiFormatted.contains("//@") || emojiFormatted.contains("// @")) {
-            val segments = emojiFormatted.split(weiboSplitRegex)
-            val mainBody = segments.firstOrNull()?.trim().orEmpty()
-            val hops = segments.drop(1).mapNotNull { seg ->
-                val trimmed = seg.trim()
-                val colonIdx = trimmed.indexOfFirst { it == ':' || it == '：' }
-                if (colonIdx > 0) {
-                    val uName = trimmed.substring(0, colonIdx).trim().removePrefix("@").trim()
-                    val qText = trimmed.substring(colonIdx + 1).trim()
-                    if (uName.isNotBlank()) QuotedReplyHop(uName, qText) else null
-                } else if (trimmed.isNotBlank()) {
-                    QuotedReplyHop(trimmed.removePrefix("@").trim(), "")
-                } else null
+        val firstSplit = findWeiboSplitIndex(emojiFormatted, 0)
+        if (firstSplit >= 0) {
+            val mainBody = emojiFormatted.substring(0, firstSplit).trim()
+            val hops = ArrayList<QuotedReplyHop>(4)
+            val len = emojiFormatted.length
+            var cur = firstSplit
+            while (cur >= 0 && cur < len) {
+                var segStart = cur + 2
+                while (segStart < len && emojiFormatted[segStart].isWhitespace()) segStart++
+                if (segStart < len && emojiFormatted[segStart] == '@') segStart++
+                val nextSplit = findWeiboSplitIndex(emojiFormatted, segStart)
+                val segEnd = if (nextSplit >= 0) nextSplit else len
+                val trimmed = emojiFormatted.substring(segStart, segEnd).trim()
+                if (trimmed.isNotEmpty()) {
+                    var colonIdx = -1
+                    for (ci in 0 until trimmed.length) {
+                        val c = trimmed[ci]
+                        if (c == ':' || c == '：') {
+                            colonIdx = ci
+                            break
+                        }
+                    }
+                    if (colonIdx > 0) {
+                        val uName = trimmed.substring(0, colonIdx).trim().removePrefix("@").trim()
+                        val qText = trimmed.substring(colonIdx + 1).trim()
+                        if (uName.isNotBlank()) hops.add(QuotedReplyHop(uName, qText))
+                    } else {
+                        val uName = trimmed.removePrefix("@").trim()
+                        if (uName.isNotBlank()) hops.add(QuotedReplyHop(uName, ""))
+                    }
+                }
+                cur = nextSplit
             }
             val firstHop = hops.firstOrNull()
             return ParsedWeiboReplyContent(
@@ -146,38 +182,121 @@ object KugouCommentEmojiParser {
             )
         }
 
-        val prefixMatch = replyPrefixRegex.find(emojiFormatted)
-        if (prefixMatch != null) {
-            val targetUser = prefixMatch.groupValues[1].trim()
-            val body = prefixMatch.groupValues[2].trim()
-            if (targetUser.isNotBlank() && body.isNotBlank()) {
-                return ParsedWeiboReplyContent(
-                    cleanContent = body,
-                    targetUserName = targetUser,
-                    quotedContent = null,
-                    chainHops = listOf(QuotedReplyHop(targetUser, ""))
-                )
+        // 零正则快路径：仅当以 "@" 或 "回复" 开头时才执行回复前缀正则
+        val firstCh = emojiFormatted[0]
+        if (firstCh == '@' || firstCh == '回') {
+            val prefixMatch = replyPrefixRegex.find(emojiFormatted)
+            if (prefixMatch != null) {
+                val targetUser = prefixMatch.groupValues[1].trim()
+                val body = prefixMatch.groupValues[2].trim()
+                if (targetUser.isNotBlank() && body.isNotBlank()) {
+                    return ParsedWeiboReplyContent(
+                        cleanContent = body,
+                        targetUserName = targetUser,
+                        quotedContent = null,
+                        chainHops = listOf(QuotedReplyHop(targetUser, ""))
+                    )
+                }
             }
         }
 
         return ParsedWeiboReplyContent(cleanContent = emojiFormatted)
     }
 
+    private fun isEmCodeChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+    /**
+     * O(L) 单遍线性扫描表情替换引擎：
+     * - 无 '[' 字符时直接 O(L) 短路返回，完全规避 124 次 `contains` + 正则扫描；
+     * - 存在 '[' 时单遍解析 `[em]code[/em]` 与 124 项中文方括号标签 HashMap O(1) 查表。
+     */
     private fun formatEmojiOnly(raw: String): String {
-        if (raw.isBlank()) return ""
-        var text = emTagRegex.replace(raw) { match ->
-            val code = match.groupValues[1].lowercase()
-            codeToEmoji[code] ?: fallbackEmojiPool[kotlin.math.abs(code.hashCode()) % fallbackEmojiPool.size]
-        }
-        for ((tag, emoji) in tagToEmoji) {
-            if (text.contains(tag)) {
-                text = text.replace(tag, emoji)
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val firstBracket = trimmed.indexOf('[')
+        if (firstBracket < 0) return trimmed
+
+        val len = trimmed.length
+        val sb = StringBuilder(len)
+        var i = 0
+        var copiedUpTo = 0
+        var changed = false
+
+        while (i < len) {
+            val openIdx = trimmed.indexOf('[', i)
+            if (openIdx < 0) break
+
+            // 1. 优先识别 [em]code[/em]（大小写不敏感）
+            if (openIdx + 9 <= len &&
+                (trimmed[openIdx + 1] == 'e' || trimmed[openIdx + 1] == 'E') &&
+                (trimmed[openIdx + 2] == 'm' || trimmed[openIdx + 2] == 'M') &&
+                trimmed[openIdx + 3] == ']'
+            ) {
+                var codeEnd = openIdx + 4
+                while (codeEnd < len && isEmCodeChar(trimmed[codeEnd])) codeEnd++
+                if (codeEnd > openIdx + 4 && codeEnd + 5 <= len &&
+                    trimmed[codeEnd] == '[' &&
+                    trimmed[codeEnd + 1] == '/' &&
+                    (trimmed[codeEnd + 2] == 'e' || trimmed[codeEnd + 2] == 'E') &&
+                    (trimmed[codeEnd + 3] == 'm' || trimmed[codeEnd + 3] == 'M') &&
+                    trimmed[codeEnd + 4] == ']'
+                ) {
+                    val code = trimmed.substring(openIdx + 4, codeEnd).lowercase()
+                    val emoji = codeToEmoji[code]
+                        ?: fallbackEmojiPool[kotlin.math.abs(code.hashCode()) % fallbackEmojiPool.size]
+                    if (openIdx > copiedUpTo) sb.append(trimmed, copiedUpTo, openIdx)
+                    sb.append(emoji)
+                    changed = true
+                    i = codeEnd + 5
+                    copiedUpTo = i
+                    continue
+                }
             }
+
+            // 2. 匹配中文/英文方括号标签 [xxx]（最长表情标签 <= 8 字符）
+            val closeIdx = trimmed.indexOf(']', openIdx + 1)
+            if (closeIdx > openIdx + 1 && closeIdx - openIdx <= 10) {
+                val candidateTag = trimmed.substring(openIdx, closeIdx + 1)
+                val mapped = tagToEmoji[candidateTag]
+                if (mapped != null) {
+                    if (openIdx > copiedUpTo) sb.append(trimmed, copiedUpTo, openIdx)
+                    sb.append(mapped)
+                    changed = true
+                    i = closeIdx + 1
+                    copiedUpTo = i
+                    continue
+                }
+            }
+
+            i = openIdx + 1
         }
-        return text.trim()
+
+        if (!changed) return trimmed
+        if (copiedUpTo < len) sb.append(trimmed, copiedUpTo, len)
+        return sb.toString().trim()
     }
 
+    /**
+     * 极速正文提取：直接单遍截断微博式 `//@` 尾部与回复前缀，零 `ParsedWeiboReplyContent`/`QuotedReplyHop` 分配。
+     */
     fun formatContent(raw: String): String {
-        return parseWeiboReplyChain(raw).cleanContent
+        val emojiFormatted = formatEmojiOnly(raw)
+        if (emojiFormatted.isEmpty()) return ""
+        val firstSplit = findWeiboSplitIndex(emojiFormatted, 0)
+        if (firstSplit >= 0) {
+            val mainBody = emojiFormatted.substring(0, firstSplit).trim()
+            return mainBody.ifBlank { emojiFormatted }
+        }
+        val firstCh = emojiFormatted[0]
+        if (firstCh == '@' || firstCh == '回') {
+            val prefixMatch = replyPrefixRegex.find(emojiFormatted)
+            if (prefixMatch != null) {
+                val targetUser = prefixMatch.groupValues[1].trim()
+                val body = prefixMatch.groupValues[2].trim()
+                if (targetUser.isNotBlank() && body.isNotBlank()) return body
+            }
+        }
+        return emojiFormatted
     }
 }

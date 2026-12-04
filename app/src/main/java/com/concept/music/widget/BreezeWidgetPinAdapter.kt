@@ -92,7 +92,11 @@ object BreezeWidgetPinAdapter {
     private const val COLOR_OS_SHORTCUT_SETTINGS_URI =
         "content://settings/secure/launcher_shortcut_permission_settings"
 
+    @Volatile
+    private var cachedCurrentRom: WidgetHostRom? = null
+
     fun detectCurrentRom(): WidgetHostRom {
+        cachedCurrentRom?.let { return it }
         return detectWidgetHostRom(
             manufacturer = Build.MANUFACTURER.orEmpty(),
             brand = Build.BRAND.orEmpty(),
@@ -106,7 +110,7 @@ object BreezeWidgetPinAdapter {
             emuiProp = readSystemProperty("ro.build.version.emui"),
             magicProp = readSystemProperty("ro.build.version.magic"),
             flymeProp = readSystemProperty("ro.build.display.id")
-        )
+        ).also { cachedCurrentRom = it }
     }
 
     internal fun detectWidgetHostRom(

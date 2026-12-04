@@ -954,6 +954,17 @@ internal fun ProfessionalEqualizerPage(
     }
 }
 
+private val PEQ_MIN_LOG_FREQ = kotlin.math.ln(20.0)
+private val PEQ_MAX_LOG_FREQ = kotlin.math.ln(20000.0)
+private const val PEQ_CURVE_SAMPLE_COUNT = 96
+private val PEQ_CURVE_FRACS = FloatArray(PEQ_CURVE_SAMPLE_COUNT) { i ->
+    i.toFloat() / (PEQ_CURVE_SAMPLE_COUNT - 1)
+}
+private val PEQ_CURVE_FREQS_HZ = DoubleArray(PEQ_CURVE_SAMPLE_COUNT) { i ->
+    kotlin.math.exp(PEQ_MIN_LOG_FREQ + PEQ_CURVE_FRACS[i] * (PEQ_MAX_LOG_FREQ - PEQ_MIN_LOG_FREQ))
+}
+private val PEQ_GRID_Y_FRACS = floatArrayOf(0.14f, 0.5f, 0.86f)
+
 @Composable
 private fun EqFrequencyResponseCurveCanvas(
     state: AudioEffectState,
@@ -970,6 +981,25 @@ private fun EqFrequencyResponseCurveCanvas(
     val latestState by rememberUpdatedState(state)
     val latestOnSelectBand by rememberUpdatedState(onSelectBand)
 
+    // 复用 Path、批量幅频缓冲与渐变画刷，消除 120Hz 拖动推杆时每帧 106 次单点重算及 Path/Brush 堆分配
+    val strokePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val curveMagsDb = remember { FloatArray(PEQ_CURVE_SAMPLE_COUNT) }
+    val bandFreqsHz = remember { DoubleArray(10) }
+    val bandMagsDb = remember { FloatArray(10) }
+    val fillBrush = remember(lineColor, glowColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                lineColor.copy(alpha = 0.28f),
+                glowColor.copy(alpha = 0.08f),
+                Color.Transparent
+            )
+        )
+    }
+    val strokeBrush = remember(lineColor, glowColor) {
+        Brush.horizontalGradient(listOf(lineColor, glowColor, ConceptVioletAccent))
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -984,15 +1014,14 @@ private fun EqFrequencyResponseCurveCanvas(
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val w = size.width.toFloat().coerceAtLeast(1f)
-                        val minLogF = kotlin.math.ln(20.0)
-                        val maxLogF = kotlin.math.ln(20000.0)
+                        val logRange = PEQ_MAX_LOG_FREQ - PEQ_MIN_LOG_FREQ
                         var nearestIdx = 0
                         var minDist = Float.MAX_VALUE
                         for (idx in 0 until 10) {
                             val fc = latestState.tenBandCenterHz
                                 .getOrElse(idx) { AudioEffectManager.DEFAULT_TEN_BAND_HZ[idx] }
                                 .toDouble().coerceIn(20.0, 20000.0)
-                            val xFrac = ((kotlin.math.ln(fc) - minLogF) / (maxLogF - minLogF))
+                            val xFrac = ((kotlin.math.ln(fc) - PEQ_MIN_LOG_FREQ) / logRange)
                                 .toFloat().coerceIn(0.02f, 0.98f)
                             val dist = abs(offset.x - w * xFrac)
                             if (dist < minDist) {
@@ -1007,46 +1036,55 @@ private fun EqFrequencyResponseCurveCanvas(
             val w = size.width
             val h = size.height
             val midY = h / 2f
+            val logRange = PEQ_MAX_LOG_FREQ - PEQ_MIN_LOG_FREQ
 
             // 1. 绘制 +10dB / 0dB / -10dB 水平参考网格线与十段频点垂直参考虚线
-            listOf(0.14f, 0.5f, 0.86f).forEach { frac ->
+            val midGridStrokePx = 1.2.dp.toPx()
+            val minorGridStrokePx = 0.8.dp.toPx()
+            val bandSelStrokePx = 1.2.dp.toPx()
+            val bandDimStrokePx = 0.7.dp.toPx()
+            for (g in PEQ_GRID_Y_FRACS.indices) {
+                val frac = PEQ_GRID_Y_FRACS[g]
                 val y = h * frac
                 drawLine(
                     color = Color.White.copy(alpha = if (frac == 0.5f) 0.22f else 0.07f),
                     start = Offset(0f, y),
                     end = Offset(w, y),
-                    strokeWidth = if (frac == 0.5f) 1.2.dp.toPx() else 0.8.dp.toPx()
+                    strokeWidth = if (frac == 0.5f) midGridStrokePx else minorGridStrokePx
                 )
             }
 
-            val minLogF = kotlin.math.ln(20.0)
-            val maxLogF = kotlin.math.ln(20000.0)
             for (idx in 0 until 10) {
                 val fc = state.tenBandCenterHz.getOrElse(idx) { AudioEffectManager.DEFAULT_TEN_BAND_HZ[idx] }
                     .toDouble()
                     .coerceIn(20.0, 20000.0)
-                val xFrac = ((kotlin.math.ln(fc) - minLogF) / (maxLogF - minLogF)).toFloat().coerceIn(0.02f, 0.98f)
+                bandFreqsHz[idx] = fc
+                val xFrac = ((kotlin.math.ln(fc) - PEQ_MIN_LOG_FREQ) / logRange).toFloat().coerceIn(0.02f, 0.98f)
                 val gx = w * xFrac
                 drawLine(
                     color = if (idx == selectedBandIndex) ConceptCyanAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.05f),
                     start = Offset(gx, 0f),
                     end = Offset(gx, h),
-                    strokeWidth = if (idx == selectedBandIndex) 1.2.dp.toPx() else 0.7.dp.toPx()
+                    strokeWidth = if (idx == selectedBandIndex) bandSelStrokePx else bandDimStrokePx
                 )
             }
 
-            // 2. 计算 96 个对数频率采样点 (20Hz ~ 20kHz) 上的真实 Biquad 传递函数幅频响应 |H(e^jw)|
-            val sampleCount = 96
-            val strokePath = Path()
-            for (i in 0 until sampleCount) {
-                val frac = i.toFloat() / (sampleCount - 1)
-                val freqHz = kotlin.math.exp(minLogF + frac * (maxLogF - minLogF))
-                val peqDb = if (enabled) {
-                    AudioEffectManager.evaluatePeqMagnitudeDbAtFrequency(freqHz, state, 48000.0)
-                } else 0f
-                val totalDb = (peqDb + (if (enabled) preampDb * 0.45f else 0f)).coerceIn(-14f, 14f)
-                val x = w * frac
-                val y = midY - (totalDb / 14f) * (h * 0.42f)
+            // 2. 一次性批量评估 96 采样点 + 10 锚点的 Biquad 传递函数幅频响应 |H(e^jw)|
+            val preampOffset = if (enabled) preampDb * 0.45f else 0f
+            if (enabled) {
+                AudioEffectManager.evaluatePeqMagnitudesBatch(PEQ_CURVE_FREQS_HZ, state, 48000.0, curveMagsDb)
+                AudioEffectManager.evaluatePeqMagnitudesBatch(bandFreqsHz, state, 48000.0, bandMagsDb)
+            } else {
+                curveMagsDb.fill(0f)
+                bandMagsDb.fill(0f)
+            }
+
+            strokePath.reset()
+            val yScale = (h * 0.42f) / 14f
+            for (i in 0 until PEQ_CURVE_SAMPLE_COUNT) {
+                val totalDb = (curveMagsDb[i] + preampOffset).coerceIn(-14f, 14f)
+                val x = w * PEQ_CURVE_FRACS[i]
+                val y = midY - totalDb * yScale
                 if (i == 0) {
                     strokePath.moveTo(x, y)
                 } else {
@@ -1054,59 +1092,52 @@ private fun EqFrequencyResponseCurveCanvas(
                 }
             }
 
-            val fillPath = Path().apply {
-                addPath(strokePath)
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
+            fillPath.reset()
+            fillPath.addPath(strokePath)
+            fillPath.lineTo(w, h)
+            fillPath.lineTo(0f, h)
+            fillPath.close()
 
             drawPath(
                 path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        lineColor.copy(alpha = 0.28f),
-                        glowColor.copy(alpha = 0.08f),
-                        Color.Transparent
-                    )
-                )
+                brush = fillBrush
             )
 
             drawPath(
                 path = strokePath,
-                brush = Brush.horizontalGradient(listOf(lineColor, glowColor, ConceptVioletAccent)),
+                brush = strokeBrush,
                 style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
             )
 
             // 3. 绘制 10 个频段的控制锚点（高亮当前选中的精调频段）
+            val haloR = 7.5.dp.toPx()
+            val selDotR = 4.4.dp.toPx()
+            val dotR = 3.2.dp.toPx()
+            val innerR = 1.8.dp.toPx()
             for (idx in 0 until 10) {
-                val fc = state.tenBandCenterHz.getOrElse(idx) { AudioEffectManager.DEFAULT_TEN_BAND_HZ[idx] }.toDouble().coerceIn(20.0, 20000.0)
-                val logXFrac = ((kotlin.math.ln(fc) - minLogF) / (maxLogF - minLogF)).toFloat().coerceIn(0.02f, 0.98f)
-                val nodeDb = if (enabled) {
-                    AudioEffectManager.evaluatePeqMagnitudeDbAtFrequency(fc, state, 48000.0) + preampDb * 0.45f
-                } else {
-                    0f
-                }
+                val fc = bandFreqsHz[idx]
+                val logXFrac = ((kotlin.math.ln(fc) - PEQ_MIN_LOG_FREQ) / logRange).toFloat().coerceIn(0.02f, 0.98f)
+                val nodeDb = (bandMagsDb[idx] + preampOffset).coerceIn(-14f, 14f)
                 val pt = Offset(
                     x = w * logXFrac,
-                    y = midY - (nodeDb.coerceIn(-14f, 14f) / 14f) * (h * 0.42f)
+                    y = midY - nodeDb * yScale
                 )
                 val isSel = idx == selectedBandIndex
                 if (isSel) {
                     drawCircle(
                         color = ConceptCyanAccent.copy(alpha = 0.32f),
-                        radius = 7.5.dp.toPx(),
+                        radius = haloR,
                         center = pt
                     )
                 }
                 drawCircle(
                     color = if (isSel) ConceptCyanAccent else Color.White,
-                    radius = if (isSel) 4.4.dp.toPx() else 3.2.dp.toPx(),
+                    radius = if (isSel) selDotR else dotR,
                     center = pt
                 )
                 drawCircle(
                     color = if (isSel) Color(0xFF0A1018) else lineColor,
-                    radius = 1.8.dp.toPx(),
+                    radius = innerR,
                     center = pt
                 )
             }

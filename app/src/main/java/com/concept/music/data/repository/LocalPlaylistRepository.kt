@@ -153,9 +153,9 @@ class LocalPlaylistRepository(
             val file = resolveStoreFile() ?: return
             if (!file.exists()) return
             runCatching {
-                val raw = file.readText(Charsets.UTF_8)
-                if (raw.isBlank()) return@runCatching
-                val parsed = gson.fromJson(raw, PersistedLocalPlaylistStore::class.java) ?: return@runCatching
+                val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    gson.fromJson(reader, PersistedLocalPlaylistStore::class.java)
+                } ?: return@runCatching
                 localPlaylists = parsed.localPlaylists
                     .filter { it.id.isNotBlank() && it.title.isNotBlank() }
                     .map { rec ->
@@ -192,11 +192,14 @@ class LocalPlaylistRepository(
                 cloudPlaylistLocalTracks = cloudPlaylistLocalTracks.toMap(),
                 cloudPlaylistMergedOrders = cloudPlaylistMergedOrders.toMap()
             )
-            val json = gson.toJson(snapshot)
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json, Charsets.UTF_8)
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                gson.toJson(snapshot, writer)
+            }
             if (!tmp.renameTo(file)) {
-                file.writeText(json, Charsets.UTF_8)
+                file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    gson.toJson(snapshot, writer)
+                }
                 runCatching { tmp.delete() }
             }
         }
@@ -296,9 +299,21 @@ class LocalPlaylistRepository(
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0 || songsToRemove.isEmpty()) return 0
         val current = localPlaylists[idx]
-        val removeKeys = songsToRemove.map { songIdentityKey(it) }.toHashSet()
-        val remaining = current.songs.filterNot { candidate ->
-            songIdentityKey(candidate) in removeKeys || songsToRemove.any { isSameMusicTrack(it, candidate) }
+        val removeIndex = SongIdentityIndex.fromSongs(songsToRemove)
+        val removeLocalUris = HashSet<String>(16).apply {
+            for (i in 0 until songsToRemove.size) {
+                val uri = songsToRemove[i].localUri
+                if (uri.isNotEmpty()) add(uri)
+            }
+        }
+        val hasLocalUris = removeLocalUris.isNotEmpty()
+        val remaining = ArrayList<Song>(current.songs.size)
+        for (i in 0 until current.songs.size) {
+            val candidate = current.songs[i]
+            val hitLocalUri = hasLocalUris && candidate.localUri.isNotEmpty() && candidate.localUri in removeLocalUris
+            if (!hitLocalUri && !removeIndex.contains(candidate)) {
+                remaining.add(candidate)
+            }
         }
         val removedCount = current.songs.size - remaining.size
         if (removedCount <= 0) return 0
@@ -406,7 +421,8 @@ class LocalPlaylistRepository(
         // 若此前保存了混合自定义顺序，将新增本地歌曲自然置顶于混合顺序前排
         cloudPlaylistMergedOrders[targetKey]?.let { prevOrder ->
             val newKeys = newOnes.map { songIdentityKey(it) }
-            cloudPlaylistMergedOrders[targetKey] = newKeys + prevOrder.filterNot { it in newKeys }
+            val newKeySet = newKeys.toHashSet()
+            cloudPlaylistMergedOrders[targetKey] = newKeys + prevOrder.filterNot { it in newKeySet }
         }
         persistToDiskLocked()
         newOnes.size
@@ -421,9 +437,14 @@ class LocalPlaylistRepository(
         val keys = buildCloudPlaylistBindingKeys(userId, playlist)
         val matchedKey = keys.firstOrNull { cloudPlaylistLocalTracks.containsKey(it) } ?: return 0
         val existing = cloudPlaylistLocalTracks[matchedKey].orEmpty()
-        val removeKeys = songsToRemove.map { songIdentityKey(it) }.toHashSet()
-        val remaining = existing.filterNot { candidate ->
-            songIdentityKey(candidate) in removeKeys || songsToRemove.any { isSameMusicTrack(it, candidate) }
+        val removeKeys = HashSet<String>((songsToRemove.size * 4 / 3).coerceAtLeast(16))
+        for (s in songsToRemove) removeKeys.add(songIdentityKey(s))
+        val removeIndex = SongIdentityIndex.fromSongs(songsToRemove)
+        val remaining = ArrayList<Song>(existing.size)
+        for (candidate in existing) {
+            if (songIdentityKey(candidate) !in removeKeys && !removeIndex.contains(candidate)) {
+                remaining.add(candidate)
+            }
         }
         val removed = existing.size - remaining.size
         if (removed <= 0) return 0

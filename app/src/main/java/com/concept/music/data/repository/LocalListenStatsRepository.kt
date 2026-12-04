@@ -90,7 +90,16 @@ open class LocalListenStatsRepository(
         private const val V1_CSCC_MIN_TRACK_DURATION_MS = 80_000L
         private const val V1_UNKNOWN_DURATION_MAX_SPAN_MS = 300_000L
         private const val V1_UNKNOWN_DURATION_MAX_CLUSTER = 5
+        private val SAFE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_.-]")
     }
+
+    private data class CachedRankEntry(
+        val version: Long,
+        val nowMs: Long,
+        val snapshot: LocalListenRankSnapshot
+    )
+
+    private val rankCache = ConcurrentHashMap<String, CachedRankEntry>()
 
     private val storeDir: File? by lazy {
         customStoreDir ?: try {
@@ -115,15 +124,22 @@ open class LocalListenStatsRepository(
     private fun storeFileFor(key: String): File? {
         val dir = storeDir ?: return null
         if (!dir.exists()) runCatching { dir.mkdirs() }
-        val safeName = key.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+        val safeName = key.replace(SAFE_FILE_KEY_REGEX, "_")
         return File(dir, "$safeName.json")
     }
 
+    private fun validHash32LowerOrNull(raw: String): String? {
+        if (raw.length < 32) return null
+        val t = raw.trim()
+        return if (t.length == 32) t.lowercase(Locale.ROOT) else null
+    }
+
     private fun normalizeSongKey(song: Song): String {
-        val h = listOf(song.hash, song.hashHiRes, song.hashFlac, song.hash320, song.hash128)
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .firstOrNull { it.length == 32 }
-        if (!h.isNullOrBlank()) return "h:$h"
+        validHash32LowerOrNull(song.hash)?.let { return "h:$it" }
+        validHash32LowerOrNull(song.hashHiRes)?.let { return "h:$it" }
+        validHash32LowerOrNull(song.hashFlac)?.let { return "h:$it" }
+        validHash32LowerOrNull(song.hash320)?.let { return "h:$it" }
+        validHash32LowerOrNull(song.hash128)?.let { return "h:$it" }
         if (song.albumAudioId > 0L) return "aa:${song.albumAudioId}"
         if (song.audioId > 0L) return "a:${song.audioId}"
         if (song.id.isNotBlank()) return "id:${song.id.trim().lowercase(Locale.ROOT)}"
@@ -138,8 +154,9 @@ open class LocalListenStatsRepository(
         val loaded = runCatching {
             val file = storeFileFor(key)
             if (file != null && file.exists()) {
-                val raw = file.readText(Charsets.UTF_8)
-                val parsed = KugouSigner.gson.fromJson(raw, LocalListenStatsStore::class.java)
+                val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, LocalListenStatsStore::class.java)
+                }
                 if (parsed != null) {
                     val safeTracks = LinkedHashMap<String, LocalListenTrackRecord>()
                     @Suppress("USELESS_ELVIS")
@@ -407,14 +424,23 @@ open class LocalListenStatsRepository(
     }
 
     /**
-     * 查询指定周期（近一周 / 近一月 / 总排行）的本机听歌统计快照
+     * 查询指定周期（近一周 / 近一月 / 总排行）的本机听歌统计快照（带版本化快照缓存，可按需跳过歌手聚合）。
      */
     @Synchronized
     open fun queryRank(
         userId: String?,
         period: Int,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        includeArtists: Boolean = true
     ): LocalListenRankSnapshot {
+        val ver = _statsVersion.value
+        val cacheKey = "${userStoreKey(userId)}|$period|$includeArtists"
+        rankCache[cacheKey]?.let { cached ->
+            if (cached.version == ver && (period == PERIOD_ALL || kotlin.math.abs(nowMs - cached.nowMs) < 5_000L)) {
+                return cached.snapshot
+            }
+        }
+
         val store = loadStore(userId)
 
         data class TrackAcc(
@@ -424,7 +450,7 @@ open class LocalListenStatsRepository(
             var lastPlayedAtMs: Long = 0L
         )
 
-        val accMap = LinkedHashMap<String, TrackAcc>()
+        val accMap = LinkedHashMap<String, TrackAcc>(store.tracks.size * 2)
         if (period == PERIOD_ALL) {
             store.tracks.values.forEach { rec ->
                 if (rec.totalPlayCount > 0) {
@@ -471,17 +497,23 @@ open class LocalListenStatsRepository(
             )
         }
 
-        val artistRanks = aggregateArtistRanks(songRanks)
-        val totalCount = sortedTracks.sumOf { it.count }
-        val totalMs = sortedTracks.sumOf { it.playedMs }
+        val artistRanks = if (includeArtists) aggregateArtistRanks(songRanks) else emptyList()
+        var totalCount = 0
+        var totalMs = 0L
+        for (acc in sortedTracks) {
+            totalCount += acc.count
+            totalMs += acc.playedMs
+        }
 
-        return LocalListenRankSnapshot(
+        val snapshot = LocalListenRankSnapshot(
             period = period,
             songs = songRanks,
             artists = artistRanks,
             totalPlayCount = totalCount,
             totalPlayedMs = totalMs
         )
+        rankCache[cacheKey] = CachedRankEntry(ver, nowMs, snapshot)
+        return snapshot
     }
 
     @Synchronized

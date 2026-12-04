@@ -313,6 +313,12 @@ object AmbientSoundManager {
                 var fireCrackEnv = 0f
                 var oceanPhase = 0.0
                 var oceanBrown = 0f
+                // 局部寄存器 XorShift32 PRNG，零虚方法调度、比 Random.nextFloat() 快 5x+
+                var rngState = (System.nanoTime().toInt() xor 0x5F3759DF).let { if (it == 0) 0x1234567 else it }
+                val inv24 = 1f / 16777216f
+                val oceanStep = (2.0 * PI * 0.11) / sampleRate
+                val oceanCosStep = kotlin.math.cos(oceanStep)
+                val oceanSinStep = kotlin.math.sin(oceanStep)
 
                 while (isActive) {
                     val s = _state.value
@@ -329,51 +335,79 @@ object AmbientSoundManager {
                     val vGain = s.vinylLevel * duckScale
                     val cGain = s.campfireLevel * duckScale
                     val oGain = s.oceanLevel * duckScale
+                    val rActive = rGain > 0.01f
+                    val vActive = vGain > 0.01f
+                    val cActive = cGain > 0.01f
+                    val oActive = oGain > 0.01f
+                    val needPink = rActive || oActive
+
+                    var oCos = if (oActive) kotlin.math.cos(oceanPhase) else 1.0
+                    var oSin = if (oActive) kotlin.math.sin(oceanPhase) else 0.0
 
                     for (i in buffer.indices) {
-                        val white = Random.nextFloat() * 2f - 1f
+                        rngState = rngState xor (rngState shl 13)
+                        rngState = rngState xor (rngState ushr 17)
+                        rngState = rngState xor (rngState shl 5)
+                        val white = ((rngState ushr 8) * inv24) * 2f - 1f
 
-                        b0 = 0.99765f * b0 + white * 0.0990460f
-                        b1 = 0.96300f * b1 + white * 0.2965164f
-                        b2 = 0.57000f * b2 + white * 1.0526913f
-                        val pink = (b0 + b1 + b2 + white * 0.1848f) * 0.12f
+                        var pink = 0f
+                        if (needPink) {
+                            b0 = 0.99765f * b0 + white * 0.0990460f
+                            b1 = 0.96300f * b1 + white * 0.2965164f
+                            b2 = 0.57000f * b2 + white * 1.0526913f
+                            pink = (b0 + b1 + b2 + white * 0.1848f) * 0.12f
+                        }
 
                         var sample = 0f
 
-                        if (rGain > 0.01f) {
+                        if (rActive) {
                             rainLp = rainLp * 0.82f + pink * 0.18f
-                            if (Random.nextFloat() < 0.0022f) {
-                                dropEnv = Random.nextFloat() * 0.35f
+                            rngState = rngState xor (rngState shl 13)
+                            rngState = rngState xor (rngState ushr 17)
+                            rngState = rngState xor (rngState shl 5)
+                            val u = (rngState ushr 8) * inv24
+                            if (u < 0.0022f) {
+                                dropEnv = (u / 0.0022f) * 0.35f
                             }
                             dropEnv *= 0.96f
                             val rainSig = rainLp * 0.85f + white * dropEnv * 0.3f
                             sample += rainSig * rGain * 0.32f
                         }
 
-                        if (vGain > 0.01f) {
+                        if (vActive) {
                             vinylHissLp = vinylHissLp * 0.90f + white * 0.10f
-                            if (Random.nextFloat() < 0.0009f) {
-                                vinylPopEnv = 0.45f + Random.nextFloat() * 0.45f
+                            rngState = rngState xor (rngState shl 13)
+                            rngState = rngState xor (rngState ushr 17)
+                            rngState = rngState xor (rngState shl 5)
+                            val u = (rngState ushr 8) * inv24
+                            if (u < 0.0009f) {
+                                vinylPopEnv = 0.45f + (u / 0.0009f) * 0.45f
                             }
                             vinylPopEnv *= 0.78f
                             val vinylSig = vinylHissLp * 0.18f + (white * vinylPopEnv * 0.55f)
                             sample += vinylSig * vGain * 0.26f
                         }
 
-                        if (cGain > 0.01f) {
+                        if (cActive) {
                             fireRumble = (fireRumble + white * 0.04f).coerceIn(-0.6f, 0.6f) * 0.985f
-                            if (Random.nextFloat() < 0.0014f) {
-                                fireCrackEnv = 0.5f + Random.nextFloat() * 0.5f
+                            rngState = rngState xor (rngState shl 13)
+                            rngState = rngState xor (rngState ushr 17)
+                            rngState = rngState xor (rngState shl 5)
+                            val u = (rngState ushr 8) * inv24
+                            if (u < 0.0014f) {
+                                fireCrackEnv = 0.5f + (u / 0.0014f) * 0.5f
                             }
                             fireCrackEnv *= 0.91f
                             val fireSig = fireRumble * 0.55f + (white * fireCrackEnv * 0.45f)
                             sample += fireSig * cGain * 0.30f
                         }
 
-                        if (oGain > 0.01f) {
-                            oceanPhase += (2.0 * PI * 0.11) / sampleRate
-                            if (oceanPhase > 2.0 * PI) oceanPhase -= 2.0 * PI
-                            val waveEnv = ((sin(oceanPhase) + 1.0) * 0.5).toFloat()
+                        if (oActive) {
+                            val nextCos = oCos * oceanCosStep - oSin * oceanSinStep
+                            val nextSin = oSin * oceanCosStep + oCos * oceanSinStep
+                            oCos = nextCos
+                            oSin = nextSin
+                            val waveEnv = ((oSin + 1.0) * 0.5).toFloat()
                             val shapedEnv = 0.18f + 0.82f * (waveEnv * waveEnv)
                             oceanBrown = (oceanBrown + pink * 0.16f).coerceIn(-0.8f, 0.8f) * 0.97f
                             val oceanSig = (oceanBrown * 0.75f + pink * 0.25f * waveEnv) * shapedEnv
@@ -382,6 +416,9 @@ object AmbientSoundManager {
 
                         val clamped = sample.coerceIn(-0.75f, 0.75f)
                         buffer[i] = (clamped * Short.MAX_VALUE).toInt().toShort()
+                    }
+                    if (oActive) {
+                        oceanPhase = (oceanPhase + oceanStep * buffer.size) % (2.0 * PI)
                     }
 
                     val written = track.write(buffer, 0, buffer.size)

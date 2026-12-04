@@ -165,42 +165,81 @@ internal fun LocalMusicTabContent(
         LocalMusicQueryEngine.groupByAlbums(tracks)
     }
 
-    val displayedArtists = remember(tracks, qualityFilter, sortOption, searchQuery) {
-        LocalMusicQueryEngine.groupByArtists(
-            tracks = tracks,
-            qualityFilter = qualityFilter,
-            sortOption = sortOption,
-            searchQuery = searchQuery
-        )
+    // 按当前选中一级 Tab 惰性计算分组，并针对默认态直接复用基线缓存，消除非当前 Tab 的冗余全量扫描与排序
+    val displayedArtists = remember(primaryTab, tracks, allArtistGroupsBase, qualityFilter, sortOption, searchQuery) {
+        if (primaryTab != LocalPrimaryTab.ARTISTS) {
+            emptyList()
+        } else if (qualityFilter == LocalQualityFilter.ALL && sortOption == LocalSortOption.DEFAULT && searchQuery.isBlank()) {
+            allArtistGroupsBase
+        } else {
+            LocalMusicQueryEngine.groupByArtists(
+                tracks = tracks,
+                qualityFilter = qualityFilter,
+                sortOption = sortOption,
+                searchQuery = searchQuery
+            )
+        }
     }
 
-    val displayedAlbums = remember(tracks, qualityFilter, sortOption, searchQuery) {
-        LocalMusicQueryEngine.groupByAlbums(
-            tracks = tracks,
-            qualityFilter = qualityFilter,
-            sortOption = sortOption,
-            searchQuery = searchQuery
-        )
+    val displayedAlbums = remember(primaryTab, tracks, allAlbumGroupsBase, qualityFilter, sortOption, searchQuery) {
+        if (primaryTab != LocalPrimaryTab.ALBUMS) {
+            emptyList()
+        } else if (qualityFilter == LocalQualityFilter.ALL && sortOption == LocalSortOption.DEFAULT && searchQuery.isBlank()) {
+            allAlbumGroupsBase
+        } else {
+            LocalMusicQueryEngine.groupByAlbums(
+                tracks = tracks,
+                qualityFilter = qualityFilter,
+                sortOption = sortOption,
+                searchQuery = searchQuery
+            )
+        }
     }
 
-    val displayedFolders = remember(folders, tracks, qualityFilter, sortOption, searchQuery) {
-        val kw = searchQuery.trim().lowercase(Locale.ROOT)
-        folders.map { f ->
-            val matching = tracks.filter { it.folderId == f.id && LocalMusicQueryEngine.matchesQualityFilter(it, qualityFilter) }
-            f to matching
-        }.filter { (f, matching) ->
-            val matchKeyword = kw.isBlank() ||
-                f.displayName.lowercase(Locale.ROOT).contains(kw) ||
-                f.relativePathLabel.lowercase(Locale.ROOT).contains(kw) ||
-                matching.any { it.title.lowercase(Locale.ROOT).contains(kw) || it.artist.lowercase(Locale.ROOT).contains(kw) }
-            matchKeyword && (qualityFilter == LocalQualityFilter.ALL || matching.isNotEmpty())
-        }.sortedWith { a, b ->
-            when (sortOption) {
-                LocalSortOption.TITLE, LocalSortOption.ARTIST -> a.first.displayName.compareTo(b.first.displayName, ignoreCase = true)
-                LocalSortOption.FILE_SIZE -> b.second.sumOf { it.fileSizeBytes }.compareTo(a.second.sumOf { it.fileSizeBytes })
-                LocalSortOption.DURATION -> b.second.sumOf { it.durationMs }.compareTo(a.second.sumOf { it.durationMs })
-                LocalSortOption.DEFAULT -> a.first.addedAtMs.compareTo(b.first.addedAtMs)
+    val displayedFolders = remember(primaryTab, folders, tracks, qualityFilter, sortOption, searchQuery) {
+        if (primaryTab != LocalPrimaryTab.FOLDERS) {
+            emptyList()
+        } else {
+            val kw = searchQuery.trim().lowercase(Locale.ROOT)
+            val tracksByFolder = HashMap<String, MutableList<LocalAudioTrack>>(folders.size * 2)
+            for (i in tracks.indices) {
+                val t = tracks[i]
+                if (LocalMusicQueryEngine.matchesQualityFilter(t, qualityFilter)) {
+                    tracksByFolder.getOrPut(t.folderId) { ArrayList() }.add(t)
+                }
             }
+            data class FolderEntry(
+                val folder: LocalMusicFolder,
+                val matching: List<LocalAudioTrack>,
+                val totalBytes: Long,
+                val totalDurationMs: Long
+            )
+            val entries = ArrayList<FolderEntry>(folders.size)
+            for (f in folders) {
+                val matching = tracksByFolder[f.id] ?: emptyList()
+                val matchKeyword = kw.isBlank() ||
+                    f.displayName.lowercase(Locale.ROOT).contains(kw) ||
+                    f.relativePathLabel.lowercase(Locale.ROOT).contains(kw) ||
+                    matching.any { it.title.lowercase(Locale.ROOT).contains(kw) || it.artist.lowercase(Locale.ROOT).contains(kw) }
+                if (matchKeyword && (qualityFilter == LocalQualityFilter.ALL || matching.isNotEmpty())) {
+                    var bytes = 0L
+                    var dur = 0L
+                    for (m in matching) {
+                        bytes += m.fileSizeBytes
+                        dur += m.durationMs
+                    }
+                    entries.add(FolderEntry(f, matching, bytes, dur))
+                }
+            }
+            entries.sortWith { a, b ->
+                when (sortOption) {
+                    LocalSortOption.TITLE, LocalSortOption.ARTIST -> a.folder.displayName.compareTo(b.folder.displayName, ignoreCase = true)
+                    LocalSortOption.FILE_SIZE -> b.totalBytes.compareTo(a.totalBytes)
+                    LocalSortOption.DURATION -> b.totalDurationMs.compareTo(a.totalDurationMs)
+                    LocalSortOption.DEFAULT -> a.folder.addedAtMs.compareTo(b.folder.addedAtMs)
+                }
+            }
+            entries.map { it.folder to it.matching }
         }
     }
 
@@ -297,25 +336,45 @@ internal fun LocalMusicTabContent(
             modifier = Modifier.fillMaxSize(),
             label = "localDrillDownPageTransition"
         ) { activeDrillDown ->
-            val pageBaseTracks = remember(tracks, activeDrillDown) {
-                resolveTracksForDrillDown(tracks, activeDrillDown)
+            val pageBaseTracks = if (activeDrillDown == drillDown) {
+                activeContextBaseTracks
+            } else {
+                remember(tracks, activeDrillDown) {
+                    resolveTracksForDrillDown(tracks, activeDrillDown)
+                }
             }
-            val pageDisplayedTracks = remember(pageBaseTracks, qualityFilter, sortOption, searchQuery) {
-                LocalMusicQueryEngine.filterAndSortTracks(
-                    tracks = pageBaseTracks,
-                    folderId = null,
-                    qualityFilter = qualityFilter,
-                    sortOption = sortOption,
-                    searchQuery = searchQuery
-                )
+            val pageDisplayedTracks = if (activeDrillDown == drillDown) {
+                activeDisplayedTracks
+            } else {
+                remember(pageBaseTracks, qualityFilter, sortOption, searchQuery) {
+                    LocalMusicQueryEngine.filterAndSortTracks(
+                        tracks = pageBaseTracks,
+                        folderId = null,
+                        qualityFilter = qualityFilter,
+                        sortOption = sortOption,
+                        searchQuery = searchQuery
+                    )
+                }
             }
             val pageDisplayedSongs = remember(pageDisplayedTracks) {
                 pageDisplayedTracks.map { it.toSong() }
             }
             val pageQualityCounts = remember(pageBaseTracks) {
-                LocalQualityFilter.entries.associateWith { filter ->
-                    LocalMusicQueryEngine.countByQualityFilter(pageBaseTracks, filter)
+                var hiRes = 0
+                var flacWav = 0
+                var mp3Aac = 0
+                for (i in pageBaseTracks.indices) {
+                    val t = pageBaseTracks[i]
+                    if (LocalMusicQueryEngine.matchesQualityFilter(t, LocalQualityFilter.HI_RES)) hiRes++
+                    if (LocalMusicQueryEngine.matchesQualityFilter(t, LocalQualityFilter.FLAC_WAV)) flacWav++
+                    if (LocalMusicQueryEngine.matchesQualityFilter(t, LocalQualityFilter.MP3_AAC)) mp3Aac++
                 }
+                mapOf(
+                    LocalQualityFilter.ALL to pageBaseTracks.size,
+                    LocalQualityFilter.HI_RES to hiRes,
+                    LocalQualityFilter.FLAC_WAV to flacWav,
+                    LocalQualityFilter.MP3_AAC to mp3Aac
+                )
             }
 
             val showTrackList = activeDrillDown != null || primaryTab == LocalPrimaryTab.ALL_SONGS

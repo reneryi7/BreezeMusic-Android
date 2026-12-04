@@ -8,7 +8,42 @@ import androidx.compose.runtime.*
 import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.SongComment
 
-private val QUOTE_MATCH_STRIP_REGEX = Regex("""[\s\p{P}\p{S}]""")
+private val LEVEL1_REPLY_PREFIX_REGEX = Regex("""^回复\s*@?([^:：]+)[:：]""")
+
+private fun isPunctuationOrSymbolOrWhitespace(ch: Char): Boolean {
+    if (ch.isWhitespace()) return true
+    return when (Character.getType(ch)) {
+        Character.DASH_PUNCTUATION.toInt(),
+        Character.START_PUNCTUATION.toInt(),
+        Character.END_PUNCTUATION.toInt(),
+        Character.CONNECTOR_PUNCTUATION.toInt(),
+        Character.OTHER_PUNCTUATION.toInt(),
+        Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+        Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+        Character.MATH_SYMBOL.toInt(),
+        Character.CURRENCY_SYMBOL.toInt(),
+        Character.MODIFIER_SYMBOL.toInt(),
+        Character.OTHER_SYMBOL.toInt() -> true
+        else -> false
+    }
+}
+
+private fun stripWhitespaceFast(text: String): String {
+    var hasWs = false
+    for (i in 0 until text.length) {
+        if (text[i].isWhitespace()) {
+            hasWs = true
+            break
+        }
+    }
+    if (!hasWs) return text
+    val sb = StringBuilder(text.length)
+    for (i in 0 until text.length) {
+        val ch = text[i]
+        if (!ch.isWhitespace()) sb.append(ch)
+    }
+    return sb.toString()
+}
 
 /**
  * 评论多级对话数据模型（用于超过四级评论后点击「查看对话」进入完整平铺对话界面）
@@ -58,13 +93,21 @@ internal data class FloorClusterTreeBuildResult(
 
 private class MutableCommentTreeNode(
     val comment: SongComment,
-    val children: MutableList<MutableCommentTreeNode> = mutableListOf()
+    val children: MutableList<MutableCommentTreeNode> = mutableListOf(),
+    var parent: MutableCommentTreeNode? = null
 )
 
-private fun normalizeForQuoteMatch(text: String): String {
-    return KugouCommentEmojiParser.formatContent(text)
-        .lowercase()
-        .replace(QUOTE_MATCH_STRIP_REGEX, "")
+private fun normalizeForQuoteMatch(text: String, alreadyFormatted: Boolean = false): String {
+    val src = if (alreadyFormatted) text else KugouCommentEmojiParser.formatContent(text)
+    if (src.isEmpty()) return ""
+    val sb = StringBuilder(src.length)
+    for (i in 0 until src.length) {
+        val ch = src[i]
+        if (!isPunctuationOrSymbolOrWhitespace(ch)) {
+            sb.append(ch.lowercaseChar())
+        }
+    }
+    return sb.toString()
 }
 
 /**
@@ -89,16 +132,18 @@ internal fun buildFloorClusterTree(
 
     // 1. 预处理并补齐可能存在于 //@用户A:内容A//@用户B:内容B 引用链中的中间节点，确保多级回复关系完整
     val allReplies = ArrayList<SongComment>(rawReplies.size + 8)
-    val knownById = HashMap<String, SongComment>()
-    val knownByNormContent = HashMap<String, SongComment>()
+    val knownById = HashMap<String, SongComment>(rawReplies.size * 2)
+    val knownByNormContent = HashMap<String, SongComment>(rawReplies.size * 2)
+    val longKnownNormEntries = ArrayList<Pair<String, SongComment>>(rawReplies.size)
 
     rawReplies.forEach { r ->
-        val clean = r.copy(content = KugouCommentEmojiParser.formatContent(r.content))
+        val formatted = KugouCommentEmojiParser.formatContent(r.content)
+        val clean = if (formatted === r.content) r else r.copy(content = formatted)
         allReplies.add(clean)
         knownById[clean.id] = clean
-        val nc = normalizeForQuoteMatch(clean.content)
-        if (nc.length >= 2) {
-            knownByNormContent.putIfAbsent(nc, clean)
+        val nc = normalizeForQuoteMatch(clean.content, alreadyFormatted = true)
+        if (nc.length >= 2 && knownByNormContent.putIfAbsent(nc, clean) == null && nc.length >= 6) {
+            longKnownNormEntries.add(nc to clean)
         }
     }
 
@@ -114,14 +159,20 @@ internal fun buildFloorClusterTree(
                 val hop = hops[hopIdx]
                 val hopUser = hop.userName.trim()
                 val hopCleanContent = KugouCommentEmojiParser.formatContent(hop.content)
-                val hopNorm = normalizeForQuoteMatch(hopCleanContent)
+                val hopNorm = normalizeForQuoteMatch(hopCleanContent, alreadyFormatted = true)
                 if (hopNorm.isBlank() || hopNorm == rootNormContent || hopUser.lowercase() == rootUserLower) {
                     continue
                 }
-                val matchedExisting = knownByNormContent[hopNorm]
-                    ?: knownByNormContent.entries.firstOrNull { (k, _) ->
-                        k.length >= 6 && hopNorm.length >= 6 && (k.contains(hopNorm) || hopNorm.contains(k))
-                    }?.value
+                var matchedExisting = knownByNormContent[hopNorm]
+                if (matchedExisting == null && hopNorm.length >= 6) {
+                    for (i in 0 until longKnownNormEntries.size) {
+                        val (k, v) = longKnownNormEntries[i]
+                        if (k.contains(hopNorm) || hopNorm.contains(k)) {
+                            matchedExisting = v
+                            break
+                        }
+                    }
+                }
                 if (matchedExisting != null) {
                     parentIdCursor = matchedExisting.id
                     parentUserCursor = matchedExisting.userName
@@ -142,7 +193,9 @@ internal fun buildFloorClusterTree(
                             replyUserName = parentUserCursor?.takeIf { it != rootComment.userName }
                         )
                         knownById[synId] = synComment
-                        knownByNormContent[hopNorm] = synComment
+                        if (knownByNormContent.putIfAbsent(hopNorm, synComment) == null && hopNorm.length >= 6) {
+                            longKnownNormEntries.add(hopNorm to synComment)
+                        }
                         syntheticNodes.add(synComment)
                         parentIdCursor = synId
                         parentUserCursor = hopUser
@@ -156,15 +209,45 @@ internal fun buildFloorClusterTree(
     }
 
     val combinedList = if (syntheticNodes.isEmpty()) allReplies else (syntheticNodes + allReplies)
-    val nodeMap = LinkedHashMap<String, MutableCommentTreeNode>(combinedList.size)
-    combinedList.forEach { c ->
-        nodeMap[c.id] = MutableCommentTreeNode(c)
+    val count = combinedList.size
+    val nodeMap = LinkedHashMap<String, MutableCommentTreeNode>(count * 2)
+    val userLowerArray = arrayOfNulls<String>(count)
+    val firstByUserLower = HashMap<String, MutableCommentTreeNode>(count * 2)
+    val secondByUserLower = HashMap<String, MutableCommentTreeNode>()
+    val firstByNorm = HashMap<String, MutableCommentTreeNode>(count * 2)
+    val secondByNorm = HashMap<String, MutableCommentTreeNode>()
+    val longNormNodes = ArrayList<Pair<String, MutableCommentTreeNode>>(count)
+
+    for (i in 0 until count) {
+        val c = combinedList[i]
+        val node = MutableCommentTreeNode(c)
+        nodeMap[c.id] = node
+        val uLower = c.userName.trim().lowercase()
+        userLowerArray[i] = uLower
+        if (uLower.isNotEmpty()) {
+            val first = firstByUserLower.putIfAbsent(uLower, node)
+            if (first != null && first.comment.id != c.id) {
+                secondByUserLower.putIfAbsent(uLower, node)
+            }
+        }
+        val norm = normalizeForQuoteMatch(c.content, alreadyFormatted = true)
+        if (norm.isNotEmpty()) {
+            val firstNorm = firstByNorm.putIfAbsent(norm, node)
+            if (firstNorm != null && firstNorm.comment.id != c.id) {
+                secondByNorm.putIfAbsent(norm, node)
+            }
+            if (norm.length >= 6) {
+                longNormNodes.add(norm to node)
+            }
+        }
     }
 
-    val level1Roots = mutableListOf<MutableCommentTreeNode>()
+    val level1Roots = ArrayList<MutableCommentTreeNode>(count.coerceAtLeast(8))
+    val lastPrecedingByUserLower = HashMap<String, MutableCommentTreeNode>(count * 2)
 
-    // 2. 为每条回复匹配其直接父评论节点
-    for ((idx, item) in combinedList.withIndex()) {
+    // 2. 为每条回复匹配其直接父评论节点（全路径 O(1) 哈希索引 + O(depth) 指针环路检测）
+    for (idx in 0 until count) {
+        val item = combinedList[idx]
         val currentNode = nodeMap[item.id] ?: continue
         var matchedParentNode: MutableCommentTreeNode? = null
 
@@ -177,19 +260,24 @@ internal fun buildFloorClusterTree(
         // (b) 按 //@用户名:被回复原文 的内容精准/模糊匹配父评论（解决用户改名如 Stephanie月月 -> 齐天洋洋 后的父子关联）
         if (matchedParentNode == null && !item.replyQuotedContent.isNullOrBlank()) {
             val quoteNorm = normalizeForQuoteMatch(item.replyQuotedContent)
-            if (quoteNorm.isNotBlank() && quoteNorm != rootNormContent) {
-                matchedParentNode = combinedList
-                    .firstOrNull { candidate ->
-                        candidate.id != item.id && run {
-                            val candNorm = normalizeForQuoteMatch(candidate.content)
-                            candNorm.isNotBlank() && (
-                                candNorm == quoteNorm ||
-                                    (candNorm.length >= 6 && quoteNorm.length >= 6 &&
-                                        (candNorm.contains(quoteNorm) || quoteNorm.contains(candNorm)))
-                                )
+            if (quoteNorm.isNotEmpty() && quoteNorm != rootNormContent) {
+                val exact = firstByNorm[quoteNorm]
+                matchedParentNode = when {
+                    exact != null && exact.comment.id != item.id -> exact
+                    exact != null -> secondByNorm[quoteNorm]
+                    else -> null
+                }
+                if (matchedParentNode == null && quoteNorm.length >= 6) {
+                    for (j in 0 until longNormNodes.size) {
+                        val (candNorm, candNode) = longNormNodes[j]
+                        if (candNode.comment.id != item.id &&
+                            (candNorm.contains(quoteNorm) || quoteNorm.contains(candNorm))
+                        ) {
+                            matchedParentNode = candNode
+                            break
                         }
                     }
-                    ?.let { nodeMap[it.id] }
+                }
             }
         }
 
@@ -197,18 +285,22 @@ internal fun buildFloorClusterTree(
         if (matchedParentNode == null && !item.replyUserName.isNullOrBlank()) {
             val replyUserLower = item.replyUserName.trim().lowercase()
             if (replyUserLower != rootUserLower) {
-                val precedingMatch = combinedList.subList(0, idx).lastOrNull {
-                    it.id != item.id && it.userName.trim().lowercase() == replyUserLower
-                } ?: combinedList.firstOrNull {
-                    it.id != item.id && it.userName.trim().lowercase() == replyUserLower
-                }
-                if (precedingMatch != null) {
-                    matchedParentNode = nodeMap[precedingMatch.id]
+                val preceding = lastPrecedingByUserLower[replyUserLower]
+                matchedParentNode = if (preceding != null && preceding.comment.id != item.id) {
+                    preceding
+                } else {
+                    val first = firstByUserLower[replyUserLower]
+                    if (first != null && first.comment.id != item.id) first else secondByUserLower[replyUserLower]
                 }
             }
         }
 
-        // 防止环路
+        val currentUserLower = userLowerArray[idx]
+        if (!currentUserLower.isNullOrEmpty()) {
+            lastPrecedingByUserLower[currentUserLower] = currentNode
+        }
+
+        // 防止环路：沿着 parent 指针 O(depth) 向上回溯
         if (matchedParentNode != null && matchedParentNode !== currentNode) {
             var cursor: MutableCommentTreeNode? = matchedParentNode
             var createsCycle = false
@@ -218,11 +310,12 @@ internal fun buildFloorClusterTree(
                     createsCycle = true
                     break
                 }
-                cursor = nodeMap.values.firstOrNull { it.children.contains(cursor) }
+                cursor = cursor.parent
                 guard++
             }
             if (!createsCycle) {
                 matchedParentNode.children.add(currentNode)
+                currentNode.parent = matchedParentNode
             } else {
                 level1Roots.add(currentNode)
             }
@@ -232,7 +325,7 @@ internal fun buildFloorClusterTree(
     }
 
     // 3. 递归遍历树，生成 1~4 级可视化节点列表，并将 > 4 级的深层回复收纳为「查看对话」入口
-    val visualItems = mutableListOf<FloorTreeVisualItem>()
+    val visualItems = ArrayList<FloorTreeVisualItem>(count + 8)
 
     fun collectAllDescendantsWithLevel(
         node: MutableCommentTreeNode,
@@ -240,9 +333,19 @@ internal fun buildFloorClusterTree(
         out: MutableList<Pair<SongComment, Int>>
     ) {
         out.add(node.comment to level)
-        node.children.forEach { child ->
-            collectAllDescendantsWithLevel(child, level + 1, out)
+        val children = node.children
+        for (i in 0 until children.size) {
+            collectAllDescendantsWithLevel(children[i], level + 1, out)
         }
+    }
+
+    fun countDescendants(node: MutableCommentTreeNode): Int {
+        var total = 0
+        val children = node.children
+        for (i in 0 until children.size) {
+            total += 1 + countDescendants(children[i])
+        }
+        return total
     }
 
     fun traverseCluster(
@@ -252,26 +355,24 @@ internal fun buildFloorClusterTree(
         isFirstSibling: Boolean,
         isLastSibling: Boolean,
         activeParentTrunks: List<Boolean>,
-        topLevelClusterRoot: MutableCommentTreeNode
+        topLevelClusterRoot: MutableCommentTreeNode,
+        sharedClusterDialogue: List<Pair<SongComment, Int>>
     ) {
         val cleanedComment = if (level == 1) {
             // 一级评论直接回复楼主，不显示多余的 "回复 @楼主"
-            node.comment.copy(replyUserName = null)
+            if (node.comment.replyUserName == null) node.comment else node.comment.copy(replyUserName = null)
         } else {
             val targetName = node.comment.replyUserName?.takeIf { it.isNotBlank() } ?: parentComment?.userName
-            node.comment.copy(replyUserName = targetName)
+            if (node.comment.replyUserName == targetName) node.comment else node.comment.copy(replyUserName = targetName)
         }
 
         val hasChildren = node.children.isNotEmpty()
-        // 构建当前分支完整对话链（供超过4级或任意多级子集群点击“查看对话”时使用）
-        val fullClusterDialogue = mutableListOf<Pair<SongComment, Int>>()
-        collectAllDescendantsWithLevel(topLevelClusterRoot, 1, fullClusterDialogue)
-        val conversationChain = if (fullClusterDialogue.size > 1) {
+        val conversationChain = if (sharedClusterDialogue.size > 1) {
             CommentConversationChain(
                 id = "conv_${topLevelClusterRoot.comment.id}_${node.comment.id}",
-                title = "${topLevelClusterRoot.comment.userName} 的评论对话 (${fullClusterDialogue.size})",
+                title = "${topLevelClusterRoot.comment.userName} 的评论对话 (${sharedClusterDialogue.size})",
                 rootClusterComment = topLevelClusterRoot.comment,
-                dialogueList = fullClusterDialogue
+                dialogueList = sharedClusterDialogue
             )
         } else null
 
@@ -291,33 +392,36 @@ internal fun buildFloorClusterTree(
 
         if (!hasChildren) return
 
-        val nextParentTrunks = activeParentTrunks + (!isLastSibling)
+        val nextParentTrunks = ArrayList<Boolean>(activeParentTrunks.size + 1).apply {
+            addAll(activeParentTrunks)
+            add(!isLastSibling)
+        }
 
         if (level < maxInlineLevel) {
             // 手机端最多内联展示 4 级，平板端大屏最多内联展示 7 级，超出上限的深层回复再收纳为「查看对话」独立页入口
-            node.children.forEachIndexed { childIdx, childNode ->
+            val children = node.children
+            val lastIdx = children.lastIndex
+            for (childIdx in 0..lastIdx) {
                 traverseCluster(
-                    node = childNode,
+                    node = children[childIdx],
                     level = level + 1,
                     parentComment = node.comment,
                     isFirstSibling = childIdx == 0,
-                    isLastSibling = childIdx == node.children.lastIndex,
+                    isLastSibling = childIdx == lastIdx,
                     activeParentTrunks = nextParentTrunks,
-                    topLevelClusterRoot = topLevelClusterRoot
+                    topLevelClusterRoot = topLevelClusterRoot,
+                    sharedClusterDialogue = sharedClusterDialogue
                 )
             }
         } else {
             // 已到达当前设备内联层级上限（手机 4 级 / 平板 7 级），更深层回复不再继续缩进，显示「查看对话」入口标识
-            val deepDescendants = mutableListOf<Pair<SongComment, Int>>()
-            node.children.forEach { child ->
-                collectAllDescendantsWithLevel(child, level + 1, deepDescendants)
-            }
-            if (deepDescendants.isNotEmpty() && conversationChain != null) {
+            val deepCount = countDescendants(node)
+            if (deepCount > 0 && conversationChain != null) {
                 visualItems.add(
                     FloorTreeVisualItem.ViewDeepDialogueBadgeRow(
                         key = "tree_deep_dialogue_${node.comment.id}",
                         level = maxInlineLevel,
-                        hiddenDeepReplyCount = deepDescendants.size,
+                        hiddenDeepReplyCount = deepCount,
                         activeParentTrunks = nextParentTrunks,
                         conversationChain = conversationChain
                     )
@@ -326,15 +430,24 @@ internal fun buildFloorClusterTree(
         }
     }
 
-    level1Roots.forEachIndexed { idx, rootNode ->
+    val lastRootIdx = level1Roots.lastIndex
+    for (idx in 0..lastRootIdx) {
+        val rootNode = level1Roots[idx]
+        // 每个一级集群只计算一次完整对话链并在整个集群节点间共享，消除 O(K^2) 重复遍历
+        val fullClusterDialogue = if (rootNode.children.isEmpty()) {
+            listOf(rootNode.comment to 1)
+        } else {
+            ArrayList<Pair<SongComment, Int>>().also { collectAllDescendantsWithLevel(rootNode, 1, it) }
+        }
         traverseCluster(
             node = rootNode,
             level = 1,
             parentComment = null,
             isFirstSibling = idx == 0,
-            isLastSibling = idx == level1Roots.lastIndex,
+            isLastSibling = idx == lastRootIdx,
             activeParentTrunks = emptyList(),
-            topLevelClusterRoot = rootNode
+            topLevelClusterRoot = rootNode,
+            sharedClusterDialogue = fullClusterDialogue
         )
     }
 
@@ -366,19 +479,21 @@ internal fun isLevel1DirectReply(rootComment: SongComment, reply: SongComment): 
     }
 
     if (!reply.replyQuotedContent.isNullOrBlank()) {
-        val rootNorm = rootComment.content.replace(Regex("""\s+"""), "")
-        val quoteNorm = reply.replyQuotedContent.replace(Regex("""\s+"""), "")
-        if (quoteNorm.isNotBlank() && rootNorm.isNotBlank() && !rootNorm.contains(quoteNorm) && !quoteNorm.contains(rootNorm)) {
+        val rootNorm = stripWhitespaceFast(rootComment.content)
+        val quoteNorm = stripWhitespaceFast(reply.replyQuotedContent)
+        if (quoteNorm.isNotEmpty() && rootNorm.isNotEmpty() && !rootNorm.contains(quoteNorm) && !quoteNorm.contains(rootNorm)) {
             return false
         }
     }
 
     val contentTrimmed = reply.content.trim()
-    val replyPrefixMatch = Regex("""^回复\s*@?([^:：]+)[:：]""").find(contentTrimmed)
-    if (replyPrefixMatch != null) {
-        val targetNameInText = replyPrefixMatch.groupValues[1].trim()
-        if (targetNameInText.isNotBlank() && !targetNameInText.equals(rootUserClean, ignoreCase = true)) {
-            return false
+    if (contentTrimmed.startsWith("回复")) {
+        val replyPrefixMatch = LEVEL1_REPLY_PREFIX_REGEX.find(contentTrimmed)
+        if (replyPrefixMatch != null) {
+            val targetNameInText = replyPrefixMatch.groupValues[1].trim()
+            if (targetNameInText.isNotBlank() && !targetNameInText.equals(rootUserClean, ignoreCase = true)) {
+                return false
+            }
         }
     }
 

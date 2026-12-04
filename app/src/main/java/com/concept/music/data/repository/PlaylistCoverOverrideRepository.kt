@@ -21,6 +21,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
     private val prefs: SharedPreferences? = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _overrides = MutableStateFlow<Map<String, String>>(emptyMap())
     val overrides = _overrides.asStateFlow()
+    private val verifiedManagedFiles = java.util.concurrent.ConcurrentHashMap<String, File>()
 
     init {
         reloadAllFromPrefs()
@@ -35,7 +36,9 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             if (!path.isNullOrBlank()) {
                 val file = resolveManagedCoverFile(appContext, path)
                 if (file != null && file.exists() && file.length() > 0L) {
-                    map[k] = toStandardFileUriString(file)
+                    val uriStr = toStandardFileUriString(file)
+                    map[k] = uriStr
+                    verifiedManagedFiles[uriStr] = file
                 }
             }
         }
@@ -48,14 +51,27 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         fallbackPlaylistId: String = "",
         snapshot: Map<String, String> = _overrides.value
     ): String? {
+        if (snapshot.isEmpty()) return null
         val candidateKeys = buildStorageKeys(userId, playlist, fallbackPlaylistId)
         for (key in candidateKeys) {
             val raw = snapshot[key]?.takeIf { it.isNotBlank() } ?: continue
             val ctx = appContext
             if (ctx == null) return raw
+            // 优先命中已通过 canonicalPath 安全校验的受管文件缓存，消除列表滑动重复 realpath syscall
+            val cachedFile = verifiedManagedFiles[raw]
+            if (cachedFile != null) {
+                if (cachedFile.exists() && cachedFile.length() > 0L) {
+                    return raw
+                } else {
+                    verifiedManagedFiles.remove(raw)
+                }
+            }
             val file = resolveManagedCoverFile(ctx, raw)
             if (file != null && file.exists() && file.length() > 0L) {
-                return toStandardFileUriString(file)
+                val stdUri = toStandardFileUriString(file)
+                verifiedManagedFiles[stdUri] = file
+                verifiedManagedFiles[raw] = file
+                return stdUri
             }
         }
         return null
@@ -92,6 +108,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         return runCatching {
             targetFile.writeBytes(jpegBytes)
             val newUri = toStandardFileUriString(targetFile)
+            verifiedManagedFiles[newUri] = targetFile
             val prevFilesToDelete = LinkedHashSet<String>()
             val updated = LinkedHashMap(_overrides.value)
             val editor = prefs?.edit()
@@ -107,6 +124,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             val stillReferenced = updated.values.toHashSet()
             prevFilesToDelete.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
+                    verifiedManagedFiles.remove(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
             }
@@ -137,6 +155,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             val stillReferenced = updated.values.toHashSet()
             removedUris.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
+                    verifiedManagedFiles.remove(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
             }

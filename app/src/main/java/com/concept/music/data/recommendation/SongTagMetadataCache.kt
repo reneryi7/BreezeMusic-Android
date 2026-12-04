@@ -84,11 +84,12 @@ class SongTagMetadataCache(
             if (isLiveVersionSong(song) || normalizedTags.any { it == "现场" || it == "live" || it == "现场版" }) {
                 flags.add(SongLangTag.LIVE.code)
             }
-            if (djOnlyRegex.containsMatchIn(trackText) || normalizedTags.any { it == "dj" || it == "dj舞曲" || it == "车载dj" }) {
+            val isDjMatch = djOnlyRegex.containsMatchIn(trackText)
+            if (isDjMatch || normalizedTags.any { it == "dj" || it == "dj舞曲" || it == "车载dj" }) {
                 flags.add(SongLangTag.DJ.code)
             }
             if (coverOnlyRegex.containsMatchIn(trackText) ||
-                (isCoverOrRemixSong(song) && !djOnlyRegex.containsMatchIn(trackText)) ||
+                (isCoverOrRemixSong(song) && !isDjMatch) ||
                 normalizedTags.any { it == "翻唱" || it == "cover" }
             ) {
                 flags.add(SongLangTag.COVER.code)
@@ -173,9 +174,10 @@ class SongTagMetadataCache(
             val f = cacheFile ?: return
             if (!f.exists()) return
             runCatching {
-                val raw = f.readText(Charsets.UTF_8)
                 val type = object : TypeToken<Map<String, SongTagMeta>>() {}.type
-                val parsed: Map<String, SongTagMeta>? = KugouSigner.gson.fromJson(raw, type)
+                val parsed: Map<String, SongTagMeta>? = f.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, type)
+                }
                 if (!parsed.isNullOrEmpty()) {
                     synchronized(lruMap) {
                         parsed.entries.take(MAX_CACHE_ENTRIES).forEach { (k, v) ->
@@ -194,10 +196,13 @@ class SongTagMetadataCache(
             runCatching {
                 f.parentFile?.let { if (!it.exists()) it.mkdirs() }
                 val tmp = File(f.parentFile, "${f.name}.tmp")
-                val json = KugouSigner.gson.toJson(snapshot)
-                tmp.writeText(json, Charsets.UTF_8)
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    KugouSigner.gson.toJson(snapshot, writer)
+                }
                 if (!tmp.renameTo(f)) {
-                    f.writeText(json, Charsets.UTF_8)
+                    f.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        KugouSigner.gson.toJson(snapshot, writer)
+                    }
                     runCatching { tmp.delete() }
                 }
             }

@@ -62,10 +62,15 @@ internal fun JsonObject.longVal(key: String): Long? {
     return runCatching { el.asLong }.getOrNull() ?: el.asString.toLongOrNull()
 }
 
+private val EPOCH_SEC_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+
 internal fun formatEpochSeconds(sec: Long): String {
     if (sec <= 0L) return ""
     val ms = if (sec > 10_000_000_000L) sec else sec * 1000L
     return runCatching {
-        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
+        java.time.Instant.ofEpochMilli(ms)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(EPOCH_SEC_FORMATTER)
     }.getOrDefault("")
 }

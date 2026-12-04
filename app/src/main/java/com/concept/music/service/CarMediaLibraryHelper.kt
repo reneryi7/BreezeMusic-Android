@@ -89,6 +89,34 @@ object CarAvrcpLyricFormatter {
         }
     }
 
+    @Volatile
+    private var cachedFirstVocalLyricRef: LyricData? = null
+    @Volatile
+    private var cachedFirstVocalTitle: String = ""
+    @Volatile
+    private var cachedFirstVocalArtist: String = ""
+    @Volatile
+    private var cachedFirstVocalIndex: Int = -1
+
+    private fun resolveFirstVocalIndexCached(
+        lyricData: LyricData,
+        origTitle: String,
+        origArtist: String
+    ): Int {
+        if (cachedFirstVocalLyricRef === lyricData &&
+            cachedFirstVocalTitle == origTitle &&
+            cachedFirstVocalArtist == origArtist
+        ) {
+            return cachedFirstVocalIndex
+        }
+        val idx = lyricData.lines.indexOfFirst { !isCreditMetadataLine(it, origTitle, origArtist) }
+        cachedFirstVocalLyricRef = lyricData
+        cachedFirstVocalTitle = origTitle
+        cachedFirstVocalArtist = origArtist
+        cachedFirstVocalIndex = idx
+        return idx
+    }
+
     /**
      * 生成当前播放时刻的高定呼吸排版蓝牙元数据快照
      */
@@ -112,7 +140,7 @@ object CarAvrcpLyricFormatter {
         }
 
         val lines = lyricData.lines
-        val firstVocalIndex = lines.indexOfFirst { !isCreditMetadataLine(it, origTitle, origArtist) }
+        val firstVocalIndex = resolveFirstVocalIndexCached(lyricData, origTitle, origArtist)
         if (firstVocalIndex < 0) {
             return CarAvrcpMetadataSnapshot(
                 avrTitle = origTitle,
@@ -275,6 +303,12 @@ object CarMediaLibraryHelper {
      * - 自动剥离口语前缀（“播放”“放一首”“我想听”等）；
      * - 返回空串时代表“随便放点音乐”，上层将自动切入猜你喜欢私人 FM 或恢复上次播放队列。
      */
+    private val VOICE_SEARCH_PREFIX_REGEX = Regex(
+        "^(?:请|帮我|给我)*\\s*(?:打开微风音乐(?:车机)?|用微风音乐(?:车机)?)?\\s*(?:播放|放一首|放首|放点|来一首|来首|我想听|听一下|听一首|搜一下|搜索)\\s*"
+    )
+    private val VOICE_SEARCH_SUFFIX_REGEX = Regex("(?:的歌|这首歌|的音乐)$")
+    private val GENERIC_MUSIC_QUERIES = setOf("音乐", "歌曲", "歌", "好听的歌", "随便听听", "music", "songs", "play music")
+
     fun extractVoiceSearchKeyword(
         rawQuery: String?,
         artistExtra: String? = null,
@@ -292,11 +326,10 @@ object CarMediaLibraryHelper {
         val base = structured.ifBlank { rawQuery?.trim().orEmpty() }
         if (base.isBlank()) return ""
         val stripped = base
-            .replace(Regex("^(?:请|帮我|给我)*\\s*(?:打开微风音乐(?:车机)?|用微风音乐(?:车机)?)?\\s*(?:播放|放一首|放首|放点|来一首|来首|我想听|听一下|听一首|搜一下|搜索)\\s*"), "")
-            .replace(Regex("(?:的歌|这首歌|的音乐)$"), "")
+            .replace(VOICE_SEARCH_PREFIX_REGEX, "")
+            .replace(VOICE_SEARCH_SUFFIX_REGEX, "")
             .trim()
-        val genericMusicQueries = setOf("音乐", "歌曲", "歌", "好听的歌", "随便听听", "music", "songs", "play music")
-        if (stripped.lowercase(Locale.ROOT) in genericMusicQueries) {
+        if (stripped.lowercase(Locale.ROOT) in GENERIC_MUSIC_QUERIES) {
             return ""
         }
         return stripped

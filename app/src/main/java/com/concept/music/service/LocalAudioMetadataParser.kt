@@ -30,7 +30,8 @@ data class ParsedLocalAudioMetadata(
     val bitrateKbps: Int = 0,
     val durationMs: Long = 0L,
     val embeddedLyric: String = "",
-    val coverBytes: ByteArray? = null
+    val coverBytes: ByteArray? = null,
+    val containerMetadataParsed: Boolean = false
 )
 
 /**
@@ -56,6 +57,16 @@ object LocalAudioMetadataParser {
     internal const val MAX_ID3_TAG_BYTES = 16 * 1024 * 1024
     internal const val MAX_MP4_CONTAINER_BYTES = 16 * 1024 * 1024
     private val LEADING_TRACK_NUMBER_REGEX = Regex("""^\d{1,3}\s*[.\-_、]\s+""")
+    private val GB18030_CHARSET: Charset by lazy {
+        runCatching { Charset.forName("GB18030") }
+            .recoverCatching { Charset.forName("GBK") }
+            .getOrDefault(Charsets.ISO_8859_1)
+    }
+    private val UTF8_STRICT_DECODER_TL: ThreadLocal<java.nio.charset.CharsetDecoder> = ThreadLocal.withInitial {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    }
 
     fun isSupportedAudioFileName(fileName: String): Boolean {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -111,34 +122,47 @@ object LocalAudioMetadataParser {
      * 自动探测字节数组字符编码并解码（支持 UTF-8 BOM / 合法 UTF-8 / UTF-16LE / UTF-16BE / GB18030），
      * 避免中文 LRC 歌词或旧版 ID3 标签出现乱码。
      */
-    fun decodeSmartTextBytes(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return ""
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xEF.toByte() &&
-            bytes[1] == 0xBB.toByte() &&
-            bytes[2] == 0xBF.toByte()
+    fun decodeSmartTextBytes(bytes: ByteArray): String = decodeSmartTextBytes(bytes, 0, bytes.size)
+
+    internal fun decodeSmartTextBytes(bytes: ByteArray, offset: Int, length: Int): String {
+        if (length <= 0 || offset < 0 || offset >= bytes.size) return ""
+        val len = kotlin.math.min(length, bytes.size - offset)
+        if (len >= 3 &&
+            bytes[offset] == 0xEF.toByte() &&
+            bytes[offset + 1] == 0xBB.toByte() &&
+            bytes[offset + 2] == 0xBF.toByte()
         ) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            return String(bytes, offset + 3, len - 3, Charsets.UTF_8)
         }
-        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        if (len >= 2 && bytes[offset] == 0xFF.toByte() && bytes[offset + 1] == 0xFE.toByte()) {
+            return String(bytes, offset + 2, len - 2, Charsets.UTF_16LE)
         }
-        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        if (len >= 2 && bytes[offset] == 0xFE.toByte() && bytes[offset + 1] == 0xFF.toByte()) {
+            return String(bytes, offset + 2, len - 2, Charsets.UTF_16BE)
         }
-        // 严格 UTF-8 校验：任何非法 UTF-8 字节序列立即回退 GB18030（覆盖 GBK / GB2312）
+        // 纯 ASCII 快路径：所有字节高位为 0 时零 CharsetDecoder 分配直出
+        var allAscii = true
+        val end = offset + len
+        var i = offset
+        while (i < end) {
+            if (bytes[i] < 0) {
+                allAscii = false
+                break
+            }
+            i++
+        }
+        if (allAscii) {
+            return String(bytes, offset, len, Charsets.ISO_8859_1)
+        }
+        // 严格 UTF-8 校验：任何非法 UTF-8 字节序列立即回退预缓存的 GB18030
         val utf8Decoded = runCatching {
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            val decoder = UTF8_STRICT_DECODER_TL.get()!!
+            decoder.reset()
+            decoder.decode(ByteBuffer.wrap(bytes, offset, len)).toString()
         }.getOrNull()
         if (utf8Decoded != null) return utf8Decoded
 
-        val gbCharset = runCatching { Charset.forName("GB18030") }
-            .recoverCatching { Charset.forName("GBK") }
-            .getOrDefault(Charsets.ISO_8859_1)
-        return String(bytes, gbCharset)
+        return String(bytes, offset, len, GB18030_CHARSET)
     }
 
     /**
@@ -156,12 +180,13 @@ object LocalAudioMetadataParser {
             }
         }.getOrNull() ?: defaultMetadataForFileName(fileName, fileSizeBytes)
 
-        val needMmrFallback = streamParsed.durationMs <= 0L ||
-            streamParsed.title.isBlank() ||
-            streamParsed.artist.isBlank() ||
-            streamParsed.artist == "未知歌手" ||
-            streamParsed.coverBytes == null ||
-            streamParsed.bitrateKbps <= 0
+        // 当纯流式容器解析器已完整解析该格式且基础元数据齐全时，不再仅为“无内嵌封面”触发高开销 MediaMetadataRetriever IPC
+        val coreMetaComplete = streamParsed.durationMs > 0L &&
+            streamParsed.title.isNotBlank() &&
+            streamParsed.artist.isNotBlank() &&
+            streamParsed.artist != "未知歌手" &&
+            streamParsed.bitrateKbps > 0
+        val needMmrFallback = !coreMetaComplete || (!streamParsed.containerMetadataParsed && streamParsed.coverBytes == null)
 
         if (!needMmrFallback) {
             return finalizeMetadata(streamParsed, fileName, fileSizeBytes)
@@ -276,9 +301,18 @@ object LocalAudioMetadataParser {
         fileName: String,
         fileSizeBytes: Long
     ): ParsedLocalAudioMetadata {
-        val (fallbackTitle, fallbackArtist) = parseTitleArtistFromFileName(fileName)
-        val cleanTitle = raw.title.trim().ifBlank { fallbackTitle }
-        val cleanArtist = raw.artist.trim().ifBlank { fallbackArtist }
+        val trimmedTitle = raw.title.trim()
+        val trimmedArtist = raw.artist.trim()
+        val cleanTitle: String
+        val cleanArtist: String
+        if (trimmedTitle.isNotEmpty() && trimmedArtist.isNotEmpty()) {
+            cleanTitle = trimmedTitle
+            cleanArtist = trimmedArtist
+        } else {
+            val (fallbackTitle, fallbackArtist) = parseTitleArtistFromFileName(fileName)
+            cleanTitle = trimmedTitle.ifEmpty { fallbackTitle }
+            cleanArtist = trimmedArtist.ifEmpty { fallbackArtist }
+        }
         val splitArtists = raw.artists.ifEmpty { LocalMusicQueryEngine.splitArtistNames(cleanArtist) }
         val computedBitrate = when {
             raw.bitrateKbps > 0 -> raw.bitrateKbps

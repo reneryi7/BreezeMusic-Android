@@ -1066,7 +1066,10 @@ fun LibraryScreen(
             }
         }
 
-        if (pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing) {
+        val showLibraryPullRefresh by remember(pullRefreshState) {
+            derivedStateOf { pullRefreshState.progress > 0.05f || pullRefreshState.isRefreshing }
+        }
+        if (showLibraryPullRefresh) {
             PullToRefreshContainer(
                 state = pullRefreshState,
                 modifier = Modifier

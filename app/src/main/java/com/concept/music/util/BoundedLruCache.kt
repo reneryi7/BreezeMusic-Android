@@ -12,48 +12,48 @@ class BoundedLruCache<K, V>(val maxEntries: Int) {
         require(maxEntries > 0) { "maxEntries must be positive" }
     }
 
-    private val backingMap: MutableMap<K, V> = Collections.synchronizedMap(
+    private val lock = Any()
+    private val backingMap: LinkedHashMap<K, V> =
         object : LinkedHashMap<K, V>(minOf(maxEntries, 64), 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
                 return size > maxEntries
             }
         }
-    )
 
     val size: Int
-        get() = synchronized(backingMap) { backingMap.size }
+        get() = synchronized(lock) { backingMap.size }
 
-    fun isEmpty(): Boolean = synchronized(backingMap) { backingMap.isEmpty() }
+    fun isEmpty(): Boolean = synchronized(lock) { backingMap.isEmpty() }
 
-    operator fun get(key: K): V? = synchronized(backingMap) { backingMap[key] }
+    operator fun get(key: K): V? = synchronized(lock) { backingMap[key] }
 
     operator fun set(key: K, value: V) {
-        synchronized(backingMap) {
+        synchronized(lock) {
             backingMap[key] = value
         }
     }
 
-    fun put(key: K, value: V): V? = synchronized(backingMap) { backingMap.put(key, value) }
+    fun put(key: K, value: V): V? = synchronized(lock) { backingMap.put(key, value) }
 
     fun getOrPut(key: K, defaultValue: () -> V): V {
-        synchronized(backingMap) {
+        synchronized(lock) {
             backingMap[key]?.let { return it }
         }
         val computed = defaultValue()
-        synchronized(backingMap) {
+        synchronized(lock) {
             backingMap[key]?.let { return it }
             backingMap[key] = computed
             return computed
         }
     }
 
-    fun containsKey(key: K): Boolean = synchronized(backingMap) { backingMap.containsKey(key) }
+    fun containsKey(key: K): Boolean = synchronized(lock) { backingMap.containsKey(key) }
 
-    fun remove(key: K): V? = synchronized(backingMap) { backingMap.remove(key) }
+    fun remove(key: K): V? = synchronized(lock) { backingMap.remove(key) }
 
     fun trimToSize(targetSize: Int) {
         val safeTarget = targetSize.coerceAtLeast(0)
-        synchronized(backingMap) {
+        synchronized(lock) {
             val iter = backingMap.entries.iterator()
             while (backingMap.size > safeTarget && iter.hasNext()) {
                 iter.next()
@@ -63,7 +63,7 @@ class BoundedLruCache<K, V>(val maxEntries: Int) {
     }
 
     fun clear() {
-        synchronized(backingMap) {
+        synchronized(lock) {
             backingMap.clear()
         }
     }
@@ -77,44 +77,43 @@ class BoundedLruSet<E>(val maxEntries: Int) {
         require(maxEntries > 0) { "maxEntries must be positive" }
     }
 
+    private val lock = Any()
     private val backingSet: MutableSet<E> = Collections.newSetFromMap(
-        Collections.synchronizedMap(
-            object : LinkedHashMap<E, Boolean>(minOf(maxEntries, 64), 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<E, Boolean>?): Boolean {
-                    return size > maxEntries
-                }
+        object : LinkedHashMap<E, Boolean>(minOf(maxEntries, 64), 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<E, Boolean>?): Boolean {
+                return size > maxEntries
             }
-        )
+        }
     )
 
     val size: Int
-        get() = synchronized(backingSet) { backingSet.size }
+        get() = synchronized(lock) { backingSet.size }
 
-    fun add(element: E): Boolean = synchronized(backingSet) { backingSet.add(element) }
+    fun add(element: E): Boolean = synchronized(lock) { backingSet.add(element) }
 
     fun addAll(elements: Iterable<E>) {
-        synchronized(backingSet) {
+        synchronized(lock) {
             for (e in elements) {
                 backingSet.add(e)
             }
         }
     }
 
-    operator fun contains(element: E): Boolean = synchronized(backingSet) { backingSet.contains(element) }
+    operator fun contains(element: E): Boolean = synchronized(lock) { backingSet.contains(element) }
 
     fun clear() {
-        synchronized(backingSet) {
+        synchronized(lock) {
             backingSet.clear()
         }
     }
 
-    fun toList(): List<E> = synchronized(backingSet) {
+    fun toList(): List<E> = synchronized(lock) {
         backingSet.toList()
     }
 
     fun trimToSize(targetSize: Int) {
         val safeTarget = targetSize.coerceAtLeast(0)
-        synchronized(backingSet) {
+        synchronized(lock) {
             val iter = backingSet.iterator()
             while (backingSet.size > safeTarget && iter.hasNext()) {
                 iter.next()

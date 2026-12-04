@@ -1112,7 +1112,7 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
                 for (offsetIdx in 0 until tryCount) {
                     if (collected.size >= size) break
                     val targetPid = candidatePids[(startPlIdx + offsetIdx) % candidatePids.size]
-                    val plSongs = fetchPlaylistSongsAll(targetPid, session)
+                    val plSongs = fetchPlaylistSongsAll(targetPid, session, maxPages = 1)
                     if (plSongs.isNotEmpty()) {
                         val shift = ((batchIndex + offsetIdx + 1) * 19) % plSongs.size
                         collectSongs(plSongs.drop(shift) + plSongs.take(shift))

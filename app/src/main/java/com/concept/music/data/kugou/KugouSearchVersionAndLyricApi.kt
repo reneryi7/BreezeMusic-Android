@@ -16,49 +16,164 @@ private val CJK_CHAR_REGEX = Regex("""[\u4e00-\u9fa5]""")
 private val ASCII_WORD_REGEX = Regex("""[A-Za-z]+""")
 private val SENTENCE_PAUSE_REGEX = Regex("""[\s，,。！？!?、]+""")
 
+private fun isWordCharAscii(c: Char): Boolean =
+    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+private fun containsAsciiWordIgnoreCase(s: String, word: String): Boolean {
+    val wLen = word.length
+    val sLen = s.length
+    if (sLen < wLen) return false
+    var i = 0
+    val limit = sLen - wLen
+    val firstLower = word[0]
+    val firstUpper = firstLower.uppercaseChar()
+    while (i <= limit) {
+        val c = s[i]
+        if ((c == firstLower || c == firstUpper) &&
+            s.regionMatches(i, word, 0, wLen, ignoreCase = true)
+        ) {
+            val leftOk = i == 0 || !isWordCharAscii(s[i - 1])
+            val rightOk = i + wLen == sLen || !isWordCharAscii(s[i + wLen])
+            if (leftOk && rightOk) return true
+        }
+        i++
+    }
+    return false
+}
+
+private fun matchesLiveFast(text: String): Boolean {
+    if (text.isEmpty()) return false
+    if (containsAsciiWordIgnoreCase(text, "live") ||
+        text.contains("现场") || text.contains("演唱会") ||
+        text.contains("音乐节") || text.contains("巡演") ||
+        text.contains("音乐会") || text.contains("跨年晚会") ||
+        text.contains("纯享现场")
+    ) return true
+    return text.contains("unplugged", ignoreCase = true)
+}
+
+private fun matchesCoverOrRemixFast(text: String): Boolean {
+    if (text.isEmpty()) return false
+    if (containsAsciiWordIgnoreCase(text, "dj") ||
+        containsAsciiWordIgnoreCase(text, "cover") ||
+        text.contains("翻唱") || text.contains("慢摇") || text.contains("串烧") ||
+        text.contains("加速") || text.contains("慢速") || text.contains("降调") ||
+        text.contains("升调") || text.contains("烟嗓") || text.contains("女声版") ||
+        text.contains("男声版") || text.contains("童声版") || text.contains("喊麦")
+    ) return true
+    // 仅当包含 '.' 且后面有 'x'/'X' 时才校验 0.[6-9]x / 1.[1-5]x
+    val dot = text.indexOf('.')
+    if (dot in 1 until text.length - 2) {
+        val prev = text[dot - 1]
+        val d = text[dot + 1]
+        val x = text[dot + 2]
+        if ((x == 'x' || x == 'X') &&
+            ((prev == '0' && d in '6'..'9') || (prev == '1' && d in '1'..'5'))
+        ) return true
+    }
+    return false
+}
+
+private fun matchesAccompanyFast(text: String): Boolean {
+    if (text.isEmpty()) return false
+    if (text.contains("伴奏")) return true
+    return containsAsciiWordIgnoreCase(text, "instrumental") || containsAsciiWordIgnoreCase(text, "karaoke")
+}
+
+private fun extractFirstBracketTagFast(title: String): String {
+    val len = title.length
+    var i = 0
+    while (i < len) {
+        val c = title[i]
+        if (c == '(' || c == '（' || c == '[' || c == '【') {
+            var j = i + 1
+            val maxJ = (i + 13).coerceAtMost(len - 1)
+            while (j <= maxJ) {
+                val cc = title[j]
+                if (cc == ')' || cc == '）' || cc == ']' || cc == '】') {
+                    return if (j > i + 1) title.substring(i + 1, j).trim() else ""
+                }
+                j++
+            }
+        }
+        i++
+    }
+    return ""
+}
+
 internal fun inferSongVersionTag(title: String, rawRemark: String = "", rawTag: String = ""): String {
-    val combined = "$rawTag $rawRemark $title".trim()
-    val lower = combined.lowercase(Locale.ROOT)
+    if (matchesAccompanyFast(rawTag) || matchesAccompanyFast(rawRemark) || matchesAccompanyFast(title)) return "伴奏"
+    if (matchesLiveFast(rawTag) || matchesLiveFast(rawRemark) || matchesLiveFast(title)) return "Live"
+    val hasExtra = rawTag.isNotEmpty() || rawRemark.isNotEmpty()
+    val combined = if (hasExtra) "$rawTag $rawRemark $title".trim() else title
     return when {
-        accompanyKeywordRegex.containsMatchIn(combined) -> "伴奏"
-        liveKeywordRegex.containsMatchIn(combined) -> "Live"
-        lower.contains("dj") || lower.contains("remix") -> "DJ/Remix"
-        combined.contains("翻唱") || lower.contains("cover") -> "翻唱"
-        combined.contains("重制") || lower.contains("remaster") -> "重制版"
-        combined.contains("原声") || lower.contains("ost") || combined.contains("影视") || combined.contains("主题曲") || combined.contains("插曲") -> "影视原声"
+        combined.contains("dj", ignoreCase = true) || combined.contains("remix", ignoreCase = true) -> "DJ/Remix"
+        combined.contains("翻唱") || combined.contains("cover", ignoreCase = true) -> "翻唱"
+        combined.contains("重制") || combined.contains("remaster", ignoreCase = true) -> "重制版"
+        combined.contains("原声") || combined.contains("ost", ignoreCase = true) || combined.contains("影视") || combined.contains("主题曲") || combined.contains("插曲") -> "影视原声"
         combined.contains("剧场") -> "剧场版"
         combined.contains("不插电") || combined.contains("木吉他") || combined.contains("钢琴") -> "器乐编曲"
         combined.contains("纯音乐") -> "纯音乐"
         combined.contains("合唱") || combined.contains("对唱") -> "合唱"
-        combined.contains("降调") || combined.contains("加速") || lower.contains("sped") -> "变速/调"
+        combined.contains("降调") || combined.contains("加速") || combined.contains("sped", ignoreCase = true) -> "变速/调"
         rawTag.isNotBlank() && rawTag.length <= 10 -> rawTag.trim()
         else -> ""
     }
 }
 
 internal fun isLiveVersionSong(song: Song): Boolean {
-    val combined = "${song.title} ${song.versionTag}"
-    return liveKeywordRegex.containsMatchIn(combined)
+    if (matchesLiveFast(song.title)) return true
+    return song.versionTag.isNotEmpty() && matchesLiveFast(song.versionTag)
 }
 
 internal fun isCoverOrRemixSong(song: Song): Boolean {
-    val combined = "${song.title} ${song.versionTag}"
-    return coverOrRemixKeywordRegex.containsMatchIn(combined)
+    if (matchesCoverOrRemixFast(song.title)) return true
+    return song.versionTag.isNotEmpty() && matchesCoverOrRemixFast(song.versionTag)
 }
 
 internal fun isAccompanimentSong(song: Song): Boolean {
-    val combined = "${song.title} ${song.versionTag}"
-    return accompanyKeywordRegex.containsMatchIn(combined)
+    if (matchesAccompanyFast(song.title)) return true
+    return song.versionTag.isNotEmpty() && matchesAccompanyFast(song.versionTag)
+}
+
+private fun hasSingerListDelim(s: String): Boolean {
+    for (i in 0 until s.length) {
+        when (s[i]) {
+            '、', '/', ',', '&', '，' -> return true
+        }
+    }
+    return false
 }
 
 /**
  * 判断候选版本是否与主曲属于同一原唱歌手（拒绝他人翻唱或混入陌生翻唱者，兼容 G.E.M.邓紫棋 <-> 邓紫棋 等艺名变体）
  */
 internal fun MusicApiRepository.isSameOriginalArtist(primary: Song, candidate: Song): Boolean {
-    val pSingers = primary.artist.split("、", "/", ",", "&", "，")
+    val pRaw = primary.artist.trim()
+    val cRaw = candidate.artist.trim()
+    if (pRaw.isEmpty() || cRaw.isEmpty() || pRaw == "未知歌手" || pRaw == "群星" || cRaw == "未知歌手" || cRaw == "群星") {
+        return false
+    }
+    val pMulti = hasSingerListDelim(pRaw)
+    val cMulti = hasSingerListDelim(cRaw)
+    // 90%+ 单歌手零分配快路径：优先比对有效 artistId，其次直接比对规范名
+    if (!pMulti && !cMulti) {
+        val pHasValidId = primary.artistId.isNotBlank() && primary.artistId != "0"
+        val cHasValidId = candidate.artistId.isNotBlank() && candidate.artistId != "0"
+        if (pHasValidId && cHasValidId) {
+            return primary.artistId == candidate.artistId
+        }
+        if (pRaw.equals(cRaw, ignoreCase = true)) return true
+        val pVars = extractArtistNameVariants(pRaw)
+        val cVars = extractArtistNameVariants(cRaw)
+        if (pVars.isEmpty() || cVars.isEmpty()) return false
+        return cVars.any { it in pVars }
+    }
+
+    val pSingers = pRaw.split("、", "/", ",", "&", "，")
         .map { it.trim() }
         .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
-    val cSingers = candidate.artist.split("、", "/", ",", "&", "，")
+    val cSingers = cRaw.split("、", "/", ",", "&", "，")
         .map { it.trim() }
         .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
     if (pSingers.isEmpty() || cSingers.isEmpty()) return false
@@ -83,6 +198,32 @@ internal fun MusicApiRepository.isSameOriginalArtist(primary: Song, candidate: S
 }
 
 /**
+ * 零临时集合判断两首歌是否共享任一非空哈希。
+ */
+private fun sharesAnyHash(a: Song, b: Song): Boolean {
+    fun eqNonBlank(h1: String, h2: String): Boolean =
+        h1.isNotEmpty() && h2.isNotEmpty() && h1.trim().equals(h2.trim(), ignoreCase = true)
+
+    fun matchesSong(h: String, target: Song): Boolean {
+        val clean = h.trim()
+        if (clean.isEmpty()) return false
+        return eqNonBlank(clean, target.hash) ||
+            eqNonBlank(clean, target.hash128) ||
+            eqNonBlank(clean, target.mp3Hash128) ||
+            eqNonBlank(clean, target.hash320) ||
+            eqNonBlank(clean, target.hashFlac) ||
+            eqNonBlank(clean, target.hashHiRes)
+    }
+
+    return matchesSong(a.hash, b) ||
+        matchesSong(a.hash128, b) ||
+        matchesSong(a.mp3Hash128, b) ||
+        matchesSong(a.hash320, b) ||
+        matchesSong(a.hashFlac, b) ||
+        matchesSong(a.hashHiRes, b)
+}
+
+/**
  * 判断候选曲目是否可作为搜索结果行内展开的「同歌手同曲其他版本」：
  * - 必须是同一首歌（核心歌名一致）；
  * - 必须是同一原唱歌手（排除他人翻唱）；
@@ -90,9 +231,7 @@ internal fun MusicApiRepository.isSameOriginalArtist(primary: Song, candidate: S
  * - 允许官方伴奏版与不同录音室/母带/OST/器乐编曲版。
  */
 internal fun MusicApiRepository.isEligibleSameSingerVersion(primary: Song, candidate: Song): Boolean {
-    val pHashes = primary.allLowercaseHashes()
-    val cHashes = candidate.allLowercaseHashes()
-    if (pHashes.isNotEmpty() && cHashes.any { it in pHashes }) return false
+    if (sharesAnyHash(primary, candidate)) return false
     if (primary.albumAudioId > 0L && candidate.albumAudioId > 0L &&
         primary.albumAudioId == candidate.albumAudioId &&
         !isAccompanimentSong(candidate)
@@ -108,12 +247,26 @@ internal fun MusicApiRepository.isEligibleSameSingerVersion(primary: Song, candi
     return true
 }
 
+/**
+ * 同桶快速校验（调用方已确认 baseTitle 一致、非 Live/Cover 且属于同一原唱歌手，免去二次重复计算）。
+ */
+private fun isEligibleSameBucketVersion(primary: Song, candidate: Song, candidateIsAcc: Boolean): Boolean {
+    if (sharesAnyHash(primary, candidate)) return false
+    if (primary.albumAudioId > 0L && candidate.albumAudioId > 0L &&
+        primary.albumAudioId == candidate.albumAudioId &&
+        !candidateIsAcc
+    ) {
+        return false
+    }
+    return true
+}
+
 internal fun decorateSubVersionDisplayTag(primary: Song, candidate: Song): Song {
     val inferred = inferSongVersionTag(candidate.title, rawTag = candidate.versionTag)
     if (inferred.isNotBlank()) {
         return candidate.copy(versionTag = inferred)
     }
-    val bracketMatch = SUB_VERSION_BRACKET_TAG_REGEX.find(candidate.title)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    val bracketMatch = extractFirstBracketTagFast(candidate.title)
     val cleanTag = when {
         bracketMatch.isNotBlank() -> bracketMatch
         candidate.album.isNotBlank() && !candidate.album.equals(primary.album, ignoreCase = true) -> "专辑版"
@@ -123,6 +276,28 @@ internal fun decorateSubVersionDisplayTag(primary: Song, candidate: Song): Song 
     return candidate.copy(versionTag = cleanTag)
 }
 
+private fun addSongHashesToSet(song: Song, set: HashSet<String>) {
+    fun addOne(raw: String) {
+        val c = raw.trim()
+        if (c.isNotEmpty()) set.add(c.lowercase(Locale.ROOT))
+    }
+    addOne(song.hash)
+    addOne(song.hash128)
+    addOne(song.mp3Hash128)
+    addOne(song.hash320)
+    addOne(song.hashFlac)
+    addOne(song.hashHiRes)
+}
+
+private fun songAnyHashInSet(song: Song, set: HashSet<String>): Boolean {
+    fun hit(raw: String): Boolean {
+        val c = raw.trim()
+        return c.isNotEmpty() && c.lowercase(Locale.ROOT) in set
+    }
+    return hit(song.hash) || hit(song.hash128) || hit(song.mp3Hash128) ||
+        hit(song.hash320) || hit(song.hashFlac) || hit(song.hashHiRes)
+}
+
 /**
  * 对单曲搜索列表按「原唱主版本 + 可展开同歌手非Live子版本（含伴奏）」进行原地归并：
  * - 若同一首歌、同一原唱在搜索结果中出现原版 + 伴奏/重制版/不同录音室版，自动选录音室原版作为主展示行，其余归入 versions；
@@ -130,45 +305,73 @@ internal fun decorateSubVersionDisplayTag(primary: Song, candidate: Song): Song 
  */
 fun MusicApiRepository.groupSearchSongsWithInlineVersions(songs: List<Song>): List<SearchSongGroupBucket> {
     if (songs.isEmpty()) return emptyList()
-    val buckets = mutableListOf<SearchSongGroupBucket>()
-    for (song in songs) {
+    val buckets = ArrayList<SearchSongGroupBucket>(songs.size)
+    // 按归一化核心歌名 baseTitle 建立 O(1) 倒排桶，将跨歌名扫描从 O(N²) 降至 O(N)
+    val bucketsByBaseTitle = HashMap<String, MutableList<Int>>(songs.size * 2)
+    val bucketSubHashes = ArrayList<HashSet<String>?>(songs.size)
+
+    for (i in 0 until songs.size) {
+        val song = songs[i]
         if (!song.hasCopyright) continue
         if (isLiveVersionSong(song) || isCoverOrRemixSong(song)) {
             buckets.add(SearchSongGroupBucket(primary = song, subVersions = mutableListOf()))
+            bucketSubHashes.add(null)
             continue
         }
-        val matchedBucketIdx = buckets.indexOfFirst { bucket ->
-            !isLiveVersionSong(bucket.primary) &&
-                !isCoverOrRemixSong(bucket.primary) &&
-                extractBaseSongTitle(bucket.primary.title).let { bt ->
-                    bt.isNotBlank() && bt == extractBaseSongTitle(song.title)
-                } &&
-                isSameOriginalArtist(bucket.primary, song)
+        val baseTitle = extractBaseSongTitle(song.title)
+        var matchedBucketIdx = -1
+        if (baseTitle.isNotEmpty()) {
+            val candidateBucketIndices = bucketsByBaseTitle[baseTitle]
+            if (candidateBucketIndices != null) {
+                for (k in 0 until candidateBucketIndices.size) {
+                    val bIdx = candidateBucketIndices[k]
+                    if (isSameOriginalArtist(buckets[bIdx].primary, song)) {
+                        matchedBucketIdx = bIdx
+                        break
+                    }
+                }
+            }
         }
         if (matchedBucketIdx < 0) {
+            val newIdx = buckets.size
             buckets.add(SearchSongGroupBucket(primary = song, subVersions = mutableListOf()))
+            bucketSubHashes.add(null)
+            if (baseTitle.isNotEmpty()) {
+                bucketsByBaseTitle.getOrPut(baseTitle) { ArrayList(2) }.add(newIdx)
+            }
         } else {
             val bucket = buckets[matchedBucketIdx]
+            val songIsAcc = isAccompanimentSong(song)
+            val primaryIsAcc = isAccompanimentSong(bucket.primary)
             // 若当前 bucket.primary 为伴奏或非官方原唱，而新遇到的是人声原版/官方原唱，则提拔为主行
-            val shouldPromoteNewPrimary = (isAccompanimentSong(bucket.primary) && !isAccompanimentSong(song)) ||
-                (song.isOriginal && !bucket.primary.isOriginal && !isAccompanimentSong(song))
+            val shouldPromoteNewPrimary = (primaryIsAcc && !songIsAcc) ||
+                (song.isOriginal && !bucket.primary.isOriginal && !songIsAcc)
             if (shouldPromoteNewPrimary) {
                 val oldPrimary = bucket.primary
-                if (isEligibleSameSingerVersion(song, oldPrimary)) {
+                if (isEligibleSameBucketVersion(song, oldPrimary, primaryIsAcc)) {
                     val decoratedOld = decorateSubVersionDisplayTag(song, oldPrimary)
-                    val updatedSubs = (listOf(decoratedOld) + bucket.subVersions.map { decorateSubVersionDisplayTag(song, it) })
-                        .distinctBy { (it.hash.ifBlank { it.id }).lowercase(Locale.ROOT) }
-                        .toMutableList()
+                    val updatedSubs = ArrayList<Song>(bucket.subVersions.size + 1)
+                    val seenKeys = HashSet<String>((bucket.subVersions.size + 2) * 2)
+                    val oldKey = (decoratedOld.hash.ifBlank { decoratedOld.id }).lowercase(Locale.ROOT)
+                    if (seenKeys.add(oldKey)) updatedSubs.add(decoratedOld)
+                    for (sub in bucket.subVersions) {
+                        val dec = decorateSubVersionDisplayTag(song, sub)
+                        val key = (dec.hash.ifBlank { dec.id }).lowercase(Locale.ROOT)
+                        if (seenKeys.add(key)) updatedSubs.add(dec)
+                    }
                     buckets[matchedBucketIdx] = SearchSongGroupBucket(primary = song, subVersions = updatedSubs)
+                    bucketSubHashes[matchedBucketIdx] = null
                 }
-            } else if (isEligibleSameSingerVersion(bucket.primary, song)) {
+            } else if (isEligibleSameBucketVersion(bucket.primary, song, songIsAcc)) {
                 val decorated = decorateSubVersionDisplayTag(bucket.primary, song)
-                val existingHashes = bucket.subVersions.flatMap { it.allLowercaseHashes() }.toHashSet()
-                if (decorated.allLowercaseHashes().none { it in existingHashes }) {
-                    bucket.subVersions.add(decorated)
+                val existingHashes = bucketSubHashes[matchedBucketIdx] ?: HashSet<String>(8).also { set ->
+                    for (sub in bucket.subVersions) addSongHashesToSet(sub, set)
+                    bucketSubHashes[matchedBucketIdx] = set
                 }
-            } else if (bucket.primary.allLowercaseHashes().intersect(song.allLowercaseHashes()).isEmpty()) {
-                // 同曲同歌手但完全相同录音重复项被静默去重，非重复异常项保留独立
+                if (!songAnyHashInSet(decorated, existingHashes)) {
+                    bucket.subVersions.add(decorated)
+                    addSongHashesToSet(decorated, existingHashes)
+                }
             }
         }
     }
@@ -717,26 +920,16 @@ internal suspend fun MusicApiRepository.fuseLyricSearchIntoSongs(
         song to sc
     }.sortedByDescending { it.second }.map { it.first }
 
-    // 合并顺序：高置信度正文命中的歌词原唱置顶 -> 混合语义结果 -> 原始单曲结果，按同一首歌去重并保留命中唱词
-    val merged = mutableListOf<Song>()
-    fun appendOrMerge(candidate: Song) {
-        val existingIdx = merged.indexOfFirst { existing ->
-            com.concept.music.data.repository.isSameMusicTrack(existing, candidate)
-        }
-        if (existingIdx >= 0) {
-            val prev = merged[existingIdx]
-            val best = com.concept.music.data.repository.mergeTrackHigherQuality(prev, candidate)
-            merged[existingIdx] = best.copy(
-                matchedLyricSnippet = prev.matchedLyricSnippet.ifBlank { candidate.matchedLyricSnippet },
-                versionTag = prev.versionTag.ifBlank { candidate.versionTag }
-            )
-        } else {
-            merged.add(candidate)
-        }
+    // 合并顺序：高置信度正文命中的歌词原唱置顶 -> 混合语义结果 -> 原始单曲结果，按同一首歌 O(N) 哈希去重并保留命中唱词
+    val combinedInput = ArrayList<Song>(scoredLyricSongs.size + mixedHits.size + primarySongs.size)
+    combinedInput.addAll(scoredLyricSongs)
+    combinedInput.addAll(mixedHits)
+    combinedInput.addAll(primarySongs)
+    com.concept.music.data.repository.SongIdentityIndex.deduplicateAndMergeFast(combinedInput) { prev, candidate ->
+        val best = com.concept.music.data.repository.mergeTrackHigherQuality(prev, candidate)
+        best.copy(
+            matchedLyricSnippet = prev.matchedLyricSnippet.ifBlank { candidate.matchedLyricSnippet },
+            versionTag = prev.versionTag.ifBlank { candidate.versionTag }
+        )
     }
-
-    scoredLyricSongs.forEach(::appendOrMerge)
-    mixedHits.forEach(::appendOrMerge)
-    primarySongs.forEach(::appendOrMerge)
-    merged
 }

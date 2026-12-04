@@ -38,7 +38,7 @@ class SearchViewModel(
     private val _hotKeywords = MutableStateFlow<List<String>>(emptyList())
     val hotKeywords = _hotKeywords.asStateFlow()
 
-    private val _searchHistory = MutableStateFlow<List<String>>(historyRepo.get())
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory = _searchHistory.asStateFlow()
 
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
@@ -95,6 +95,11 @@ class SearchViewModel(
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching { historyRepo.get() }.getOrNull()?.let { loaded ->
+                if (_searchHistory.value.isEmpty() && loaded.isNotEmpty()) {
+                    _searchHistory.value = loaded
+                }
+            }
             delay(400L)
             if (_hotKeywords.value.isEmpty()) {
                 runCatching { VipManager.music.searchHot() }.getOrNull()?.let {
@@ -113,14 +118,20 @@ class SearchViewModel(
         _expandedVersionSongKeys.value = if (songKey in cur) cur - songKey else cur + songKey
     }
 
-    private fun updateGroupedSongsAndEnrichVersions(
+    private suspend fun updateGroupedSongsAndEnrichVersions(
         rawSongs: List<Song>,
         targetTab: SearchTab,
-        expectedKeyword: String
+        expectedKeyword: String,
+        alsoSyncSongTab: Boolean = false
     ) {
-        val grouped = VipManager.music.groupSearchSongsWithInlineVersions(rawSongs).map { it.toGroup() }
+        val grouped = kotlinx.coroutines.withContext(Dispatchers.Default) {
+            VipManager.music.groupSearchSongsWithInlineVersions(rawSongs).map { it.toGroup() }
+        }
         when (targetTab) {
-            SearchTab.COMPLEX -> _complexSongGroups.value = grouped
+            SearchTab.COMPLEX -> {
+                _complexSongGroups.value = grouped
+                if (alsoSyncSongTab) _songTabGroups.value = grouped
+            }
             else -> _songTabGroups.value = grouped
         }
 
@@ -351,8 +362,7 @@ class SearchViewModel(
                         lastComplexKeyword = keyword
                         _complexResult.value = res
                         _songResults.value = res.songs
-                        _songTabGroups.value = VipManager.music.groupSearchSongsWithInlineVersions(res.songs).map { it.toGroup() }
-                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.COMPLEX, keyword)
+                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.COMPLEX, keyword, alsoSyncSongTab = true)
                         _albumResults.value = res.albums
                         _playlistResults.value = res.playlists
                         _artistResults.value = res.artists
@@ -413,10 +423,12 @@ class SearchViewModel(
                             val merged = _songResults.value + newItems
                             _songResults.value = merged
                             val prevVersionsByKey = _songTabGroups.value.associate { songGroupKey(it.primary) to it.versions }
-                            _songTabGroups.value = VipManager.music.groupSearchSongsWithInlineVersions(merged).map { bucket ->
-                                val g = bucket.toGroup()
-                                val prevV = prevVersionsByKey[songGroupKey(g.primary)].orEmpty()
-                                if (prevV.size > g.versions.size) g.copy(versions = prevV) else g
+                            _songTabGroups.value = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                VipManager.music.groupSearchSongsWithInlineVersions(merged).map { bucket ->
+                                    val g = bucket.toGroup()
+                                    val prevV = prevVersionsByKey[songGroupKey(g.primary)].orEmpty()
+                                    if (prevV.size > g.versions.size) g.copy(versions = prevV) else g
+                                }
                             }
                             val more = newItems.isNotEmpty() && (res.hasMore || res.songs.size >= pageSize)
                             tabHasMore[SearchTab.SONG] = more
