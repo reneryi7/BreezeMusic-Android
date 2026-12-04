@@ -480,7 +480,7 @@ internal fun SettingsWidgetStudioSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 Text(
                     text = "卡片背景不透明度",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -529,7 +529,7 @@ internal fun SettingsWidgetStudioSection(
         // 显示元素独立开关
         SettingToggleRow(
             title = "封面智能动态取色",
-            subtitle = "复用 24-bin 取色与 WCAG 色阶，随专辑封面自动换肤",
+            subtitle = "自动提取专辑封面主色，让小组件与封面融为一体",
             checked = config.dynamicCoverColor,
             onCheckedChange = { checked -> applyConfig { it.copy(dynamicCoverColor = checked) } },
             thumbColor = ConceptVioletAccent

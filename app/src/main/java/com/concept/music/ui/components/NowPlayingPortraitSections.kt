@@ -558,10 +558,13 @@ private fun FullWidthLyricPreviewSection(
     val effectiveRenderActive = isRenderActive && isScreenVisible
     LaunchedEffect(isPlaying, effectiveRenderActive, activeTimelineIndex, lyricWordByWord, currentLineHasWordTiming, positionProvider) {
         if (isPlaying && effectiveRenderActive && lyricWordByWord && currentLineHasWordTiming) {
+            // 30fps（33ms）平滑推进封面页逐字高亮，消除 120Hz 每 8ms 重建 FlowRow 与 AnnotatedString 引发的冷启动主线程 GC 掉帧
             while (isActive) {
-                withFrameMillis {
-                    sampledPositionMs = positionProvider()
+                val nextPos = positionProvider()
+                if (kotlin.math.abs(nextPos - sampledPositionMs) >= 16L) {
+                    sampledPositionMs = nextPos
                 }
+                delay(33L)
             }
         } else {
             sampledPositionMs = positionProvider()

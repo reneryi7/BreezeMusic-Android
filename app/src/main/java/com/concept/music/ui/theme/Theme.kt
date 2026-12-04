@@ -564,7 +564,21 @@ fun ConceptMusicTheme(
 
     val adaptiveInfo = currentConceptAdaptiveInfo()
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
+    val rawDensity = androidx.compose.ui.platform.LocalDensity.current
+    val rawConfig = androidx.compose.ui.platform.LocalConfiguration.current
+    val lockedPhoneDensity = remember(context, rawDensity.density, rawDensity.fontScale, rawConfig.orientation) {
+        val target = PhoneDisplayScalePolicy.resolveForContext(context)
+        if (target.shouldOverride) {
+            androidx.compose.ui.unit.Density(
+                density = target.effectiveDensity,
+                fontScale = target.targetFontScale
+            )
+        } else {
+            rawDensity
+        }
+    }
     CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides lockedPhoneDensity,
         LocalIsDarkTheme provides isDark,
         LocalReducedMotionEnabled provides reducedMotionEnabled,
         LocalConceptAdaptiveInfo provides adaptiveInfo,

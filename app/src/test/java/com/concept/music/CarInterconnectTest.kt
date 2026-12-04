@@ -183,20 +183,15 @@ class CarInterconnectTest {
             isHardwareCarAudioClass = true
         )
 
-        // 首次连上未分类车载蓝牙 -> 仅弹出单次询问候选，尚未强行切入车载模式
+        // 首次连上高置信车载蓝牙（如 BMW iDrive）-> 零弹窗自动识别并无缝激活车载模式与主驾皇帝位声场
         CarSessionManager.onBluetoothSinksUpdated(
             context = null,
             sinks = listOf(bmwSink),
             newlyAddedBluetooth = true
         )
-        assertFalse(CarSessionManager.state.value.isCarModeActive)
-        assertNotNull(CarSessionManager.state.value.pendingPromptCandidate)
-        assertEquals("BMW iDrive", CarSessionManager.state.value.pendingPromptCandidate?.displayName)
-
-        // 用户点击「设为我的车机」-> 立即激活主驾皇帝位声场 + 智能导航闪避焦点 DUCK，且默认不触发自动续播
-        CarSessionManager.confirmPendingPromptAsCar(context = null)
-        assertTrue(CarSessionManager.state.value.isCarModeActive)
+        assertTrue("高置信车载蓝牙应自动无缝进入车载模式，无需打扰式弹窗", CarSessionManager.state.value.isCarModeActive)
         assertNull(CarSessionManager.state.value.pendingPromptCandidate)
+        assertEquals(BluetoothAudioDeviceCategory.CAR_AUDIO, CarSessionManager.state.value.activeBluetoothCategory)
         assertEquals(CarConnectionSource.CONFIRMED_BLUETOOTH, CarSessionManager.state.value.activeConnectionSource)
         assertTrue(AudioEffectManager.carCabinOverlay.active)
         assertEquals(CarCabinAcousticMode.DRIVER_SWEET_SPOT, AudioEffectManager.carCabinOverlay.mode)
@@ -901,18 +896,71 @@ class CarInterconnectTest {
         val deferredMs = CarAvrcpLyricFormatter.computeAvrcpThrottleActionMs(force = false, contentChanged = true, elapsedSinceLastPushMs = 100L)
         assertEquals("100ms 处的新唱词应返回 160ms 后精确补发", 160L, deferredMs)
 
-        // 4. 验证车机互联设置页已修正「延后=- / 提前=+」按钮方向并放宽滑块范围
+        // 4. 验证车机互联设置页已修正「延后=- / 提前=+」按钮方向并精简为简洁 0.1s 微调控件
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
         val carSettingsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("车机滑块不应再硬编码收窄为 -1000f..600f", carSettingsCode.contains("valueRange = -1000f..600f"))
-        assertTrue("车机互联设置页应支持手动精确输入弹窗", carSettingsCode.contains("LyricOffsetCustomInputDialog"))
-        val delayBtnIdx = carSettingsCode.indexOf("label = \"延后 50ms\"")
-        val delayMinusIdx = carSettingsCode.indexOf("carLyricOffsetMs - 50L", startIndex = delayBtnIdx.coerceAtLeast(0))
-        val advanceBtnIdx = carSettingsCode.indexOf("label = \"提前 50ms\"")
-        val advancePlusIdx = carSettingsCode.indexOf("carLyricOffsetMs + 50L", startIndex = advanceBtnIdx.coerceAtLeast(0))
-        assertTrue("延后 50ms 按钮必须执行减法 (- 50L)", delayBtnIdx >= 0 && delayMinusIdx in delayBtnIdx..(delayBtnIdx + 260))
-        assertTrue("提前 50ms 按钮必须执行加法 (+ 50L)", advanceBtnIdx >= 0 && advancePlusIdx in advanceBtnIdx..(advanceBtnIdx + 260))
+        assertTrue("车机互联设置页应支持直接点击当前设备卡一键纠偏分类", carSettingsCode.contains("BluetoothAudioDeviceCategory"))
+        val delayBtnIdx = carSettingsCode.indexOf("label = \"延后 0.1s\"")
+        val delayMinusIdx = carSettingsCode.indexOf("carLyricOffsetMs - 100L", startIndex = delayBtnIdx.coerceAtLeast(0))
+        val advanceBtnIdx = carSettingsCode.indexOf("label = \"提前 0.1s\"")
+        val advancePlusIdx = carSettingsCode.indexOf("carLyricOffsetMs + 100L", startIndex = advanceBtnIdx.coerceAtLeast(0))
+        assertTrue("延后 0.1s 按钮必须执行减法 (- 100L)", delayBtnIdx >= 0 && delayMinusIdx in delayBtnIdx..(delayBtnIdx + 260))
+        assertTrue("提前 0.1s 按钮必须执行加法 (+ 100L)", advanceBtnIdx >= 0 && advancePlusIdx in advanceBtnIdx..(advanceBtnIdx + 260))
+    }
+
+    @Test
+    fun `四分类智能蓝牙设备识别与防误伤及一键纠偏为普通蓝牙验证`() {
+        val fakePrefs = InMemorySharedPreferences()
+        CarSessionManager.initWithSharedPreferencesForTest(fakePrefs)
+
+        // 1. 蓝牙音箱（含历史易误判的 HUAWEI Sound / HomePod mini）归类为 BLUETOOTH_SPEAKER，绝不误切车机
+        val huaweiSpeaker = CarSessionManager.classifyBluetoothDevice("HUAWEI Sound X", isHardwareCarAudioClass = false)
+        assertEquals(BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER, huaweiSpeaker)
+        val homePodMini = CarSessionManager.classifyBluetoothDevice("HomePod mini", isHardwareCarAudioClass = false)
+        assertEquals(BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER, homePodMini)
+
+        // 2. 智能手表与纯 SCO 穿戴归类为 WATCH_WEARABLE，绝不误切车机也不触发耳机自动续播
+        val watchCategory = CarSessionManager.classifyBluetoothDevice("OPPO Watch X", isHardwareCarAudioClass = false)
+        assertEquals(BluetoothAudioDeviceCategory.WATCH_WEARABLE, watchCategory)
+        val scoOnlyCategory = CarSessionManager.classifyBluetoothDevice("My Device", isHardwareCarAudioClass = false, isScoOnly = true)
+        assertEquals(BluetoothAudioDeviceCategory.WATCH_WEARABLE, scoOnlyCategory)
+
+        // 3. 蓝牙耳机归类为 HEADPHONE_EARBUD，保持日常模式并启用蓝牙媒体设备歌词支持
+        val earbudSink = ConnectedBluetoothAudioSink(
+            deviceKey = CarSessionManager.normalizeDeviceKey("11:22:33:44:55:01", "AirPods Pro 2"),
+            displayName = "AirPods Pro 2",
+            macAddress = "11:22:33:44:55:01",
+            isHardwareCarAudioClass = false,
+            deviceCategory = BluetoothAudioDeviceCategory.HEADPHONE_EARBUD
+        )
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(earbudSink), newlyAddedBluetooth = true)
+        assertFalse("连接蓝牙耳机不应进入车载模式", CarSessionManager.state.value.isCarModeActive)
+        assertEquals(BluetoothAudioDeviceCategory.HEADPHONE_EARBUD, CarSessionManager.state.value.activeBluetoothCategory)
+        assertTrue(CarSessionManager.hasConnectedBluetoothHeadphone())
+        assertTrue(CarSessionManager.hasConnectedBluetoothMediaOrCarDevice())
+
+        // 4. 车机误识别一键纠偏：点击「不是车机，切换为普通蓝牙并记住」后立即退出车机模式并记住分类
+        val carSink = ConnectedBluetoothAudioSink(
+            deviceKey = CarSessionManager.normalizeDeviceKey("AA:BB:CC:99:88:77", "BYD DiLink"),
+            displayName = "BYD DiLink",
+            macAddress = "AA:BB:CC:99:88:77",
+            isHardwareCarAudioClass = true,
+            deviceCategory = BluetoothAudioDeviceCategory.CAR_AUDIO
+        )
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(carSink), newlyAddedBluetooth = true)
+        assertTrue(CarSessionManager.state.value.isCarModeActive)
+
+        CarSessionManager.markActiveCarDeviceAsNonCar(null, BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER)
+        assertFalse("一键纠偏为蓝牙音箱后必须立即退出车载模式", CarSessionManager.state.value.isCarModeActive)
+        assertEquals(BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER, CarSessionManager.state.value.activeBluetoothCategory)
+
+        // 断开重连后仍记住用户分类，绝不再切回车机模式
+        CarSessionManager.onBluetoothSinksUpdated(null, emptyList(), newlyAddedBluetooth = false)
+        CarSessionManager.onBluetoothSinksUpdated(null, listOf(carSink), newlyAddedBluetooth = true)
+        assertFalse("已纠偏为蓝牙音箱的设备重连后绝不应再次进入车载模式", CarSessionManager.state.value.isCarModeActive)
+        assertEquals(BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER, CarSessionManager.state.value.activeBluetoothCategory)
     }
 }

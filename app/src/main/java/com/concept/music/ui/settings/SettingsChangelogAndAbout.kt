@@ -42,6 +42,7 @@ internal fun AboutAppSectionContent(
     appVersionInfo: com.concept.music.ui.components.AppVersionInfo = com.concept.music.ui.components.resolveAppVersionInfo(context),
     updateState: UpdateCheckResult,
     onOpenChangelog: () -> Unit,
+    onOpenFeedback: () -> Unit = {},
     onTriggerCheckUpdate: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -285,6 +286,66 @@ internal fun AboutAppSectionContent(
                         }
                     }
 
+                    // 入口 2.5：问题反馈与建议（已从一级设置并入「关于」保持设置主页简洁）
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .softCardClickable(shape = RoundedCornerShape(16.dp), onClick = onOpenFeedback)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(ConceptRoseAccent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BugReport,
+                                        contentDescription = null,
+                                        tint = ConceptRoseAccent,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "问题反馈与建议",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "一键复制设备信息并前往 GitHub 提交反馈",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.8.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "问题反馈与建议",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
                     // 入口 3：检查更新按钮（大气通栏主按钮）
                     Button(
                         onClick = onTriggerCheckUpdate,
@@ -463,7 +524,7 @@ internal fun AboutAppSectionContent(
             icon = Icons.Rounded.AutoAwesome
         ) {
             Text(
-                text = "BreezeMusic（微风音乐）是基于 Kotlin、Jetpack Compose 与 Media3 打造的第三方「酷狗概念版」原生客户端。项目参考开源方案 MakcRe/KuGouMusicApi 实现端侧直连与每日 VIP 畅听闭环，无任何中间服务器；集成了 Hi-Res 无损音源解析、64-bit 母带 DSP 音效、KRC 逐字流光与穿透桌面歌词、120fps 欠阻尼弹性物理动效与方向性运动虚化、全链路低功耗后台守护及多应用混音/硬件线控能力，致力于提供纯粹、丝滑的个人听歌体验。",
+                text = "BreezeMusic（微风音乐）是一款纯粹、流畅的第三方「酷狗概念版」原生音乐客户端，端侧直连零中转服务器，支持无损音质播放、蝰蛇音效调音、逐字流光与桌面歌词、桌面小组件与智能车载互联，致力于提供简单好用的日常听歌体验。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 12.5.sp,
@@ -477,13 +538,12 @@ internal fun AboutAppSectionContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
-                    "端侧零后端直连",
-                    "Hi-Res 无损与母带 DSP",
-                    "KRC 逐字与桌面歌词",
-                    "120fps 弹性物理动效",
-                    "全链路低功耗架构",
-                    "M3 封面动态取色",
-                    "混音同播与耳机线控"
+                    "纯净零中转直连",
+                    "无损音质与蝰蛇音效",
+                    "逐字与桌面歌词",
+                    "智能车载与蓝牙识别",
+                    "桌面小组件",
+                    "封面动态取色"
                 ).forEach { tag ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),

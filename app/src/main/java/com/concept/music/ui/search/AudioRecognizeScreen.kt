@@ -127,6 +127,7 @@ fun AudioRecognizeScreen(
     val permissionState by AppPermissionManager.state.collectAsState()
 
     var hasLaunchedAutoStart by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
 
     val triggerStartRecognition: () -> Unit = remember(viewModel, onBeforeStartListening) {
         {
@@ -368,7 +369,7 @@ fun AudioRecognizeScreen(
                                 SectionHeaderLabel(
                                     title = "最近识曲",
                                     trailingText = "清空",
-                                    onTrailingClick = { viewModel.clearHistory() }
+                                    onTrailingClick = { showClearHistoryDialog = true }
                                 )
                             }
                             val histSongs = uiState.recentHistory.map { it.song }
@@ -493,7 +494,7 @@ fun AudioRecognizeScreen(
                             SectionHeaderLabel(
                                 title = "最近识曲",
                                 trailingText = "清空",
-                                onTrailingClick = { viewModel.clearHistory() }
+                                onTrailingClick = { showClearHistoryDialog = true }
                             )
                         }
                         val histSongs = uiState.recentHistory.map { it.song }
@@ -518,6 +519,30 @@ fun AudioRecognizeScreen(
                 }
             }
         }
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("清空识曲记录") },
+            text = { Text("确定要清空全部最近识曲历史吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        viewModel.clearHistory()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("确认清空")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 

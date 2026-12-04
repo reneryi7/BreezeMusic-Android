@@ -208,6 +208,7 @@ fun PlaylistDetailScreen(
     var isUpdatingPlaylistCover by remember { mutableStateOf(false) }
     var showEditPlaylistDialog by remember { mutableStateOf(false) }
     var showManageSheet by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
     var isSubSheetDismissing by remember { mutableStateOf(false) }
 
     val fallbackCoverPickerLauncher = rememberLauncherForActivityResult(
@@ -595,7 +596,7 @@ fun PlaylistDetailScreen(
                             }
 
                             if (isHistory && songs.isNotEmpty()) {
-                                IconButton(onClick = viewModel::clearHistory) {
+                                IconButton(onClick = { showClearHistoryDialog = true }) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "清空历史",
@@ -1452,6 +1453,30 @@ fun PlaylistDetailScreen(
                 onDismiss = { showBatchAddToPlaylistDialog = false }
             )
         }
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("清空最近播放") },
+            text = { Text("确定要清空全部最近播放记录吗？此操作无法撤销。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        viewModel.clearHistory()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("确认清空")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     // 删除自建歌单二次确认

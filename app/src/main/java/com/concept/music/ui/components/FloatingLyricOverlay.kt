@@ -284,7 +284,7 @@ fun FloatingLyricOverlay(
                                     showSettingsPanel = false
                                     showHudControls = false
                                     SystemLyricBridge.setFloatingCapsuleLocked(true)
-                                    Toast.makeText(context, "桌面歌词已锁定，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "桌面歌词已锁定，可在下拉通知栏或回到播放页解锁", Toast.LENGTH_SHORT).show()
                                 },
                                 onCyclePlayModeClick = {
                                     onCyclePlayMode()

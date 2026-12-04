@@ -218,14 +218,11 @@ fun LocalAndCloudMusicScreen(
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.LOCAL_AUDIO_IMPORT)) {
             Toast.makeText(
                 context,
-                "已在「设置 - 权限管理」中关闭本地音乐目录读取权限，请先开启",
+                "已在「设置 - 权限管理」中关闭本地音乐导入权限，请先开启",
                 Toast.LENGTH_LONG
             ).show()
-        } else if (!hasPromptedRuntimeAudioPerm && !AppPermissionManager.hasLocalAudioReadPermission(context)) {
-            hasPromptedRuntimeAudioPerm = true
-            pendingTreeActionAfterPerm = kind
-            audioPermLauncher.launch(AppPermissionManager.requiredLocalAudioRuntimePermissions())
         } else {
+            // 直接拉起系统 SAF 文件夹选择器，由系统精确授予所选目录访问权限，无需前置多余的媒体库权限弹窗
             runCatching {
                 if (kind == "music") musicFolderPickerLauncher.launch(null)
                 else lyricFolderPickerLauncher.launch(null)
@@ -434,42 +431,39 @@ fun LocalAndCloudMusicScreen(
                                             .padding(horizontal = 8.dp, vertical = 8.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                            text = "选择音乐文件夹导入",
-                                            icon = Icons.Rounded.CreateNewFolder,
-                                            iconTint = cyanAccent,
-                                            onClick = {
-                                                requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("music") }
-                                            }
-                                        )
-                                        com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                            text = "导入独立歌词目录 (.lrc/.krc)",
-                                            icon = Icons.Rounded.Lyrics,
-                                            iconTint = ConceptPrimary,
-                                            onClick = {
-                                                requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("lyric") }
-                                            }
-                                        )
-                                        if (localFolders.isNotEmpty()) {
+                                        if (activeTab == LocalCloudDefaultTab.LOCAL) {
                                             com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                text = "重新扫描全部本地目录",
-                                                icon = Icons.Rounded.Refresh,
+                                                text = "选择音乐文件夹导入",
+                                                icon = Icons.Rounded.CreateNewFolder,
+                                                iconTint = cyanAccent,
                                                 onClick = {
-                                                    requestAnimatedDismiss {
-                                                        viewModel.rescanAllLocalMusic { _, msg ->
-                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
+                                                    requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("music") }
                                                 }
                                             )
+                                            com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                text = "导入独立歌词文件夹",
+                                                icon = Icons.Rounded.Lyrics,
+                                                iconTint = ConceptPrimary,
+                                                onClick = {
+                                                    requestAnimatedDismiss { launchFolderPickerWithPermissionCheck("lyric") }
+                                                }
+                                            )
+                                            if (localFolders.isNotEmpty()) {
+                                                com.concept.music.ui.components.ConceptPopupMenuItemRow(
+                                                    text = "重新扫描本地目录",
+                                                    icon = Icons.Rounded.Refresh,
+                                                    onClick = {
+                                                        requestAnimatedDismiss {
+                                                            viewModel.rescanAllLocalMusic { _, msg ->
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
                                         }
 
                                         if (activeTab == LocalCloudDefaultTab.CLOUD && isLoggedIn) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                thickness = 0.5.dp,
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                                            )
                                             com.concept.music.ui.components.ConceptPopupMenuItemRow(
                                                 text = if (cloudLoading) "云盘同步中..." else "刷新音乐云盘",
                                                 icon = Icons.Rounded.CloudSync,
@@ -517,24 +511,25 @@ fun LocalAndCloudMusicScreen(
                                             }
                                         }
 
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .softClickable(pressScale = 0.97f, pressAlpha = 0.85f) {
-                                                    val next = !onlineLyricFallback
-                                                    requestAnimatedDismiss {
-                                                        viewModel.setLocalOnlineLyricFallback(next)
-                                                        Toast.makeText(
-                                                            context,
-                                                            if (next) "已开启本地缺歌词联网兜底匹配" else "已关闭联网歌词兜底，仅读本地歌词",
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
+                                        if (activeTab == LocalCloudDefaultTab.LOCAL) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .softClickable(pressScale = 0.97f, pressAlpha = 0.85f) {
+                                                        val next = !onlineLyricFallback
+                                                        requestAnimatedDismiss {
+                                                            viewModel.setLocalOnlineLyricFallback(next)
+                                                            Toast.makeText(
+                                                                context,
+                                                                if (next) "已开启本地缺歌词联网兜底匹配" else "已关闭联网歌词兜底，仅读本地歌词",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
                                                     }
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
                                             Icon(
                                                 imageVector = if (onlineLyricFallback) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                                 contentDescription = null,
@@ -542,13 +537,14 @@ fun LocalAndCloudMusicScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("缺歌词时自动联网匹配", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                                Text(
-                                                    text = if (onlineLyricFallback) "已开启（优先本地/内嵌歌词）" else "已关闭（仅使用本地歌词）",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("缺歌词时自动联网匹配", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                    Text(
+                                                        text = if (onlineLyricFallback) "已开启（优先本地/内嵌歌词）" else "已关闭（仅使用本地歌词）",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                     }

@@ -304,13 +304,21 @@ class DiscoverLocalCache(context: Context? = null) {
     private fun getSongList(key: String, useDedicatedFile: Boolean = false): List<Song> {
         memorySongListMap[key]?.let { return it }
         return runCatching {
-            val raw = if (useDedicatedFile && playlistCacheDir != null) {
+            val rawList: List<Song> = if (useDedicatedFile && playlistCacheDir != null) {
                 val f = playlistFileFor(key)
-                if (f != null && f.exists()) f.readText(Charsets.UTF_8) else prefs?.getString(key, null)
+                if (f != null && f.exists()) {
+                    // 流式从 BufferedReader 反序列化，避免 f.readText() 一次性分配超大 String 挤爆 Android Large Object Space (LOS) 引发 GC 卡顿
+                    f.bufferedReader(Charsets.UTF_8).use { reader ->
+                        KugouSigner.gson.fromJson<List<Song>>(reader, songListType) ?: emptyList()
+                    }
+                } else {
+                    val legacy = prefs?.getString(key, null) ?: return emptyList()
+                    KugouSigner.gson.fromJson<List<Song>>(legacy, songListType) ?: emptyList()
+                }
             } else {
-                prefs?.getString(key, null)
-            } ?: return emptyList()
-            val rawList: List<Song> = KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
+                val raw = prefs?.getString(key, null) ?: return emptyList()
+                KugouSigner.gson.fromJson<List<Song>>(raw, songListType) ?: emptyList()
+            }
             val list = rawList.map { sanitizeCachedSong(it) }
             memorySongListMap[key] = list
             list

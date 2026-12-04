@@ -566,9 +566,9 @@ object AppPermissionManager {
                 val btGranted = hasBluetoothConnectSystemPermission(context)
                 SystemPermissionGrantStatus(
                     statusLabel = if (btGranted) {
-                        "附近设备(蓝牙连接)已授权 · 完整车机列表可用"
+                        "已授权 · 设备列表可用"
                     } else {
-                        "零权限音频路由兜底中 · 授权后支持离线配对列表"
+                        "连接时自动识别 · 可授权列表"
                     },
                     isSystemGranted = btGranted,
                     actionButtonLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !btGranted) "蓝牙权限设置" else null
@@ -578,9 +578,9 @@ object AppPermissionManager {
                 val micGranted = hasMicrophoneRecordPermission(context)
                 SystemPermissionGrantStatus(
                     statusLabel = if (micGranted) {
-                        "系统麦克风权限已授权 · 听歌识曲就绪"
+                        "麦克风已授权 · 识曲就绪"
                     } else {
-                        "按需授权 · 首次使用听歌识曲时申请"
+                        "使用识曲时按需申请"
                     },
                     isSystemGranted = micGranted,
                     actionButtonLabel = "麦克风权限设置"
@@ -623,7 +623,8 @@ object AppPermissionManager {
     }
 
     /**
-     * 受「设置 - 权限管理 - 剪贴板读取与写入」开关管控的统一剪贴板写入方法
+     * 统一剪贴板写入方法：
+     * 用户主动点击「复制链接 / 复制模板 / 复制地址」属于明确主动意图，绝不因关闭「剪贴板自动读取」而误拦截。
      */
     fun copyTextToClipboard(
         context: Context,
@@ -631,14 +632,6 @@ object AppPermissionManager {
         text: String,
         toastMessage: String? = "已复制到剪贴板"
     ): Boolean {
-        if (!isPermissionEnabled(AppPermissionType.CLIPBOARD_ACCESS)) {
-            Toast.makeText(
-                context,
-                "已在「设置 - 权限管理」中关闭剪贴板读写权限",
-                Toast.LENGTH_SHORT
-            ).show()
-            return false
-        }
         return runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 ?: return false
@@ -729,11 +722,8 @@ object AppPermissionManager {
             }
             AppPermissionType.STORAGE_EXPORT,
             AppPermissionType.MUSIC_DOWNLOAD -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-                    openAllFilesAccessSettings(context)
-                } else {
-                    openAppDetailsSettings(context)
-                }
+                // 默认公共音乐目录基于系统 MediaStore 保存，无需动辄跳转高危全盘文件访问页
+                openAppDetailsSettings(context)
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
                 if (!isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {

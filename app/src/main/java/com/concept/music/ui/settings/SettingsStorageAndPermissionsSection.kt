@@ -55,6 +55,8 @@ internal fun StorageAndCacheSectionContent(
     stats: DetailedCacheStats,
     cacheLimit: AudioCacheLimit
 ) {
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsSectionCard(
             title = "存储与缓存总览",
@@ -162,19 +164,22 @@ internal fun StorageAndCacheSectionContent(
             ) {
                 Text(
                     text = "流媒体音频缓存容量上限",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
                 Text(
                     text = "${AudioCacheManager.formatSize(stats.audioBytes)} / ${cacheLimit.label}",
                     style = MaterialTheme.typography.bodySmall.copy(
                         color = ConceptAmberAccent,
                         fontWeight = FontWeight.Bold
-                    )
+                    ),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "超出设定上限时，播放器将按 LRU（最久未播放）策略自动淘汰旧音频缓存",
+                text = "超出设定上限后，播放器会自动清理最久没听过的歌曲缓存",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp
@@ -199,9 +204,10 @@ internal fun StorageAndCacheSectionContent(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 var cacheRefreshSpin by remember { mutableIntStateOf(0) }
                 Surface(
@@ -228,13 +234,8 @@ internal fun StorageAndCacheSectionContent(
                         Text("刷新统计", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ConceptPrimary)
                     }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
                 Button(
-                    onClick = {
-                        AudioCacheManager.clearCache(context) {
-                            Toast.makeText(context, "已清理全部缓存数据", Toast.LENGTH_SHORT).show()
-                        }
-                    },
+                    onClick = { showClearAllConfirm = true },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ConceptPrimary,
@@ -313,20 +314,56 @@ internal fun StorageAndCacheSectionContent(
             )
 
             CacheCategoryDetailRow(
-                title = "逐字歌词与音源直链缓存",
-                badgeText = "歌词 ${stats.lyricMemoryCount} 首 · 音源元数据 ${stats.runtimeMetaCount} 条",
+                title = "歌词与音源临时缓存",
+                badgeText = "歌词 ${stats.lyricMemoryCount} 首 · 元数据 ${stats.runtimeMetaCount} 条",
                 sizeText = AudioCacheManager.formatSize(stats.otherTempBytes),
-                description = "包含已解析的 KRC 逐字双语歌词、临时音源链接、专辑发行信息及安全验证临时文件。",
+                description = "包含已解析的逐字双语歌词、临时播放地址与专辑信息，清理后会自动重新获取。",
                 accentColor = ConceptVioletAccent,
                 icon = Icons.Rounded.Lyrics,
                 actionLabel = "清理临时",
                 onClearClick = {
                     AudioCacheManager.clearLyricAndTempCacheOnly(context) {
-                        Toast.makeText(context, "已清理歌词、音源直链与临时缓存", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已清理歌词与临时缓存", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
         }
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = conceptFloatingCardColor(),
+            title = {
+                Text("清理全部缓存？", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold))
+            },
+            text = {
+                Text(
+                    text = "将释放约 ${AudioCacheManager.formatSize(totalBytes)} 的音频流、封面图片、离线快照与临时歌词缓存。不会影响你的账号、云端歌单与本地已下载歌曲。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 19.sp
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                ConceptTonalActionButton(
+                    text = "确认清理",
+                    accentColor = ConceptCoralAccent,
+                    onClick = {
+                        showClearAllConfirm = false
+                        AudioCacheManager.clearCache(context) {
+                            Toast.makeText(context, "已清理全部缓存数据", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            }
+        )
     }
 }
 
@@ -349,6 +386,7 @@ private fun CacheLegendDot(label: String, color: Color) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CacheCategoryDetailRow(
     title: String,
@@ -383,13 +421,18 @@ private fun CacheCategoryDetailRow(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = accentColor.copy(alpha = 0.14f)
@@ -399,17 +442,18 @@ private fun CacheCategoryDetailRow(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = accentColor,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                             )
                         }
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
-                    )
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -518,15 +562,15 @@ internal fun PermissionsSectionContent(
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
-                                        text = if (restrictedCount == 0) {
-                                            "当前已启用全部 $totalCount 项权限 · 所有功能正常可用"
+                                        text = if (coreDisabledCount == 0) {
+                                            "核心权限运行正常 · 共 $totalCount 项透明可控"
                                         } else {
-                                            "已启用 $enabledCount / $totalCount 项 · 已自主关闭 $restrictedCount 项权限"
+                                            "已关闭 $coreDisabledCount 项核心权限 · 可随时一键恢复"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (restrictedCount == 0) ConceptMintAccent else ConceptAmberAccent
+                                        color = if (coreDisabledCount == 0) ConceptMintAccent else ConceptAmberAccent
                                     )
                                 }
                             }
@@ -616,13 +660,47 @@ internal fun PermissionsSectionContent(
             }
         }
 
-        // 2. 逐项权限公开说明与独立开关卡片（平板端自动隐藏手机专属车载蓝牙项，保持大屏界面纯净）
-        val visiblePermissionTypes = remember {
-            AppPermissionType.entries.filter { perm ->
+        // 2. 分组清晰展示：系统授权权限 vs 应用内隐私与功能开关（平板端自动隐藏手机专属车载蓝牙项）
+        val systemAuthGroup = remember {
+            listOf(
+                AppPermissionType.NOTIFICATION_MEDIA,
+                AppPermissionType.SYSTEM_OVERLAY,
+                AppPermissionType.LOCAL_AUDIO_IMPORT,
+                AppPermissionType.STORAGE_EXPORT,
+                AppPermissionType.BLUETOOTH_CAR_INTERCONNECT,
+                AppPermissionType.MICROPHONE_RECOGNITION,
+                AppPermissionType.BACKGROUND_GUARDIAN
+            ).filter { perm ->
                 !(BuildConfig.IS_TABLET_FLAVOR && perm == AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)
             }
         }
-        visiblePermissionTypes.forEach { permType ->
+        val appControlGroup = remember {
+            listOf(
+                AppPermissionType.MUSIC_DOWNLOAD,
+                AppPermissionType.CLIPBOARD_ACCESS,
+                AppPermissionType.AUDIO_HARDWARE,
+                AppPermissionType.MOTION_ORIENTATION,
+                AppPermissionType.NETWORK_ACCESS
+            )
+        }
+
+        SettingsGroupHeader(title = "系统授权与常用权限")
+        systemAuthGroup.forEach { permType ->
+            val isEnabled = permissionState.isEnabled(permType)
+            val systemGrant = remember(permType, refreshTick, isEnabled) {
+                AppPermissionManager.querySystemGrantStatus(context, permType)
+            }
+            PermissionDisclosureCard(
+                type = permType,
+                enabled = isEnabled,
+                systemGrant = systemGrant,
+                onCheckedChange = { onTogglePermission(permType, it) },
+                onOpenSystemSetting = { AppPermissionManager.openSystemPermissionSetting(context, permType) }
+            )
+        }
+
+        SettingsGroupHeader(title = "隐私与可选功能总闸")
+        appControlGroup.forEach { permType ->
             val isEnabled = permissionState.isEnabled(permType)
             val systemGrant = remember(permType, refreshTick, isEnabled) {
                 AppPermissionManager.querySystemGrantStatus(context, permType)
@@ -762,7 +840,10 @@ private fun PermissionDisclosureCard(
                                     },
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .widthIn(max = 175.dp)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }

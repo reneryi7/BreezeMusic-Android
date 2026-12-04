@@ -1,5 +1,6 @@
 package com.concept.music.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -346,6 +347,7 @@ internal fun SpeedPitchDialog(
     onDismiss: () -> Unit
 ) {
     val speedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+    var showPitchControls by remember { mutableStateOf(abs(pitch - 1.0f) > 0.01f || linkPitchToSpeed) }
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -383,7 +385,7 @@ internal fun SpeedPitchDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Speed, contentDescription = null, tint = ConceptPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("倍速与变调", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = textPrimary)
+                        Text("播放倍速", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = textPrimary)
                     }
                     IconButton(onClick = requestDismiss, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = textSecondary, modifier = Modifier.size(18.dp))
@@ -436,48 +438,79 @@ internal fun SpeedPitchDialog(
                     }
                 }
 
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("音频音调", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${String.format(Locale.getDefault(), "%.2f", pitch)}x",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ConceptPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Slider(
-                        value = pitch,
-                        onValueChange = onSetPitch,
-                        enabled = !linkPitchToSpeed,
-                        valueRange = 0.5f..2.0f,
-                        steps = 14,
-                        colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
-                    )
-                }
-
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .softClickable { showPitchControls = !showPitchControls }
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("变速联动变调", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "音调随倍速同步升降，还原黑胶变速听感",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Switch(
-                        checked = linkPitchToSpeed,
-                        onCheckedChange = onSetLinkPitch,
-                        colors = SwitchDefaults.colors(checkedThumbColor = ConceptPrimary)
+                    Text(
+                        text = if (abs(pitch - 1.0f) > 0.01f || linkPitchToSpeed) {
+                            "独立变调调节（当前 ${String.format(Locale.getDefault(), "%.2f", pitch)}x）"
+                        } else {
+                            "更多调节：音调与黑胶变速"
+                        },
+                        color = ConceptPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
+                    Icon(
+                        imageVector = if (showPitchControls) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showPitchControls) "收起" else "展开",
+                        tint = ConceptPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showPitchControls) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("音频音调", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "${String.format(Locale.getDefault(), "%.2f", pitch)}x",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ConceptPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Slider(
+                                value = pitch,
+                                onValueChange = onSetPitch,
+                                enabled = !linkPitchToSpeed,
+                                valueRange = 0.5f..2.0f,
+                                steps = 14,
+                                colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("变速联动变调", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "音调随倍速同步升降，还原黑胶变速听感",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = linkPitchToSpeed,
+                                onCheckedChange = onSetLinkPitch,
+                                colors = SwitchDefaults.colors(checkedThumbColor = ConceptPrimary)
+                            )
+                        }
+                    }
                 }
 
                 Row(

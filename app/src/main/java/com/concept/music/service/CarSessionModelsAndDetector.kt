@@ -22,8 +22,8 @@ enum class CarCabinAcousticMode(
 ) {
     DRIVER_SWEET_SPOT(
         label = "主驾皇帝位",
-        shortBadge = "主驾皇帝位",
-        subtitle = "左声道 2.25ms 先导微延迟 + 右侧声压补偿 + 仪表台声像抬升 + 胎噪低频补偿",
+        shortBadge = "主驾居中",
+        subtitle = "人声向驾驶位聚拢，行车降噪更清晰，适合单人驾车",
         leftItdDelayMs = 2.25f,
         rightDistanceTrimDb = 1.40f,
         stageLiftDb = 2.60f,
@@ -33,8 +33,8 @@ enum class CarCabinAcousticMode(
     ),
     FULL_CABIN_SURROUND(
         label = "全车均衡环绕",
-        shortBadge = "全车环绕",
-        subtitle = "四座对称宽广声场 + 仪表台声像抬升 + 行车胎噪低频补偿，适合多人同乘",
+        shortBadge = "全车均衡",
+        subtitle = "前后排听感对称自然，人声清亮，适合多人同乘",
         leftItdDelayMs = 0f,
         rightDistanceTrimDb = 0f,
         stageLiftDb = 2.40f,
@@ -44,8 +44,8 @@ enum class CarCabinAcousticMode(
     ),
     CAR_SUBWOOFER(
         label = "车载重低音炮",
-        shortBadge = "重低音炮",
-        subtitle = "强化 60Hz 深沉胸腔共鸣与鼓点弹性 + 235Hz 车门内饰防共振净空",
+        shortBadge = "低音增强",
+        subtitle = "增强鼓点与低音弹性，同时减少车门闷响共振",
         leftItdDelayMs = 0f,
         rightDistanceTrimDb = 0f,
         stageLiftDb = 1.80f,
@@ -56,7 +56,7 @@ enum class CarCabinAcousticMode(
     DIRECT_BYPASS(
         label = "原车音响直通",
         shortBadge = "原音直通",
-        subtitle = "零附加车载滤波染色，交由原厂高端多路功放原生解码",
+        subtitle = "不加额外调音染色，直接交给原厂音响处理",
         leftItdDelayMs = 0f,
         rightDistanceTrimDb = 0f,
         stageLiftDb = 0f,
@@ -82,8 +82,26 @@ enum class CarDeviceClassification {
     IGNORED_NON_CAR
 }
 
+/**
+ * 蓝牙外设四类智能自动识别类型（无感区分车机、耳机、音箱与手表，各自给出恰当响应）：
+ * - CAR_AUDIO：自动进入车载模式（座舱声学 + 导航不打断 + 方向盘直通 + 中控歌词）
+ * - HEADPHONE_EARBUD：保持日常音效 + 支持蓝牙耳机自动续播/断开暂停 + 支持蓝牙设备歌词
+ * - BLUETOOTH_SPEAKER：保持日常音效 + 默认不突兀自动播放 + 支持带屏音箱蓝牙歌词
+ * - WATCH_WEARABLE：静默不抢自动播放、不误弹车机 + 支持手表媒体卡片同步歌词
+ */
+enum class BluetoothAudioDeviceCategory(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    CAR_AUDIO("车载音响", "车机", "自动开启车载音效、导航不打断与中控歌词"),
+    HEADPHONE_EARBUD("蓝牙耳机", "耳机", "保持日常音效、支持插拔控播与蓝牙歌词"),
+    BLUETOOTH_SPEAKER("蓝牙音箱", "音箱", "保持日常音效、防止通电误播、支持蓝牙歌词"),
+    WATCH_WEARABLE("智能手表 / 手环", "手表", "静默不触发自动播与车载模式")
+}
+
 enum class CarInterludeStyle(val label: String, val subtitle: String) {
-    BREATHING_NOTES("♪  •••  ♪ 音符呼吸", "超过 5 秒器乐间奏时优雅展示呼吸音符，防止车机屏幕空白塌陷"),
+    BREATHING_NOTES("♪  •••  ♪ 音符呼吸", "超过 5 秒器乐间奏时展示柔和音符，避免屏幕空白"),
     SONG_TITLE_NOTES("♪  歌名  ♪", "超过 5 秒器乐间奏时展示带音符的歌曲原名")
 }
 
@@ -93,8 +111,18 @@ data class CarBluetoothDeviceRecord(
     @SerializedName("displayName") val displayName: String = "",
     @SerializedName("macAddress") val macAddress: String = "",
     @SerializedName("classification") val classification: CarDeviceClassification = CarDeviceClassification.IGNORED_NON_CAR,
+    @SerializedName("preferredCategory") val preferredCategory: BluetoothAudioDeviceCategory? = null,
     @SerializedName("updatedAtMs") val updatedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    fun resolvedCategory(): BluetoothAudioDeviceCategory {
+        preferredCategory?.let { return it }
+        return if (classification == CarDeviceClassification.CONFIRMED_CAR) {
+            BluetoothAudioDeviceCategory.CAR_AUDIO
+        } else {
+            BluetoothAudioDeviceCategory.HEADPHONE_EARBUD
+        }
+    }
+}
 
 @Immutable
 data class PendingCarPromptCandidate(
@@ -109,7 +137,13 @@ data class ConnectedBluetoothAudioSink(
     val deviceKey: String,
     val displayName: String,
     val macAddress: String = "",
-    val isHardwareCarAudioClass: Boolean = false
+    val isHardwareCarAudioClass: Boolean = false,
+    val deviceCategory: BluetoothAudioDeviceCategory = if (isHardwareCarAudioClass) {
+        BluetoothAudioDeviceCategory.CAR_AUDIO
+    } else {
+        BluetoothAudioDeviceCategory.HEADPHONE_EARBUD
+    },
+    val isScoOnly: Boolean = false
 )
 
 /**
@@ -158,6 +192,8 @@ data class CarInterconnectState(
     val isCarModeActive: Boolean = false,
     val activeConnectionSource: CarConnectionSource = CarConnectionSource.NONE,
     val activeCarDeviceName: String = "",
+    val activeBluetoothDeviceName: String = "",
+    val activeBluetoothCategory: BluetoothAudioDeviceCategory? = null,
     val manualPreviewActive: Boolean = false,
     val pendingPromptCandidate: PendingCarPromptCandidate? = null,
     val currentBluetoothSinks: List<ConnectedBluetoothAudioSink> = emptyList(),
@@ -180,28 +216,42 @@ data class CarInterconnectState(
 private val CAR_WORD_SPLIT_REGEX = Regex("[^a-z0-9\\u4e00-\\u9fa5]+")
 private val MAC_ADDRESS_REGEX = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
-// 明确的耳机/个人穿戴设备排除词库（优先排除，绝不误弹车机提示）
+// 智能手表/手环词库（最高优先级防误判）
+private val WATCH_WEARABLE_KEYWORDS = listOf(
+    "watch", "band", "mi band", "smartwatch", "garmin", "fitbit", "amazfit",
+    "gt 2", "gt 3", "gt 4", "gt 5", "gt2", "gt3", "gt4", "gt5",
+    "手表", "手环", "腕表", "eyewear", "智能眼镜"
+)
+
+// 蓝牙音箱/家庭音响词库（防止误当车机或通电突兀自动播）
+private val SPEAKER_KEYWORDS = listOf(
+    "speaker", "soundbar", "soundlink", "sound joy", "sound x", "homepod", "echo dot",
+    "jbl", "marshall", "harman", "kardon", "bose sound", "sonos", "b&o", "beosound", "beoplay",
+    "小爱音箱", "小爱同学", "天猫精灵", "小度", "音箱", "音响", "低音炮"
+)
+
+// 明确的耳机/个人穿戴设备排除词库（优先排除，绝不误判车机）
 private val HEADPHONE_EXCLUSION_KEYWORDS = listOf(
     "airpods", "earpods", "galaxy buds", "buds pro", "buds2", "buds3", "buds fe", "buds live",
     "freebuds", "freelace", "enco", "flipbuds", "redmi buds", "xiaomi buds", "vivo tws", "iqoo tws",
     "wh-1000x", "wf-1000x", "linkbuds", "wi-1000x", "ult wear",
-    "quietcomfort", "bose qc", "bose 700", "soundlink", "soundwear",
+    "quietcomfort", "bose qc", "bose 700", "soundwear",
     "beats", "powerbeats", "solo3", "solo4", "studio3", "studio pro",
     "sennheiser", "momentum", "accentum", "shokz", "aftershokz", "openrun", "openfit", "openswim",
     "nothing ear", "cmf buds", "edifier", "漫步者", "jabra", "anker", "soundcore", "space a40", "liberty ",
     "fiio", "moondrop", "水月雨", "hiby", "shure", "akg ", "marshall major", "marshall minor", "marshall motif",
-    "headphone", "earphone", "earbud", "headset", "neckband", "耳机", "骨传导", "watch", "手表", "手环"
+    "headphone", "earphone", "earbud", "headset", "neckband", "耳机", "骨传导"
 )
 
-// 主流原厂车机、后装中控与车载蓝牙模块特征词库
+// 高纯度主流原厂车机、后装中控与车载蓝牙模块特征词库（已剔除容易误伤家用音箱的宽泛词如 huawei / mini / sync）
 private val CAR_BLUETOOTH_KEYWORDS = listOf(
     "car audio", "car multimedia", "car bt", "carkit", "car kit", "carplay", "my car", "my_car", "my-car",
-    "handsfree", "hands-free", "hft", "uconnect", "sync", "mylink", "intellilink", "entune", "carwings",
-    "mb bluetooth", "mercedes", "bmw", "mini ", "audi", "vw ", "volkswagen", "porsche", "skoda",
+    "handsfree", "hands-free", "hft", "uconnect", "ford sync", "mylink", "intellilink", "entune", "carwings",
+    "mb bluetooth", "mercedes", "bmw", "mini cooper", "audi", "vw ", "volkswagen", "porsche", "skoda",
     "toyota", "lexus", "honda", "acura", "nissan", "infiniti", "mazda", "subaru", "mitsubishi", "suzuki",
     "tesla", "byd", "dilink", "仰望", "腾势", "denza", "方程豹",
     "geely", "吉利", "lynk", "领克", "zeekr", "极氪", "flyme auto", "polestar", "volvo",
-    "xiaomi su", "xiaomi yu", "小米汽车", "huawei", "hicar", "aito", "问界", "智界", "享界", "尊界", "harmonyos cockpit",
+    "xiaomi su", "xiaomi yu", "小米汽车", "huawei hicar", "huawei car", "hicar", "aito", "问界", "智界", "享界", "尊界", "harmonyos cockpit",
     "li auto", "理想", "nio", "蔚来", "onvo", "乐道", "xpeng", "小鹏", "leapmotor", "零跑", "avatr", "阿维塔", "deepal", "深蓝",
     "changan", "长安", "gac", "广汽", "aion", "埃安", "trumpchi", "传祺", "chery", "奇瑞", "icar", "星途", "捷途",
     "haval", "哈弗", "tank", "坦克", "wey", "魏牌", "ora", "欧拉", "great wall", "roewe", "荣威", "mg ", "名爵",
@@ -211,31 +261,61 @@ private val CAR_BLUETOOTH_KEYWORDS = listOf(
     "pioneer", "kenwood", "alpine", "jvc ", "sony xav", "车载", "车机", "行车", "汽车"
 )
 
+internal fun classifyBluetoothDeviceCategoryImpl(
+    displayName: String,
+    isHardwareCarAudioClass: Boolean = false,
+    isHardwareSpeakerClass: Boolean = false,
+    isHardwareWatchClass: Boolean = false,
+    isScoOnly: Boolean = false
+): Pair<BluetoothAudioDeviceCategory, String> {
+    val normalized = displayName.trim().lowercase(Locale.ROOT)
+    // 1. 穿戴/手表优先判定（防手表误自动播放/误判车机）
+    if (isHardwareWatchClass || WATCH_WEARABLE_KEYWORDS.any { normalized.contains(it) }) {
+        return BluetoothAudioDeviceCategory.WATCH_WEARABLE to "智能穿戴设备"
+    }
+    if (isScoOnly && !isHardwareCarAudioClass) {
+        return BluetoothAudioDeviceCategory.WATCH_WEARABLE to "仅通话信道外设"
+    }
+    // 2. 明确耳机词库（除非硬件码严格为 AUDIO_VIDEO_CAR_AUDIO）
+    if (!isHardwareCarAudioClass && HEADPHONE_EXCLUSION_KEYWORDS.any { normalized.contains(it) }) {
+        return BluetoothAudioDeviceCategory.HEADPHONE_EARBUD to "蓝牙耳机"
+    }
+    // 3. 明确音箱词库（如 HUAWEI Sound Joy / HomePod mini / JBL）
+    if (!isHardwareCarAudioClass && SPEAKER_KEYWORDS.any { normalized.contains(it) }) {
+        return BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER to "蓝牙音箱"
+    }
+    // 4. 硬件严格车机类别码（AUDIO_VIDEO_CAR_AUDIO / TYPE_BUS）
+    if (isHardwareCarAudioClass) {
+        return BluetoothAudioDeviceCategory.CAR_AUDIO to "车载音响硬件"
+    }
+    // 5. 高纯度车机名称/词根匹配
+    if (normalized.isNotBlank()) {
+        val wordTokens = normalized.split(CAR_WORD_SPLIT_REGEX).filter { it.isNotBlank() }
+        if ("car" in wordTokens || "auto" in wordTokens || "vehicle" in wordTokens || "multimedia" in wordTokens) {
+            return BluetoothAudioDeviceCategory.CAR_AUDIO to "车载蓝牙特征"
+        }
+        val matchedBrand = CAR_BLUETOOTH_KEYWORDS.firstOrNull { kw -> normalized.contains(kw) }
+        if (matchedBrand != null) {
+            return BluetoothAudioDeviceCategory.CAR_AUDIO to "车型/车机 ($matchedBrand)"
+        }
+    }
+    // 6. 硬件音箱类别码
+    if (isHardwareSpeakerClass) {
+        return BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER to "蓝牙音箱硬件"
+    }
+    // 7. 其余标准媒体蓝牙设备默认归为蓝牙耳机（保守不打扰，支持手动一键切换）
+    return BluetoothAudioDeviceCategory.HEADPHONE_EARBUD to "通用蓝牙音频"
+}
+
 internal fun CarSessionManager.isSuspectedCarDeviceImpl(
     displayName: String,
     isHardwareCarAudioClass: Boolean = false
 ): Pair<Boolean, String> {
-    val normalized = displayName.trim().lowercase(Locale.ROOT)
-    if (normalized.isBlank()) {
-        return if (isHardwareCarAudioClass) true to "蓝牙车载音频设备类别 (CAR_AUDIO)" else false to ""
-    }
-    val hitExclusion = HEADPHONE_EXCLUSION_KEYWORDS.firstOrNull { kw -> normalized.contains(kw) }
-    if (hitExclusion != null && !isHardwareCarAudioClass) {
-        return false to ""
-    }
-    if (isHardwareCarAudioClass) {
-        return true to "蓝牙车载音响硬件类别码 (CAR_AUDIO)"
-    }
-    // 精确单词匹配（如 "car" / "auto" 防止误伤普通词根如 "card" / "cartoon"）
-    val wordTokens = normalized.split(CAR_WORD_SPLIT_REGEX).filter { it.isNotBlank() }
-    if ("car" in wordTokens || "auto" in wordTokens || "vehicle" in wordTokens || "multimedia" in wordTokens) {
-        return true to "车载蓝牙名称特征"
-    }
-    val matchedBrand = CAR_BLUETOOTH_KEYWORDS.firstOrNull { kw -> normalized.contains(kw) }
-    if (matchedBrand != null) {
-        return true to "匹配车型/车机特征 ($matchedBrand)"
-    }
-    return false to ""
+    val (cat, reason) = classifyBluetoothDeviceCategoryImpl(
+        displayName = displayName,
+        isHardwareCarAudioClass = isHardwareCarAudioClass
+    )
+    return if (cat == BluetoothAudioDeviceCategory.CAR_AUDIO) true to reason else false to ""
 }
 
 internal fun CarSessionManager.normalizeDeviceKeyImpl(macAddress: String?, displayName: String): String {
@@ -274,6 +354,7 @@ internal fun CarSessionManager.sanitizeKnownDeviceRecord(rec: CarBluetoothDevice
         displayName = rawName.ifBlank { rawMac.ifBlank { "车载蓝牙设备" } },
         macAddress = rawMac,
         classification = rawClass,
+        preferredCategory = rec.preferredCategory,
         updatedAtMs = if (rec.updatedAtMs > 0L) rec.updatedAtMs else System.currentTimeMillis()
     )
 }

@@ -78,6 +78,50 @@ object CarSessionManager {
     fun isSuspectedCarDevice(displayName: String, isHardwareCarAudioClass: Boolean = false): Pair<Boolean, String> =
         isSuspectedCarDeviceImpl(displayName, isHardwareCarAudioClass)
 
+    fun classifyBluetoothDevice(
+        displayName: String,
+        isHardwareCarAudioClass: Boolean = false,
+        isHardwareSpeakerClass: Boolean = false,
+        isHardwareWatchClass: Boolean = false,
+        isScoOnly: Boolean = false
+    ): BluetoothAudioDeviceCategory = classifyBluetoothDeviceCategoryImpl(
+        displayName = displayName,
+        isHardwareCarAudioClass = isHardwareCarAudioClass,
+        isHardwareSpeakerClass = isHardwareSpeakerClass,
+        isHardwareWatchClass = isHardwareWatchClass,
+        isScoOnly = isScoOnly
+    ).first
+
+    fun resolveEffectiveCategoryForSink(sink: ConnectedBluetoothAudioSink): BluetoothAudioDeviceCategory {
+        val matched = _state.value.knownDevices.firstOrNull { matchesDeviceRecord(it, sink) }
+        if (matched != null) {
+            return matched.resolvedCategory()
+        }
+        return if (sink.isHardwareCarAudioClass) {
+            BluetoothAudioDeviceCategory.CAR_AUDIO
+        } else {
+            classifyBluetoothDevice(
+                displayName = sink.displayName,
+                isHardwareCarAudioClass = sink.isHardwareCarAudioClass,
+                isScoOnly = sink.isScoOnly
+            ).let { auto ->
+                if (sink.deviceCategory != BluetoothAudioDeviceCategory.HEADPHONE_EARBUD) sink.deviceCategory else auto
+            }
+        }
+    }
+
+    fun hasConnectedBluetoothHeadphone(): Boolean {
+        return _state.value.currentBluetoothSinks.any { sink ->
+            !sink.isScoOnly && resolveEffectiveCategoryForSink(sink) == BluetoothAudioDeviceCategory.HEADPHONE_EARBUD
+        }
+    }
+
+    fun hasConnectedBluetoothMediaOrCarDevice(): Boolean {
+        val st = _state.value
+        if (st.isCarModeActive) return true
+        return st.currentBluetoothSinks.isNotEmpty()
+    }
+
     fun normalizeDeviceKey(macAddress: String?, displayName: String): String =
         normalizeDeviceKeyImpl(macAddress, displayName)
 
@@ -352,6 +396,7 @@ object CarSessionManager {
         }
 
         val result = LinkedHashMap<String, ConnectedBluetoothAudioSink>()
+        val mediaTypesByKey = HashMap<String, Boolean>()
         for (dev in rawOutputs) {
             if (!dev.isSink) continue
             val isBtType = PlaybackService.isBluetoothAudioDeviceType(dev.type) ||
@@ -377,22 +422,43 @@ object CarSessionManager {
                 if (canUseBtApi) matchedBtDev?.address?.trim().orEmpty() else ""
             }.getOrNull().orEmpty().ifBlank { rawAddress }
 
-            val isCarClass = if (canUseBtApi && matchedBtDev != null) {
-                runCatching {
-                    val devCls = matchedBtDev.bluetoothClass?.deviceClass
-                    devCls == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO ||
-                        devCls == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE
-                }.getOrDefault(false)
-            } else {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dev.type == AudioDeviceInfo.TYPE_BUS
-            }
+            val devCls = if (canUseBtApi && matchedBtDev != null) {
+                runCatching { matchedBtDev.bluetoothClass?.deviceClass }.getOrNull()
+            } else null
+            val majorCls = if (canUseBtApi && matchedBtDev != null) {
+                runCatching { matchedBtDev.bluetoothClass?.majorDeviceClass }.getOrNull()
+            } else null
+
+            // 严格仅将 AUDIO_VIDEO_CAR_AUDIO / TYPE_BUS 视为硬件车机（彻底剔除误伤普通耳机的 AUDIO_VIDEO_HANDSFREE）
+            val isCarClass = devCls == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dev.type == AudioDeviceInfo.TYPE_BUS)
+            val isSpeakerClass = devCls == BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER ||
+                devCls == BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO ||
+                devCls == BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            val isWatchClass = majorCls == BluetoothClass.Device.Major.WEARABLE ||
+                devCls == BluetoothClass.Device.WEARABLE_WRIST_WATCH
 
             val key = normalizeDeviceKey(resolvedMac, resolvedName)
+            val isMediaChannel = dev.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            val hadMedia = mediaTypesByKey[key] == true || isMediaChannel
+            mediaTypesByKey[key] = hadMedia
+            val isScoOnlyNow = !hadMedia
+            val (detectedCategory, _) = classifyBluetoothDeviceCategoryImpl(
+                displayName = resolvedName,
+                isHardwareCarAudioClass = isCarClass,
+                isHardwareSpeakerClass = isSpeakerClass,
+                isHardwareWatchClass = isWatchClass,
+                isScoOnly = isScoOnlyNow
+            )
+
             result[key] = ConnectedBluetoothAudioSink(
                 deviceKey = key,
                 displayName = resolvedName,
                 macAddress = resolvedMac,
-                isHardwareCarAudioClass = isCarClass
+                isHardwareCarAudioClass = isCarClass,
+                deviceCategory = detectedCategory,
+                isScoOnly = isScoOnlyNow
             )
         }
         return result.values.toList()
@@ -421,14 +487,25 @@ object CarSessionManager {
                     return@mapNotNull null
                 }
                 val devCls = runCatching { dev.bluetoothClass?.deviceClass }.getOrNull()
-                val isCarCls = devCls == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO ||
-                    devCls == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE
+                val isCarCls = devCls == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO
+                val isSpkCls = devCls == BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER ||
+                    devCls == BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO ||
+                    devCls == BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO
+                val isWatchCls = majorCls == BluetoothClass.Device.Major.WEARABLE ||
+                    devCls == BluetoothClass.Device.WEARABLE_WRIST_WATCH
                 val display = name.ifBlank { mac }
+                val (detectedCat, _) = classifyBluetoothDeviceCategoryImpl(
+                    displayName = display,
+                    isHardwareCarAudioClass = isCarCls,
+                    isHardwareSpeakerClass = isSpkCls,
+                    isHardwareWatchClass = isWatchCls
+                )
                 ConnectedBluetoothAudioSink(
                     deviceKey = normalizeDeviceKey(mac, display),
                     displayName = display,
                     macAddress = mac,
-                    isHardwareCarAudioClass = isCarCls
+                    isHardwareCarAudioClass = isCarCls,
+                    deviceCategory = detectedCat
                 )
             }.sortedWith(
                 compareByDescending<ConnectedBluetoothAudioSink> { it.isHardwareCarAudioClass }
@@ -475,53 +552,42 @@ object CarSessionManager {
             temporarilyDismissedProjection = false
         }
 
-        val confirmedSink = if (AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)) {
+        // 同步更新当前活跃的普通蓝牙音频设备摘要（供设置页「当前音频设备」卡片直观展示与一键纠偏）
+        val primaryBtSink = cur.currentBluetoothSinks.firstOrNull { !it.isScoOnly }
+            ?: cur.currentBluetoothSinks.firstOrNull()
+        val resolvedActiveBtCategory = primaryBtSink?.let { resolveEffectiveCategoryForSink(it) }
+        val resolvedActiveBtName = primaryBtSink?.displayName.orEmpty()
+        if (cur.activeBluetoothCategory != resolvedActiveBtCategory ||
+            cur.activeBluetoothDeviceName != resolvedActiveBtName
+        ) {
+            _state.update {
+                it.copy(
+                    activeBluetoothCategory = resolvedActiveBtCategory,
+                    activeBluetoothDeviceName = resolvedActiveBtName
+                )
+            }
+        }
+
+        // 无感自动识别车机：优先命中用户已确认车机，其次高置信度自动识别的 CAR_AUDIO（且未被用户标记为非车机）直接自动进入车载模式，
+        // 彻底告别每次连车还要弹窗确认或手动折腾白名单的繁琐流程
+        val autoOrConfirmedCarSink = if (AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)) {
             cur.currentBluetoothSinks.firstOrNull { sink ->
-                val matchedRecord = cur.knownDevices.firstOrNull { rec ->
-                    rec.classification == CarDeviceClassification.CONFIRMED_CAR && matchesDeviceRecord(rec, sink)
+                val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
+                val isCarTarget = when {
+                    matchedRecord != null -> matchedRecord.resolvedCategory() == BluetoothAudioDeviceCategory.CAR_AUDIO
+                    else -> resolveEffectiveCategoryForSink(sink) == BluetoothAudioDeviceCategory.CAR_AUDIO
                 }
-                matchedRecord != null &&
+                isCarTarget &&
                     sink.deviceKey !in temporarilyDismissedBluetoothKeys &&
-                    matchedRecord.deviceKey !in temporarilyDismissedBluetoothKeys
+                    (matchedRecord == null || matchedRecord.deviceKey !in temporarilyDismissedBluetoothKeys)
             }
         } else null
 
         val effectiveProjectionPkg = if (temporarilyDismissedProjection) null else projectionPkg
         val effectiveUiModeCar = isUiModeCar && !temporarilyDismissedProjection
 
-        // 计算是否需要弹出首次疑似车载蓝牙询问卡
-        val nextPrompt: PendingCarPromptCandidate? = if (
-            effectiveProjectionPkg == null &&
-            !effectiveUiModeCar &&
-            confirmedSink == null &&
-            !cur.manualPreviewActive &&
-            AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)
-        ) {
-            cur.currentBluetoothSinks.firstNotNullOfOrNull { sink ->
-                val alreadyDecided = cur.knownDevices.any { rec -> matchesDeviceRecord(rec, sink) }
-                if (alreadyDecided) {
-                    null
-                } else {
-                    val (suspected, reason) = isSuspectedCarDevice(
-                        displayName = sink.displayName,
-                        isHardwareCarAudioClass = sink.isHardwareCarAudioClass
-                    )
-                    if (suspected) {
-                        PendingCarPromptCandidate(
-                            deviceKey = sink.deviceKey,
-                            displayName = sink.displayName,
-                            macAddress = sink.macAddress,
-                            matchedReason = reason
-                        )
-                    } else null
-                }
-            }
-        } else {
-            null
-        }
-
         val (targetSource, targetDeviceName) = when {
-            confirmedSink != null -> CarConnectionSource.CONFIRMED_BLUETOOTH to confirmedSink.displayName
+            autoOrConfirmedCarSink != null -> CarConnectionSource.CONFIRMED_BLUETOOTH to autoOrConfirmedCarSink.displayName
             effectiveProjectionPkg != null -> CarConnectionSource.PROJECTION_HOST to resolveFriendlyHostName(effectiveProjectionPkg)
             effectiveUiModeCar -> CarConnectionSource.PROJECTION_HOST to "车载系统投屏"
             cur.manualPreviewActive -> CarConnectionSource.MANUAL_PREVIEW to "车载声学预览"
@@ -542,7 +608,7 @@ object CarSessionManager {
                 onTriggerCarAutoPlayCallback?.invoke(context)
             }
         } else {
-            deactivateCarSessionInternal(clearManualPreview = false, nextPrompt = nextPrompt)
+            deactivateCarSessionInternal(clearManualPreview = false, nextPrompt = null)
         }
     }
 
@@ -744,14 +810,19 @@ object CarSessionManager {
         )
     }
 
-    fun setDeviceClassification(
+    fun setDeviceCategory(
         context: Context?,
         deviceKey: String,
         displayName: String,
         macAddress: String = "",
-        classification: CarDeviceClassification,
+        category: BluetoothAudioDeviceCategory,
         triggerAutoPlayIfEligible: Boolean = false
     ) {
+        val classification = if (category == BluetoothAudioDeviceCategory.CAR_AUDIO) {
+            CarDeviceClassification.CONFIRMED_CAR
+        } else {
+            CarDeviceClassification.IGNORED_NON_CAR
+        }
         val normalizedKey = deviceKey.ifBlank { normalizeDeviceKey(macAddress, displayName) }
         if (classification == CarDeviceClassification.CONFIRMED_CAR) {
             temporarilyDismissedBluetoothKeys.remove(normalizedKey)
@@ -761,9 +832,10 @@ object CarSessionManager {
         }
         val newRecord = CarBluetoothDeviceRecord(
             deviceKey = normalizedKey,
-            displayName = displayName.trim().ifBlank { "车载蓝牙设备" },
+            displayName = displayName.trim().ifBlank { "蓝牙音频设备" },
             macAddress = macAddress.trim(),
             classification = classification,
+            preferredCategory = category,
             updatedAtMs = System.currentTimeMillis()
         )
         val updatedList = buildList {
@@ -780,6 +852,47 @@ object CarSessionManager {
             context = context,
             newlyAddedBluetooth = triggerAutoPlayIfEligible && classification == CarDeviceClassification.CONFIRMED_CAR,
             isInitialBoot = false
+        )
+    }
+
+    fun markActiveCarDeviceAsNonCar(context: Context?, fallbackCategory: BluetoothAudioDeviceCategory = BluetoothAudioDeviceCategory.HEADPHONE_EARBUD) {
+        val cur = _state.value
+        val activeSink = cur.currentBluetoothSinks.firstOrNull {
+            resolveEffectiveCategoryForSink(it) == BluetoothAudioDeviceCategory.CAR_AUDIO
+        } ?: cur.currentBluetoothSinks.firstOrNull()
+        if (activeSink != null) {
+            setDeviceCategory(
+                context = context,
+                deviceKey = activeSink.deviceKey,
+                displayName = activeSink.displayName,
+                macAddress = activeSink.macAddress,
+                category = fallbackCategory
+            )
+        } else {
+            disconnectCurrentCarSessionTemporarily(context)
+        }
+    }
+
+    fun setDeviceClassification(
+        context: Context?,
+        deviceKey: String,
+        displayName: String,
+        macAddress: String = "",
+        classification: CarDeviceClassification,
+        triggerAutoPlayIfEligible: Boolean = false
+    ) {
+        val category = if (classification == CarDeviceClassification.CONFIRMED_CAR) {
+            BluetoothAudioDeviceCategory.CAR_AUDIO
+        } else {
+            BluetoothAudioDeviceCategory.HEADPHONE_EARBUD
+        }
+        setDeviceCategory(
+            context = context,
+            deviceKey = deviceKey,
+            displayName = displayName,
+            macAddress = macAddress,
+            category = category,
+            triggerAutoPlayIfEligible = triggerAutoPlayIfEligible
         )
     }
 
@@ -821,12 +934,15 @@ object CarSessionManager {
             _state.update { it.copy(manualPreviewActive = false) }
         }
         cur.currentBluetoothSinks.forEach { sink ->
-            val matchedRecord = cur.knownDevices.firstOrNull { rec ->
-                rec.classification == CarDeviceClassification.CONFIRMED_CAR && matchesDeviceRecord(rec, sink)
+            val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
+            val isActiveCarSink = if (matchedRecord != null) {
+                matchedRecord.resolvedCategory() == BluetoothAudioDeviceCategory.CAR_AUDIO
+            } else {
+                resolveEffectiveCategoryForSink(sink) == BluetoothAudioDeviceCategory.CAR_AUDIO
             }
-            if (matchedRecord != null) {
+            if (isActiveCarSink) {
                 temporarilyDismissedBluetoothKeys.add(sink.deviceKey)
-                temporarilyDismissedBluetoothKeys.add(matchedRecord.deviceKey)
+                matchedRecord?.let { temporarilyDismissedBluetoothKeys.add(it.deviceKey) }
             }
         }
         val hasActiveProjection = synchronized(activeProjectionCounts) {

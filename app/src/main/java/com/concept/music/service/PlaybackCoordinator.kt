@@ -38,6 +38,86 @@ object PlaybackCoordinator {
     private const val QUEUE_STORAGE_DIR_NAME = "playback_queues"
     private val SAFE_SCOPE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_\\-]")
 
+    // 冷启动起播静默保护窗口：冷启动自动续播期间让所有非首屏后台预热（榜单/FM/云盘/目录扫描）自动让路，
+    // 彻底消除前 6 秒音频起播与黑胶旋转期间的 CPU / 磁盘 / GC / 网络抢占卡顿
+    @Volatile
+    private var startupQuietUntilElapsedMs: Long = 0L
+
+    @Volatile
+    private var startupAudioFirstPlayingAtMs: Long = 0L
+
+    fun beginStartupAudioQuietWindow(durationMs: Long = 6_500L) {
+        val now = safeRealtimeMs()
+        val target = now + durationMs.coerceIn(1_500L, 12_000L)
+        if (target > startupQuietUntilElapsedMs) {
+            startupQuietUntilElapsedMs = target
+        }
+        startupAudioFirstPlayingAtMs = 0L
+    }
+
+    fun notifyStartupAudioStablePlaying() {
+        val now = safeRealtimeMs()
+        if (startupQuietUntilElapsedMs <= now) return
+        if (startupAudioFirstPlayingAtMs == 0L) {
+            startupAudioFirstPlayingAtMs = now
+        } else if (now - startupAudioFirstPlayingAtMs >= 3_200L) {
+            // 音频已连续稳定播放满 3.2 秒，可提前结束保护窗口
+            startupQuietUntilElapsedMs = now
+        }
+    }
+
+    fun isInStartupAudioQuietWindow(): Boolean {
+        return safeRealtimeMs() < startupQuietUntilElapsedMs
+    }
+
+    internal fun resetStartupAudioQuietWindowForTest() {
+        startupQuietUntilElapsedMs = 0L
+        startupAudioFirstPlayingAtMs = 0L
+    }
+
+    /**
+     * 供 PlaybackService 在后台暂停、划掉任务卡片 (onTaskRemoved) 或进程销毁前直接落盘当前精确播放进度，
+     * 避免 MainActivity 已被系统回收后后台切歌/听歌进度丢失，导致下次冷启动回退至陈旧位置。
+     */
+    fun persistPlaybackPositionSnapshot(context: Context?, positionMs: Long) {
+        val appCtx = context?.applicationContext ?: return
+        val safePos = positionMs.coerceAtLeast(0L)
+        val prefs = runCatching {
+            appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        val userScopeKey = runCatching {
+            VipManager.accounts.state.value.currentId ?: "guest"
+        }.getOrDefault("guest")
+        runCatching {
+            prefs.edit()
+                .putLong("saved_position_ms_$userScopeKey", safePos)
+                .putLong("saved_position_ms", safePos)
+                .apply()
+        }
+    }
+
+    suspend fun awaitStartupAudioStabilized(extraSettleMs: Long = 0L) {
+        val until = startupQuietUntilElapsedMs
+        if (until > 0L) {
+            while (true) {
+                val remain = startupQuietUntilElapsedMs - safeRealtimeMs()
+                if (remain <= 0L) break
+                kotlinx.coroutines.delay(remain.coerceAtMost(350L))
+            }
+        }
+        if (extraSettleMs > 0L) {
+            kotlinx.coroutines.delay(extraSettleMs)
+        }
+    }
+
+    private fun safeRealtimeMs(): Long {
+        return try {
+            android.os.SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            System.currentTimeMillis()
+        }
+    }
+
     /**
      * 短期内刚解析过的酷狗防盗链 URL 安全复用窗口（15 分钟）：
      * 配合 SimpleCache 已落盘的流头与断点窗口，支持热重启/短暂切出重进时零网络等待秒起播。

@@ -172,16 +172,21 @@ object SystemLyricBridge {
             return
         }
         val nextEnabled = !_state.value.floatingCapsuleEnabled
+        var overlayGranted = true
         if (nextEnabled) {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
-            if (!canDrawSystemOverlays(context)) {
+            overlayGranted = canDrawSystemOverlays(context)
+            if (!overlayGranted) {
                 requestOverlayPermissionIfNeeded(context)
             }
         }
         setFloatingCapsuleEnabled(nextEnabled)
         syncSystemOverlayWindow()
-        val msg = if (nextEnabled) "已开启桌面歌词" else "已关闭桌面歌词"
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        if (!nextEnabled) {
+            Toast.makeText(context, "已关闭桌面歌词", Toast.LENGTH_SHORT).show()
+        } else if (overlayGranted) {
+            Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /**
@@ -202,12 +207,15 @@ object SystemLyricBridge {
         val nextEnabled = !_state.value.floatingCapsuleEnabled
         if (nextEnabled) {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
-            if (!canDrawSystemOverlays(context)) {
+            val overlayGranted = canDrawSystemOverlays(context)
+            if (!overlayGranted) {
                 requestOverlayPermissionIfNeeded(context)
             }
             setFloatingCapsuleLocked(false)
             setFloatingCapsuleEnabled(true)
-            Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
+            if (overlayGranted) {
+                Toast.makeText(context, "已开启桌面歌词", Toast.LENGTH_SHORT).show()
+            }
         } else {
             setFloatingCapsuleEnabled(false)
             Toast.makeText(context, "已关闭桌面歌词", Toast.LENGTH_SHORT).show()
@@ -238,13 +246,13 @@ object SystemLyricBridge {
             }
             setFloatingCapsuleEnabled(true)
             setFloatingCapsuleLocked(true)
-            Toast.makeText(context, "已开启并锁定桌面歌词，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已开启并锁定桌面歌词，可在下拉通知栏或回到播放页解锁", Toast.LENGTH_SHORT).show()
         } else if (cur.floatingCapsuleLocked) {
             setFloatingCapsuleLocked(false)
             Toast.makeText(context, "桌面歌词已解锁", Toast.LENGTH_SHORT).show()
         } else {
             setFloatingCapsuleLocked(true)
-            Toast.makeText(context, "桌面歌词已锁定，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "桌面歌词已锁定，可在下拉通知栏或回到播放页解锁", Toast.LENGTH_SHORT).show()
         }
     }
 

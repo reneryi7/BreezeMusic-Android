@@ -23,9 +23,15 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,8 +72,10 @@ import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.account.AccountsScreen
 import com.concept.music.ui.account.LoginScreen
 import com.concept.music.ui.account.VerificationDialog
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.VipCenterScreen
 import com.concept.music.ui.components.ViperSoundEffectScreen
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.parseSongArtistNames
 import com.concept.music.ui.home.DailyRecommendScreen
 import com.concept.music.ui.home.HomeScreen
@@ -83,6 +91,8 @@ import com.concept.music.ui.library.PlaylistDetailScreen
 import com.concept.music.ui.search.AudioRecognizeScreen
 import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsScreen
+import com.concept.music.ui.theme.ConceptCoralAccent
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
@@ -420,6 +430,12 @@ internal fun MainAppScaffold(
     }
     val playerError by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.error }
+    }
+    val playerToastMessage by remember(playerStateHolder) {
+        derivedStateOf { playerStateHolder.value.toastMessage }
+    }
+    val playerToastEventId by remember(playerStateHolder) {
+        derivedStateOf { playerStateHolder.value.toastEventId }
     }
 
     // Android 13+ (API 33+) 首次真正起播音乐时轻量申请 POST_NOTIFICATIONS 运行时权限，
@@ -977,12 +993,23 @@ internal fun MainAppScaffold(
         visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
         label = "navStageRecedeScale"
     )
-    var dismissedPlayerError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(playerError) {
-        if (playerError == null) {
-            dismissedPlayerError = null
-        } else if (dismissedPlayerError != null && dismissedPlayerError != playerError) {
-            dismissedPlayerError = null
+    // 顶层自动淡出 Toast 状态：无论处于主页面还是全屏播放页均清晰可见，3.2 秒自动平滑淡出消失
+    val activeToastText = (playerToastMessage ?: playerError)?.takeIf { it.isNotBlank() }
+    val activeToastToken = if (activeToastText != null) "${playerToastEventId}|${activeToastText}" else null
+    var lastVisibleToastText by remember { mutableStateOf("") }
+    var isGlobalToastVisible by remember { mutableStateOf(false) }
+    if (activeToastText != null) {
+        lastVisibleToastText = activeToastText
+    }
+    LaunchedEffect(activeToastToken) {
+        if (activeToastToken != null) {
+            isGlobalToastVisible = true
+            kotlinx.coroutines.delay(3_200L)
+            isGlobalToastVisible = false
+            kotlinx.coroutines.delay(280L)
+            musicPlayerViewModel.clearToastAndError()
+        } else {
+            isGlobalToastVisible = false
         }
     }
 
@@ -1573,35 +1600,6 @@ internal fun MainAppScaffold(
                         translationY = miniBarOffsetYState.value
                     }
             ) {
-                val activeError = playerError?.takeIf { it.isNotBlank() && it != dismissedPlayerError }
-                AnimatedVisibility(
-                    visible = activeError != null,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
-                ) {
-                    activeError?.let { errorText ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = conceptSheetContainerColor(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                    dismissedPlayerError = errorText
-                                }
-                        ) {
-                            Text(
-                                text = "$errorText（轻触关闭）",
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-                }
-
                 // 控制条进出播放页/评论页/音效页及抽屉弹窗：统一纳入 !showCommentsScreen 与 !isMainSubSheetOpen，临界阻尼零过冲丝滑升降
                 val isMiniBarVisibleOnScreen = currentSong != null &&
                     !showNowPlaying &&
@@ -1658,6 +1656,67 @@ internal fun MainAppScaffold(
                 }
             }
         )
+
+        // 全局顶层悬浮提示胶囊（层级高于全屏播放页与所有浮层，超时 3.2s 自动平滑淡出，支持轻触立即关闭）
+        ConceptSoftFloatingVisibility(
+            visible = isGlobalToastVisible && lastVisibleToastText.isNotBlank(),
+            slideOffsetYDp = (-16).dp,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+                .zIndex(200f)
+        ) { progressProvider ->
+            val toastTextNow = lastVisibleToastText
+            val isSkipNotice = toastTextNow.contains("自动跳过")
+            val isDarkNow = com.concept.music.ui.theme.LocalIsDarkTheme.current || showNowPlaying
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 380.dp)
+                    .conceptSoftPopupShadow(
+                        cornerRadius = 18.dp,
+                        isDark = isDarkNow,
+                        ambientAlphaMultiplier = 0.85f,
+                        progressProvider = progressProvider
+                    )
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isDarkNow) Color(0xEE141E30) else conceptSheetContainerColor().copy(alpha = 0.96f),
+                    contentColor = if (isDarkNow) Color.White else MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            alpha = (progressProvider() * 1.35f).coerceIn(0f, 1f)
+                        }
+                        .softCardClickable(shape = RoundedCornerShape(18.dp)) {
+                            isGlobalToastVisible = false
+                            musicPlayerViewModel.clearToastAndError()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSkipNotice) Icons.Rounded.SkipNext else Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = if (isSkipNotice) ConceptCyanAccent else ConceptCoralAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = toastTextNow,
+                            color = if (isDarkNow) Color.White else MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

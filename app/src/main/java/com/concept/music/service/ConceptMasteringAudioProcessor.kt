@@ -589,6 +589,48 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             return
         }
 
+        // 极简响度均衡快路径：当仅默认音量均衡开启、无任何蝰蛇/车载/等响/平衡/闪避滤波激活时，
+        // 跳过 20+ 路母带分支判断，大幅减轻冷启动 JIT 预热阶段的音频线程 CPU 负载
+        if (volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && duckEnvelopeSettled) {
+            currentDuckEnvelope = 1.0f
+            val fastBytesPerSample = when (encoding) {
+                C.ENCODING_PCM_16BIT -> 2
+                C.ENCODING_PCM_24BIT -> 3
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+                else -> 2
+            }
+            val fastFrameSize = fastBytesPerSample * channels
+            val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
+            while (inputBuffer.remaining() >= fastFrameSize) {
+                val rawL = readNormalizedSample(inputBuffer, encoding)
+                val rawR = if (channels == 2) readNormalizedSample(inputBuffer, encoding) else rawL
+                val frameEnergy = (abs(rawL) + abs(rawR)) * 0.5f
+                if (frameEnergy > 0.012f) {
+                    val alpha = if (frameEnergy > smoothedEnvelope) 0.0005f else 0.00014f
+                    smoothedEnvelope += alpha * (frameEnergy - smoothedEnvelope)
+                    val desiredGain = (0.24f / smoothedEnvelope.coerceAtLeast(0.05f)).coerceIn(0.65f, 1.45f)
+                    currentNormGain += 0.0004f * (desiredGain - currentNormGain)
+                }
+                var sL = rawL * currentNormGain
+                var sR = rawR * currentNormGain
+                if (antiClip) {
+                    val peak = maxOf(abs(sL), abs(sR))
+                    if (peak > 0.96f) {
+                        val comp = 0.96f / peak
+                        sL *= comp
+                        sR *= comp
+                    }
+                }
+                writeNormalizedSample(out, sL.coerceIn(-1f, 1f), encoding)
+                if (channels == 2) {
+                    writeNormalizedSample(out, sR.coerceIn(-1f, 1f), encoding)
+                }
+            }
+            AudioRhythmTelemetry.limiterGainReductionDb = 0f
+            out.flip()
+            return
+        }
+
         updateDspCoefficientsIfNeeded(state, sampleRate)
 
         // 智能导航中频人声频谱让位（Spectral Ducking: 800Hz~3.2kHz 动态柔和陷波 -3.5dB）

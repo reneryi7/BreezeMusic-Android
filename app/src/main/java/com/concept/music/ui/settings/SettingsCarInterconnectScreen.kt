@@ -28,11 +28,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.service.*
 import com.concept.music.ui.theme.*
-import kotlin.math.roundToInt
+import java.util.Locale
 
 /**
- * 手机端「车载互联与座舱声学」专属二级设置面板：
- * 集成连接状态总控、64-bit 四模式座舱声学矩阵、智能导航平滑闪避、蓝牙高定呼吸歌词与车机白名单管理。
+ * 手机端「车载模式」二级设置面板（极简人性化版）：
+ * - 自动识别车机 / 耳机 / 音箱 / 手表并给出恰当响应，无需提前手动加白名单；
+ * - 顶部「当前音频设备」卡片支持一键纠偏并永久记住；
+ * - 内化方向盘 0ms 直通与导航人声频段避让为默认能力，移除晦涩参数。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -42,6 +44,7 @@ internal fun SettingsCarInterconnectSection(
     val context = LocalContext.current
     val carState by CarSessionManager.state.collectAsState()
     val permissionState by AppPermissionManager.state.collectAsState()
+    var showRememberedDevices by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         CarSessionManager.init(context)
@@ -57,18 +60,24 @@ internal fun SettingsCarInterconnectSection(
         if (allGranted || AppPermissionManager.hasBluetoothConnectSystemPermission(context)) {
             CarSessionManager.reevaluateActiveConnections(context)
             CarSessionManager.refreshPairedBluetoothDevices(context)
-            Toast.makeText(context, "已同步已配对蓝牙设备列表", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已同步手机已配对蓝牙设备", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(context, "未授予附近蓝牙权限，仍可通过当前已连接音频路由名称识别车机", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "未授予附近蓝牙权限，连接蓝牙时仍会自动识别", Toast.LENGTH_SHORT).show()
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. 车载互联状态总览与自动感知总控
+        // 1. 当前音频设备与车载模式总控
         SettingsSectionCard(
-            title = "车载互联状态与总控",
+            title = "当前设备与车载状态",
             icon = Icons.Rounded.DirectionsCar
         ) {
+            val activeSink = carState.currentBluetoothSinks.firstOrNull { !it.isScoOnly }
+                ?: carState.currentBluetoothSinks.firstOrNull()
+            val activeCategory = activeSink?.let { CarSessionManager.resolveEffectiveCategoryForSink(it) }
+                ?: carState.activeBluetoothCategory
+            var showCategoryPicker by remember { mutableStateOf(false) }
+
             val statusBrush = if (carState.isCarModeActive) {
                 Brush.horizontalGradient(
                     listOf(
@@ -84,6 +93,7 @@ internal fun SettingsCarInterconnectSection(
                     )
                 )
             }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -99,62 +109,126 @@ internal fun SettingsCarInterconnectSection(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (carState.isCarModeActive) ConceptCyanAccent
-                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                    )
+                            val devIcon = when {
+                                carState.isCarModeActive || activeCategory == BluetoothAudioDeviceCategory.CAR_AUDIO -> Icons.Rounded.DirectionsCar
+                                activeCategory == BluetoothAudioDeviceCategory.BLUETOOTH_SPEAKER -> Icons.Rounded.Speaker
+                                activeCategory == BluetoothAudioDeviceCategory.WATCH_WEARABLE -> Icons.Rounded.Watch
+                                activeCategory == BluetoothAudioDeviceCategory.HEADPHONE_EARBUD -> Icons.Rounded.Headphones
+                                else -> Icons.Rounded.Smartphone
+                            }
+                            Icon(
+                                imageVector = devIcon,
+                                contentDescription = null,
+                                tint = if (carState.isCarModeActive) ConceptCyanAccent else ConceptPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (carState.isCarModeActive) {
-                                    "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "座舱运行中" }}"
-                                } else {
-                                    "当前处于手机日常模式 · 已认证车机 ${carState.confirmedCarCount} 台"
-                                },
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.5.sp,
-                                color = if (carState.isCarModeActive) ConceptCyanAccent else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        carState.isCarModeActive -> carState.activeCarDeviceName.ifBlank { "车载模式运行中" }
+                                        activeSink != null -> activeSink.displayName
+                                        else -> "手机扬声器 / 日常模式"
+                                    },
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp,
+                                    color = if (carState.isCarModeActive) ConceptCyanAccent else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        carState.isCarModeActive -> "已自动开启「${carState.cabinAcousticMode.label}」· 下车自动恢复日常音效"
+                                        activeCategory != null -> "已自动识别为${activeCategory.label} · ${activeCategory.description}"
+                                        else -> "连上车机自动进入车载模式，连上耳机/音箱/手表自动匹配日常响应"
+                                    },
+                                    fontSize = 11.2.sp,
+                                    lineHeight = 15.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (activeSink != null && activeCategory != null) {
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = (if (activeCategory == BluetoothAudioDeviceCategory.CAR_AUDIO) ConceptCyanAccent else ConceptPrimary).copy(alpha = 0.16f),
+                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                                        showCategoryPicker = true
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = activeCategory.shortLabel,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (activeCategory == BluetoothAudioDeviceCategory.CAR_AUDIO) ConceptCyanAccent else ConceptPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "切换设备类型",
+                                            tint = if (activeCategory == BluetoothAudioDeviceCategory.CAR_AUDIO) ConceptCyanAccent else ConceptPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showCategoryPicker,
+                                    onDismissRequest = { showCategoryPicker = false }
+                                ) {
+                                    BluetoothAudioDeviceCategory.entries.forEach { cat ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(cat.label, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                    Text(cat.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            },
+                                            onClick = {
+                                                showCategoryPicker = false
+                                                CarSessionManager.setDeviceCategory(
+                                                    context = context,
+                                                    deviceKey = activeSink.deviceKey,
+                                                    displayName = activeSink.displayName,
+                                                    macAddress = activeSink.macAddress,
+                                                    category = cat
+                                                )
+                                                onSyncLyricOffset()
+                                                Toast.makeText(context, "已将「${activeSink.displayName}」记为${cat.label}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    Text(
-                        text = if (carState.isCarModeActive) {
-                            "已挂载「${carState.cabinAcousticMode.label}」64-bit 声学滤波与日常快照保护，断开车机后自动 100% 无感还原手机音效。"
-                        } else {
-                            "支持 Android Auto、华为 HiCar、小米 CarWith、ICCOA Carlink、百度 CarLife 及车载蓝牙自动感知。"
-                        },
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (carState.isCarModeActive) {
                             ConceptTonalActionButton(
-                                text = if (carState.manualPreviewActive) "关闭手动车载预览" else "临时退出车载模式",
+                                text = if (carState.manualPreviewActive) "结束音效试听" else "临时退出车载模式",
                                 icon = Icons.Rounded.PowerSettingsNew,
                                 accentColor = ConceptCoralAccent,
                                 onClick = {
                                     CarSessionManager.disconnectCurrentCarSessionTemporarily(context)
                                     onSyncLyricOffset()
-                                    Toast.makeText(context, "已临时退出车载模式并还原手机日常音效", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已临时退出车载模式并恢复日常音效", Toast.LENGTH_SHORT).show()
                                 }
                             )
                         } else {
                             ConceptTonalActionButton(
-                                text = "开启车载声学预览",
+                                text = "试听车载音效",
                                 icon = Icons.Rounded.PlayCircleOutline,
                                 accentColor = ConceptCyanAccent,
                                 onClick = {
@@ -163,7 +237,7 @@ internal fun SettingsCarInterconnectSection(
                                     }
                                     CarSessionManager.setManualPreviewActive(context, true)
                                     onSyncLyricOffset()
-                                    Toast.makeText(context, "已进入车载座舱预览（随时可一键还原）", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已进入车载音效试听（随时可一键恢复）", Toast.LENGTH_SHORT).show()
                                 }
                             )
                         }
@@ -174,8 +248,8 @@ internal fun SettingsCarInterconnectSection(
             Spacer(modifier = Modifier.height(14.dp))
 
             SettingToggleRow(
-                title = "启用车载互联与座舱自动感知",
-                subtitle = "连接已认证车机蓝牙或车联投屏时自动挂载座舱声学、导航闪避与中控歌词",
+                title = "上车自动开启车载模式",
+                subtitle = "连上车载蓝牙、HiCar、CarWith、CarLife 或 Android Auto 时自动切换座舱体验，下车自动还原",
                 checked = carState.featureEnabled,
                 thumbColor = ConceptCyanAccent,
                 onCheckedChange = {
@@ -190,34 +264,21 @@ internal fun SettingsCarInterconnectSection(
             )
 
             SettingToggleRow(
-                title = "连接已认证车机后自动续播",
-                subtitle = "默认关闭以防上车突兀出声；开启后仅在点火连上白名单车机蓝牙时自动恢复上次队列",
+                title = "连上车载蓝牙后自动续播",
+                subtitle = "默认关闭以防上车突兀出声；开启后连上车机自动恢复上次播放",
                 checked = carState.autoPlayOnCarConnect,
                 thumbColor = ConceptMintAccent,
                 onCheckedChange = { CarSessionManager.setAutoPlayOnCarConnect(it) }
             )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-            )
-
-            SettingToggleRow(
-                title = "方向盘物理按键零延迟直通",
-                subtitle = "车载激活期间自动跳过有线耳机单键 350ms 连击等待窗，方向盘切歌/暂停 0ms 即按即响",
-                checked = carState.steeringWheelZeroLatencyEnabled,
-                thumbColor = ConceptPrimary,
-                onCheckedChange = { CarSessionManager.setSteeringWheelZeroLatencyEnabled(it) }
-            )
         }
 
-        // 2. 64-bit 车载座舱声学矩阵
+        // 2. 座舱音效选择
         SettingsSectionCard(
-            title = "64-bit 车载座舱音效矩阵",
+            title = "座舱音效",
             icon = Icons.Rounded.GraphicEq
         ) {
             Text(
-                text = "针对汽车左舵偏置听音位、车门中低频驻波与高速胎噪掩蔽定制，仅在车载激活期间无损叠加，不污染手机耳机参数：",
+                text = "仅在车载模式下生效，断开车机后自动恢复你的手机日常音效：",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp,
@@ -248,7 +309,7 @@ internal fun SettingsCarInterconnectSection(
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = mode.label,
@@ -263,7 +324,7 @@ internal fun SettingsCarInterconnectSection(
                                             color = ConceptCyanAccent.copy(alpha = 0.18f)
                                         ) {
                                             Text(
-                                                text = "左舵主驾推荐",
+                                                text = "推荐",
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = ConceptCyanAccent,
@@ -291,14 +352,14 @@ internal fun SettingsCarInterconnectSection(
             }
         }
 
-        // 3. 智能导航语音平滑闪避
+        // 3. 导航播报不打断音乐
         SettingsSectionCard(
-            title = "智能导航语音平滑闪避",
+            title = "导航播报配合",
             icon = Icons.Rounded.Navigation
         ) {
             SettingToggleRow(
-                title = "导航播报平滑压低同播",
-                subtitle = "高德/百度地图语音播报时不打断音乐，采用 180ms 渐隐 + 350ms 连播保持 + 650ms 渐显包络消除音量抽搐",
+                title = "导航播报时不打断音乐",
+                subtitle = "地图语音播报时自动轻柔压低音乐并凸显导航人声，播完平滑恢复",
                 checked = carState.smartNavDuckingEnabled,
                 thumbColor = ConceptCoralAccent,
                 onCheckedChange = { CarSessionManager.setSmartNavDuckingEnabled(it) }
@@ -310,74 +371,37 @@ internal fun SettingsCarInterconnectSection(
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Column {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "导航播报时背景音乐音量",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
-
-                    val pct = (carState.navDuckingTargetGain * 100f).roundToInt()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "导航播报时背景音乐保留比例",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Text(
-                            text = "$pct%",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            color = ConceptCoralAccent
-                        )
-                    }
-
-                    Slider(
-                        value = carState.navDuckingTargetGain,
-                        onValueChange = { CarSessionManager.setNavDuckingTargetGain(it) },
-                        valueRange = 0.15f..0.50f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ConceptCoralAccent,
-                            activeTrackColor = ConceptCoralAccent
-                        )
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("轻柔 20%" to 0.20f, "均衡 28%" to 0.28f, "饱满 40%" to 0.40f).forEach { (label, v) ->
+                        listOf("很轻 20%" to 0.20f, "适中 28%" to 0.28f, "稍响 40%" to 0.40f).forEach { (label, v) ->
                             ConceptBorderlessChoicePill(
-                                selected = kotlin.math.abs(carState.navDuckingTargetGain - v) < 0.02f,
+                                selected = kotlin.math.abs(carState.navDuckingTargetGain - v) < 0.04f,
                                 label = label,
                                 accentColor = ConceptCoralAccent,
                                 onClick = { CarSessionManager.setNavDuckingTargetGain(v) }
                             )
                         }
                     }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-
-                    SettingToggleRow(
-                        title = "1.85kHz 导航人声频段动态避让",
-                        subtitle = "闪避期间自动对音乐 1.85kHz 人声核心频段做 -3.5dB 窄带微凹避让，无需大幅压低音乐也能清晰听清路口提示",
-                        checked = carState.navSpectralDuckingEnabled,
-                        thumbColor = ConceptCoralAccent,
-                        onCheckedChange = { CarSessionManager.setNavSpectralDuckingEnabled(it) }
-                    )
                 }
             }
         }
 
-        // 4. 车载蓝牙高定呼吸歌词与车机白名单
+        // 4. 蓝牙设备歌词推送与设备类型管理
         SettingsSectionCard(
-            title = "车载蓝牙歌词与车机管理",
+            title = "蓝牙设备歌词与识别记录",
             icon = Icons.Rounded.BluetoothAudio
         ) {
             SettingToggleRow(
-                title = "原厂中控/仪表盘蓝牙呼吸歌词",
-                subtitle = "通过 AVRCP 实时推送纯净唱词，前奏智能过滤作词作曲流水账，且手机本机通知栏与锁屏保持原歌名零闪烁",
+                title = "蓝牙设备实时歌词",
+                subtitle = "连接车机中控，或支持歌词显示的蓝牙耳机、音箱、手表时自动同步当前歌词（不影响手机通知栏）",
                 checked = carState.carBluetoothLyricEnabled,
                 thumbColor = ConceptCyanAccent,
                 onCheckedChange = { CarSessionManager.setCarBluetoothLyricEnabled(it) }
@@ -391,7 +415,7 @@ internal fun SettingsCarInterconnectSection(
                 Column {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "超过 5 秒长间奏中控显示样式",
+                        text = "间奏时蓝牙屏幕显示",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -411,15 +435,20 @@ internal fun SettingsCarInterconnectSection(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     var showCarOffsetInput by remember { mutableStateOf(false) }
-                    val offsetSign = if (carState.carLyricOffsetMs > 0) "+" else ""
+                    val secLabel = if (carState.carLyricOffsetMs == 0L) {
+                        "0.0s"
+                    } else {
+                        String.format(Locale.getDefault(), "%+.1fs", carState.carLyricOffsetMs / 1000f)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "车载蓝牙歌词延迟校准",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            text = "车机歌词快慢微调",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -435,14 +464,14 @@ internal fun SettingsCarInterconnectSection(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "${offsetSign}${carState.carLyricOffsetMs} ms",
+                                    text = secLabel,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
                                     color = ConceptCyanAccent
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "手动输入毫秒",
+                                    contentDescription = "手动输入",
                                     tint = ConceptCyanAccent,
                                     modifier = Modifier.size(13.dp)
                                 )
@@ -451,102 +480,52 @@ internal fun SettingsCarInterconnectSection(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "车机歌词比歌声慢 → 调正值（提前推送）；车机声音比歌词慢 → 调负值（延后推送）；点右侧数值可手动输入",
+                        text = "车机歌词比歌声慢 → 点「提前」；歌词比歌声快 → 点「延后」；点数值可精调毫秒",
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Slider(
-                        value = carState.carLyricOffsetMs.toFloat().coerceIn(
-                            CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat(),
-                            CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat()
-                        ),
-                        onValueChange = {
-                            val snapped = ((it / 50f).roundToInt() * 50L).coerceIn(
-                                CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
-                                CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
-                            )
-                            CarSessionManager.setCarLyricOffsetMs(snapped)
-                            onSyncLyricOffset()
-                        },
-                        valueRange = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat()..CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = ConceptCyanAccent,
-                            activeTrackColor = ConceptCyanAccent
-                        )
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ConceptBorderlessChoicePill(
-                            selected = false,
-                            label = "延后 200ms",
-                            accentColor = ConceptCyanAccent,
-                            onClick = {
-                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs - 200L)
-                                onSyncLyricOffset()
-                            }
-                        )
-                        ConceptBorderlessChoicePill(
-                            selected = false,
-                            label = "延后 50ms",
-                            accentColor = ConceptCyanAccent,
-                            onClick = {
-                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs - 50L)
-                                onSyncLyricOffset()
-                            }
-                        )
-                        ConceptBorderlessChoicePill(
-                            selected = carState.carLyricOffsetMs == -250L,
-                            label = "默认 -250ms",
-                            accentColor = ConceptCyanAccent,
-                            onClick = {
-                                CarSessionManager.setCarLyricOffsetMs(-250L)
-                                onSyncLyricOffset()
-                            }
-                        )
-                        ConceptBorderlessChoicePill(
-                            selected = false,
-                            label = "提前 50ms",
-                            accentColor = ConceptCyanAccent,
-                            onClick = {
-                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs + 50L)
-                                onSyncLyricOffset()
-                            }
-                        )
-                        ConceptBorderlessChoicePill(
-                            selected = false,
-                            label = "提前 200ms",
-                            accentColor = ConceptCyanAccent,
-                            onClick = {
-                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs + 200L)
-                                onSyncLyricOffset()
-                            }
-                        )
-                    }
                     Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(-2000L, -1000L, -500L, 0L, 500L, 1000L, 2000L).forEach { presetMs ->
-                            ConceptBorderlessChoicePill(
-                                selected = carState.carLyricOffsetMs == presetMs,
-                                label = if (presetMs > 0) "+${presetMs}ms" else "${presetMs}ms",
-                                accentColor = ConceptCyanAccent,
-                                onClick = {
-                                    CarSessionManager.setCarLyricOffsetMs(presetMs)
-                                    onSyncLyricOffset()
-                                }
-                            )
-                        }
+                        ConceptBorderlessChoicePill(
+                            selected = false,
+                            label = "延后 0.1s",
+                            accentColor = ConceptCyanAccent,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs - 100L)
+                                onSyncLyricOffset()
+                            }
+                        )
+                        ConceptBorderlessChoicePill(
+                            selected = carState.carLyricOffsetMs == 0L,
+                            label = "归零",
+                            accentColor = ConceptCyanAccent,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                CarSessionManager.setCarLyricOffsetMs(0L)
+                                onSyncLyricOffset()
+                            }
+                        )
+                        ConceptBorderlessChoicePill(
+                            selected = false,
+                            label = "提前 0.1s",
+                            accentColor = ConceptCyanAccent,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                CarSessionManager.setCarLyricOffsetMs(carState.carLyricOffsetMs + 100L)
+                                onSyncLyricOffset()
+                            }
+                        )
                     }
 
                     if (showCarOffsetInput) {
                         LyricOffsetCustomInputDialog(
-                            title = "手动设置车载蓝牙歌词校准",
-                            directionHint = "车机屏幕歌词慢于歌声请填正数（如 +1200 提前推送）；车机声音慢于歌词请填负数（如 -1200 延后推送）。",
+                            title = "手动设置车机歌词快慢",
+                            directionHint = "歌词比歌声慢请填正数（如 +500 提前 0.5 秒）；歌词比歌声快请填负数（如 -500 延后 0.5 秒）。",
                             currentMs = carState.carLyricOffsetMs,
                             minMs = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
                             maxMs = CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS,
@@ -562,167 +541,178 @@ internal fun SettingsCarInterconnectSection(
             }
 
             HorizontalDivider(
-                modifier = Modifier.padding(vertical = 14.dp),
+                modifier = Modifier.padding(vertical = 12.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
             )
 
+            // 折叠式蓝牙设备管理：平时零负担，需要手动调整老旧蓝牙接收器类型时展开即可
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                        showRememberedDevices = !showRememberedDevices
+                    }
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = "我的车机蓝牙白名单",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.ExtraBold)
+                        text = "蓝牙设备类型管理",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "绑定为「我的车机」后每次点火连上即自动激活车载模式，普通蓝牙耳机绝不误触发",
+                        text = "如果极少数老旧接收器识别有误，可在这里手动改类型并永久记住",
                         fontSize = 11.2.sp,
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                ConceptTonalActionButton(
-                    text = "扫描配对蓝牙",
-                    icon = Icons.AutoMirrored.Rounded.BluetoothSearching,
-                    accentColor = ConceptCyanAccent,
-                    onClick = {
-                        if (!permissionState.bluetoothCarEnabled) {
-                            Toast.makeText(context, "请先在「设置 -> 权限管理」中开启车载蓝牙识别权限", Toast.LENGTH_SHORT).show()
-                            return@ConceptTonalActionButton
-                        }
-                        val reqPerms = AppPermissionManager.requiredBluetoothConnectRuntimePermissions()
-                        if (reqPerms.isNotEmpty() && !AppPermissionManager.hasBluetoothConnectSystemPermission(context)) {
-                            btPermissionLauncher.launch(reqPerms)
-                        } else {
-                            CarSessionManager.reevaluateActiveConnections(context)
-                            CarSessionManager.refreshPairedBluetoothDevices(context)
-                            Toast.makeText(context, "已刷新已连接与已配对蓝牙列表", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                Icon(
+                    imageVector = if (showRememberedDevices) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "展开设备管理",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            val mergedCandidates = remember(
-                carState.currentBluetoothSinks,
-                carState.pairedBluetoothDevices,
-                carState.knownDevices
+            AnimatedVisibility(
+                visible = showRememberedDevices,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
             ) {
-                val map = LinkedHashMap<String, Triple<String, String, Boolean>>()
-                carState.currentBluetoothSinks.forEach { s ->
-                    map[s.deviceKey] = Triple(s.displayName, s.macAddress, true)
-                }
-                carState.knownDevices.forEach { rec ->
-                    if (!map.containsKey(rec.deviceKey)) {
-                        map[rec.deviceKey] = Triple(rec.displayName, rec.macAddress, false)
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        ConceptTonalActionButton(
+                            text = "同步手机已配对蓝牙",
+                            icon = Icons.AutoMirrored.Rounded.BluetoothSearching,
+                            accentColor = ConceptCyanAccent,
+                            onClick = {
+                                if (!permissionState.bluetoothCarEnabled) {
+                                    Toast.makeText(context, "请先在「设置 -> 权限管理」中开启蓝牙识别权限", Toast.LENGTH_SHORT).show()
+                                    return@ConceptTonalActionButton
+                                }
+                                val reqPerms = AppPermissionManager.requiredBluetoothConnectRuntimePermissions()
+                                if (reqPerms.isNotEmpty() && !AppPermissionManager.hasBluetoothConnectSystemPermission(context)) {
+                                    btPermissionLauncher.launch(reqPerms)
+                                } else {
+                                    CarSessionManager.reevaluateActiveConnections(context)
+                                    CarSessionManager.refreshPairedBluetoothDevices(context)
+                                    Toast.makeText(context, "已刷新已配对蓝牙列表", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
                     }
-                }
-                carState.pairedBluetoothDevices.forEach { p ->
-                    if (!map.containsKey(p.deviceKey)) {
-                        map[p.deviceKey] = Triple(p.displayName, p.macAddress, false)
-                    }
-                }
-                map.entries.toList()
-            }
 
-            if (mergedCandidates.isEmpty()) {
-                Text(
-                    text = "暂未检测到蓝牙音频外设。你可连接车机蓝牙后自动识别，或点击上方「扫描配对蓝牙」提前勾选爱车蓝牙。",
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    mergedCandidates.forEach { (devKey, meta) ->
-                        val (displayName, macAddr, isConnectedNow) = meta
-                        val existingRecord = carState.knownDevices.firstOrNull {
-                            it.deviceKey == devKey ||
-                                (macAddr.isNotBlank() && it.macAddress.equals(macAddr, ignoreCase = true))
+                    val mergedCandidates = remember(
+                        carState.currentBluetoothSinks,
+                        carState.pairedBluetoothDevices,
+                        carState.knownDevices
+                    ) {
+                        val map = LinkedHashMap<String, ConnectedBluetoothAudioSink>()
+                        carState.currentBluetoothSinks.forEach { s -> map[s.deviceKey] = s }
+                        carState.knownDevices.forEach { rec ->
+                            if (!map.containsKey(rec.deviceKey)) {
+                                map[rec.deviceKey] = ConnectedBluetoothAudioSink(
+                                    deviceKey = rec.deviceKey,
+                                    displayName = rec.displayName,
+                                    macAddress = rec.macAddress,
+                                    isHardwareCarAudioClass = rec.resolvedCategory() == BluetoothAudioDeviceCategory.CAR_AUDIO,
+                                    deviceCategory = rec.resolvedCategory()
+                                )
+                            }
                         }
-                        val isConfirmedCar = existingRecord?.classification == CarDeviceClassification.CONFIRMED_CAR
-                        val isIgnored = existingRecord?.classification == CarDeviceClassification.IGNORED_NON_CAR
+                        carState.pairedBluetoothDevices.forEach { p ->
+                            if (!map.containsKey(p.deviceKey)) map[p.deviceKey] = p
+                        }
+                        map.values.toList()
+                    }
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isConfirmedCar) {
-                                ConceptCyanAccent.copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                    if (mergedCandidates.isEmpty()) {
+                        Text(
+                            text = "暂未发现蓝牙音频设备，连接后会自动出现在这里。",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    } else {
+                        mergedCandidates.forEach { sink ->
+                            val resolvedCat = CarSessionManager.resolveEffectiveCategoryForSink(sink)
+                            val isConnectedNow = carState.currentBluetoothSinks.any { it.deviceKey == sink.deviceKey }
+                            var rowMenuOpen by remember(sink.deviceKey) { mutableStateOf(false) }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (resolvedCat == BluetoothAudioDeviceCategory.CAR_AUDIO) {
+                                    ConceptCyanAccent.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = if (isConfirmedCar) Icons.Rounded.DirectionsCar else Icons.Rounded.Bluetooth,
-                                            contentDescription = null,
-                                            tint = if (isConfirmedCar) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
-                                            text = displayName,
+                                            text = sink.displayName,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.2.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = buildString {
+                                                if (isConnectedNow) append("已连接 · ")
+                                                append(resolvedCat.label)
+                                            },
+                                            fontSize = 11.sp,
+                                            color = if (resolvedCat == BluetoothAudioDeviceCategory.CAR_AUDIO) {
+                                                ConceptCyanAccent
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    val subTag = buildString {
-                                        if (isConnectedNow) append("当前已连接 · ")
-                                        when {
-                                            isConfirmedCar -> append("已认证我的车机")
-                                            isIgnored -> append("已标记普通耳机/音箱")
-                                            else -> append("未分类蓝牙设备")
-                                        }
-                                    }
-                                    Text(
-                                        text = subTag,
-                                        fontSize = 11.sp,
-                                        color = if (isConfirmedCar) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (isConfirmedCar) {
+                                    Box {
                                         ConceptBorderlessChoicePill(
-                                            selected = true,
-                                            label = "取消车机",
-                                            accentColor = ConceptCoralAccent,
-                                            onClick = {
-                                                CarSessionManager.removeKnownDevice(context, existingRecord?.deviceKey ?: devKey)
-                                                onSyncLyricOffset()
-                                            }
+                                            selected = resolvedCat == BluetoothAudioDeviceCategory.CAR_AUDIO,
+                                            label = "${resolvedCat.shortLabel} ▾",
+                                            accentColor = if (resolvedCat == BluetoothAudioDeviceCategory.CAR_AUDIO) ConceptCyanAccent else ConceptPrimary,
+                                            onClick = { rowMenuOpen = true }
                                         )
-                                    } else {
-                                        ConceptBorderlessChoicePill(
-                                            selected = false,
-                                            label = "设为车机",
-                                            accentColor = ConceptCyanAccent,
-                                            onClick = {
-                                                CarSessionManager.setDeviceClassification(
-                                                    context = context,
-                                                    deviceKey = devKey,
-                                                    displayName = displayName,
-                                                    macAddress = macAddr,
-                                                    classification = CarDeviceClassification.CONFIRMED_CAR
+                                        DropdownMenu(
+                                            expanded = rowMenuOpen,
+                                            onDismissRequest = { rowMenuOpen = false }
+                                        ) {
+                                            BluetoothAudioDeviceCategory.entries.forEach { cat ->
+                                                DropdownMenuItem(
+                                                    text = { Text(cat.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                                                    onClick = {
+                                                        rowMenuOpen = false
+                                                        CarSessionManager.setDeviceCategory(
+                                                            context = context,
+                                                            deviceKey = sink.deviceKey,
+                                                            displayName = sink.displayName,
+                                                            macAddress = sink.macAddress,
+                                                            category = cat
+                                                        )
+                                                        onSyncLyricOffset()
+                                                        Toast.makeText(context, "已设为「${cat.label}」", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 )
-                                                onSyncLyricOffset()
-                                                Toast.makeText(context, "已将「$displayName」加入我的车机白名单", Toast.LENGTH_SHORT).show()
                                             }
-                                        )
+                                        }
                                     }
                                 }
                             }

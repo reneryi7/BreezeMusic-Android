@@ -238,13 +238,13 @@ internal fun PlayerMoreControlSheet(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Info,
-                                        contentDescription = "音频参数",
+                                        contentDescription = "歌曲信息",
                                         tint = roles.onSecondaryContainer,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "音频详情",
+                                        text = "歌曲信息",
                                         color = roles.onSecondaryContainer,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -374,18 +374,81 @@ internal fun PlayerMoreControlSheet(
                     }
                 }
 
-                // 2. 播放控制与声学工具矩阵（置顶高频操作）
+                // 2. 播放控制与常用工具（高频功能置顶在第一行，拓展玩法置于第二行）
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "声学与播放工具",
+                        text = "播放控制",
                         color = textSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    val sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
+                    val sleepDesc = when {
+                        sleepTimerRemainingSec > 0L -> formatDialogDuration(sleepTimerRemainingSec * 1000L)
+                        sleepPendingStopAtTrackEnd -> "播完本首停"
+                        else -> "定时关闭"
+                    }
+                    val speedPitchActive = abs(playbackSpeed - 1.0f) > 0.01f || abs(playbackPitch - 1.0f) > 0.01f
+                    val speedPitchSubtitle = when {
+                        abs(playbackPitch - 1.0f) > 0.01f && abs(playbackSpeed - 1.0f) > 0.01f ->
+                            String.format(Locale.getDefault(), "%.2fx·调%.2f", playbackSpeed, playbackPitch)
+                        abs(playbackPitch - 1.0f) > 0.01f ->
+                            String.format(Locale.getDefault(), "音调 %.2fx", playbackPitch)
+                        else -> String.format(Locale.getDefault(), "%.2fx 播放", playbackSpeed)
+                    }
+                    val isLosslessOrHiRes = currentQualityLabel.contains("Hi-Res", ignoreCase = true) ||
+                        currentQualityLabel.contains("无损") ||
+                        currentQualityLabel.contains("SQ", ignoreCase = true)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        BentoControlTile(
+                            icon = Icons.Rounded.Bedtime,
+                            title = "睡眠定时",
+                            subtitle = sleepDesc,
+                            active = sleepActive,
+                            activeColor = accentColor,
+                            onClick = { dismissThen(onOpenSleepTimer) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BentoControlTile(
+                            icon = Icons.Rounded.HighQuality,
+                            title = "音质选择",
+                            subtitle = currentQualityLabel,
+                            active = isLosslessOrHiRes,
+                            activeColor = accentColor,
+                            onClick = { dismissThen(onOpenQualitySelect) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        BentoControlTile(
+                            icon = Icons.Rounded.Speed,
+                            title = "播放倍速",
+                            subtitle = speedPitchSubtitle,
+                            active = speedPitchActive,
+                            activeColor = accentColor,
+                            onClick = { dismissThen(onOpenSpeedPitch) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val permState by com.concept.music.service.AppPermissionManager.state.collectAsState()
+                        if (permState.musicDownloadEnabled) {
+                            BentoControlTile(
+                                icon = Icons.Rounded.Download,
+                                title = "下载歌曲",
+                                subtitle = "保存至本地",
+                                active = false,
+                                activeColor = accentColor,
+                                onClick = { dismissThen(onDownloadSong) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         BentoControlTile(
                             icon = Icons.Rounded.Whatshot,
                             title = "副歌速刷",
@@ -404,65 +467,6 @@ internal fun PlayerMoreControlSheet(
                             onClick = onToggleAccompanyMode,
                             modifier = Modifier.weight(1f)
                         )
-                        BentoControlTile(
-                            icon = Icons.Rounded.HighQuality,
-                            title = "音质规格",
-                            subtitle = currentQualityLabel,
-                            active = true,
-                            activeColor = accentColor,
-                            onClick = { dismissThen(onOpenQualitySelect) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val speedPitchActive = abs(playbackSpeed - 1.0f) > 0.01f || abs(playbackPitch - 1.0f) > 0.01f
-                        val speedPitchSubtitle = when {
-                            abs(playbackPitch - 1.0f) > 0.01f && abs(playbackSpeed - 1.0f) > 0.01f ->
-                                String.format(Locale.getDefault(), "%.2fx·调%.2f", playbackSpeed, playbackPitch)
-                            abs(playbackPitch - 1.0f) > 0.01f ->
-                                String.format(Locale.getDefault(), "音调 %.2fx", playbackPitch)
-                            else -> String.format(Locale.getDefault(), "%.2fx 播放", playbackSpeed)
-                        }
-                        BentoControlTile(
-                            icon = Icons.Rounded.Speed,
-                            title = "倍速与变调",
-                            subtitle = speedPitchSubtitle,
-                            active = speedPitchActive,
-                            activeColor = accentColor,
-                            onClick = { dismissThen(onOpenSpeedPitch) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        val sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
-                        val sleepDesc = when {
-                            sleepTimerRemainingSec > 0L -> formatDialogDuration(sleepTimerRemainingSec * 1000L)
-                            sleepPendingStopAtTrackEnd -> "播完本首停"
-                            else -> "定时关闭"
-                        }
-                        BentoControlTile(
-                            icon = Icons.Rounded.Bedtime,
-                            title = "睡眠定时",
-                            subtitle = sleepDesc,
-                            active = sleepActive,
-                            activeColor = accentColor,
-                            onClick = { dismissThen(onOpenSleepTimer) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        val permState by com.concept.music.service.AppPermissionManager.state.collectAsState()
-                        if (permState.musicDownloadEnabled) {
-                            BentoControlTile(
-                                icon = Icons.Rounded.Download,
-                                title = "下载歌曲",
-                                subtitle = "保存至本地",
-                                active = false,
-                                activeColor = accentColor,
-                                onClick = { dismissThen(onDownloadSong) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
                     }
                 }
 

@@ -98,9 +98,24 @@ object AudioCacheManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    // 独立音频流专用 OkHttp 线程池与连接池，彻底与普通 API/发现页/曲库/图片预热网络池物理隔离，
+    // 确保冷启动或后台刷新高峰期 ExoPlayer 2MB 音频分片拉流永远零排队不断音
+    private val streamDispatcher: okhttp3.Dispatcher by lazy {
+        okhttp3.Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 6
+        }
+    }
+
+    private val streamConnectionPool: okhttp3.ConnectionPool by lazy {
+        okhttp3.ConnectionPool(6, 3, java.util.concurrent.TimeUnit.MINUTES)
+    }
+
     // 复用单例无重定向安全音频流客户端，消除每次打开/拖动进度条重复创建 OkHttpClient 与拦截器链的开销
     private val streamHttpClient: okhttp3.OkHttpClient by lazy {
         com.concept.music.data.kugou.NetworkClientProvider.baseClient.newBuilder()
+            .dispatcher(streamDispatcher)
+            .connectionPool(streamConnectionPool)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -335,7 +350,11 @@ object AudioCacheManager {
         val dbProvider = StandaloneDatabaseProvider(appContext)
         return SimpleCache(dir, evictor, dbProvider).also { cache ->
             simpleCache = cache
-            refreshCacheSize(appContext)
+            // 延后全盘缓存目录遍历与 Coil ImageLoader 统计，避免冷启动 t=0ms 触发 walkTopDown() 与音频起播争抢磁盘 I/O
+            scope.launch {
+                PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 600L)
+                refreshCacheSize(appContext)
+            }
         }
     }
 

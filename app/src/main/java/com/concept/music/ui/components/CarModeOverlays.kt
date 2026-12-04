@@ -156,7 +156,7 @@ fun IsolatedCarBluetoothPromptHost(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "普通耳机 (不再提示)",
+                                    text = "不是车机 (不再提示)",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White.copy(alpha = 0.80f)
@@ -263,13 +263,13 @@ fun CarModeQuickControlSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "车载座舱声学中心",
+                            text = "车载模式",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 17.sp,
                             color = Color.White
                         )
                         Text(
-                            text = "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "日常音效已快照保护" }}",
+                            text = "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "日常音效已保护" }}",
                             fontSize = 12.sp,
                             color = ConceptCyanAccent
                         )
@@ -278,7 +278,7 @@ fun CarModeQuickControlSheet(
             }
 
             Text(
-                text = "64-bit 座舱声场预设",
+                text = "座舱音效模式",
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.78f)
@@ -358,13 +358,13 @@ fun CarModeQuickControlSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                text = "中控与仪表盘蓝牙呼吸歌词",
+                                text = "蓝牙设备实时歌词",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = "前奏过滤制作名单 · 间奏音符呼吸 · 手机通知栏零闪烁",
+                                text = "向车机中控/支持歌词的蓝牙设备同步当前歌词",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.62f)
                             )
@@ -384,18 +384,19 @@ fun CarModeQuickControlSheet(
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically()
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val offsetSign = if (carState.carLyricOffsetMs > 0) "+" else ""
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val secText = String.format(java.util.Locale.getDefault(), "%+.1fs", carState.carLyricOffsetMs / 1000f)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "车机歌词延迟校准（负延后 · 正提前）",
+                                    text = "车机歌词快慢微调",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.80f)
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -411,55 +412,33 @@ fun CarModeQuickControlSheet(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text(
-                                            text = "${offsetSign}${carState.carLyricOffsetMs} ms",
+                                            text = if (carState.carLyricOffsetMs == 0L) "0.0s" else secText,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = ConceptCyanAccent
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "手动输入毫秒",
+                                            contentDescription = "手动输入",
                                             tint = ConceptCyanAccent,
                                             modifier = Modifier.size(12.dp)
                                         )
                                     }
                                 }
                             }
-                            Slider(
-                                value = carState.carLyricOffsetMs.toFloat().coerceIn(
-                                    CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat(),
-                                    CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat()
-                                ),
-                                onValueChange = { raw ->
-                                    val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(
-                                        CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
-                                        CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
-                                    )
-                                    CarSessionManager.setCarLyricOffsetMs(snapped)
-                                    onSyncLyricOffset()
-                                },
-                                valueRange = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat()..CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = ConceptCyanAccent,
-                                    activeTrackColor = ConceptCyanAccent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.18f)
-                                )
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(
-                                    "-200" to (carState.carLyricOffsetMs - 200L),
-                                    "-50" to (carState.carLyricOffsetMs - 50L),
-                                    "默认" to -250L,
-                                    "+50" to (carState.carLyricOffsetMs + 50L),
-                                    "+200" to (carState.carLyricOffsetMs + 200L)
+                                    "延后 0.1s" to (carState.carLyricOffsetMs - 100L),
+                                    "归零" to 0L,
+                                    "提前 0.1s" to (carState.carLyricOffsetMs + 100L)
                                 ).forEach { (btnLabel, targetMs) ->
-                                    val isDefaultPill = btnLabel == "默认" && carState.carLyricOffsetMs == -250L
+                                    val isResetActive = btnLabel == "归零" && carState.carLyricOffsetMs == 0L
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (isDefaultPill) ConceptCyanAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+                                        color = if (isResetActive) ConceptCyanAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
                                         modifier = Modifier
                                             .weight(1f)
                                             .softCardClickable(
@@ -471,14 +450,14 @@ fun CarModeQuickControlSheet(
                                             )
                                     ) {
                                         Box(
-                                            modifier = Modifier.padding(vertical = 7.dp),
+                                            modifier = Modifier.padding(vertical = 8.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = btnLabel,
-                                                fontSize = 11.5.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isDefaultPill) ConceptCyanAccent else Color.White.copy(alpha = 0.88f)
+                                                color = if (isResetActive) ConceptCyanAccent else Color.White.copy(alpha = 0.88f)
                                             )
                                         }
                                     }
@@ -497,13 +476,13 @@ fun CarModeQuickControlSheet(
                         val pct = (carState.navDuckingTargetGain * 100f).roundToInt()
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                text = "智能导航语音平滑闪避 ($pct%)",
+                                text = "导航播报时不打断音乐 ($pct%)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = "350ms 防呼吸保持 + 1.85kHz 人声频段避让",
+                                text = "地图播报时自动轻柔压低音乐，播完平滑恢复",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.62f)
                             )
@@ -515,6 +494,46 @@ fun CarModeQuickControlSheet(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = ConceptMintAccent
                             )
+                        )
+                    }
+                }
+            }
+
+            if (carState.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
+                carState.currentBluetoothSinks.isNotEmpty()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.07f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .softCardClickable(
+                            shape = RoundedCornerShape(14.dp),
+                            onClick = {
+                                CarSessionManager.markActiveCarDeviceAsNonCar(context)
+                                onSyncLyricOffset()
+                                requestDismiss()
+                                Toast.makeText(context, "已将该设备记为普通蓝牙设备并还原日常音效", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.82f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "这不是车机？切换为普通蓝牙并记住",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            color = Color.White.copy(alpha = 0.86f)
                         )
                     }
                 }

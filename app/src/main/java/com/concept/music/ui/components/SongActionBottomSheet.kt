@@ -339,7 +339,7 @@ fun SongActionBottomSheet(
                         if (onBindLocalLyric != null) {
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Lyrics,
-                                title = "绑定独立歌词文件 (.lrc / .krc)",
+                                title = "选择本地歌词文件",
                                 tint = ConceptCyanAccent,
                                 onClick = { dismissWithAction { onBindLocalLyric() } }
                             )
@@ -363,7 +363,7 @@ fun SongActionBottomSheet(
                             )
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Info,
-                                title = "音频技术参数与文件信息",
+                                title = "歌曲信息",
                                 onClick = { dismissWithAction { onOpenSongDetail() } }
                             )
                         }
@@ -394,25 +394,6 @@ fun SongActionBottomSheet(
                         }
                     } else {
                         val permissionState by AppPermissionManager.state.collectAsState()
-                        if (onDownloadSong != null && permissionState.musicDownloadEnabled) {
-                            SongActionMenuItem(
-                                icon = Icons.Rounded.Download,
-                                title = "下载歌曲",
-                                tint = ConceptMintAccent,
-                                onClick = { dismissWithAction { onDownloadSong() } }
-                            )
-                        }
-
-                        SongActionMenuItem(
-                            icon = Icons.Rounded.Image,
-                            title = "保存歌曲封面",
-                            tint = ConceptCyanAccent,
-                            onClick = {
-                                dismissWithAction {
-                                    (onSaveSongCover ?: defaultSaveSongCoverAction).invoke()
-                                }
-                            }
-                        )
 
                         SongActionMenuItem(
                             icon = if (isFavorite) Icons.Rounded.HeartBroken else Icons.Rounded.FavoriteBorder,
@@ -426,6 +407,15 @@ fun SongActionBottomSheet(
                             title = "添加到其他歌单...",
                             onClick = { dismissWithAction { onAddToPlaylist() } }
                         )
+
+                        if (onDownloadSong != null && permissionState.musicDownloadEnabled) {
+                            SongActionMenuItem(
+                                icon = Icons.Rounded.Download,
+                                title = "下载歌曲",
+                                tint = ConceptMintAccent,
+                                onClick = { dismissWithAction { onDownloadSong() } }
+                            )
+                        }
 
                         val hasDiscoveryGroup = onOpenComments != null ||
                             (onOpenArtist != null && song.artist.isNotBlank()) ||
@@ -466,14 +456,26 @@ fun SongActionBottomSheet(
                             )
                         }
 
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+
+                        SongActionMenuItem(
+                            icon = Icons.Rounded.Image,
+                            title = "保存歌曲封面",
+                            tint = ConceptCyanAccent,
+                            onClick = {
+                                dismissWithAction {
+                                    (onSaveSongCover ?: defaultSaveSongCoverAction).invoke()
+                                }
+                            }
+                        )
+
                         if (onOpenSongDetail != null) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Info,
-                                title = "音频技术参数与特征码",
+                                title = "歌曲信息",
                                 onClick = { dismissWithAction { onOpenSongDetail() } }
                             )
                         }

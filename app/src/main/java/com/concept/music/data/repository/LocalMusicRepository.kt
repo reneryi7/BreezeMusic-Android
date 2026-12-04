@@ -23,6 +23,7 @@ import com.concept.music.service.LocalAudioMetadataParser
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -164,8 +165,28 @@ class LocalMusicRepository(private val context: Context?) {
     @Volatile
     private var nextAddedOrder: Long = 1L
 
+    private val indexLoadLock = Any()
+
+    @Volatile
+    private var indexLoaded: Boolean = false
+
     init {
-        loadIndexSync()
+        if (context?.applicationContext != null) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                ensureIndexLoaded()
+            }
+        } else {
+            indexLoaded = true
+        }
+    }
+
+    private fun ensureIndexLoaded() {
+        if (indexLoaded) return
+        synchronized(indexLoadLock) {
+            if (indexLoaded) return
+            loadIndexSync()
+            indexLoaded = true
+        }
     }
 
     fun setDefaultTab(tab: LocalCloudDefaultTab) {
@@ -181,6 +202,7 @@ class LocalMusicRepository(private val context: Context?) {
     fun getAuthorizedFolderCount(): Int = _folders.value.size + _lyricFolders.value.size
 
     fun findTrackBySongId(songId: String): LocalAudioTrack? {
+        ensureIndexLoaded()
         val normalized = songId.removePrefix("local_")
         return _tracks.value.firstOrNull { it.id == normalized || "local_${it.id}" == songId }
     }

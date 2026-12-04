@@ -94,7 +94,7 @@ fun SongDownloadDialog(
         } else {
             Toast.makeText(
                 context,
-                "未授予存储权限，将尝试通过系统 MediaStore 保存至公共音乐目录",
+                "未授予存储权限，将保存到系统公共音乐目录",
                 Toast.LENGTH_SHORT
             ).show()
             MusicDownloadManager.enqueueDownload(context, enrichedSong, targetQ)
@@ -244,7 +244,7 @@ fun SongDownloadDialog(
                                     }
                                 }
                                 Text(
-                                    text = if (cloudSpecText.isNotBlank()) "$cloudSpecText · 保持上传原始音质（直链受限时自动无损补位）"
+                                    text = if (cloudSpecText.isNotBlank()) "$cloudSpecText · 保持上传原始音质"
                                     else "直接下载云盘原文件，保持上传原始音质",
                                     fontSize = 11.2.sp,
                                     color = textSecondary,
@@ -261,7 +261,7 @@ fun SongDownloadDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "选择下载音质（无该档位时自动平滑降级）",
+                            text = "选择下载音质（缺失时自动匹配最接近音质）",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = textSecondary
@@ -407,13 +407,14 @@ fun SongDownloadDialog(
                                 onClick = { MusicDownloadManager.setSaveStandaloneLrcFile(!downloadConfig.saveStandaloneLrcFile) }
                             )
                         }
+                        val displayAudioDir = downloadConfig.downloadDirectoryPath.replace("/storage/emulated/0/", "内部存储/")
+                        val displayLyricDir = downloadConfig.lyricDirectoryPath.replace("/storage/emulated/0/", "内部存储/")
                         Text(
-                            text = "音频保存至：${downloadConfig.downloadDirectoryPath}" +
-                                if (downloadConfig.saveStandaloneLrcFile) "\n歌词保存至：${downloadConfig.lyricDirectoryPath}" else "",
+                            text = "音频保存至：$displayAudioDir" +
+                                if (downloadConfig.saveStandaloneLrcFile) "\n歌词保存至：$displayLyricDir" else "",
                             fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
                             color = textSecondary,
-                            lineHeight = 14.5.sp
+                            lineHeight = 15.sp
                         )
                     }
                 }
@@ -510,7 +511,7 @@ fun BatchSongDownloadDialog(
         if (!allGranted && !AppPermissionManager.hasMusicDownloadStoragePermission(context)) {
             Toast.makeText(
                 context,
-                "未授予存储权限，将尝试通过系统 MediaStore 保存至公共音乐目录",
+                "未授予存储权限，将保存到系统公共音乐目录",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -578,7 +579,7 @@ fun BatchSongDownloadDialog(
                                 color = textPrimary
                             )
                             Text(
-                                text = if (sourceTitle.isNotBlank()) "来自「$sourceTitle」· 后台限流排队下载" else "后台双通道排队，无目标音质时自动平滑降级",
+                                text = if (sourceTitle.isNotBlank()) "来自「$sourceTitle」· 将在后台依次下载" else "后台依次下载，缺失音质时自动匹配最接近档位",
                                 fontSize = 12.sp,
                                 color = textSecondary,
                                 maxLines = 1,
@@ -630,7 +631,7 @@ fun BatchSongDownloadDialog(
                                     color = textPrimary
                                 )
                                 Text(
-                                    text = "后台双通道按原文件音质顺序下载，遇限流曲目自动无损补位并保留原有内嵌封面",
+                                    text = "将按原文件音质在后台依次下载，并保留原有封面信息",
                                     fontSize = 11.2.sp,
                                     color = textSecondary,
                                     lineHeight = 15.5.sp
@@ -641,7 +642,7 @@ fun BatchSongDownloadDialog(
                 } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "优先下载音质（单曲缺失时自动平滑降级）",
+                        text = "优先下载音质（缺失时自动匹配最接近音质）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = textSecondary
@@ -755,13 +756,14 @@ fun BatchSongDownloadDialog(
                                 onClick = { MusicDownloadManager.setSkipExistingFiles(!downloadConfig.skipExistingFiles) }
                             )
                         }
+                        val displayAudioDir = downloadConfig.downloadDirectoryPath.replace("/storage/emulated/0/", "内部存储/")
+                        val displayLyricDir = downloadConfig.lyricDirectoryPath.replace("/storage/emulated/0/", "内部存储/")
                         Text(
-                            text = "音频保存至：${downloadConfig.downloadDirectoryPath}" +
-                                if (downloadConfig.saveStandaloneLrcFile) "\n歌词保存至：${downloadConfig.lyricDirectoryPath}" else "",
+                            text = "音频保存至：$displayAudioDir" +
+                                if (downloadConfig.saveStandaloneLrcFile) "\n歌词保存至：$displayLyricDir" else "",
                             fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
                             color = textSecondary,
-                            lineHeight = 14.5.sp
+                            lineHeight = 15.sp
                         )
                     }
                 }

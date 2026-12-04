@@ -17,6 +17,12 @@ import com.concept.music.ui.viewmodel.SearchViewModel
 
 class MainActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(
+            com.concept.music.ui.theme.PhoneDisplayScalePolicy.wrapPhoneActivityContext(newBase)
+        )
+    }
+
     companion object {
         const val ACTION_OPEN_AUDIO_RECOGNIZE = "com.concept.music.action.AUDIO_RECOGNIZE"
         internal val incomingSharedTextFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -124,6 +130,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         com.concept.music.ui.theme.ThemeManager.syncSystemSplashAndNightMode(this, activeThemeMode)
+        com.concept.music.ui.theme.PhoneDisplayScalePolicy.enforceOnActivityResources(this)
         super.onCreate(savedInstanceState)
         handleIncomingWidgetIntent(intent)
         handleIncomingVoiceSearchIntent(intent)
@@ -163,7 +170,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
-        super.onConfigurationChanged(newConfig)
+        val effectiveConfig = com.concept.music.ui.theme.PhoneDisplayScalePolicy.enforceOnActivityResources(this, newConfig)
+        super.onConfigurationChanged(effectiveConfig)
         com.concept.music.widget.BreezeWidgetManager.onAppThemeChanged(this)
         if (BuildConfig.IS_CAR_FLAVOR) {
             val isDarkNow = com.concept.music.ui.theme.ThemeManager.isDarkTheme(this)

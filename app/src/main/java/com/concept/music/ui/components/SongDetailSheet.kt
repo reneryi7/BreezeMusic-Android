@@ -122,7 +122,7 @@ fun SongDetailSheet(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "音乐技术参数与详情",
+                                text = "歌曲信息",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -207,7 +207,7 @@ fun SongDetailSheet(
                                         context = context,
                                         label = "Song Hash",
                                         text = liveDetail.fileHash,
-                                        toastMessage = "音频 Hash 已复制到剪贴板"
+                                        toastMessage = "歌曲编号已复制"
                                     )
                                 }
                                 .padding(vertical = 2.dp),
@@ -215,14 +215,16 @@ fun SongDetailSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "音频特征码",
-                                style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                text = "歌曲编号",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                )
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = if (liveDetail.fileHash.length > 16) liveDetail.fileHash.take(16) + "..." else liveDetail.fileHash,
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        color = ConceptPrimary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontWeight = FontWeight.Medium
                                     )
                                 )
@@ -230,8 +232,8 @@ fun SongDetailSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = "复制",
-                                    tint = ConceptPrimary,
-                                    modifier = Modifier.size(16.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }

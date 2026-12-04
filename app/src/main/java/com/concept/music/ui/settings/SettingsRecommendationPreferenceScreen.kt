@@ -178,7 +178,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "屏蔽项（0）在「猜你喜欢」所有模式中均严格拦截（每日推荐保持官方完整 30 首原貌）；减少（25）的语种仅在「尝鲜」模式保留极少破圈试探，连续跳过将自动收紧。",
+                text = "设为「屏蔽」的语种不会出现在猜你喜欢中；设为「减少」的语种仅偶尔少量推荐，连续跳过会自动进一步减少。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 fontSize = 11.2.sp,
@@ -225,7 +225,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             icon = Icons.Rounded.AutoGraph
         ) {
             Text(
-                text = "融合全站红心与有效收听（45天半衰期衰减），结合猜你喜欢内完播与秒切动态演进",
+                text = "根据你近期的红心收藏与听歌习惯动态更新，越听越懂你",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp,
@@ -346,13 +346,13 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                     }
                     if (tasteSummary.tightenedProbeLanguages.isNotEmpty()) {
                         Text(
-                            text = "尝鲜探针收敛：${tasteSummary.tightenedProbeLanguages.joinToString("、")}已根据你的跳过习惯自动收紧",
+                            text = "已根据你的跳过习惯减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}",
                             fontSize = 11.3.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
-                        text = "已累计正向信号 ${tasteSummary.trackedPositiveCount} 次 · 猜你喜欢秒切降权 ${tasteSummary.quickSkipCount} 次",
+                        text = "已记录喜爱信号 ${tasteSummary.trackedPositiveCount} 次 · 跳过调整 ${tasteSummary.quickSkipCount} 次",
                         fontSize = 11.2.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -365,7 +365,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 horizontalArrangement = Arrangement.End
             ) {
                 ConceptTonalActionButton(
-                    text = "重置本地隐式权重",
+                    text = "重置推荐学习记录",
                     icon = Icons.Rounded.RestartAlt,
                     accentColor = ConceptCoralAccent,
                     onClick = onRequestResetImplicitDialog

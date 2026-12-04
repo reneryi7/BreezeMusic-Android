@@ -264,21 +264,27 @@ class LibraryViewModel(
                         hydrateLibraryFromLocalCache(state.currentId)
                         refreshLocalListenRanksInternal(state.currentId)
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
-                        if (hasCached) {
-                            // 开屏页展示期间在 IO 线程静默同步歌单与喜欢曲库
-                            delay(80L)
-                        }
-                        loadMusicLibrary()
-                        if (state.auth == AuthState.READY) {
-                            preloadCloudDiskSummarySilently()
-                        }
                         val curAcc = state.current
                         val bgGuardianAllowed = AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
                         if (foreground && state.auth == AuthState.READY && bgGuardianAllowed &&
                             curAcc != null && curAcc.autoClaim && curAcc.completedDay != today() &&
                             accountJob?.isActive != true && claimJob?.isActive != true
                         ) {
+                            // 隔天需要自动领取每日免费 VIP 时优先执行账号/VIP 同步，不拖延 VIP 生效时机
                             refreshAccount()
+                        }
+                        if (hasCached) {
+                            // 曲库已有本地离线快照可直接展示：礼让冷启动音频起播静默窗后再静默分页同步歌单与「我喜欢」，
+                            // 避免上千首红心歌单在音频起播前 3 秒触发高频 JSON 解析与大对象 GC
+                            com.concept.music.service.PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 350L)
+                            if (accountState.value.currentId != state.currentId || accountState.value.auth != state.auth) {
+                                return@collect
+                            }
+                            delay(80L)
+                        }
+                        loadMusicLibrary()
+                        if (state.auth == AuthState.READY) {
+                            preloadCloudDiskSummarySilently()
                         }
                     }
                 }
@@ -673,7 +679,7 @@ class LibraryViewModel(
         val userId = accountState.value.currentId ?: return
         if (accountState.value.auth != AuthState.READY) return
         purchasedAssetsJob?.cancel()
-        purchasedAssetsJob = viewModelScope.launch {
+        purchasedAssetsJob = viewModelScope.launch(Dispatchers.IO) {
             val songsDef = async { runCatching { VipManager.music.userPurchasedSongs() }.getOrNull() }
             val albumsDef = async { runCatching { VipManager.music.userPurchasedAlbums() }.getOrNull() }
             val pSongs = songsDef.await()
@@ -959,7 +965,7 @@ class LibraryViewModel(
             return
         }
         musicLibraryJob?.cancel()
-        musicLibraryJob = viewModelScope.launch {
+        musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
             _libraryLoading.value = true; _libraryError.value = null
             try {
                 val targetPlaylistId: String? = if (section.startsWith("歌单:")) section.removePrefix("歌单:") else null
@@ -1113,12 +1119,13 @@ class LibraryViewModel(
     internal fun scheduleStaggeredLibrarySilentPreload(userId: String, playlists: List<Playlist>) {
         librarySilentPreloadJob?.cancel()
         librarySilentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(450L)
+            delay(500L)
+            com.concept.music.service.PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 300L)
             if (accounts.state.value.currentId != userId || accountState.value.auth != AuthState.READY) return@launch
 
             // 1. 静默同步听歌等级
             runCatching { ListeningGradeManager.syncGrade(forceRefresh = false) }
-            delay(220L)
+            delay(450L)
             if (accounts.state.value.currentId != userId) return@launch
 
             // 2. 静默刷新关注歌手列表
@@ -1126,12 +1133,12 @@ class LibraryViewModel(
             if (accounts.state.value.currentId == userId) {
                 _followedArtists.value = artists
             }
-            delay(220L)
+            delay(450L)
             if (accounts.state.value.currentId != userId) return@launch
 
             // 3. 静默刷新已购单曲与已购专辑
             refreshPurchasedAssets()
-            delay(260L)
+            delay(500L)
             if (accounts.state.value.currentId != userId) return@launch
 
             // 4. 静默刷新「最近播放」板块（合并本地与云端最新播放记录）
@@ -1146,10 +1153,10 @@ class LibraryViewModel(
                     }
                 }
             }
-            delay(260L)
+            delay(500L)
 
             // 5. 逐个静默预热用户前排自建/收藏歌单曲目，并为历史无封面的非自定义自建歌单自动回填并同步云端封面
-            for (pl in playlists.filter { !it.isLiked }.take(6)) {
+            for (pl in playlists.filter { !it.isLiked }.take(4)) {
                 if (accounts.state.value.currentId != userId) break
                 runCatching {
                     val tracks = VipManager.music.playlistSongs(pl)
@@ -1165,7 +1172,7 @@ class LibraryViewModel(
                         }
                     }
                 }
-                delay(240L)
+                delay(550L)
             }
         }
     }

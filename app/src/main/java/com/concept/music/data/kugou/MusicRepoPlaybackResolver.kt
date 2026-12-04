@@ -149,9 +149,15 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
             var latestKnownNoCopyright = effectiveSong.copyrightUnavailable
 
             // 第一阶段：使用当前已知曲目 Hash 走概念版 VIP 专属通道 (/v6/priv_url) 与多级回退 (/v5/url)
-            val directAttempt = suspendRunCatching {
+            val directOutcome = suspendRunCatching {
                 resolvePlaybackInternal(effectiveSong, session, preferredQuality)
-            }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
+            }
+            val directError = directOutcome.exceptionOrNull()
+            if (directError is java.io.IOException) {
+                // 纯网络不可达/冷启动刚唤醒 Wi-Fi 抖动：立刻向上透传 IOException，绝不误装成「无版权」或徒劳连发十几路回退请求
+                throw directError
+            }
+            val directAttempt = directOutcome.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
             if (directAttempt != null && directAttempt.url.isNotBlank()) {
                 putCachedPlayback(cacheKey, directAttempt, baseSongHashAliasKey)
                 return@async directAttempt
@@ -683,6 +689,20 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
         candidates.add(primaryLower to "128")
     }
 
+    var anyHttpResponse = false
+    var lastNetworkIoError: java.io.IOException? = null
+
+    suspend fun callAndTrackFallback(block: suspend () -> ApiResponse): ApiResponse? {
+        val res = suspendRunCatching { block() }
+        val ex = res.exceptionOrNull()
+        if (ex is java.io.IOException) {
+            lastNetworkIoError = ex
+        } else if (res.isSuccess) {
+            anyHttpResponse = true
+        }
+        return res.getOrNull()
+    }
+
     for ((hashLower, qualityParam) in candidates) {
         val keyRaw = "${hashLower}185672dd44712f60bb1736df5a377e823116${d.mid}$userId"
         val key = KugouSigner.md5(keyRaw)
@@ -735,7 +755,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             "clienttime" to clientTime.toString()
         )
 
-        val response = suspendRunCatching {
+        val response = callAndTrackFallback {
             transport.callAdvanced(
                 path = "/v5/url",
                 session = session,
@@ -744,7 +764,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+        }?.takeIf { extractPlayUrl(it.data) != null } ?: callAndTrackFallback {
             transport.callAdvanced(
                 path = "/v5/url",
                 host = "https://tracker.kugou.com",
@@ -754,7 +774,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+        }?.takeIf { extractPlayUrl(it.data) != null } ?: callAndTrackFallback {
             transport.callAdvanced(
                 path = "/i/v2/",
                 host = "http://trackercdn.kugou.com",
@@ -764,7 +784,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()
+        }
 
         response?.let {
             val url = extractPlayUrl(it.data)
@@ -834,7 +854,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
         "mid" to d.mid,
         "clienttime" to clientTime.toString()
     )
-    val freeResp = suspendRunCatching {
+    val freeResp = callAndTrackFallback {
         transport.callAdvanced(
             path = "/v5/url",
             session = session,
@@ -843,7 +863,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             sign = false,
             includeDefaultParams = false
         )
-    }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+    }?.takeIf { extractPlayUrl(it.data) != null } ?: callAndTrackFallback {
         transport.callAdvanced(
             path = "/v5/url",
             host = "https://tracker.kugou.com",
@@ -853,7 +873,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             sign = false,
             includeDefaultParams = false
         )
-    }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+    }?.takeIf { extractPlayUrl(it.data) != null } ?: callAndTrackFallback {
         transport.callAdvanced(
             path = "/i/v2/",
             host = "http://trackercdn.kugou.com",
@@ -863,7 +883,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             sign = false,
             includeDefaultParams = false
         )
-    }.getOrNull() ?: suspendRunCatching {
+    } ?: callAndTrackFallback {
         transport.callAdvanced(
             path = "/yy/index.php",
             host = "https://wwwapi.kugou.com",
@@ -880,7 +900,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             sign = false,
             includeDefaultParams = false
         )
-    }.getOrNull()
+    }
 
     freeResp?.let {
         val dataObj = it.data.obj("data") ?: it.data
@@ -893,6 +913,10 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
             val (cStart, cEnd) = extractClimaxRange(dataObj)
             return PlaybackResult(freeUrl, q, kbps, fSize, cStart, cEnd, isFreePart = true, resolvedHash = defaultHash)
         }
+    }
+
+    if (!anyHttpResponse && lastNetworkIoError != null) {
+        throw java.io.IOException("当前网络不稳定，暂时无法连接音频服务", lastNetworkIoError)
     }
 
     throw ApiFailure(null, "该歌曲暂未获取到播放链接")
