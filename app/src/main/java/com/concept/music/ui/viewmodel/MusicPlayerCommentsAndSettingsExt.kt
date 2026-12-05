@@ -22,20 +22,30 @@ import kotlinx.coroutines.launch
 internal fun MusicPlayerViewModel.setPreferredQualityImpl(quality: AudioQuality) {
     if (mutableState.value.preferredQuality == quality) return
     val currentSong = mutableState.value.currentSong
-    mutableState.value = mutableState.value.copy(
-        preferredQuality = quality,
-        currentQualityLabel = if (currentSong?.isLocalSong == true) {
-            formatLocalQualityCapsule(currentSong)
-        } else {
-            quality.label
-        }
-    )
+    mutableState.update { cur ->
+        cur.copy(
+            preferredQuality = quality,
+            currentQualityLabel = if (cur.currentSong?.isLocalSong == true) {
+                formatLocalQualityCapsule(cur.currentSong)
+            } else {
+                quality.label
+            }
+        )
+    }
     persistPlaybackStateAsync()
     if (currentSong == null || currentSong.isLocalSong) return
-    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: mutableState.value.currentPositionMs
+    val st = mutableState.value
+    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
     VipManager.music.clearSongPlaybackCache(currentSong)
     val updatedSong = currentSong.copy(playUrl = "")
-    playSong(updatedSong, mutableState.value.playlistQueue, seekToPositionMs = currentPosition, preserveListenSession = true)
+    playSong(
+        song = updatedSong,
+        queue = st.playlistQueue,
+        seekToPositionMs = currentPosition,
+        preserveListenSession = true,
+        isPersonalFm = st.isPersonalFmQueue,
+        queueSourceKey = st.activeQueueSourceKey
+    )
 }
 
 internal fun MusicPlayerViewModel.toggleTranslationImpl() {
@@ -530,11 +540,19 @@ internal fun MusicPlayerViewModel.unlockFullTrackForCurrentSongImpl() {
 
 internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
     val nextAccompany = !mutableState.value.accompanyModeEnabled
-    mutableState.value = mutableState.value.copy(accompanyModeEnabled = nextAccompany)
-    val currentSong = mutableState.value.currentSong ?: return
-    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: mutableState.value.currentPositionMs
+    mutableState.update { it.copy(accompanyModeEnabled = nextAccompany) }
+    val st = mutableState.value
+    val currentSong = st.currentSong ?: return
+    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
     val updatedSong = currentSong.copy(playUrl = "")
-    playSong(updatedSong, mutableState.value.playlistQueue, seekToPositionMs = currentPosition, preserveListenSession = true)
+    playSong(
+        song = updatedSong,
+        queue = st.playlistQueue,
+        seekToPositionMs = currentPosition,
+        preserveListenSession = true,
+        isPersonalFm = st.isPersonalFmQueue,
+        queueSourceKey = st.activeQueueSourceKey
+    )
 }
 
 internal fun MusicPlayerViewModel.triggerClimaxSmoothFadeIn() {
@@ -598,12 +616,14 @@ internal fun MusicPlayerViewModel.setCommentTypeImpl(type: String) {
 internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
     val song = mutableState.value.commentTargetSong ?: mutableState.value.currentSong ?: return
     if (song.isLocalSong) {
-        mutableState.value = mutableState.value.copy(
-            comments = emptyList(),
-            commentsLoading = false,
-            commentsHasMore = false,
-            commentCount = 0
-        )
+        mutableState.update {
+            it.copy(
+                comments = emptyList(),
+                commentsLoading = false,
+                commentsHasMore = false,
+                commentCount = 0
+            )
+        }
         return
     }
     if (!isRefresh && (mutableState.value.commentsLoading || !mutableState.value.commentsHasMore)) return
@@ -616,36 +636,45 @@ internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
     val targetSongHash = song.hash
 
     commentsJob = viewModelScope.launch {
-        mutableState.value = mutableState.value.copy(
-            commentsLoading = true,
-            commentsPage = if (isRefresh) 1 else mutableState.value.commentsPage
-        )
+        mutableState.update {
+            it.copy(
+                commentsLoading = true,
+                commentsPage = if (isRefresh) 1 else it.commentsPage
+            )
+        }
         runCatching {
             val list = VipManager.music.songComments(song, type = type, page = page, pageSize = 30)
             val activeSong = mutableState.value.commentTargetSong ?: mutableState.value.currentSong
             if (activeSong == null || (activeSong.id != targetSongId && activeSong.hash != targetSongHash)) {
                 return@launch
             }
-            val current = if (isRefresh) emptyList<SongComment>() else mutableState.value.comments
-            val merged: List<SongComment> = (current + list).distinctBy { it.id }
             val serverCount = VipManager.music.lastSongCommentCount
-            val prevCount = if (isRefresh) 0 else mutableState.value.commentCount
-            val count = when {
-                serverCount > 0 -> maxOf(serverCount, merged.size)
-                merged.isNotEmpty() -> maxOf(prevCount, merged.size)
-                else -> prevCount
+            mutableState.update { cur ->
+                val activeNow = cur.commentTargetSong ?: cur.currentSong
+                if (activeNow == null || (activeNow.id != targetSongId && activeNow.hash != targetSongHash)) {
+                    cur
+                } else {
+                    val current = if (isRefresh) emptyList() else cur.comments
+                    val merged: List<SongComment> = (current + list).distinctBy { it.id }
+                    val prevCount = if (isRefresh) 0 else cur.commentCount
+                    val count = when {
+                        serverCount > 0 -> maxOf(serverCount, merged.size)
+                        merged.isNotEmpty() -> maxOf(prevCount, merged.size)
+                        else -> prevCount
+                    }
+                    val addedNewItems = isRefresh || merged.size > current.size
+                    cur.copy(
+                        comments = merged,
+                        commentsLoading = false,
+                        commentsPage = page,
+                        commentsHasMore = list.size >= 8 && addedNewItems,
+                        commentCount = count
+                    )
+                }
             }
-            val addedNewItems = isRefresh || merged.size > current.size
-            mutableState.value = mutableState.value.copy(
-                comments = merged,
-                commentsLoading = false,
-                commentsPage = page,
-                commentsHasMore = list.size >= 8 && addedNewItems,
-                commentCount = count
-            )
         }.onFailure { e ->
             if (e is kotlinx.coroutines.CancellationException) throw e
-            mutableState.value = mutableState.value.copy(commentsLoading = false)
+            mutableState.update { it.copy(commentsLoading = false) }
         }
     }
 }
@@ -683,20 +712,22 @@ internal fun MusicPlayerViewModel.loadCommentRepliesImpl(commentId: String) {
 
 internal fun MusicPlayerViewModel.syncCommentReplyCountImpl(commentId: String, actualCount: Int, latestReplies: List<SongComment>? = null) {
     if (commentId.isBlank() || actualCount < 0) return
-    val updatedList = mutableState.value.comments.map { cmt ->
-        if (cmt.id == commentId) {
-            val mergedReplies = if (!latestReplies.isNullOrEmpty()) {
-                (cmt.replies + latestReplies).distinctBy { it.id }
-            } else {
-                cmt.replies
-            }
-            cmt.copy(
-                replyCount = actualCount,
-                replies = mergedReplies
-            )
-        } else cmt
+    mutableState.update { cur ->
+        val updatedList = cur.comments.map { cmt ->
+            if (cmt.id == commentId) {
+                val mergedReplies = if (!latestReplies.isNullOrEmpty()) {
+                    (cmt.replies + latestReplies).distinctBy { it.id }
+                } else {
+                    cmt.replies
+                }
+                cmt.copy(
+                    replyCount = actualCount,
+                    replies = mergedReplies
+                )
+            } else cmt
+        }
+        cur.copy(comments = updatedList)
     }
-    mutableState.value = mutableState.value.copy(comments = updatedList)
 }
 
 internal fun MusicPlayerViewModel.postCommentImpl(
@@ -722,37 +753,39 @@ internal fun MusicPlayerViewModel.postCommentImpl(
                 replyToCommentId = replyToCommentId,
                 replyToUserName = replyToUserName
             )
-            val currentList = mutableState.value.comments.toMutableList()
-            if (replyToCommentId != null) {
-                val directRootIdx = currentList.indexOfFirst { it.id == replyToCommentId }
-                val subRootIdx = if (directRootIdx != -1) {
-                    directRootIdx
-                } else {
-                    currentList.indexOfFirst { root -> root.replies.any { it.id == replyToCommentId } }
-                }
-                if (subRootIdx != -1) {
-                    val parent = currentList[subRootIdx]
-                    val targetReplyId = if (replyToCommentId != parent.id) replyToCommentId else null
-                    val enrichedNew = newComment.copy(
-                        parentId = replyToCommentId,
-                        rootId = parent.id,
-                        replyTargetCommentId = targetReplyId
-                    )
-                    val updatedReplies = parent.replies + enrichedNew
-                    currentList[subRootIdx] = parent.copy(
-                        replyCount = parent.replyCount + 1,
-                        replies = updatedReplies
-                    )
+            mutableState.update { cur ->
+                val currentList = cur.comments.toMutableList()
+                if (replyToCommentId != null) {
+                    val directRootIdx = currentList.indexOfFirst { it.id == replyToCommentId }
+                    val subRootIdx = if (directRootIdx != -1) {
+                        directRootIdx
+                    } else {
+                        currentList.indexOfFirst { root -> root.replies.any { it.id == replyToCommentId } }
+                    }
+                    if (subRootIdx != -1) {
+                        val parent = currentList[subRootIdx]
+                        val targetReplyId = if (replyToCommentId != parent.id) replyToCommentId else null
+                        val enrichedNew = newComment.copy(
+                            parentId = replyToCommentId,
+                            rootId = parent.id,
+                            replyTargetCommentId = targetReplyId
+                        )
+                        val updatedReplies = parent.replies + enrichedNew
+                        currentList[subRootIdx] = parent.copy(
+                            replyCount = parent.replyCount + 1,
+                            replies = updatedReplies
+                        )
+                    } else {
+                        currentList.add(0, newComment)
+                    }
                 } else {
                     currentList.add(0, newComment)
                 }
-            } else {
-                currentList.add(0, newComment)
+                cur.copy(
+                    comments = currentList,
+                    commentCount = cur.commentCount + 1
+                )
             }
-            mutableState.value = mutableState.value.copy(
-                comments = currentList,
-                commentCount = mutableState.value.commentCount + 1
-            )
             onComplete(true, if (replyToCommentId != null) "回复已发布" else "评论已发布")
         }.onFailure { err ->
             onComplete(false, err.message ?: "评论发送失败，请稍后重试")
@@ -789,29 +822,33 @@ internal fun MusicPlayerViewModel.deleteSongCommentImpl(
                 onComplete(false, "删除评论失败，请确认该评论由当前账号发布")
                 return@launch
             }
-            val activeCommentSongId = (mutableState.value.commentTargetSong ?: mutableState.value.currentSong)?.id
-            if (activeCommentSongId == song.id) {
-                var removedCount = 0
-                val updated = mutableState.value.comments.mapNotNull { root ->
-                    if (root.id == commentId) {
-                        removedCount += 1
-                        null
-                    } else {
-                        val beforeSize = root.replies.size
-                        val filteredReplies = root.replies.filterNot { it.id == commentId }
-                        if (filteredReplies.size < beforeSize) {
-                            removedCount += (beforeSize - filteredReplies.size)
-                            root.copy(
-                                replies = filteredReplies,
-                                replyCount = (root.replyCount - (beforeSize - filteredReplies.size)).coerceAtLeast(0)
-                            )
-                        } else root
+            mutableState.update { cur ->
+                val activeCommentSongId = (cur.commentTargetSong ?: cur.currentSong)?.id
+                if (activeCommentSongId != song.id) {
+                    cur
+                } else {
+                    var removedCount = 0
+                    val updated = cur.comments.mapNotNull { root ->
+                        if (root.id == commentId) {
+                            removedCount += 1
+                            null
+                        } else {
+                            val beforeSize = root.replies.size
+                            val filteredReplies = root.replies.filterNot { it.id == commentId }
+                            if (filteredReplies.size < beforeSize) {
+                                removedCount += (beforeSize - filteredReplies.size)
+                                root.copy(
+                                    replies = filteredReplies,
+                                    replyCount = (root.replyCount - (beforeSize - filteredReplies.size)).coerceAtLeast(0)
+                                )
+                            } else root
+                        }
                     }
+                    cur.copy(
+                        comments = updated,
+                        commentCount = (cur.commentCount - removedCount.coerceAtLeast(1)).coerceAtLeast(0)
+                    )
                 }
-                mutableState.value = mutableState.value.copy(
-                    comments = updated,
-                    commentCount = (mutableState.value.commentCount - removedCount.coerceAtLeast(1)).coerceAtLeast(0)
-                )
             }
             onComplete(true, "评论已删除")
         }.onFailure { err ->
@@ -822,31 +859,33 @@ internal fun MusicPlayerViewModel.deleteSongCommentImpl(
 
 internal fun MusicPlayerViewModel.likeCommentImpl(commentId: String) {
     var targetNewLikeState: Boolean? = null
-    val currentList = mutableState.value.comments.map { comment ->
-        if (comment.id == commentId) {
-            val nextLiked = !comment.isLiked
-            targetNewLikeState = nextLiked
-            val delta = if (nextLiked) 1 else -1
-            comment.copy(
-                isLiked = nextLiked,
-                likeCount = (comment.likeCount + delta).coerceAtLeast(0)
-            )
-        } else {
-            val updatedReplies = comment.replies.map { reply ->
-                if (reply.id == commentId) {
-                    val nextLiked = !reply.isLiked
-                    targetNewLikeState = nextLiked
-                    val delta = if (nextLiked) 1 else -1
-                    reply.copy(
-                        isLiked = nextLiked,
-                        likeCount = (reply.likeCount + delta).coerceAtLeast(0)
-                    )
-                } else reply
+    mutableState.update { cur ->
+        val currentList = cur.comments.map { comment ->
+            if (comment.id == commentId) {
+                val nextLiked = !comment.isLiked
+                targetNewLikeState = nextLiked
+                val delta = if (nextLiked) 1 else -1
+                comment.copy(
+                    isLiked = nextLiked,
+                    likeCount = (comment.likeCount + delta).coerceAtLeast(0)
+                )
+            } else {
+                val updatedReplies = comment.replies.map { reply ->
+                    if (reply.id == commentId) {
+                        val nextLiked = !reply.isLiked
+                        targetNewLikeState = nextLiked
+                        val delta = if (nextLiked) 1 else -1
+                        reply.copy(
+                            isLiked = nextLiked,
+                            likeCount = (reply.likeCount + delta).coerceAtLeast(0)
+                        )
+                    } else reply
+                }
+                comment.copy(replies = updatedReplies)
             }
-            comment.copy(replies = updatedReplies)
         }
+        cur.copy(comments = currentList)
     }
-    mutableState.value = mutableState.value.copy(comments = currentList)
     val song = mutableState.value.commentTargetSong ?: mutableState.value.currentSong
     val liked = targetNewLikeState
     if (song != null && liked != null) {

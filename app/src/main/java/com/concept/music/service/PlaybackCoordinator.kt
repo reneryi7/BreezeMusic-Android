@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.kugou.suspendRunCatching
@@ -43,6 +44,84 @@ object PlaybackCoordinator {
      * 配合 SimpleCache 已落盘的流头与断点窗口，支持热重启/短暂切出重进时零网络等待秒起播。
      */
     internal const val FRESH_RESOLVED_URL_MAX_AGE_MS = 15L * 60L * 1000L
+
+    /**
+     * 无版权/下架曲目连续自动跳播上限，防止整队列均不可播时陷入无限循环。
+     */
+    internal const val MAX_CONSECUTIVE_UNAVAILABLE_SKIPS = 10
+
+    /**
+     * 精准识别「无版权 / 已下架 / 暂无可用播放链接 / 403/404/410」错误（供前台 ViewModel 与后台协调器共用）：
+     * 严格排除离线隔离与网络超时/断连等非版权故障，防止断网时误跳过整个播放队列。
+     */
+    internal fun isCopyrightOrUnavailablePlaybackError(
+        song: Song?,
+        throwable: Throwable? = null,
+        errorMessage: String? = throwable?.message
+    ): Boolean {
+        val msg = errorMessage.orEmpty()
+        val causeMsg = throwable?.cause?.message.orEmpty()
+        val combined = if (causeMsg.isNotBlank() && !msg.contains(causeMsg)) "$msg $causeMsg" else msg
+        val lower = combined.lowercase()
+
+        val hasExplicitCopyrightSignal =
+            combined.contains("暂无播放版权") ||
+                combined.contains("暂无版权") ||
+                combined.contains("无版权") ||
+                combined.contains("无播放版权") ||
+                combined.contains("版权限制") ||
+                combined.contains("已下架") ||
+                combined.contains("版权")
+
+        if (hasExplicitCopyrightSignal) return true
+
+        if (throwable is PlaybackException) {
+            when (throwable.errorCode) {
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> return false
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> return true
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+                    val badHttpCode = lower.contains("403") || lower.contains("404") || lower.contains("410")
+                    if (badHttpCode) return true
+                }
+            }
+        }
+
+        val isTransientNetworkOrOfflineError =
+            combined.contains("已关闭「网络访问") ||
+                combined.contains("离线隔离") ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("unknownhostexception") ||
+                lower.contains("failed to connect") ||
+                lower.contains("connectexception") ||
+                lower.contains("sockettimeout") ||
+                lower.contains("timeout") ||
+                lower.contains("connection reset") ||
+                lower.contains("network is unreachable") ||
+                combined.contains("网络异常") ||
+                combined.contains("网络连接") ||
+                combined.contains("请求超时")
+        if (isTransientNetworkOrOfflineError) {
+            return false
+        }
+
+        if (song?.copyrightUnavailable == true) return true
+
+        return combined.contains("暂未获取到播放链接") ||
+            combined.contains("无法获取歌曲播放地址") ||
+            combined.contains("无法获取播放地址") ||
+            combined.contains("无播放链接") ||
+            combined.contains("暂无播放源") ||
+            combined.contains("无可播放") ||
+            combined.contains("音频资源不存在") ||
+            combined.contains("本地音频文件路径已失效") ||
+            lower.contains("http 403") ||
+            lower.contains("http 404") ||
+            lower.contains("http 410") ||
+            lower.contains("response code: 403") ||
+            lower.contains("response code: 404") ||
+            lower.contains("response code: 410")
+    }
 
     /**
      * 统一的持久化曲目恢复清洗规则（供 Application 并发预热、ViewModel 恢复与后台协调器共用）：
@@ -296,6 +375,8 @@ object PlaybackCoordinator {
             writePersistedQueuePayloadsInIo(appCtx, this, userScopeKey, queueJson = qJson)
             putInt("saved_current_index_$userScopeKey", idx)
             putLong("saved_position_ms_$userScopeKey", 0L)
+            putBoolean("saved_is_personal_fm_$userScopeKey", isPersonalFm)
+            putString("saved_queue_source_key_$userScopeKey", if (isPersonalFm) "personal_fm" else "")
             putInt("saved_current_index", idx)
             putLong("saved_position_ms", 0L)
         }
@@ -556,7 +637,7 @@ object PlaybackCoordinator {
         }
         val playMode = runCatching { PlayMode.valueOf(modeName) }.getOrDefault(PlayMode.REPEAT_ALL)
 
-        val targetIdx = when {
+        val initialTargetIdx = when {
             offsetDelta == 0 -> baseIndex
             playMode == PlayMode.SHUFFLE && queue.size > 1 -> {
                 var r = Random.nextInt(queue.size)
@@ -566,8 +647,8 @@ object PlaybackCoordinator {
             offsetDelta > 0 -> (baseIndex + 1) % queue.size
             else -> if (baseIndex - 1 < 0) queue.lastIndex else baseIndex - 1
         }
-        val targetSong = queue.getOrNull(targetIdx) ?: return false
-        syncQueueSnapshot(queue, targetIdx, playMode.name)
+        if (initialTargetIdx !in queue.indices) return false
+        syncQueueSnapshot(queue, initialTargetIdx, playMode.name)
 
         val savedQuality = runCatching {
             AudioQuality.valueOf(
@@ -583,120 +664,165 @@ object PlaybackCoordinator {
         val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
         val savedPitch = prefs.getFloat("playback_pitch", 1.0f).coerceIn(0.5f, 2.0f)
         // offsetDelta == 0（车机点火/耳机插拔后台恢复续播当前曲目）时保留熄火前的毫秒级断点进度，切歌时归零
-        val resumePositionMs = if (offsetDelta == 0) {
+        val initialResumePosMs = if (offsetDelta == 0) {
             prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L))
                 .coerceAtLeast(0L)
         } else {
             0L
         }
 
-        persistAsync(prefs) {
-            putInt("saved_current_index_$userScopeKey", targetIdx)
-            putInt("saved_current_index", targetIdx)
-            if (offsetDelta != 0) {
-                putLong("saved_position_ms_$userScopeKey", 0L)
-                putLong("saved_position_ms", 0L)
-            }
-        }
+        val maxAttempts = minOf(queue.size, MAX_CONSECUTIVE_UNAVAILABLE_SKIPS).coerceAtLeast(1)
+        val stepDirection = if (offsetDelta < 0) -1 else 1
 
         bgResolveJob?.cancel()
         bgResolveJob = mainScope.launch {
-            val playbackResult = withContext(Dispatchers.IO) {
-                suspendRunCatching {
-                    val reqQ = if (effectiveQuality in targetSong.effectiveQualities) {
-                        effectiveQuality
-                    } else {
-                        targetSong.highestQuality
-                    }
-                    VipManager.music.resolvePlayback(targetSong, reqQ)
-                }.getOrNull()
-            } ?: return@launch
+            var attemptIdx = initialTargetIdx
+            var attempts = 0
+            val visited = HashSet<Int>(maxAttempts * 2)
+            var resolvedSong: Song? = null
+            var resolvedIdx = initialTargetIdx
+            var resolvedPlayback: com.concept.music.data.kugou.PlaybackResult? = null
+            var resolvedResumePosMs = initialResumePosMs
 
-            if (playbackResult.url.isNotBlank()) {
-                val resolvedHash = playbackResult.resolvedHash.ifBlank {
-                    targetSong.hashForQuality(playbackResult.actualQuality).ifBlank { targetSong.hash }
-                }
-                val cacheKey = AudioCacheManager.buildCacheKey(
-                    hash = resolvedHash,
-                    qualityApiValue = playbackResult.actualQuality.apiValue,
-                    isFreePart = playbackResult.isFreePart
-                )
-                val item = MediaItem.Builder()
-                    .setMediaId(targetSong.id)
-                    .setUri(playbackResult.url)
-                    .setCustomCacheKey(cacheKey)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(targetSong.title)
-                            .setArtist(targetSong.artist)
-                            .setAlbumTitle(targetSong.album)
-                            .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
-                            .build()
-                    )
-                    .build()
-                ListenStatsCoordinator.registerSongs(queue)
-                ListenStatsCoordinator.prepareMediaItemLoad(targetSong, preserveSession = false)
-                if (resumePositionMs > 0L) {
-                    player.setMediaItem(item, resumePositionMs)
-                } else {
-                    player.setMediaItem(item)
-                }
-                player.playbackParameters = androidx.media3.common.PlaybackParameters(savedSpeed, savedPitch)
-                player.repeatMode = if (playMode == PlayMode.REPEAT_ONE) {
-                    Player.REPEAT_MODE_ONE
-                } else {
-                    Player.REPEAT_MODE_OFF
-                }
-                AmbientSoundManager.prepareForAppMusicPlayback()
-                player.prepare()
-                player.play()
-                // 异步同步云端播放历史（排除云盘与本地音频文件），确保跨设备继续播放队列及时更新
-                if (!targetSong.isCloudSong && !targetSong.isLocalSong) {
-                    mainScope.launch(Dispatchers.IO) {
-                        runCatching { VipManager.music.uploadPlayHistory(targetSong) }
+            while (attempts < maxAttempts && visited.add(attemptIdx)) {
+                attempts++
+                val candidate = queue[attemptIdx]
+                val attemptOutcome = withContext(Dispatchers.IO) {
+                    suspendRunCatching {
+                        val reqQ = if (effectiveQuality in candidate.effectiveQualities) {
+                            effectiveQuality
+                        } else {
+                            candidate.highestQuality
+                        }
+                        VipManager.music.resolvePlayback(candidate, reqQ)
                     }
                 }
-                AmbientSoundManager.onMusicPlayStateChanged(true)
-                val next1 = if (queue.size > 1) queue[(targetIdx + 1) % queue.size].takeIf { it.id != targetSong.id } else null
-                val next2 = if (queue.size > 2) queue[(targetIdx + 2) % queue.size].takeIf { it.id != targetSong.id && it.id != next1?.id } else null
-                val likedList = runCatching { VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" }) }.getOrDefault(emptyList())
-                val isLikedNow = likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
-                ConceptMusicWidgetUpdater.updateFromSong(
-                    context = appCtx,
-                    song = targetSong,
-                    nextSong1 = next1,
-                    nextSong2 = next2,
-                    isPlaying = true,
-                    isFavorite = isLikedNow,
-                    playMode = playMode,
-                    positionMs = resumePositionMs,
-                    durationMs = targetSong.durationMs,
-                    clearLyrics = true
-                )
-                SystemLyricBridge.updatePlaybackSnapshot(
-                    song = targetSong,
-                    lyricData = com.concept.music.data.model.LyricData.Empty,
-                    currentLyricIndex = -1,
-                    currentPositionMs = 0L,
-                    isPlaying = true,
-                    playMode = playMode
-                )
-                PlaybackService.notifyCarAvrcpLyricDataUpdated()
-                val fetchedLyric = withContext(Dispatchers.IO) {
-                    suspendRunCatching { VipManager.lyric.getLyric(targetSong) }.getOrNull()
-                } ?: com.concept.music.data.model.LyricData.Empty
-                val livePos = (player.currentPosition + SystemLyricBridge.lyricOffsetMsSnapshot).coerceAtLeast(0L)
-                val lineIdx = if (fetchedLyric.lines.isNotEmpty()) fetchedLyric.getLineIndexAt(livePos) else -1
-                SystemLyricBridge.updatePlaybackSnapshot(
-                    song = targetSong,
-                    lyricData = fetchedLyric,
-                    currentLyricIndex = lineIdx,
-                    currentPositionMs = livePos,
-                    isPlaying = player.isPlaying,
-                    playMode = playMode
-                )
-                PlaybackService.notifyCarAvrcpLyricDataUpdated()
+                val result = attemptOutcome.getOrNull()
+                if (result != null && result.url.isNotBlank()) {
+                    resolvedSong = candidate
+                    resolvedIdx = attemptIdx
+                    resolvedPlayback = result
+                    break
+                }
+                val err = attemptOutcome.exceptionOrNull()
+                val shouldAutoSkip = (result != null && result.url.isBlank()) ||
+                    isCopyrightOrUnavailablePlaybackError(candidate, err, err?.message)
+                if (!shouldAutoSkip || queue.size <= 1) {
+                    break
+                }
+                attemptIdx = if (stepDirection > 0) {
+                    (attemptIdx + 1) % queue.size
+                } else {
+                    if (attemptIdx - 1 < 0) queue.lastIndex else attemptIdx - 1
+                }
+                resolvedResumePosMs = 0L
             }
+
+            val targetSong = resolvedSong
+            val playbackResult = resolvedPlayback
+            if (targetSong == null || playbackResult == null || playbackResult.url.isBlank()) {
+                player.pause()
+                AmbientSoundManager.onMusicPlayStateChanged(false)
+                ConceptMusicWidgetUpdater.updateState(appCtx, isPlaying = false)
+                return@launch
+            }
+
+            val targetIdx = resolvedIdx
+            val resumePositionMs = resolvedResumePosMs
+            syncQueueSnapshot(queue, targetIdx, playMode.name)
+            persistAsync(prefs) {
+                putInt("saved_current_index_$userScopeKey", targetIdx)
+                putInt("saved_current_index", targetIdx)
+                if (offsetDelta != 0 || targetIdx != initialTargetIdx) {
+                    putLong("saved_position_ms_$userScopeKey", 0L)
+                    putLong("saved_position_ms", 0L)
+                }
+            }
+
+            val resolvedHash = playbackResult.resolvedHash.ifBlank {
+                targetSong.hashForQuality(playbackResult.actualQuality).ifBlank { targetSong.hash }
+            }
+            val cacheKey = AudioCacheManager.buildCacheKey(
+                hash = resolvedHash,
+                qualityApiValue = playbackResult.actualQuality.apiValue,
+                isFreePart = playbackResult.isFreePart
+            )
+            val item = MediaItem.Builder()
+                .setMediaId(targetSong.id)
+                .setUri(playbackResult.url)
+                .setCustomCacheKey(cacheKey)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(targetSong.title)
+                        .setArtist(targetSong.artist)
+                        .setAlbumTitle(targetSong.album)
+                        .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                        .build()
+                )
+                .build()
+            ListenStatsCoordinator.registerSongs(queue)
+            ListenStatsCoordinator.prepareMediaItemLoad(targetSong, preserveSession = false)
+            if (resumePositionMs > 0L) {
+                player.setMediaItem(item, resumePositionMs)
+            } else {
+                player.setMediaItem(item)
+            }
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(savedSpeed, savedPitch)
+            player.repeatMode = if (playMode == PlayMode.REPEAT_ONE) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
+            AmbientSoundManager.prepareForAppMusicPlayback()
+            AudioEffectManager.requestAntiPopFadeIn(durationMs = 80)
+            player.prepare()
+            player.play()
+            // 异步同步云端播放历史（排除云盘与本地音频文件），确保跨设备继续播放队列及时更新
+            if (!targetSong.isCloudSong && !targetSong.isLocalSong) {
+                mainScope.launch(Dispatchers.IO) {
+                    runCatching { VipManager.music.uploadPlayHistory(targetSong) }
+                }
+            }
+            AmbientSoundManager.onMusicPlayStateChanged(true)
+            val next1 = if (queue.size > 1) queue[(targetIdx + 1) % queue.size].takeIf { it.id != targetSong.id } else null
+            val next2 = if (queue.size > 2) queue[(targetIdx + 2) % queue.size].takeIf { it.id != targetSong.id && it.id != next1?.id } else null
+            val likedList = runCatching { VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" }) }.getOrDefault(emptyList())
+            val isLikedNow = likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
+            ConceptMusicWidgetUpdater.updateFromSong(
+                context = appCtx,
+                song = targetSong,
+                nextSong1 = next1,
+                nextSong2 = next2,
+                isPlaying = true,
+                isFavorite = isLikedNow,
+                playMode = playMode,
+                positionMs = resumePositionMs,
+                durationMs = targetSong.durationMs,
+                clearLyrics = true
+            )
+            SystemLyricBridge.updatePlaybackSnapshot(
+                song = targetSong,
+                lyricData = com.concept.music.data.model.LyricData.Empty,
+                currentLyricIndex = -1,
+                currentPositionMs = 0L,
+                isPlaying = true,
+                playMode = playMode
+            )
+            PlaybackService.notifyCarAvrcpLyricDataUpdated()
+            val fetchedLyric = withContext(Dispatchers.IO) {
+                suspendRunCatching { VipManager.lyric.getLyric(targetSong) }.getOrNull()
+            } ?: com.concept.music.data.model.LyricData.Empty
+            val livePos = (player.currentPosition + SystemLyricBridge.lyricOffsetMsSnapshot).coerceAtLeast(0L)
+            val lineIdx = if (fetchedLyric.lines.isNotEmpty()) fetchedLyric.getLineIndexAt(livePos) else -1
+            SystemLyricBridge.updatePlaybackSnapshot(
+                song = targetSong,
+                lyricData = fetchedLyric,
+                currentLyricIndex = lineIdx,
+                currentPositionMs = livePos,
+                isPlaying = player.isPlaying,
+                playMode = playMode
+            )
+            PlaybackService.notifyCarAvrcpLyricDataUpdated()
         }
         return true
     }

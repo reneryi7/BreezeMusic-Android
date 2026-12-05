@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.os.Looper
 import com.concept.music.data.kugou.KrcDecoder
 import com.concept.music.data.model.LocalAudioTrack
 import com.concept.music.data.model.LocalCloudDefaultTab
@@ -22,10 +23,13 @@ import com.concept.music.service.AppPermissionType
 import com.concept.music.service.LocalAudioMetadataParser
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,6 +39,7 @@ import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class LocalLyricResolution(
     val lyricData: LyricData,
@@ -133,7 +138,16 @@ class LocalMusicRepository(private val context: Context?) {
 
     private val gson = Gson()
     private val scanMutex = Mutex()
-    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val indexLoadLock = Any()
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val indexLoaded = AtomicBoolean(false)
+    @Volatile
+    private var defaultTabModified = false
+    @Volatile
+    private var onlineLyricFallbackModified = false
+    private val prefs by lazy {
+        context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private val _folders = MutableStateFlow<List<LocalMusicFolder>>(emptyList())
     val folders: StateFlow<List<LocalMusicFolder>> = _folders.asStateFlow()
@@ -150,14 +164,10 @@ class LocalMusicRepository(private val context: Context?) {
     private val _scanProgress = MutableStateFlow(LocalScanProgress())
     val scanProgress: StateFlow<LocalScanProgress> = _scanProgress.asStateFlow()
 
-    private val _defaultTab = MutableStateFlow(
-        LocalCloudDefaultTab.fromKey(prefs?.getString(KEY_DEFAULT_TAB, LocalCloudDefaultTab.LOCAL.key))
-    )
+    private val _defaultTab = MutableStateFlow(LocalCloudDefaultTab.LOCAL)
     val defaultTab: StateFlow<LocalCloudDefaultTab> = _defaultTab.asStateFlow()
 
-    private val _onlineLyricFallbackEnabled = MutableStateFlow(
-        prefs?.getBoolean(KEY_ONLINE_LYRIC_FALLBACK, true) ?: true
-    )
+    private val _onlineLyricFallbackEnabled = MutableStateFlow(true)
     val onlineLyricFallbackEnabled: StateFlow<Boolean> = _onlineLyricFallbackEnabled.asStateFlow()
 
     @Volatile
@@ -182,22 +192,63 @@ class LocalMusicRepository(private val context: Context?) {
     private var nextAddedOrder: Long = 1L
 
     init {
-        loadIndexSync()
+        if (context == null) {
+            indexLoaded.set(true)
+        } else {
+            // 将本地曲库索引反序列化与 SharedPreferences 加载迁出 Application.onCreate 主线程，后台 IO 异步水合
+            initScope.launch {
+                ensureIndexLoaded()
+            }
+        }
+    }
+
+    private fun isOnAndroidMainThread(): Boolean {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return false
+        return Looper.myLooper() === mainLooper
+    }
+
+    fun ensureIndexLoaded() {
+        if (indexLoaded.get()) return
+        synchronized(indexLoadLock) {
+            if (indexLoaded.get()) return
+            loadPrefsSync()
+            loadIndexSync()
+            indexLoaded.set(true)
+        }
+    }
+
+    private fun loadPrefsSync() {
+        val sp = runCatching { prefs }.getOrNull() ?: return
+        if (!defaultTabModified) {
+            _defaultTab.value = LocalCloudDefaultTab.fromKey(sp.getString(KEY_DEFAULT_TAB, LocalCloudDefaultTab.LOCAL.key))
+        }
+        if (!onlineLyricFallbackModified) {
+            _onlineLyricFallbackEnabled.value = sp.getBoolean(KEY_ONLINE_LYRIC_FALLBACK, true)
+        }
     }
 
     fun setDefaultTab(tab: LocalCloudDefaultTab) {
+        defaultTabModified = true
         _defaultTab.value = tab
-        prefs?.edit()?.putString(KEY_DEFAULT_TAB, tab.key)?.apply()
+        initScope.launch {
+            runCatching { prefs?.edit()?.putString(KEY_DEFAULT_TAB, tab.key)?.apply() }
+        }
     }
 
     fun setOnlineLyricFallbackEnabled(enabled: Boolean) {
+        onlineLyricFallbackModified = true
         _onlineLyricFallbackEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_ONLINE_LYRIC_FALLBACK, enabled)?.apply()
+        initScope.launch {
+            runCatching { prefs?.edit()?.putBoolean(KEY_ONLINE_LYRIC_FALLBACK, enabled)?.apply() }
+        }
     }
 
     fun getAuthorizedFolderCount(): Int = _folders.value.size + _lyricFolders.value.size
 
     fun findTrackBySongId(songId: String): LocalAudioTrack? {
+        if (!indexLoaded.get() && !isOnAndroidMainThread()) {
+            ensureIndexLoaded()
+        }
         val normalized = songId.removePrefix("local_")
         tracksById[normalized]?.let { return it }
         return _tracks.value.firstOrNull { it.id == normalized || "local_${it.id}" == songId }
@@ -216,6 +267,7 @@ class LocalMusicRepository(private val context: Context?) {
         }
 
         scanMutex.withLock {
+            ensureIndexLoaded()
             runCatching {
                 runCatching {
                     ctx.contentResolver.takePersistableUriPermission(
@@ -254,6 +306,7 @@ class LocalMusicRepository(private val context: Context?) {
             )
         }
         scanMutex.withLock {
+            ensureIndexLoaded()
             runCatching {
                 val target = _folders.value.firstOrNull { it.id == folderId }
                     ?: throw IllegalArgumentException("未找到该本地目录")
@@ -273,6 +326,7 @@ class LocalMusicRepository(private val context: Context?) {
             )
         }
         scanMutex.withLock {
+            ensureIndexLoaded()
             runCatching {
                 val currentFolders = _folders.value.toList()
                 for (folder in currentFolders) {
@@ -292,6 +346,7 @@ class LocalMusicRepository(private val context: Context?) {
     suspend fun removeMusicFolder(folderId: String) = withContext(Dispatchers.IO) {
         val ctx = context?.applicationContext ?: return@withContext
         scanMutex.withLock {
+            ensureIndexLoaded()
             val target = _folders.value.firstOrNull { it.id == folderId } ?: return@withLock
             _folders.value = _folders.value.filterNot { it.id == folderId }
             _tracks.value = _tracks.value.filterNot { it.folderId == folderId }
@@ -314,6 +369,7 @@ class LocalMusicRepository(private val context: Context?) {
         val ctx = context?.applicationContext ?: return@withContext
         val cleanId = trackId.removePrefix("local_")
         scanMutex.withLock {
+            ensureIndexLoaded()
             _tracks.value = _tracks.value.filterNot { it.id == cleanId }
             recomputeAndPersistLocked(ctx)
             gcOrphanCovers(ctx)
@@ -333,6 +389,7 @@ class LocalMusicRepository(private val context: Context?) {
         }
         if (cleanIds.isEmpty()) return@withContext 0
         scanMutex.withLock {
+            ensureIndexLoaded()
             val before = _tracks.value
             val after = before.filterNot { it.id in cleanIds }
             val removed = before.size - after.size
@@ -357,6 +414,7 @@ class LocalMusicRepository(private val context: Context?) {
             )
         }
         scanMutex.withLock {
+            ensureIndexLoaded()
             runCatching {
                 runCatching {
                     ctx.contentResolver.takePersistableUriPermission(
@@ -385,6 +443,7 @@ class LocalMusicRepository(private val context: Context?) {
     suspend fun removeLyricFolder(folderId: String) = withContext(Dispatchers.IO) {
         val ctx = context?.applicationContext ?: return@withContext
         scanMutex.withLock {
+            ensureIndexLoaded()
             val target = _lyricFolders.value.firstOrNull { it.id == folderId } ?: return@withLock
             val remaining = _lyricFolders.value.filterNot { it.id == folderId }
             val updatedFolders = rebuildExternalLyricIndexLocked(ctx, remaining)
@@ -419,6 +478,7 @@ class LocalMusicRepository(private val context: Context?) {
         val cleanId = songOrTrackId.removePrefix("local_")
         var matched = false
         scanMutex.withLock {
+            ensureIndexLoaded()
             _tracks.value = _tracks.value.map { t ->
                 if (t.id == cleanId) {
                     matched = true

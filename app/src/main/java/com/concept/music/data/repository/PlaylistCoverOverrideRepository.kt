@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.concept.music.data.model.Playlist
 import com.concept.music.util.SecurityGuards
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -18,13 +22,32 @@ import java.util.Locale
 class PlaylistCoverOverrideRepository(context: Context?) {
 
     private val appContext: Context? = context?.applicationContext
-    private val prefs: SharedPreferences? = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences? by lazy {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var loadedFromPrefs: Boolean = false
     private val _overrides = MutableStateFlow<Map<String, String>>(emptyMap())
     val overrides = _overrides.asStateFlow()
     private val verifiedManagedFiles = java.util.concurrent.ConcurrentHashMap<String, File>()
 
     init {
+        if (appContext == null) {
+            loadedFromPrefs = true
+        } else {
+            // 将 SharedPreferences 加载与全部本地自定义封面文件 exists()/length()/canonicalPath 磁盘校验移出 Application.onCreate 主线程
+            initScope.launch {
+                ensureLoadedLocked()
+            }
+        }
+    }
+
+    @Synchronized
+    private fun ensureLoadedLocked() {
+        if (loadedFromPrefs) return
         reloadAllFromPrefs()
+        loadedFromPrefs = true
     }
 
     @Synchronized
@@ -96,6 +119,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         fallbackPlaylistId: String = "",
         jpegBytes: ByteArray
     ): String? {
+        ensureLoadedLocked()
         val ctx = appContext ?: return null
         if (jpegBytes.isEmpty() || jpegBytes.size > SecurityGuards.MAX_COVER_IMAGE_BYTES) return null
         val dir = File(ctx.filesDir, COVER_DIR_NAME).apply { mkdirs() }
@@ -138,6 +162,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         playlist: Playlist?,
         fallbackPlaylistId: String = ""
     ) {
+        ensureLoadedLocked()
         val ctx = appContext
         val keys = buildStorageKeys(userId, playlist, fallbackPlaylistId)
         if (keys.isEmpty()) return

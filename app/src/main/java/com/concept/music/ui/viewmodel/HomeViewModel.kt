@@ -479,6 +479,7 @@ class HomeViewModel : ViewModel() {
                 if (accountState.value.currentId == currentUserId && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
                     _personalFmIndex.value = 0
+                    VipManager.music.seedSeenPersonalFmHashes(nextBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                     VipManager.discoverCache.savePersonalFm(currentUserId, nextBatch)
                 }
             } finally {
@@ -500,7 +501,9 @@ class HomeViewModel : ViewModel() {
         if (fmRefillJob?.isActive == true) return
         val uid = accountState.value.currentId
         val activePool = _fmSongPoolId.value
-        val excludeKeys = existingQueue.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+        val combinedPool = existingQueue + _personalFmSongs.value
+        val excludeKeys = combinedPool.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+        VipManager.music.seedSeenPersonalFmHashes(combinedPool.mapNotNull { it.hash.takeIf(String::isNotBlank) })
         fmRefillJob = viewModelScope.launch(Dispatchers.IO) {
             val fresh = fetchPersonalizedFmBatch(
                 userId = uid,
@@ -513,8 +516,15 @@ class HomeViewModel : ViewModel() {
                 val curKeys = cur.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
                 val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curKeys }
                 if (uniqueNew.isNotEmpty()) {
-                    val merged = (cur + uniqueNew).takeLast(80)
+                    val rawMerged = cur + uniqueNew
+                    val maxRetained = 120
+                    val dropCount = (rawMerged.size - maxRetained).coerceAtLeast(0)
+                    val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
                     _personalFmSongs.value = merged
+                    if (dropCount > 0) {
+                        _personalFmIndex.value = (_personalFmIndex.value - dropCount).coerceIn(0, (merged.size - 1).coerceAtLeast(0))
+                    }
+                    VipManager.music.seedSeenPersonalFmHashes(uniqueNew.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                     VipManager.discoverCache.savePersonalFm(uid, merged)
                     withContext(Dispatchers.Main) {
                         onAppended(uniqueNew)
@@ -546,11 +556,61 @@ class HomeViewModel : ViewModel() {
         if (nextIdx < list.size) {
             _personalFmIndex.value = nextIdx
             onPlay(list[nextIdx], list)
+            if (list.size - 1 - nextIdx <= 3) {
+                refillMorePersonalFmSongs(existingQueue = list) { _ -> }
+            }
         } else {
-            refreshPersonalFm { loaded ->
-                if (loaded.isNotEmpty()) {
-                    _personalFmIndex.value = 0
-                    onPlay(loaded.first(), loaded)
+            // 到达猜你喜欢队尾时改为去重增量追加而非整批覆写，保持 FM 队列血缘连续与去重池同步
+            val uid = accountState.value.currentId
+            val activePool = _fmSongPoolId.value
+            val excludeKeys = list.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+            VipManager.music.seedSeenPersonalFmHashes(list.mapNotNull { it.hash.takeIf(String::isNotBlank) })
+            fmRefillJob?.cancel()
+            fmRefillJob = viewModelScope.launch(Dispatchers.IO) {
+                _personalFmRefreshing.value = true
+                var playTarget: Pair<Song, List<Song>>? = null
+                try {
+                    val fresh = fetchPersonalizedFmBatch(
+                        userId = uid,
+                        modeCode = activePool,
+                        size = 20,
+                        extraExcludeKeys = excludeKeys
+                    )
+                    if (accountState.value.currentId == uid) {
+                        val cur = _personalFmSongs.value
+                        val curKeys = cur.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+                        val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curKeys }
+                        if (uniqueNew.isNotEmpty()) {
+                            val rawMerged = cur + uniqueNew
+                            val maxRetained = 120
+                            val dropCount = (rawMerged.size - maxRetained).coerceAtLeast(0)
+                            val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
+                            val nextSong = uniqueNew.first()
+                            val newIdx = merged.indexOfFirst { it.id == nextSong.id }.coerceAtLeast(0)
+                            _personalFmSongs.value = merged
+                            _personalFmIndex.value = newIdx
+                            VipManager.music.seedSeenPersonalFmHashes(uniqueNew.mapNotNull { it.hash.takeIf(String::isNotBlank) })
+                            VipManager.discoverCache.savePersonalFm(uid, merged)
+                            playTarget = nextSong to merged
+                        }
+                    }
+                } finally {
+                    _personalFmRefreshing.value = false
+                }
+                val resolved = playTarget
+                if (resolved != null) {
+                    withContext(Dispatchers.Main) {
+                        onPlay(resolved.first, resolved.second)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        refreshPersonalFm { loaded ->
+                            if (loaded.isNotEmpty()) {
+                                _personalFmIndex.value = 0
+                                onPlay(loaded.first(), loaded)
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -62,7 +62,9 @@ data class SavedPlayQueue(
     val title: String,
     val songs: List<Song>,
     val currentIndex: Int = 0,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val isPersonalFm: Boolean = false,
+    val sourceKey: String = ""
 )
 
 /**
@@ -98,6 +100,7 @@ data class PlayerUiState(
     val currentIndex: Int = 0,
     val recentQueues: List<SavedPlayQueue> = emptyList(),
     val activeQueueId: String = "",
+    val activeQueueSourceKey: String = "",
     val isPersonalFmQueue: Boolean = false,
     val playMode: PlayMode = PlayMode.REPEAT_ALL,
     val preferredQuality: AudioQuality = AudioQuality.HIGH,
@@ -159,7 +162,8 @@ data class PlayerUiState(
     val songDetail: SongDetailInfo? = null,
     val loading: Boolean = false,
     val lyricLoading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val errorEventId: Long = 0L
 ) {
     val effectiveLyricOffsetMs: Long
         get() {

@@ -19,7 +19,9 @@ import coil.imageLoader
 import com.concept.music.data.vip.VipManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -186,6 +188,9 @@ object AudioCacheManager {
     @Volatile
     private var cacheDir: File? = null
 
+    @Volatile
+    private var deferredRefreshJob: Job? = null
+
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes = _cacheSizeBytes.asStateFlow()
 
@@ -264,17 +269,72 @@ object AudioCacheManager {
     }
 
     /**
+     * 纯函数校验断点续播所需的「流头 + 连续续播窗口」是否真正安全可用：
+     * - 必须已知真实流总长 (`metaContentLength > 0`)；
+     * - 校验完整容器流头（前 64KB，涵盖 ID3v2 / FLAC STREAMINFO+SEEKTABLE / MP4 moov 关键帧索引）连续命中；
+     * - 对高码率 VBR 无损大文件（>=12MB 或平均码率 >=60KB/s），收紧为严格连续大窗口（至少 2MB 及 ±8%~12% VBR 偏移包络无空洞），
+     *   彻底杜绝 VBR 线性字节估算碰巧命中零碎小片导致起播半秒撞空洞重连卡顿。
+     */
+    internal fun evaluatePlayableResumeWindow(
+        metaContentLength: Long,
+        seekPositionMs: Long,
+        durationMs: Long,
+        cachedBytesAt: (start: Long, length: Long) -> Long
+    ): Boolean {
+        if (metaContentLength <= 0L) return false
+        if (cachedBytesAt(0L, metaContentLength) >= metaContentLength) {
+            return true
+        }
+        val headerProbeBytes = minOf(64L * 1024L, metaContentLength)
+        if (cachedBytesAt(0L, headerProbeBytes) < headerProbeBytes) {
+            return false
+        }
+        val avgBytesPerSec = if (durationMs > 0L) {
+            (metaContentLength.toDouble() * 1000.0) / durationMs.toDouble()
+        } else 0.0
+        val isHighBitrateVbr = metaContentLength >= 12L * 1024L * 1024L || avgBytesPerSec >= 60_000.0
+        val minWindowBytes = if (isHighBitrateVbr) {
+            minOf(2L * 1024L * 1024L, metaContentLength)
+        } else {
+            minOf(768L * 1024L, metaContentLength)
+        }
+        if (seekPositionMs <= 1_500L || durationMs <= 0L) {
+            return cachedBytesAt(0L, minWindowBytes) >= minWindowBytes
+        }
+        val ratio = (seekPositionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 0.98)
+        val estimatedOffset = (metaContentLength * ratio).toLong().coerceIn(0L, (metaContentLength - 1L).coerceAtLeast(0L))
+        if (isHighBitrateVbr) {
+            val vbrTrailFromStart = maxOf(minWindowBytes, (metaContentLength * 0.12).toLong())
+            val requiredFromStart = minOf(metaContentLength, estimatedOffset + vbrTrailFromStart)
+            if (cachedBytesAt(0L, requiredFromStart) >= requiredFromStart) {
+                return true
+            }
+            val leadMargin = maxOf(512L * 1024L, (metaContentLength * 0.08).toLong())
+            val trailMargin = maxOf(minWindowBytes, (metaContentLength * 0.10).toLong())
+            val envStart = (estimatedOffset - leadMargin).coerceAtLeast(0L)
+            val envLen = minOf(metaContentLength - envStart, leadMargin + trailMargin)
+            return envLen > 0L && cachedBytesAt(envStart, envLen) >= envLen
+        }
+        val requiredFromStart = minOf(metaContentLength, estimatedOffset + minWindowBytes)
+        if (cachedBytesAt(0L, requiredFromStart) >= requiredFromStart) {
+            return true
+        }
+        val guardLeadBytes = 256L * 1024L
+        val windowStart = (estimatedOffset - guardLeadBytes).coerceAtLeast(0L)
+        val windowLength = minOf(metaContentLength - windowStart, guardLeadBytes + minWindowBytes)
+        return windowLength > 0L && cachedBytesAt(windowStart, windowLength) >= windowLength
+    }
+
+    /**
      * 判断断点续播所需的「流头 + 续播窗口」是否已在本地 SimpleCache 落盘：
-     * - 校验容器流头（前 64KB，涵盖 ID3v2 / FLAC STREAMINFO+SEEKTABLE / MP4 moov 关键帧索引）已命中；
-     * - 校验目标续播偏移附近至少 512KB（或至文件末尾）的连续音频数据已落盘；
-     * 满足条件且距上次解析 URL 仍在防盗链有效窗口内时，可直接零等待快播并在后续未缓存段平滑回源。
+     * 满足严格连续窗口且距上次解析 URL 仍在防盗链有效窗口内时，可直接零等待快播并在后续未缓存段平滑回源。
      */
     fun hasPlayableResumeCacheWindow(
         context: Context,
         cacheKey: String,
         seekPositionMs: Long,
         durationMs: Long,
-        fallbackFileSizeBytes: Long = 0L
+        @Suppress("UNUSED_PARAMETER") fallbackFileSizeBytes: Long = 0L
     ): Boolean {
         if (cacheKey.isBlank()) return false
         return runCatching {
@@ -282,43 +342,12 @@ object AudioCacheManager {
             val metaLen = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
                 cache.getContentMetadata(cacheKey)
             )
-            val totalLen = when {
-                metaLen > 0L -> metaLen
-                fallbackFileSizeBytes > 0L -> fallbackFileSizeBytes
-                else -> 0L
-            }
-            if (totalLen <= 0L) return@runCatching false
-            if (metaLen > 0L && cache.getCachedBytes(cacheKey, 0L, metaLen) >= metaLen) {
-                return@runCatching true
-            }
-            val headerProbeBytes = minOf(8L * 1024L, totalLen)
-            if (cache.getCachedBytes(cacheKey, 0L, headerProbeBytes) < headerProbeBytes) {
-                return@runCatching false
-            }
-            val minWindowBytes = minOf(512L * 1024L, totalLen)
-            if (seekPositionMs <= 1_500L || durationMs <= 0L) {
-                return@runCatching cache.getCachedBytes(cacheKey, 0L, minWindowBytes) >= minWindowBytes
-            }
-            val ratio = (seekPositionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 0.98)
-            val estimatedOffset = (totalLen * ratio).toLong().coerceIn(0L, (totalLen - 1L).coerceAtLeast(0L))
-            // 若从 0 字节连续缓存已完整覆盖到断点之后 512KB（最常见的「从头听到半曲退出」场景），100% 命中无间隙
-            val requiredFromStart = minOf(totalLen, estimatedOffset + minWindowBytes)
-            if (cache.getCachedBytes(cacheKey, 0L, requiredFromStart) >= requiredFromStart) {
-                return@runCatching true
-            }
-            // 若上次在曲目中后段播放（VBR 实际字节偏移可能与线性估算存在轻微偏差），检查附近包络或已落盘大块缓存分片
-            val guardLeadBytes = 128L * 1024L
-            val windowStart = (estimatedOffset - guardLeadBytes).coerceAtLeast(0L)
-            val windowLength = minOf(totalLen - windowStart, guardLeadBytes + minWindowBytes)
-            if (windowLength > 0L && cache.getCachedBytes(cacheKey, windowStart, windowLength) >= windowLength) {
-                return@runCatching true
-            }
-            val toleranceSpanBytes = (totalLen * 0.06).toLong().coerceAtLeast(512L * 1024L)
-            cache.getCachedSpans(cacheKey).any { span ->
-                span.isCached &&
-                    span.length >= minOf(384L * 1024L, totalLen) &&
-                    kotlin.math.abs(span.position - estimatedOffset) <= toleranceSpanBytes
-            }
+            evaluatePlayableResumeWindow(
+                metaContentLength = metaLen,
+                seekPositionMs = seekPositionMs,
+                durationMs = durationMs,
+                cachedBytesAt = { start, len -> cache.getCachedBytes(cacheKey, start, len) }
+            )
         }.getOrDefault(false)
     }
 
@@ -333,9 +362,9 @@ object AudioCacheManager {
         cacheDir = dir
         val evictor = DynamicLruCacheEvictor(configuredLimit.maxBytes).also { activeEvictor = it }
         val dbProvider = StandaloneDatabaseProvider(appContext)
+        // 不再在冷启动 getCache() 内同步触发全盘 walkTopDown 扫盘，交由起播稳态后 scheduleDeferredCacheSizeRefresh 错峰执行
         return SimpleCache(dir, evictor, dbProvider).also { cache ->
             simpleCache = cache
-            refreshCacheSize(appContext)
         }
     }
 
@@ -655,10 +684,30 @@ object AudioCacheManager {
         )
     }
 
+    /**
+     * 起播稳态后错峰调度全维度缓存统计（自带防抖合并，彻底避免冷启动头 1~3 秒全盘扫盘争抢音频流磁盘 I/O）。
+     */
+    fun scheduleDeferredCacheSizeRefresh(context: Context, delayMs: Long = 3_000L) {
+        val appCtx = context.applicationContext
+        deferredRefreshJob?.cancel()
+        deferredRefreshJob = scope.launch {
+            val safeDelay = delayMs.coerceAtLeast(0L)
+            if (safeDelay > 0L) {
+                delay(safeDelay)
+            }
+            runCatching { loadSavedCacheLimit(appCtx) }
+            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
+            _detailedStats.value = stats
+            _cacheSizeBytes.value = stats.totalBytes
+        }
+    }
+
     fun refreshCacheSize(context: Context) {
         val appCtx = context.applicationContext
-        loadSavedCacheLimit(appCtx)
+        deferredRefreshJob?.cancel()
+        deferredRefreshJob = null
         scope.launch {
+            runCatching { loadSavedCacheLimit(appCtx) }
             val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
             _detailedStats.value = stats
             _cacheSizeBytes.value = stats.totalBytes

@@ -31,11 +31,34 @@ object AudioEffectManager {
     private var prefs: SharedPreferences? = null
     private var currentSessionId: Int = 0
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initLock = Any()
+
+    @Volatile
+    private var initializedFlag: Boolean = false
+
+    private val _isInitialized = MutableStateFlow(false)
+    val isInitialized = _isInitialized.asStateFlow()
 
     /**
      * 每次音效状态或详细调音参数修改时递增，供 `ConceptMasteringAudioProcessor` 在音频帧级别零延迟感知并重算 64-bit DSP 滤波器系数
      */
     val dspConfigVersion = AtomicLong(1L)
+
+    /**
+     * 起播 / 切歌 / 恢复播放防爆音样本级平滑淡入信号：
+     * 由 `MusicPlayerViewModel` 或 `PlaybackCoordinator` 在起播前递增，`ConceptMasteringAudioProcessor`
+     * 在底层音频线程执行 40–120ms 样本级平滑余弦淡入，彻底替代易抖动的跨进程 `MediaController.setVolume` 轮询。
+     */
+    val antiPopFadeInVersion = AtomicLong(0L)
+
+    @Volatile
+    var pendingAntiPopFadeInDurationMs: Int = 80
+        private set
+
+    fun requestAntiPopFadeIn(durationMs: Int = 80) {
+        pendingAntiPopFadeInDurationMs = durationMs.coerceIn(40, 120)
+        antiPopFadeInVersion.incrementAndGet()
+    }
 
     @Volatile
     var carCabinOverlay: CarCabinDspOverlay = CarCabinDspOverlay.Disabled
@@ -58,11 +81,23 @@ object AudioEffectManager {
     private val _state = MutableStateFlow(AudioEffectState())
     val state = _state.asStateFlow()
 
-    @Synchronized
     fun init(context: Context) {
-        if (prefs != null) return
-        prefs = context.applicationContext.getSharedPreferences("concept_audio_effects", Context.MODE_PRIVATE)
-        loadFromPrefs()
+        if (initializedFlag) return
+        synchronized(initLock) {
+            if (initializedFlag) return
+            prefs = context.applicationContext.getSharedPreferences("concept_audio_effects", Context.MODE_PRIVATE)
+            loadFromPrefs()
+            initializedFlag = true
+            _isInitialized.value = true
+        }
+    }
+
+    fun initAsync(context: Context) {
+        if (initializedFlag) return
+        val appCtx = context.applicationContext
+        ioScope.launch {
+            runCatching { init(appCtx) }
+        }
     }
 
     /**

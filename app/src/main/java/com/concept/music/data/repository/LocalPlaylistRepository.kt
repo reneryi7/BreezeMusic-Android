@@ -5,9 +5,13 @@ import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -107,6 +111,10 @@ class LocalPlaylistRepository(
     private val appContext: Context? = context?.applicationContext
     private val gson = Gson()
     private val lock = Any()
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var diskLoaded: Boolean = false
 
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version.asStateFlow()
@@ -116,7 +124,17 @@ class LocalPlaylistRepository(
     private var cloudPlaylistMergedOrders: MutableMap<String, List<String>> = linkedMapOf()
 
     init {
-        loadFromDiskLocked()
+        if (resolveStoreFile() == null) {
+            diskLoaded = true
+        } else {
+            // 将本地歌单 JSON 反序列化迁出 Application.onCreate 主线程，在后台 IO 异步预热；
+            // 所有读写入口统一调用 ensureLoadedLocked()，保证调用方随时安全读取绝不丢失数据
+            initScope.launch {
+                synchronized(lock) {
+                    ensureLoadedLocked(notifyVersionOnLoad = true)
+                }
+            }
+        }
     }
 
     private fun resolveStoreFile(): File? {
@@ -125,33 +143,40 @@ class LocalPlaylistRepository(
         return File(ctx.filesDir, STORE_FILE_NAME)
     }
 
+    private fun ensureLoadedLocked(notifyVersionOnLoad: Boolean = false) {
+        if (diskLoaded) return
+        loadFromDiskLocked()
+        diskLoaded = true
+        if (notifyVersionOnLoad && (localPlaylists.isNotEmpty() || cloudPlaylistLocalTracks.isNotEmpty())) {
+            _version.value = _version.value + 1L
+        }
+    }
+
     private fun loadFromDiskLocked() {
-        synchronized(lock) {
-            val file = resolveStoreFile() ?: return
-            if (!file.exists()) return
-            runCatching {
-                val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
-                    gson.fromJson(reader, PersistedLocalPlaylistStore::class.java)
-                } ?: return@runCatching
-                localPlaylists = parsed.localPlaylists
-                    .filter { it.id.isNotBlank() && it.title.isNotBlank() }
-                    .map { rec ->
-                        rec.copy(songs = rec.songs.map { it.sanitizeFromJson() })
-                    }
-                    .toMutableList()
-                cloudPlaylistLocalTracks = linkedMapOf<String, List<Song>>().apply {
-                    parsed.cloudPlaylistLocalTracks.forEach { (k, v) ->
-                        val cleaned = v.map { it.sanitizeFromJson() }.filter { it.isLocalSong }
-                        if (k.isNotBlank() && cleaned.isNotEmpty()) {
-                            put(k, cleaned)
-                        }
+        val file = resolveStoreFile() ?: return
+        if (!file.exists()) return
+        runCatching {
+            val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                gson.fromJson(reader, PersistedLocalPlaylistStore::class.java)
+            } ?: return@runCatching
+            localPlaylists = parsed.localPlaylists
+                .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                .map { rec ->
+                    rec.copy(songs = rec.songs.map { it.sanitizeFromJson() })
+                }
+                .toMutableList()
+            cloudPlaylistLocalTracks = linkedMapOf<String, List<Song>>().apply {
+                parsed.cloudPlaylistLocalTracks.forEach { (k, v) ->
+                    val cleaned = v.map { it.sanitizeFromJson() }.filter { it.isLocalSong }
+                    if (k.isNotBlank() && cleaned.isNotEmpty()) {
+                        put(k, cleaned)
                     }
                 }
-                cloudPlaylistMergedOrders = linkedMapOf<String, List<String>>().apply {
-                    parsed.cloudPlaylistMergedOrders.forEach { (k, v) ->
-                        if (k.isNotBlank() && v.isNotEmpty()) {
-                            put(k, v)
-                        }
+            }
+            cloudPlaylistMergedOrders = linkedMapOf<String, List<String>>().apply {
+                parsed.cloudPlaylistMergedOrders.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotEmpty()) {
+                        put(k, v)
                     }
                 }
             }
@@ -185,10 +210,12 @@ class LocalPlaylistRepository(
     // ==================== 纯本地歌单 CRUD ====================
 
     fun getLocalPlaylists(): List<Playlist> = synchronized(lock) {
+        ensureLoadedLocked()
         localPlaylists.map { it.toPlaylist() }
     }
 
     fun getLocalPlaylist(playlistId: String): Playlist? = synchronized(lock) {
+        ensureLoadedLocked()
         localPlaylists.firstOrNull { it.id == playlistId }?.toPlaylist()
     }
 
@@ -196,6 +223,7 @@ class LocalPlaylistRepository(
         playlistId: String,
         localMusicRepo: LocalMusicRepository? = null
     ): List<Song> = synchronized(lock) {
+        ensureLoadedLocked()
         val rec = localPlaylists.firstOrNull { it.id == playlistId } ?: return emptyList()
         rec.songs.map { refreshLocalSongMetadata(it, localMusicRepo) }
     }
@@ -205,6 +233,7 @@ class LocalPlaylistRepository(
         initialSongs: List<Song> = emptyList(),
         description: String = ""
     ): Playlist = synchronized(lock) {
+        ensureLoadedLocked()
         val cleanTitle = title.trim()
         val now = System.currentTimeMillis()
         val deduped = deduplicateSongsPreserveOrder(initialSongs.map { it.sanitizeFromJson() })
@@ -224,6 +253,7 @@ class LocalPlaylistRepository(
     }
 
     fun addSongsToLocalPlaylist(playlistId: String, songs: List<Song>): Int = synchronized(lock) {
+        ensureLoadedLocked()
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0 || songs.isEmpty()) return 0
         val current = localPlaylists[idx]
@@ -252,6 +282,7 @@ class LocalPlaylistRepository(
         playlistId: String,
         localMusicRepo: LocalMusicRepository? = null
     ): String = synchronized(lock) {
+        ensureLoadedLocked()
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0) return ""
         val current = localPlaylists[idx]
@@ -269,6 +300,7 @@ class LocalPlaylistRepository(
     }
 
     fun removeSongsFromLocalPlaylist(playlistId: String, songsToRemove: List<Song>): Int = synchronized(lock) {
+        ensureLoadedLocked()
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0 || songsToRemove.isEmpty()) return 0
         val current = localPlaylists[idx]
@@ -301,6 +333,7 @@ class LocalPlaylistRepository(
     }
 
     fun updateLocalPlaylistMeta(playlistId: String, newTitle: String, newDescription: String): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0) return false
         val cleanTitle = newTitle.trim()
@@ -316,6 +349,7 @@ class LocalPlaylistRepository(
     }
 
     fun reorderLocalPlaylistTracks(playlistId: String, orderedSongs: List<Song>): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         val idx = localPlaylists.indexOfFirst { it.id == playlistId }
         if (idx < 0 || orderedSongs.isEmpty()) return false
         val current = localPlaylists[idx]
@@ -329,6 +363,7 @@ class LocalPlaylistRepository(
     }
 
     fun deleteLocalPlaylist(playlistId: String): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         val removed = localPlaylists.removeAll { it.id == playlistId }
         if (removed) {
             persistToDiskLocked()
@@ -350,6 +385,7 @@ class LocalPlaylistRepository(
         playlist: Playlist,
         localMusicRepo: LocalMusicRepository? = null
     ): List<Song> = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) return emptyList()
         val keys = buildCloudPlaylistBindingKeys(userId, playlist)
         for (k in keys) {
@@ -362,6 +398,7 @@ class LocalPlaylistRepository(
     }
 
     fun getAttachedLocalTrackCount(userId: String?, playlist: Playlist): Int = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) return 0
         val keys = buildCloudPlaylistBindingKeys(userId, playlist)
         for (k in keys) {
@@ -376,6 +413,7 @@ class LocalPlaylistRepository(
         playlist: Playlist,
         songs: List<Song>
     ): Int = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) return 0
         val onlyLocal = songs.map { it.sanitizeFromJson() }.filter { it.isLocalSong }
         if (onlyLocal.isEmpty()) return 0
@@ -406,6 +444,7 @@ class LocalPlaylistRepository(
         playlist: Playlist,
         songsToRemove: List<Song>
     ): Int = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist || songsToRemove.isEmpty()) return 0
         val keys = buildCloudPlaylistBindingKeys(userId, playlist)
         val matchedKey = keys.firstOrNull { cloudPlaylistLocalTracks.containsKey(it) } ?: return 0
@@ -435,6 +474,7 @@ class LocalPlaylistRepository(
     }
 
     fun clearCloudPlaylistAttachments(userId: String?, playlist: Playlist) = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) return
         val keys = buildCloudPlaylistBindingKeys(userId, playlist)
         var changed = false
@@ -452,6 +492,7 @@ class LocalPlaylistRepository(
         playlist: Playlist,
         orderedSongs: List<Song>
     ) = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) return
         val targetKey = resolveExistingBindingKeyLocked(userId, playlist) ?: return
         val localSongsInOrder = orderedSongs.filter { it.isLocalSong }
@@ -477,6 +518,7 @@ class LocalPlaylistRepository(
         cloudTracks: List<Song>,
         localMusicRepo: LocalMusicRepository? = null
     ): List<Song> = synchronized(lock) {
+        ensureLoadedLocked()
         if (playlist.isPureLocalPlaylist) {
             return getLocalPlaylistTracks(playlist.id, localMusicRepo)
         }
@@ -524,6 +566,7 @@ class LocalPlaylistRepository(
         cloudPlaylists: List<Playlist>,
         localMusicRepo: LocalMusicRepository? = null
     ): List<Playlist> = synchronized(lock) {
+        ensureLoadedLocked()
         val enrichedCloud = cloudPlaylists
             .filterNot { it.isPureLocalPlaylist }
             .map { pl ->

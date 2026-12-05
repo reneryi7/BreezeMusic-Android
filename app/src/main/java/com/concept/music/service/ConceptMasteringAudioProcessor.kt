@@ -116,14 +116,37 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     // 块化 64-bit DSP 零堆分配工作区（每块 512 帧，将全部活跃滤波器压实为紧凑数组连续块主序运行）
     private val blockL = DoubleArray(BLOCK_FRAMES)
     private val blockR = DoubleArray(BLOCK_FRAMES)
+    private val dryBlockL = DoubleArray(BLOCK_FRAMES)
+    private val dryBlockR = DoubleArray(BLOCK_FRAMES)
     private val activeBiquads = arrayOfNulls<BiquadStereoFilter>(25)
     private var activeBiquadCount = 0
     private val probePeqDbScratch = FloatArray(PROBE_FREQS.size)
+
+    // 起播/切歌/恢复播放防爆音 PCM 样本级淡入状态（40–120ms Raised-Cosine 包络）
+    private var lastSeenAntiPopVersion: Long = AudioEffectManager.antiPopFadeInVersion.get()
+    private var antiPopRampPos: Int = 0
+    private var antiPopRampTotal: Int = 0
+    private var pendingAntiPopDurationMs: Int = 0
+
+    // 管线热切换（直通 ↔ 响度快路径 ↔ 完整母带）样本级 64ms 干湿平滑过渡状态
+    private var lastPipelineMode: Int = PIPELINE_NONE
+    private var hasProcessedFramesSinceFlush: Boolean = false
+    private var currentWetMix: Double = 0.0
+    private var targetWetMix: Double = 0.0
+    private var wetMixStepPerFrame: Double = 0.0
+    private var lastCarCabinActiveForXfade: Boolean = false
+    private var lastSpatialStageActiveForXfade: Boolean = false
 
     companion object {
         private const val BLOCK_FRAMES = 512
         private const val CAR_ITD_MASK = 1023
         private const val HAAS_MASK = 511
+        private const val PIPELINE_NONE = -1
+        private const val PIPELINE_BYPASS = 0
+        private const val PIPELINE_FAST_VOL_NORM = 1
+        private const val PIPELINE_FULL_DSP = 2
+        private const val PIPELINE_XFADE_MS = 64
+        private const val SECONDARY_FLUSH_FADE_MS = 48
         private const val INV_32768 = 1.0 / 32768.0
         private const val INV_8388608 = 1.0 / 8388608.0
         private const val INV_2147483648 = 1.0 / 2147483648.0
@@ -158,6 +181,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
+        val hadActiveStreamBeforeFlush = hasProcessedFramesSinceFlush
         rotationPhase = 0.0
         smoothedEnvelope = 0.22f
         currentNormGain = 1.0f
@@ -193,14 +217,98 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         carDriverItdWriteIdx = 0
         carDriverItdBufferL.fill(0f)
         stereoReverb.resetAll()
+        hasProcessedFramesSinceFlush = false
+        lastPipelineMode = PIPELINE_NONE
+        currentWetMix = 0.0
+        targetWetMix = 0.0
+        wetMixStepPerFrame = 0.0
+        lastCarCabinActiveForXfade = false
+        lastSpatialStageActiveForXfade = false
+
+        val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
+        if (latestAntiPop != lastSeenAntiPopVersion) {
+            lastSeenAntiPopVersion = latestAntiPop
+            pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
+            antiPopRampPos = 0
+            antiPopRampTotal = 0
+        } else if (hadActiveStreamBeforeFlush) {
+            // 活跃播放流发生 Seek 或切歌二次 Flush 时，兜底自动武装 48ms 样本级防爆音淡入
+            pendingAntiPopDurationMs = SECONDARY_FLUSH_FADE_MS
+            antiPopRampPos = 0
+            antiPopRampTotal = 0
+        } else {
+            pendingAntiPopDurationMs = 0
+            antiPopRampPos = 0
+            antiPopRampTotal = 0
+        }
     }
 
     internal fun currentDuckEnvelopeForTest(): Float = currentDuckEnvelope
 
+    internal fun isAntiPopFadeActiveForTest(): Boolean =
+        pendingAntiPopDurationMs > 0 || antiPopRampPos < antiPopRampTotal
+
+    internal fun currentWetMixForTest(): Double = currentWetMix
+
     override fun onReset() {
+        hasProcessedFramesSinceFlush = false
         onFlush()
         lastConfigVersion = -1L
         lastConfiguredSampleRate = -1
+    }
+
+    private fun ensureTimeConstantsForRate(sampleRate: Int) {
+        if (sampleRate != cachedRateForTimeConstants) {
+            cachedRateForTimeConstants = sampleRate
+            cachedSmartDuckAttackAlpha = (1.0 - kotlin.math.exp(-1.0 / (0.060 * sampleRate))).toFloat().coerceIn(0.00002f, 0.02f)
+            cachedSmartDuckReleaseAlpha = (1.0 - kotlin.math.exp(-1.0 / (0.220 * sampleRate))).toFloat().coerceIn(0.000005f, 0.006f)
+            cachedLimAttackCoeff = (1.0 - kotlin.math.exp(-1.0 / (0.0008 * sampleRate))).toFloat().coerceIn(0.005f, 0.35f)
+            cachedLimReleaseCoeff = (1.0 - kotlin.math.exp(-1.0 / (0.110 * sampleRate))).toFloat().coerceIn(0.00008f, 0.008f)
+        }
+    }
+
+    private fun consumePendingAntiPopFadeIfNeeded(sampleRate: Int) {
+        val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
+        if (latestAntiPop != lastSeenAntiPopVersion) {
+            lastSeenAntiPopVersion = latestAntiPop
+            pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
+        }
+        if (pendingAntiPopDurationMs > 0) {
+            val durMs = pendingAntiPopDurationMs.coerceIn(40, 120)
+            pendingAntiPopDurationMs = 0
+            antiPopRampPos = 0
+            antiPopRampTotal = ((sampleRate.toLong() * durMs.toLong()) / 1000L).toInt().coerceAtLeast(1)
+        }
+    }
+
+    private fun clearBypassTransientState() {
+        currentDuckEnvelope = 1.0f
+        if (!navSpectralDuckFilter.isBypass) {
+            navSpectralDuckFilter.setBypass()
+            navSpectralDuckFilter.resetState()
+            lastSpectralDuckCutDb = 0.0
+        }
+        if (hasActiveCarCabinFilter || activeCarLeftItdDelaySamples != 0) {
+            carRoadBassFilter.setBypass()
+            carRoadBassFilter.resetState()
+            carDoorAntiBoomFilter.setBypass()
+            carDoorAntiBoomFilter.resetState()
+            carStageLiftFilter.setBypass()
+            carStageLiftFilter.resetState()
+            carDriverItdBufferL.fill(0f)
+            carDriverItdWriteIdx = 0
+            haasBufferL.fill(0f)
+            haasBufferR.fill(0f)
+            haasWriteIdx = 0
+            sideLowpass = 0f
+            crossfeedLpL = 0f
+            crossfeedLpR = 0f
+            activeCarLeftItdDelaySamples = 0
+            cachedCarRightLinearGain = 1.0f
+            hasActiveCarCabinFilter = false
+            lastConfigVersion = -1L
+        }
+        AudioRhythmTelemetry.limiterGainReductionDb = 0f
     }
 
     private fun updateDspCoefficientsIfNeeded(state: AudioEffectState, sampleRate: Int) {
@@ -602,44 +710,92 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val smartNavDuckActive = carInterconnect.isCarModeActive && carInterconnect.smartNavDuckingEnabled
         val duckEnvelopeSettled = focusDuckGain >= 0.99f && currentDuckEnvelope >= 0.995f
 
-        // 若处于 0 音染 / Bit-Perfect 原生直通态（或按住 A/B 原音对比）、未挂载车载声学且闪避包络已完全归位，直接零拷贝透传
-        if (abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !volNorm && duckEnvelopeSettled) {
-            currentDuckEnvelope = 1.0f
-            if (!navSpectralDuckFilter.isBypass) {
-                navSpectralDuckFilter.setBypass()
-                navSpectralDuckFilter.resetState()
-                lastSpectralDuckCutDb = 0.0
+        ensureTimeConstantsForRate(sampleRate)
+        consumePendingAntiPopFadeIfNeeded(sampleRate)
+        val xfadeFrames = ((sampleRate.toLong() * PIPELINE_XFADE_MS) / 1000L).toInt().coerceAtLeast(1)
+        val xfadeStep = 1.0 / xfadeFrames.toDouble()
+
+        val wantBypass = abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !volNorm && duckEnvelopeSettled
+        val wantFastVolNorm = !wantBypass && volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && duckEnvelopeSettled
+
+        // 若此前正处于完整母带管线且现在切向纯直通/响度快路径，先在 64ms 内将湿声平滑淡出至干声，消除热切换咔哒/爆音
+        val fadingOutFromFullDsp = (wantBypass || wantFastVolNorm) && hasProcessedFramesSinceFlush && lastPipelineMode == PIPELINE_FULL_DSP && currentWetMix > 1e-6
+
+        // 1. 纯净 Bit-Perfect 直通态（起播防爆音淡入结束后立即零拷贝直通）
+        if (wantBypass && !fadingOutFromFullDsp) {
+            clearBypassTransientState()
+            lastPipelineMode = PIPELINE_BYPASS
+            currentWetMix = 0.0
+            targetWetMix = 0.0
+            wetMixStepPerFrame = 0.0
+            lastCarCabinActiveForXfade = false
+            lastSpatialStageActiveForXfade = false
+            hasProcessedFramesSinceFlush = true
+
+            if (antiPopRampPos >= antiPopRampTotal) {
+                val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
+                out.put(inputBuffer)
+                out.flip()
+                return
             }
-            if (hasActiveCarCabinFilter || activeCarLeftItdDelaySamples != 0) {
-                carRoadBassFilter.setBypass()
-                carRoadBassFilter.resetState()
-                carDoorAntiBoomFilter.setBypass()
-                carDoorAntiBoomFilter.resetState()
-                carStageLiftFilter.setBypass()
-                carStageLiftFilter.resetState()
-                carDriverItdBufferL.fill(0f)
-                carDriverItdWriteIdx = 0
-                haasBufferL.fill(0f)
-                haasBufferR.fill(0f)
-                haasWriteIdx = 0
-                sideLowpass = 0f
-                crossfeedLpL = 0f
-                crossfeedLpR = 0f
-                activeCarLeftItdDelaySamples = 0
-                cachedCarRightLinearGain = 1.0f
-                hasActiveCarCabinFilter = false
-                lastConfigVersion = -1L
+
+            // 起播/切歌防爆音 40–120ms 样本级 Raised-Cosine 淡入（淡入完毕后自动切回 100% 零拷贝 Bit-Perfect 直通）
+            val bytesPerSample = when (encoding) {
+                C.ENCODING_PCM_16BIT -> 2
+                C.ENCODING_PCM_24BIT -> 3
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+                else -> 2
             }
-            AudioRhythmTelemetry.limiterGainReductionDb = 0f
+            val frameSize = bytesPerSample * channels
+            var remFrames = remaining / frameSize
             val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
-            out.put(inputBuffer)
+            val bL = blockL
+            val bR = blockR
+            val rampTotal = antiPopRampTotal.coerceAtLeast(1)
+            var rampPos = antiPopRampPos
+            while (remFrames > 0 && rampPos < rampTotal) {
+                val rampLeft = rampTotal - rampPos
+                val n = minOf(remFrames, BLOCK_FRAMES, rampLeft)
+                remFrames -= n
+                readBlockNormalized(inputBuffer, encoding, channels, bL, bR, n)
+                var i = 0
+                while (i < n) {
+                    val t = rampPos.toDouble() / rampTotal.toDouble()
+                    val fadeGain = 0.5 * (1.0 - cos(PI * t))
+                    bL[i] *= fadeGain
+                    bR[i] *= fadeGain
+                    rampPos++
+                    i++
+                }
+                writeBlockNormalized(out, encoding, channels, bL, bR, n)
+            }
+            antiPopRampPos = rampPos
+            // 淡入一结束，余下帧直接零拷贝按原字节透传，确保第 rampTotal 帧起立刻 100% Bit-Perfect 零精度损失
+            if (inputBuffer.hasRemaining()) {
+                out.put(inputBuffer)
+            }
             out.flip()
             return
         }
 
-        // 极简响度均衡快路径：外提 encoding/channels 分发并寄存器化，大幅降低音频线程 CPU 负载
-        if (volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && duckEnvelopeSettled) {
+        // 2. 极简响度均衡快路径：采用双声道耦合真包络软限幅器（彻底取代瞬时硬削波）+ 样本级防爆音淡入与热切换平滑过渡
+        if (wantFastVolNorm && !fadingOutFromFullDsp) {
+            if (hasProcessedFramesSinceFlush && lastPipelineMode != PIPELINE_FAST_VOL_NORM) {
+                // 从直通态或完整母带态热切换入快路径：64ms 干湿平滑过渡
+                currentWetMix = 0.0
+                targetWetMix = 1.0
+                wetMixStepPerFrame = xfadeStep
+            } else if (lastPipelineMode == PIPELINE_NONE) {
+                currentWetMix = 1.0
+                targetWetMix = 1.0
+                wetMixStepPerFrame = 0.0
+            }
+            lastPipelineMode = PIPELINE_FAST_VOL_NORM
+            lastCarCabinActiveForXfade = false
+            lastSpatialStageActiveForXfade = false
+            hasProcessedFramesSinceFlush = true
             currentDuckEnvelope = 1.0f
+
             val fastBytesPerSample = when (encoding) {
                 C.ENCODING_PCM_16BIT -> 2
                 C.ENCODING_PCM_24BIT -> 3
@@ -651,6 +807,17 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
             var env = smoothedEnvelope
             var normG = currentNormGain
+            var limEnv = limiterEnvelope
+            val limAtt = cachedLimAttackCoeff
+            val limRel = cachedLimReleaseCoeff
+            val limThr = 0.955f
+            var minFastGr = 1.0f
+            var wetMix = currentWetMix
+            val tgtWet = targetWetMix
+            val wetStep = wetMixStepPerFrame
+            var rampPos = antiPopRampPos
+            val rampTotal = antiPopRampTotal
+
             if (encoding == C.ENCODING_PCM_16BIT && channels == 2) {
                 val inv32k = 1f / 32768f
                 var f = 0
@@ -666,13 +833,31 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                     }
                     var sL = rawL * normG
                     var sR = rawR * normG
+                    if (wetMix != tgtWet) {
+                        wetMix = if (wetMix < tgtWet) minOf(tgtWet, wetMix + wetStep) else maxOf(tgtWet, wetMix - wetStep)
+                        val m = (0.5 * (1.0 - cos(PI * wetMix))).toFloat()
+                        sL = rawL * (1f - m) + sL * m
+                        sR = rawR * (1f - m) + sR * m
+                    }
                     if (antiClip) {
                         val peak = maxOf(abs(sL), abs(sR))
-                        if (peak > 0.96f) {
-                            val comp = 0.96f / peak
-                            sL *= comp
-                            sR *= comp
+                        val coeff = if (peak > limEnv) limAtt else limRel
+                        limEnv += coeff * (peak - limEnv)
+                        if (limEnv > limThr) {
+                            val envGain = (limThr / limEnv).coerceIn(0.35f, 1.0f)
+                            if (envGain < minFastGr) minFastGr = envGain
+                            sL *= envGain
+                            sR *= envGain
                         }
+                        if (abs(sL) > 0.94f) sL = softLimit(sL)
+                        if (abs(sR) > 0.94f) sR = softLimit(sR)
+                    }
+                    if (rampPos < rampTotal) {
+                        val t = rampPos.toDouble() / rampTotal.toDouble()
+                        val fadeGain = (0.5 * (1.0 - cos(PI * t))).toFloat()
+                        sL *= fadeGain
+                        sR *= fadeGain
+                        rampPos++
                     }
                     out.putShort((sL.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
                     out.putShort((sR.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
@@ -692,13 +877,31 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                     }
                     var sL = rawL * normG
                     var sR = rawR * normG
+                    if (wetMix != tgtWet) {
+                        wetMix = if (wetMix < tgtWet) minOf(tgtWet, wetMix + wetStep) else maxOf(tgtWet, wetMix - wetStep)
+                        val m = (0.5 * (1.0 - cos(PI * wetMix))).toFloat()
+                        sL = rawL * (1f - m) + sL * m
+                        sR = rawR * (1f - m) + sR * m
+                    }
                     if (antiClip) {
                         val peak = maxOf(abs(sL), abs(sR))
-                        if (peak > 0.96f) {
-                            val comp = 0.96f / peak
-                            sL *= comp
-                            sR *= comp
+                        val coeff = if (peak > limEnv) limAtt else limRel
+                        limEnv += coeff * (peak - limEnv)
+                        if (limEnv > limThr) {
+                            val envGain = (limThr / limEnv).coerceIn(0.35f, 1.0f)
+                            if (envGain < minFastGr) minFastGr = envGain
+                            sL *= envGain
+                            sR *= envGain
                         }
+                        if (abs(sL) > 0.94f) sL = softLimit(sL)
+                        if (abs(sR) > 0.94f) sR = softLimit(sR)
+                    }
+                    if (rampPos < rampTotal) {
+                        val t = rampPos.toDouble() / rampTotal.toDouble()
+                        val fadeGain = (0.5 * (1.0 - cos(PI * t))).toFloat()
+                        sL *= fadeGain
+                        sR *= fadeGain
+                        rampPos++
                     }
                     writeNormalizedSample(out, sL.coerceIn(-1f, 1f), encoding)
                     if (channels == 2) {
@@ -709,11 +912,55 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
             smoothedEnvelope = env
             currentNormGain = normG
-            AudioRhythmTelemetry.limiterGainReductionDb = 0f
+            limiterEnvelope = if (abs(limEnv) < 1e-18f) 0f else limEnv
+            currentWetMix = wetMix
+            antiPopRampPos = rampPos
+            AudioRhythmTelemetry.limiterGainReductionDb = if (minFastGr < 0.999f) {
+                (20.0 * kotlin.math.log10(minFastGr.toDouble())).toFloat()
+            } else 0f
+            while (inputBuffer.hasRemaining()) {
+                out.put(inputBuffer.get())
+            }
             out.flip()
             return
         }
-        updateDspCoefficientsIfNeeded(state, sampleRate)
+
+        // 3. 完整 64-bit 母带管线（含直通/快路径热切入、立体声拓宽/PEQ/车载声学热切换 64ms 干湿平滑过渡）
+        if (fadingOutFromFullDsp) {
+            // 正在从完整母带平滑淡出到直通态：先保留旧滤波器系数完成 64ms 干湿淡出，归零后再清状态切直通
+            targetWetMix = 0.0
+            wetMixStepPerFrame = xfadeStep
+        } else {
+            val prevMode = lastPipelineMode
+            updateDspCoefficientsIfNeeded(state, sampleRate)
+            val nextSpatialStage = channels == 2 && (cachedWidthFactor > 0.01f || cachedCrossfeedMix > 0.01f || cachedDepthMix > 0.01f)
+            val modeEnteredFullDsp = hasProcessedFramesSinceFlush && (prevMode == PIPELINE_BYPASS || prevMode == PIPELINE_FAST_VOL_NORM)
+            val majorTopologyToggled = hasProcessedFramesSinceFlush && prevMode == PIPELINE_FULL_DSP && (
+                carCabinActive != lastCarCabinActiveForXfade ||
+                    nextSpatialStage != lastSpatialStageActiveForXfade
+                )
+            if (modeEnteredFullDsp) {
+                currentWetMix = 0.0
+                targetWetMix = 1.0
+                wetMixStepPerFrame = xfadeStep
+            } else if (majorTopologyToggled) {
+                // 立体声拓宽器或车载声学中途热开关：平滑干湿过渡消除延迟线阶跃感
+                currentWetMix = 0.0
+                targetWetMix = 1.0
+                wetMixStepPerFrame = xfadeStep
+            } else if (prevMode == PIPELINE_NONE) {
+                currentWetMix = 1.0
+                targetWetMix = 1.0
+                wetMixStepPerFrame = 0.0
+            } else {
+                targetWetMix = 1.0
+                if (wetMixStepPerFrame <= 0.0) wetMixStepPerFrame = xfadeStep
+            }
+            lastCarCabinActiveForXfade = carCabinActive
+            lastSpatialStageActiveForXfade = nextSpatialStage
+        }
+        lastPipelineMode = PIPELINE_FULL_DSP
+        hasProcessedFramesSinceFlush = true
 
         // 智能导航中频人声频谱让位（Spectral Ducking: 800Hz~3.2kHz 动态柔和陷波 -3.5dB）
         val minActiveDuck = minOf(currentDuckEnvelope, focusDuckGain)
@@ -730,13 +977,6 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             lastSpectralDuckCutDb = 0.0
         }
 
-        if (sampleRate != cachedRateForTimeConstants) {
-            cachedRateForTimeConstants = sampleRate
-            cachedSmartDuckAttackAlpha = (1.0 - kotlin.math.exp(-1.0 / (0.060 * sampleRate))).toFloat().coerceIn(0.00002f, 0.02f)
-            cachedSmartDuckReleaseAlpha = (1.0 - kotlin.math.exp(-1.0 / (0.220 * sampleRate))).toFloat().coerceIn(0.000005f, 0.006f)
-            cachedLimAttackCoeff = (1.0 - kotlin.math.exp(-1.0 / (0.0008 * sampleRate))).toFloat().coerceIn(0.005f, 0.35f)
-            cachedLimReleaseCoeff = (1.0 - kotlin.math.exp(-1.0 / (0.110 * sampleRate))).toFloat().coerceIn(0.00008f, 0.008f)
-        }
         val duckAttackAlpha = if (smartNavDuckActive) cachedSmartDuckAttackAlpha else 0.004f
         val duckReleaseAlpha = if (smartNavDuckActive) cachedSmartDuckReleaseAlpha else 0.003f
 
@@ -778,7 +1018,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         var remainingFrames = inputBuffer.remaining() / frameSize
         var maxGainReductionLinear = 1.0f
 
-        val dspPipelineEnabled = dspActive || carCabinActive || eqLoudnessComp
+        val dspPipelineEnabled = dspActive || carCabinActive || eqLoudnessComp || fadingOutFromFullDsp
         val hasSpatialStage = channels == 2 && (widthFactor > 0.01f || crossfeedMix > 0.01f || depthMix > 0.01f)
         val hasRotationStage = phaseStep > 0.0 && channels == 2
         val hasReverbStage = reverbMode != ReverbMode.NONE && reverbWet > 0.01f
@@ -791,6 +1031,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
         val bL = blockL
         val bR = blockR
+        val dL = dryBlockL
+        val dR = dryBlockR
 
         while (remainingFrames > 0) {
             val n = if (remainingFrames > BLOCK_FRAMES) BLOCK_FRAMES else remainingFrames
@@ -798,6 +1040,13 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
             // 1. 批量解包读取为 64-bit Double（外提 encoding/channels 分发）
             readBlockNormalized(inputBuffer, encoding, channels, bL, bR, n)
+
+            // 若当前处于 64ms 管线热切换干湿平滑过渡期，零堆分配备份原始干声样本
+            val needDryWetMix = currentWetMix < 0.999999 || targetWetMix < 0.999999
+            if (needDryWetMix) {
+                System.arraycopy(bL, 0, dL, 0, n)
+                System.arraycopy(bR, 0, dR, 0, n)
+            }
 
             // 2. 平滑增益过渡 + 导航闪避包络 + 可选音量均衡
             var sLGain = smoothLeftGain
@@ -1014,8 +1263,50 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 limiterEnvelope = if (abs(limEnv) < 1e-18) 0f else limEnv.toFloat()
             }
 
+            // 8.5 管线热切换 64ms 样本级干湿平滑过渡（Raised-Cosine 曲线，消除透传↔母带/拓宽器/车载声学切换爆音）
+            if (needDryWetMix) {
+                var wetMix = currentWetMix
+                val tgtWet = targetWetMix
+                val step = wetMixStepPerFrame
+                var i = 0
+                while (i < n) {
+                    if (wetMix != tgtWet) {
+                        wetMix = if (wetMix < tgtWet) minOf(tgtWet, wetMix + step) else maxOf(tgtWet, wetMix - step)
+                    }
+                    val m = 0.5 * (1.0 - cos(PI * wetMix))
+                    val invM = 1.0 - m
+                    bL[i] = dL[i] * invM + bL[i] * m
+                    bR[i] = dR[i] * invM + bR[i] * m
+                    i++
+                }
+                currentWetMix = wetMix
+            }
+
+            // 8.6 冷启动起播/切歌/恢复播放防爆音样本级平滑淡入（40–120ms Raised-Cosine 包络）
+            if (antiPopRampPos < antiPopRampTotal) {
+                var rampPos = antiPopRampPos
+                val rampTotal = antiPopRampTotal.coerceAtLeast(1)
+                var i = 0
+                while (i < n && rampPos < rampTotal) {
+                    val t = rampPos.toDouble() / rampTotal.toDouble()
+                    val fadeGain = 0.5 * (1.0 - cos(PI * t))
+                    bL[i] *= fadeGain
+                    bR[i] *= fadeGain
+                    rampPos++
+                    i++
+                }
+                antiPopRampPos = rampPos
+            }
+
             // 9. 外提 encoding/channels 分发批量量化写回输出缓冲
             writeBlockNormalized(out, encoding, channels, bL, bR, n)
+        }
+
+        if (fadingOutFromFullDsp && currentWetMix <= 1e-6) {
+            clearBypassTransientState()
+            lastPipelineMode = PIPELINE_BYPASS
+            lastCarCabinActiveForXfade = false
+            lastSpatialStageActiveForXfade = false
         }
 
         AudioRhythmTelemetry.limiterGainReductionDb = if (maxGainReductionLinear < 0.999f) {

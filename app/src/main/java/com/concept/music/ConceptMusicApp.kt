@@ -41,9 +41,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
         val appCtx = applicationContext
-        // 将 SharedPreferences 加载、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
+        // 将 SharedPreferences 加载、音效参数预热、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
         // 彻底避免主线程首次访问 SharedPreferences 时触发 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            // 第一优先级并行预热音效配置，确保约 200ms 自动续播窗口落地时 DSP 参数 100% 就绪零热切换杂音
+            launch { runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) } }
             val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
             val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
             runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
@@ -51,23 +53,26 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             launch { runCatching { imageLoader } }
             if (autoPlayOnStartup) {
                 runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs) }
-            }
-        }
-        // 将音效、桌面歌词与下载等组件的磁盘配置读取全部下沉至后台 IO 线程池，缩短冷启动图标页停留时间；
-        // 车机独立包（IS_CAR_FLAVOR）彻底跳过悬浮歌词/下载/白噪音/专注舱初始化，并将 VIP 守护延后 8 秒错峰执行，优先保障点火即播。
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) }
-            runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
-            if (BuildConfig.IS_CAR_FLAVOR) {
-                runCatching { CarSessionManager.init(appCtx) }
-                delay(8_000L)
-                runCatching { VipGuardianManager.init(appCtx) }
             } else {
-                runCatching { SystemLyricBridge.init(appCtx) }
-                runCatching { MusicDownloadManager.init(appCtx) }
-                runCatching { AmbientSoundManager.init(appCtx) }
-                runCatching { FocusPodManager.init(appCtx) }
-                runCatching { VipGuardianManager.init(appCtx) }
+                com.concept.music.service.AudioCacheManager.scheduleDeferredCacheSizeRefresh(appCtx, delayMs = 3_500L)
+            }
+            // 非首声次级服务与磁盘配置错峰初始化，避免在冷启动头 350ms 内与音频解码/缓存索引争抢 I/O 带宽
+            launch {
+                if (autoPlayOnStartup) {
+                    delay(350L)
+                }
+                runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
+                if (BuildConfig.IS_CAR_FLAVOR) {
+                    runCatching { CarSessionManager.init(appCtx) }
+                    delay(8_000L)
+                    runCatching { VipGuardianManager.init(appCtx) }
+                } else {
+                    runCatching { SystemLyricBridge.init(appCtx) }
+                    runCatching { MusicDownloadManager.init(appCtx) }
+                    runCatching { AmbientSoundManager.init(appCtx) }
+                    runCatching { FocusPodManager.init(appCtx) }
+                    runCatching { VipGuardianManager.init(appCtx) }
+                }
             }
         }
     }

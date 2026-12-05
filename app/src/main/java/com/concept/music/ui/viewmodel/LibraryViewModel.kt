@@ -22,6 +22,7 @@ import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -155,6 +156,28 @@ class LibraryViewModel(
     internal val _rankArtistMetaCache = MutableStateFlow<Map<String, Pair<String, String>>>(emptyMap())
     val rankArtistMetaCache = _rankArtistMetaCache.asStateFlow()
 
+    // 异步暴露最近播放历史与累计播放次数（后台 IO 加载，供 LibraryScreen 彻底消除组合期主线程同步磁盘读）
+    internal val _recentHistorySongs = MutableStateFlow<List<Song>>(emptyList())
+    val recentHistorySongs: StateFlow<List<Song>> = _recentHistorySongs.asStateFlow()
+
+    internal val _totalListenPlayCount = MutableStateFlow(0)
+    val totalListenPlayCount: StateFlow<Int> = _totalListenPlayCount.asStateFlow()
+
+    fun refreshLocalStatsAndHistory() {
+        val uid = accountState.value.currentId
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshLocalStatsAndHistoryInternal(uid)
+        }
+    }
+
+    internal fun refreshLocalStatsAndHistoryInternal(uid: String?) {
+        val historyList = runCatching { VipManager.history.get(uid) }.getOrDefault(emptyList())
+        val totalCount = runCatching { VipManager.listenStats.getTotalPlayCount(uid) }.getOrDefault(0)
+        if (accountState.value.currentId != uid) return
+        _recentHistorySongs.value = historyList
+        _totalListenPlayCount.value = totalCount
+    }
+
     // 登录设备管理 (Tier 2 #11)
     internal val _loginDevices = MutableStateFlow<List<LoginDeviceItem>>(emptyList())
     val loginDevices = _loginDevices.asStateFlow()
@@ -223,13 +246,33 @@ class LibraryViewModel(
     init {
         viewModelScope.launch(Dispatchers.IO) {
             VipManager.listenStats.statsVersion.collect {
-                refreshLocalListenRanksInternal(accountState.value.currentId)
+                val uid = accountState.value.currentId
+                refreshLocalListenRanksInternal(uid)
+                val totalCount = runCatching { VipManager.listenStats.getTotalPlayCount(uid) }.getOrDefault(0)
+                if (accountState.value.currentId == uid) {
+                    _totalListenPlayCount.value = totalCount
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            VipManager.history.historyVersion.collect {
+                val uid = accountState.value.currentId
+                val historyList = runCatching { VipManager.history.get(uid) }.getOrDefault(emptyList())
+                if (accountState.value.currentId == uid) {
+                    _recentHistorySongs.value = historyList
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            VipManager.localPlaylists.version.collect {
+                refreshMergedPlaylistsFromLocalStore(accountState.value.currentId)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
             val initUid = accountState.value.currentId
             hydrateLibraryFromLocalCache(initUid)
             refreshLocalListenRanksInternal(initUid)
+            refreshLocalStatsAndHistoryInternal(initUid)
             accountState.collect { state ->
                 if (state.auth != AuthState.RESTORING) {
                     if (state.currentId != loadedLibraryUserId || state.auth != loadedLibraryAuth) {
@@ -257,12 +300,15 @@ class LibraryViewModel(
                             _listenRankWeekPlayedMs.value = 0L
                             _listenRankMonthPlayedMs.value = 0L
                             _listenRankAllPlayedMs.value = 0L
+                            _recentHistorySongs.value = emptyList()
+                            _totalListenPlayCount.value = 0
                             _loginDevices.value = emptyList()
                             _loginDevicesLoading.value = false
                             _loginDevicesError.value = null
                         }
                         hydrateLibraryFromLocalCache(state.currentId)
                         refreshLocalListenRanksInternal(state.currentId)
+                        refreshLocalStatsAndHistoryInternal(state.currentId)
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
                         if (hasCached) {
                             // 开屏页展示期间在 IO 线程静默同步歌单与喜欢曲库
@@ -414,6 +460,9 @@ class LibraryViewModel(
                     deduplicateAndMergeSongs(localHistory)
                 }
                 _librarySongs.value = mergedHistory
+                if (accountState.value.currentId == userId) {
+                    _recentHistorySongs.value = mergedHistory
+                }
                 _libraryLoading.value = false
             }
             return
@@ -664,6 +713,7 @@ class LibraryViewModel(
     fun clearHistory() {
         val userId = accountState.value.currentId
         VipManager.history.clear(userId)
+        _recentHistorySongs.value = emptyList()
         if (_librarySection.value == "最近") {
             _librarySongs.value = emptyList()
         }
@@ -1141,6 +1191,7 @@ class LibraryViewModel(
                 if (cloudLatest.isNotEmpty() && accounts.state.value.currentId == userId) {
                     val merged = deduplicateAndMergeSongs(localHistory + cloudLatest)
                     VipManager.history.saveAll(userId, merged)
+                    _recentHistorySongs.value = merged
                     if (_librarySection.value == "最近") {
                         _librarySongs.value = merged
                     }
