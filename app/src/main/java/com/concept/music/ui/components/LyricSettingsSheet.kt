@@ -834,8 +834,8 @@ private fun LyricTogglesGridCard(
             )
             CompactTogglePillTile(
                 icon = Icons.Rounded.LightMode,
-                title = "歌词屏幕常亮",
-                subtitle = if (keepScreenOn) "播放不息屏" else "跟随系统",
+                title = "播放页屏幕常亮",
+                subtitle = if (keepScreenOn) "播放中不息屏" else "跟随系统",
                 checked = keepScreenOn,
                 accentColor = themeAccent,
                 cardBg = cardBg,

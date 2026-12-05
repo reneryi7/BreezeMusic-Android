@@ -60,10 +60,12 @@ internal fun PlayerMoreControlSheet(
     sleepTimerRemainingSec: Long,
     sleepStopAfterCurrentSong: Boolean,
     sleepPendingStopAtTrackEnd: Boolean,
+    keepScreenOn: Boolean = true,
     accentColor: Color = ConceptPrimary,
     onSelectCoverStyle: (CoverStyle) -> Unit,
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
+    onSetKeepScreenOn: (Boolean) -> Unit = {},
     onToggleClimaxMode: () -> Unit,
     onToggleAccompanyMode: () -> Unit,
     onOpenSpeedPitch: () -> Unit,
@@ -461,6 +463,69 @@ internal fun PlayerMoreControlSheet(
                                 activeColor = accentColor,
                                 onClick = { dismissThen(onDownloadSong) },
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 播放页屏幕常亮直观快捷开关（统一覆盖封面页、歌词页与横屏页，暂停或切出即自动恢复息屏）
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (keepScreenOn) roles.primaryContainer else tileBg,
+                        contentColor = textPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .softCardClickable(shape = RoundedCornerShape(16.dp)) {
+                                onSetKeepScreenOn(!keepScreenOn)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (keepScreenOn) roles.primary.copy(alpha = 0.22f) else sheetBg,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LightMode,
+                                        contentDescription = "播放页屏幕常亮",
+                                        tint = if (keepScreenOn) roles.onPrimaryContainer else textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "播放页屏幕常亮",
+                                    color = if (keepScreenOn) roles.onPrimaryContainer else textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (keepScreenOn) "封面、歌词与横屏播放时保持常亮" else "已关闭，跟随系统自动息屏",
+                                    color = if (keepScreenOn) roles.onPrimaryContainerSubtle else textSecondary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = keepScreenOn,
+                                onCheckedChange = onSetKeepScreenOn,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = roles.onPrimary,
+                                    checkedTrackColor = roles.primary,
+                                    uncheckedThumbColor = textSecondary,
+                                    uncheckedTrackColor = sheetBg
+                                )
                             )
                         }
                     }

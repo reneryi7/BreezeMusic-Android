@@ -130,11 +130,11 @@ class UserFeedbackFixesRegressionTest {
 
         val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "MusicPlayerViewModel 应提供 80ms 首帧让路单入口启动续播调度、加载态进度插值冻结与防爆音微淡入机制",
+            "MusicPlayerViewModel 应提供 200ms 首帧与音效让路单入口启动续播调度、加载态进度插值冻结与 DSP 样本级防爆音淡入机制",
             vmCode.contains("internal fun scheduleStartupAutoPlayIfEligible()") &&
-                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 80L") &&
+                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 200L") &&
                 vmCode.contains("if (isWaitingForAudio)") &&
-                vmCode.contains("private fun triggerStartupAntiPopFadeIn(") &&
+                vmCode.contains("AudioEffectManager.requestAntiPopFadeIn(") &&
                 vmCode.contains("isStartupAutoResume: Boolean = false")
         )
 
@@ -148,8 +148,8 @@ class UserFeedbackFixesRegressionTest {
 
         val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "起播后缓存目录大小统计应延后 2.5s 执行以避开起播磁盘 I/O 争抢",
-            queueExtCode.contains("delay(2_500L)") && queueExtCode.contains("AudioCacheManager.refreshCacheSize(")
+            "起播后缓存目录大小统计应通过去重延迟调度避开起播磁盘 I/O 争抢",
+            queueExtCode.contains("AudioCacheManager.scheduleDeferredCacheSizeRefresh(")
         )
         assertTrue(
             "冷启动自动续播应支持单曲快读、全量/局部缓存窗口快播，并将大队列剥离至独立文件存储",

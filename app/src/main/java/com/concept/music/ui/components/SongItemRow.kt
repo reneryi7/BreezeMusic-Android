@@ -42,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -139,6 +140,7 @@ fun SongItemRow(
     onMoreClick: (() -> Unit)? = null
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isUnavailable = song.copyrightUnavailable
     val goldTagColor = if (isDark) VipGold else Color(0xFFC47F00)
     val imageModel = rememberOptimizedAsyncImageModel(rawUrl = song.coverUrl, sizePx = 144, targetCdnSize = "150")
 
@@ -238,6 +240,9 @@ fun SongItemRow(
         Box(
             modifier = Modifier
                 .size(48.dp)
+                .graphicsLayer {
+                    alpha = if (isUnavailable && !isPlaying) 0.54f else 1f
+                }
                 .clip(SongCoverCornerShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
@@ -279,7 +284,11 @@ fun SongItemRow(
                 text = song.title,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (isPlaying || isDraggingRow) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (isPlaying || isDraggingRow) ConceptPrimary else MaterialTheme.colorScheme.onSurface
+                    color = when {
+                        isPlaying || isDraggingRow -> ConceptPrimary
+                        isUnavailable -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.50f)
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -291,6 +300,14 @@ fun SongItemRow(
             ) {
                 // 单行徽章硬上限 ≤ 2，保持歌曲副标题开阔清爽
                 var badgeCount = 0
+                if (isUnavailable && badgeCount < 2) {
+                    BadgeTag(
+                        text = "无版权",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    badgeCount++
+                }
                 if (song.isLocalSong && badgeCount < 2) {
                     BadgeTag(text = "本地", color = conceptCyanAccentColor())
                     Spacer(modifier = Modifier.width(4.dp))
@@ -315,7 +332,11 @@ fun SongItemRow(
                 Text(
                     text = subtitleText,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        color = if (isPlaying) ConceptPrimary.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when {
+                            isPlaying -> ConceptPrimary.copy(alpha = 0.82f)
+                            isUnavailable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

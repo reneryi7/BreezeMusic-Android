@@ -119,6 +119,7 @@ internal fun UnifiedProfileAndGradeCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -130,7 +131,8 @@ internal fun UnifiedProfileAndGradeCard(
                                 fontSize = 18.sp
                             ),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
 
                         if (isLoggedIn && isVip) {
@@ -143,6 +145,8 @@ internal fun UnifiedProfileAndGradeCard(
                                     color = if (isDark) VipGold else Color(0xFFB87900),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                                 )
                             }
@@ -170,7 +174,9 @@ internal fun UnifiedProfileAndGradeCard(
                         text = if (isLoggedIn) "账号管理" else "立即登录",
                         color = ConceptPrimary,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
@@ -243,7 +249,9 @@ internal fun UnifiedProfileAndGradeCard(
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = ConceptPrimary,
                             fontWeight = FontWeight.Bold
-                        )
+                        ),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

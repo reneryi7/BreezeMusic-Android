@@ -1,7 +1,6 @@
 package com.concept.music.ui.library
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,6 +19,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,7 +74,7 @@ import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
-import com.concept.music.ui.theme.conceptCategoryContentTransition
+import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
@@ -83,7 +83,8 @@ import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
-import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.rememberCategoryL2SwipeController
+import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.theme.softRowClickable
@@ -136,10 +137,7 @@ fun LibraryScreen(
     val purchasedAlbums by viewModel.purchasedAlbums.collectAsState()
     val cloudDiskSummary by viewModel.cloudDiskSummary.collectAsState()
     val localSummary by viewModel.localSummary.collectAsState()
-    val localListenStatsVersion by VipManager.listenStats.statsVersion.collectAsState()
-    val localListenTotalCount = remember(account.currentId, localListenStatsVersion) {
-        VipManager.listenStats.getTotalPlayCount(account.currentId)
-    }
+    val localListenTotalCount by viewModel.totalListenPlayCount.collectAsState()
 
     val selectedTab by viewModel.selectedAssetTab.collectAsState()
     val isGridView by viewModel.isGridView.collectAsState()
@@ -160,8 +158,8 @@ fun LibraryScreen(
     }
     val favoritePlaylists = remember(playlists) { playlists.filter { it.isFavorite && !it.isDefaultCollect } }
     val likedPlaylist = remember(playlists) { playlists.firstOrNull { it.isLiked } }
-    val historyVersion by VipManager.history.historyVersion.collectAsState()
-    val historyCount = remember(account, historyVersion) { VipManager.history.get(account.currentId).size }
+    val recentHistorySongs by viewModel.recentHistorySongs.collectAsState()
+    val historyCount = recentHistorySongs.size
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
@@ -260,12 +258,28 @@ fun LibraryScreen(
     ) {
         val horizontalPad = if (isTabletStandalonePortrait) adaptiveInfo.horizontalContentPadding else 16.dp
         val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val libraryReducedMotion = LocalReducedMotionEnabled.current
+        val libraryL2SwipeController = rememberCategoryL2SwipeController()
+        val libraryTabAnimMod = rememberCategorySwitchGraphicModifier(selectedIndex = selectedTab)
+        val libraryAssetItemMod = libraryL2SwipeController
+            .l2ContentVisualModifier(libraryReducedMotion)
+            .then(libraryTabAnimMod)
+        val currentDisplayPlaylists = if (selectedTab == 0) myPlaylists else favoritePlaylists
+        val chunkedDisplayPlaylists = remember(currentDisplayPlaylists) { currentDisplayPlaylists.chunked(2) }
+        val allPurchasedSongs = remember(purchasedSongs) { purchasedSongs.mapNotNull { it.song } }
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .widthIn(max = if (isTabletStandalonePortrait) 920.dp else 860.dp)
                 .align(Alignment.TopCenter)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .clipToBounds()
+                .categoryL2SwipeHost(
+                    controller = libraryL2SwipeController,
+                    currentIndex = selectedTab,
+                    itemCount = 4,
+                    onSelectIndex = { nextIdx -> switchAssetTab(nextIdx) }
+                ),
             contentPadding = PaddingValues(
                 start = horizontalPad,
                 end = horizontalPad,
@@ -630,431 +644,457 @@ fun LibraryScreen(
 
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        modifier = libraryL2SwipeController.markL1BoundaryBottom()
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             }
 
-            // 6. 开放式无框音乐资产内容流 (自建歌单 / 收藏歌单 / 关注歌手 / 已购资产)
-            // 与搜索结果页（SearchScreen）及新歌速递独立页统一：采用 AnimatedContent + conceptCategoryContentTransition + horizontalCategorySwipe
-            item(key = "lib_asset_content_stage", contentType = "lib_asset_content_stage") {
-                AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = {
-                        val direction = if (targetState >= initialState) 1 else -1
-                        conceptCategoryContentTransition(direction)
-                    },
-                    label = "libraryAssetTabContentTransition",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clipToBounds()
-                        .horizontalCategorySwipe(
-                            currentIndex = selectedTab,
-                            itemCount = 4,
-                            onSelectIndex = { nextIdx -> switchAssetTab(nextIdx) }
-                        )
-                ) { activeTab ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        when (activeTab) {
-                            0, 1 -> {
-                                val currentDisplayPlaylists = if (activeTab == 0) myPlaylists else favoritePlaylists
-                                if (currentDisplayPlaylists.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 40.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = if (activeTab == 0) "暂未创建自定义歌单" else "暂无收藏的歌单",
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        )
-                                        if (activeTab == 0) {
-                                            Spacer(modifier = Modifier.height(14.dp))
-                                            TextButton(onClick = {
-                                                if (account.currentId == null) {
-                                                    Toast.makeText(context, "请先登录酷狗账号", Toast.LENGTH_SHORT).show()
-                                                    onLogin()
-                                                } else {
-                                                    showCreateDialog = true
-                                                }
-                                            }) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Add,
-                                                    contentDescription = null,
-                                                    tint = ConceptPrimary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("新建歌单", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = ConceptPrimary)
-                                            }
+            // 6. 开放式无框音乐资产真懒加载内容流 (自建歌单 / 收藏歌单 / 关注歌手 / 已购资产)
+            // 全部拆回 LazyColumn 顶级 itemsIndexed 懒加载，仅组合可见区条目，配合 L2 categoryL2SwipeHost + rememberCategorySwitchGraphicModifier 根治「发现→我的」切页卡顿
+            when (selectedTab) {
+                0, 1 -> {
+                    if (currentDisplayPlaylists.isEmpty()) {
+                        item(key = "lib_empty_pl_$selectedTab", contentType = "lib_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                                    .padding(vertical = 40.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (selectedTab == 0) "暂未创建自定义歌单" else "暂无收藏的歌单",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                                if (selectedTab == 0) {
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    TextButton(onClick = {
+                                        if (account.currentId == null) {
+                                            Toast.makeText(context, "请先登录酷狗账号", Toast.LENGTH_SHORT).show()
+                                            onLogin()
+                                        } else {
+                                            showCreateDialog = true
                                         }
-                                    }
-                                } else if (!isGridView) {
-                                    currentDisplayPlaylists.forEachIndexed { idx, pl ->
-                                        val targetNavId = pl.id.ifBlank { pl.globalCollectionId.ifBlank { pl.listCreateGid } }
-                                        PlaylistListItem(
-                                            playlist = pl,
-                                            showBottomDivider = idx < currentDisplayPlaylists.lastIndex,
-                                            onClick = { if (targetNavId.isNotBlank()) onOpenPlaylist(targetNavId) }
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = ConceptPrimary,
+                                            modifier = Modifier.size(16.dp)
                                         )
-                                    }
-                                } else {
-                                    val chunked = currentDisplayPlaylists.chunked(2)
-                                    chunked.forEach { rowItems ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                        ) {
-                                            rowItems.forEach { pl ->
-                                                val targetNavId = pl.id.ifBlank { pl.globalCollectionId.ifBlank { pl.listCreateGid } }
-                                                PlaylistGridItem(
-                                                    playlist = pl,
-                                                    onClick = { if (targetNavId.isNotBlank()) onOpenPlaylist(targetNavId) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                            if (rowItems.size == 1) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("新建歌单", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = ConceptPrimary)
                                     }
                                 }
                             }
-                            2 -> {
-                                if (followedArtists.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 40.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = if (isLoggedIn) "暂未获取到已关注的歌手" else "请先登录同步关注的歌手",
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                        }
+                    } else if (!isGridView) {
+                        itemsIndexed(
+                            items = currentDisplayPlaylists,
+                            key = { idx, pl -> "lib_pl_${selectedTab}_${pl.id}_${pl.globalCollectionId}_$idx" },
+                            contentType = { _, _ -> "lib_playlist_row" }
+                        ) { idx, pl ->
+                            val targetNavId = pl.id.ifBlank { pl.globalCollectionId.ifBlank { pl.listCreateGid } }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                            ) {
+                                PlaylistListItem(
+                                    playlist = pl,
+                                    showBottomDivider = idx < currentDisplayPlaylists.lastIndex,
+                                    onClick = { if (targetNavId.isNotBlank()) onOpenPlaylist(targetNavId) }
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = chunkedDisplayPlaylists,
+                            key = { idx, rowItems -> "lib_pl_grid_${selectedTab}_${rowItems.first().id}_$idx" },
+                            contentType = { _, _ -> "lib_playlist_grid_row" }
+                        ) { _, rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                                    .padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                rowItems.forEach { pl ->
+                                    val targetNavId = pl.id.ifBlank { pl.globalCollectionId.ifBlank { pl.listCreateGid } }
+                                    PlaylistGridItem(
+                                        playlist = pl,
+                                        onClick = { if (targetNavId.isNotBlank()) onOpenPlaylist(targetNavId) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    if (followedArtists.isEmpty()) {
+                        item(key = "lib_empty_artists", contentType = "lib_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                                    .padding(vertical = 40.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (isLoggedIn) "暂未获取到已关注的歌手" else "请先登录同步关注的歌手",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                                if (isLoggedIn) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    var followSyncSpin by remember { mutableIntStateOf(0) }
+                                    TextButton(onClick = {
+                                        followSyncSpin += 1
+                                        viewModel.refreshFollowedArtists()
+                                    }) {
+                                        ConceptFluidRefreshIcon(
+                                            tint = ConceptMintAccent,
+                                            isRefreshing = libraryLoading,
+                                            spinTrigger = followSyncSpin,
+                                            modifier = Modifier.size(15.dp)
                                         )
-                                        if (isLoggedIn) {
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            var followSyncSpin by remember { mutableIntStateOf(0) }
-                                            TextButton(onClick = {
-                                                followSyncSpin += 1
-                                                viewModel.refreshFollowedArtists()
-                                            }) {
-                                                ConceptFluidRefreshIcon(
-                                                    tint = ConceptMintAccent,
-                                                    isRefreshing = libraryLoading,
-                                                    spinTrigger = followSyncSpin,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("重新同步", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
-                                            }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("重新同步", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = followedArtists,
+                            key = { idx, artist -> "lib_artist_${artist.id}_$idx" },
+                            contentType = { _, _ -> "lib_artist_row" }
+                        ) { idx, artist ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                                    .softRowClickable {
+                                        if (artist.id.isNotBlank()) onOpenArtist(artist.id)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val artistAvatarModel = rememberOptimizedAsyncImageModel(rawUrl = artist.avatarUrl, sizePx = 156, targetCdnSize = "150")
+                                    if (artistAvatarModel != null) {
+                                        AsyncImage(
+                                            model = artistAvatarModel,
+                                            contentDescription = artist.name,
+                                            contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Low,
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(CircleShape)
+                                                .background(elevatedColor)
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(CircleShape)
+                                                .background(ConceptMintAccent.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Person,
+                                                contentDescription = null,
+                                                tint = ConceptMintAccent,
+                                                modifier = Modifier.size(26.dp)
+                                            )
                                         }
                                     }
-                                } else {
-                                    followedArtists.forEachIndexed { idx, artist ->
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .softRowClickable {
-                                                    if (artist.id.isNotBlank()) onOpenArtist(artist.id)
-                                                }
-                                        ) {
-                                            Row(
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = artist.name,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val subText = buildList {
+                                            if (artist.songCount > 0) add("单曲 ${artist.songCount} 首")
+                                            if (artist.fansCount > 0) add("粉丝 ${artist.fansCount}")
+                                        }.joinToString(" · ").ifBlank { "已关注歌手" }
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                val artistAvatarModel = rememberOptimizedAsyncImageModel(rawUrl = artist.avatarUrl, sizePx = 156, targetCdnSize = "150")
-                                                if (artistAvatarModel != null) {
-                                                    AsyncImage(
-                                                        model = artistAvatarModel,
-                                                        contentDescription = artist.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        filterQuality = FilterQuality.Low,
-                                                        modifier = Modifier
-                                                            .size(54.dp)
-                                                            .clip(CircleShape)
-                                                            .background(elevatedColor)
-                                                    )
-                                                } else {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(54.dp)
-                                                            .clip(CircleShape)
-                                                            .background(ConceptMintAccent.copy(alpha = 0.16f)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Person,
-                                                            contentDescription = null,
-                                                            tint = ConceptMintAccent,
-                                                            modifier = Modifier.size(26.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.width(14.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = artist.name,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 15.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    val subText = buildList {
-                                                        if (artist.songCount > 0) add("单曲 ${artist.songCount} 首")
-                                                        if (artist.fansCount > 0) add("粉丝 ${artist.fansCount}")
-                                                    }.joinToString(" · ").ifBlank { "已关注歌手" }
-                                                    Spacer(modifier = Modifier.height(3.dp))
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(5.dp)
-                                                                .clip(CircleShape)
-                                                                .background(ConceptMintAccent)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text(
-                                                            text = subText,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            fontSize = 12.sp
-                                                        )
-                                                    }
-                                                }
-                                                Icon(
-                                                    imageVector = Icons.Rounded.ChevronRight,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            if (idx < followedArtists.lastIndex) {
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 72.dp, end = 4.dp),
-                                                    thickness = 0.5.dp,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                                )
-                                            }
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(ConceptMintAccent)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = subText,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 12.sp
+                                            )
                                         }
                                     }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (idx < followedArtists.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 72.dp, end = 4.dp),
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                    )
                                 }
                             }
-                            3 -> {
-                                // 已购专辑与单曲列表（无外框开放式行排版 + 琥珀金点缀）
-                                if (purchasedAlbums.isEmpty() && purchasedSongs.isEmpty()) {
+                        }
+                    }
+                }
+                3 -> {
+                    // 已购专辑与单曲真懒加载列表（无外框开放式行排版 + 琥珀金点缀）
+                    if (purchasedAlbums.isEmpty() && purchasedSongs.isEmpty()) {
+                        item(key = "lib_empty_purchased", contentType = "lib_empty_state") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(libraryAssetItemMod)
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isLoggedIn) "暂无已购数字专辑或单曲" else "请先登录同步已购音乐资产",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        if (purchasedAlbums.isNotEmpty()) {
+                            item(key = "lib_purchased_albums_header", contentType = "lib_section_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(libraryAssetItemMod)
+                                        .padding(top = 8.dp, bottom = 4.dp, start = 4.dp)
+                                ) {
                                     Box(
                                         modifier = Modifier
+                                            .width(3.dp)
+                                            .height(13.dp)
+                                            .clip(CircleShape)
+                                            .background(VipGold)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "数字专辑 · ${purchasedAlbums.size}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            itemsIndexed(
+                                items = purchasedAlbums,
+                                key = { idx, album -> "lib_purchased_album_${album.albumId}_$idx" },
+                                contentType = { _, _ -> "lib_purchased_album_row" }
+                            ) { idx, album ->
+                                val albumThumbModel = rememberOptimizedAsyncImageModel(rawUrl = album.coverUrl, sizePx = 156, targetCdnSize = "150")
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(libraryAssetItemMod)
+                                        .softRowClickable {
+                                            if (album.albumId.isNotBlank()) onOpenAlbum(album.albumId)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 40.dp),
-                                        contentAlignment = Alignment.Center
+                                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (isLoggedIn) "暂无已购数字专辑或单曲" else "请先登录同步已购音乐资产",
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        AsyncImage(
+                                            model = albumThumbModel ?: album.coverUrl,
+                                            contentDescription = album.albumName,
+                                            contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Low,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(elevatedColor)
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = album.albumName,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            val countSuffix = if (album.songCount > 0) " · ${album.songCount} 首" else ""
+                                            Text(
+                                                text = "${album.singerName}$countSuffix",
+                                                color = if (isDark) VipGold else Color(0xFFB87900),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                } else {
-                                    if (purchasedAlbums.isNotEmpty()) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp)
-                                        ) {
+                                    if (idx < purchasedAlbums.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 74.dp, end = 4.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (purchasedSongs.isNotEmpty()) {
+                            item(key = "lib_purchased_songs_header", contentType = "lib_section_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(libraryAssetItemMod)
+                                        .padding(top = 12.dp, bottom = 4.dp, start = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(13.dp)
+                                            .clip(CircleShape)
+                                            .background(ConceptPrimary)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "已购单曲 · ${purchasedSongs.size}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            itemsIndexed(
+                                items = purchasedSongs,
+                                key = { idx, item -> "lib_purchased_song_${item.song?.id ?: item.songName}_$idx" },
+                                contentType = { _, _ -> "lib_purchased_song_row" }
+                            ) { idx, item ->
+                                val s = item.song
+                                val songThumbModel = rememberOptimizedAsyncImageModel(rawUrl = s?.coverUrl, sizePx = 144, targetCdnSize = "150")
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(libraryAssetItemMod)
+                                        .softRowClickable {
+                                            s?.let { songObj ->
+                                                onPlaySong(songObj, allPurchasedSongs.ifEmpty { listOf(songObj) })
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (songThumbModel != null) {
+                                            AsyncImage(
+                                                model = songThumbModel,
+                                                contentDescription = item.songName,
+                                                contentScale = ContentScale.Crop,
+                                                filterQuality = FilterQuality.Low,
+                                                modifier = Modifier
+                                                    .size(50.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(elevatedColor)
+                                            )
+                                        } else {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(3.dp)
-                                                    .height(13.dp)
-                                                    .clip(CircleShape)
-                                                    .background(VipGold)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "数字专辑 · ${purchasedAlbums.size}",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                        purchasedAlbums.forEachIndexed { idx, album ->
-                                            val albumThumbModel = rememberOptimizedAsyncImageModel(rawUrl = album.coverUrl, sizePx = 156, targetCdnSize = "150")
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .softRowClickable {
-                                                        if (album.albumId.isNotBlank()) onOpenAlbum(album.albumId)
-                                                    }
+                                                    .size(50.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(ConceptPrimary.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    AsyncImage(
-                                                        model = albumThumbModel ?: album.coverUrl,
-                                                        contentDescription = album.albumName,
-                                                        contentScale = ContentScale.Crop,
-                                                        filterQuality = FilterQuality.Low,
-                                                        modifier = Modifier
-                                                            .size(56.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(elevatedColor)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(14.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = album.albumName,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 15.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Spacer(modifier = Modifier.height(3.dp))
-                                                        val countSuffix = if (album.songCount > 0) " · ${album.songCount} 首" else ""
-                                                        Text(
-                                                            text = "${album.singerName}$countSuffix",
-                                                            color = if (isDark) VipGold else Color(0xFFB87900),
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = ConceptPrimary,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.songName,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (s?.isHiRes == true) {
+                                                    BadgeTag(text = "Hi-Res", color = conceptGoldAccentColor())
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                } else if (s?.isLossless == true) {
+                                                    BadgeTag(text = "SQ", color = ConceptPrimary)
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                } else if (s?.quality == "320") {
+                                                    BadgeTag(text = "HQ", color = ConceptPrimary.copy(alpha = 0.85f))
+                                                    Spacer(modifier = Modifier.width(4.dp))
                                                 }
-                                                if (idx < purchasedAlbums.lastIndex) {
-                                                    HorizontalDivider(
-                                                        modifier = Modifier.padding(start = 74.dp, end = 4.dp),
-                                                        thickness = 0.5.dp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                                    )
-                                                }
+                                                Text(
+                                                    text = item.singerName,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }
-
-                                    if (purchasedSongs.isNotEmpty()) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 4.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(3.dp)
-                                                    .height(13.dp)
-                                                    .clip(CircleShape)
-                                                    .background(ConceptPrimary)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "已购单曲 · ${purchasedSongs.size}",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                        val allPurchasedSongs = purchasedSongs.mapNotNull { it.song }
-                                        purchasedSongs.forEachIndexed { idx, item ->
-                                            val s = item.song
-                                            val songThumbModel = rememberOptimizedAsyncImageModel(rawUrl = s?.coverUrl, sizePx = 144, targetCdnSize = "150")
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .softRowClickable {
-                                                        s?.let { songObj ->
-                                                            onPlaySong(songObj, allPurchasedSongs.ifEmpty { listOf(songObj) })
-                                                        }
-                                                    }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (songThumbModel != null) {
-                                                        AsyncImage(
-                                                            model = songThumbModel,
-                                                            contentDescription = item.songName,
-                                                            contentScale = ContentScale.Crop,
-                                                            filterQuality = FilterQuality.Low,
-                                                            modifier = Modifier
-                                                                .size(50.dp)
-                                                                .clip(RoundedCornerShape(12.dp))
-                                                                .background(elevatedColor)
-                                                        )
-                                                    } else {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(50.dp)
-                                                                .clip(RoundedCornerShape(12.dp))
-                                                                .background(ConceptPrimary.copy(alpha = 0.14f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.MusicNote,
-                                                                contentDescription = null,
-                                                                tint = ConceptPrimary,
-                                                                modifier = Modifier.size(22.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Spacer(modifier = Modifier.width(14.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = item.songName,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 14.5.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Spacer(modifier = Modifier.height(3.dp))
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            if (s?.isHiRes == true) {
-                                                                BadgeTag(text = "Hi-Res", color = conceptGoldAccentColor())
-                                                                Spacer(modifier = Modifier.width(4.dp))
-                                                            } else if (s?.isLossless == true) {
-                                                                BadgeTag(text = "SQ", color = ConceptPrimary)
-                                                                Spacer(modifier = Modifier.width(4.dp))
-                                                            } else if (s?.quality == "320") {
-                                                                BadgeTag(text = "HQ", color = ConceptPrimary.copy(alpha = 0.85f))
-                                                                Spacer(modifier = Modifier.width(4.dp))
-                                                            }
-                                                            Text(
-                                                                text = item.singerName,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                fontSize = 12.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (idx < purchasedSongs.lastIndex) {
-                                                    HorizontalDivider(
-                                                        modifier = Modifier.padding(start = 68.dp, end = 4.dp),
-                                                        thickness = 0.5.dp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    if (idx < purchasedSongs.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 68.dp, end = 4.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                        )
                                     }
                                 }
                             }
@@ -1197,6 +1237,7 @@ fun LibraryScreen(
                         ) {
                             DynamicDownloadQueueShortcutButton(
                                 state = downloadBadgeState,
+                                isVisible = !isOverlayOpen,
                                 onClick = {
                                     MusicDownloadManager.markDownloadQueueViewed()
                                     onOpenDownloadQueue()
@@ -1393,7 +1434,8 @@ fun LibraryScreen(
 private fun DynamicDownloadQueueShortcutButton(
     state: DownloadShortcutBadgeState,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true
 ) {
     val isDark = LocalIsDarkTheme.current
     val isLifecycleStarted = rememberIsLifecycleStarted()
@@ -1414,7 +1456,7 @@ private fun DynamicDownloadQueueShortcutButton(
         label = "downloadShortcutProgress"
     )
 
-    val arrowPulseY = if (isActive && isLifecycleStarted && !reducedMotion) {
+    val arrowPulseY = if (isActive && isVisible && isLifecycleStarted && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "downloadShortcutArrowPulse")
         val y by infiniteTransition.animateFloat(
             initialValue = -1.6f,

@@ -4,9 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -44,6 +42,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import com.concept.music.data.model.Song
 import androidx.compose.ui.graphics.FilterQuality
+import com.concept.music.ui.components.ConceptAnchoredPopup
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.conceptSoftPopupShadow
@@ -397,18 +396,55 @@ private fun FmSleeveVinylStage(
     }
 }
 
+internal data class PersonalFmModeOption(
+    val poolId: Int,
+    val label: String,
+    val description: String,
+    val darkAccent: Color,
+    val lightAccent: Color
+)
+
+internal val PERSONAL_FM_MODE_OPTIONS = listOf(
+    PersonalFmModeOption(
+        poolId = 0,
+        label = "平衡",
+        description = "红心喜好与新鲜推荐均衡搭配",
+        darkAccent = Color(0xFF26DEBF),
+        lightAccent = ConceptMintAccent
+    ),
+    PersonalFmModeOption(
+        poolId = 1,
+        label = "熟悉",
+        description = "偏爱红心与常听风格，回味熟悉旋律",
+        darkAccent = Color(0xFFF5B041),
+        lightAccent = Color(0xFFC97A00)
+    ),
+    PersonalFmModeOption(
+        poolId = 2,
+        label = "尝鲜",
+        description = "跨界探索新曲风，发现宝藏新歌",
+        darkAccent = Color(0xFF9B7BFF),
+        lightAccent = Color(0xFF6848E8)
+    )
+)
+
 /**
- * 样式 C：简约雅致的三模式快捷切换徽标（零刷新循环图标）
- * 呼吸色点 + 模式文字 + 三态微型状态指示点（━ ◦ ◦ / ◦ ━ ◦ / ◦ ◦ ━），单击循环切换平衡/熟悉/尝鲜
+ * 猜你喜欢顶栏极简单胶囊（模式色点 + 当前模式名 + 下拉小箭头 ▾）：
+ * 点击原地弹出 ConceptAnchoredPopup 三模式直选菜单，一步直达平衡 / 熟悉 / 尝鲜。
  */
 @Composable
 private fun PersonalFmModeMinimalPill(
-    fmSongPoolId: Int,
     modeLabel: String,
     modeAccent: Color,
     isDark: Boolean,
+    expanded: Boolean,
     onClick: () -> Unit
 ) {
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "fmModePillArrowRotation"
+    )
     Surface(
         shape = CircleShape,
         color = modeAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
@@ -418,9 +454,9 @@ private fun PersonalFmModeMinimalPill(
         )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.5.dp)
         ) {
             // 左侧 6dp 模式色点
             Box(
@@ -445,32 +481,14 @@ private fun PersonalFmModeMinimalPill(
                     softWrap = false
                 )
             }
-            // 右侧三态微点印记（激活态平滑拉长为 7dp 迷你色条）
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.8.dp)
-            ) {
-                for (dotIdx in 0..2) {
-                    val active = fmSongPoolId == dotIdx
-                    val dotW by animateDpAsState(
-                        targetValue = if (active) 7.dp else 3.5.dp,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "fmModeDotW$dotIdx"
-                    )
-                    val dotColor by animateColorAsState(
-                        targetValue = if (active) modeAccent else modeAccent.copy(alpha = 0.28f),
-                        animationSpec = tween(220),
-                        label = "fmModeDotC$dotIdx"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(dotW)
-                            .height(3.5.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "选择推荐模式",
+                tint = modeAccent,
+                modifier = Modifier
+                    .size(15.dp)
+                    .graphicsLayer { rotationZ = arrowRotation }
+            )
         }
     }
 }
@@ -497,6 +515,7 @@ internal fun PersonalFmPlayerCard(
 ) {
     val isDark = LocalIsDarkTheme.current
     var fmCardSpin by remember { mutableIntStateOf(0) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var showInlineDislikeChoices by remember(activeSong?.id, activeSong?.hash) { mutableStateOf(false) }
 
     val palette = rememberPersonalFmModePalette(fmSongPoolId, isDark)
@@ -564,13 +583,96 @@ internal fun PersonalFmPlayerCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PersonalFmModeMinimalPill(
-                            fmSongPoolId = fmSongPoolId,
-                            modeLabel = palette.modeLabel,
-                            modeAccent = modeAccent,
-                            isDark = isDark,
-                            onClick = { onSelectPool((fmSongPoolId + 1) % 3) }
-                        )
+                        Box {
+                            PersonalFmModeMinimalPill(
+                                modeLabel = palette.modeLabel,
+                                modeAccent = modeAccent,
+                                isDark = isDark,
+                                expanded = showModeMenu,
+                                onClick = { showModeMenu = !showModeMenu }
+                            )
+
+                            ConceptAnchoredPopup(
+                                expanded = showModeMenu,
+                                onDismissRequest = { showModeMenu = false },
+                                width = 236.dp,
+                                alignment = Alignment.TopEnd,
+                                anchorOffsetY = 34.dp,
+                                cornerRadius = 18.dp
+                            ) { requestAnimatedDismiss ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    PERSONAL_FM_MODE_OPTIONS.forEach { option ->
+                                        val isSelected = fmSongPoolId == option.poolId
+                                        val optionAccent = if (isDark) option.darkAccent else option.lightAccent
+                                        Surface(
+                                            shape = RoundedCornerShape(13.dp),
+                                            color = if (isSelected) {
+                                                optionAccent.copy(alpha = if (isDark) 0.16f else 0.11f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .softCardClickable(shape = RoundedCornerShape(13.dp)) {
+                                                    val targetPoolId = option.poolId
+                                                    requestAnimatedDismiss(null)
+                                                    if (targetPoolId != fmSongPoolId) {
+                                                        onSelectPool(targetPoolId)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(optionAccent)
+                                                )
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = option.label,
+                                                        color = if (isSelected) optionAccent else MaterialTheme.colorScheme.onSurface,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                    Spacer(modifier = Modifier.height(1.5.dp))
+                                                    Text(
+                                                        text = option.description,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontSize = 11.sp,
+                                                        lineHeight = 14.5.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "当前模式",
+                                                        tint = optionAccent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         Box(
                             contentAlignment = Alignment.Center,
@@ -614,11 +716,15 @@ internal fun PersonalFmPlayerCard(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .height(82.dp),
+                            .heightIn(min = 82.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         // 右上：纯净歌名与歌手，零多余徽章或胶囊挤压宽度
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp)
+                        ) {
                             AnimatedContent(
                                 targetState = activeSong?.title ?: if (isRefreshing) "正在调频专属曲库..." else "轻触开启私人漫游",
                                 transitionSpec = {

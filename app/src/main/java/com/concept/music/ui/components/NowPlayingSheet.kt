@@ -173,6 +173,18 @@ internal fun hasDeviceMotionOrientationPermission(appToggleEnabled: Boolean): Bo
         )
 }
 
+/**
+ * 全播放页（竖屏封面页 + 歌词页 + 横屏页）播放中屏幕常亮判定：
+ * 仅在播放页真实前台无遮挡可见、用户开启常亮且音频正在播放时保持常亮；
+ * 暂停、打开评论/蝰蛇音效等全屏覆盖页或收起播放页后立即释放常亮。
+ */
+internal fun shouldKeepNowPlayingScreenOn(
+    isVisibleOnScreen: Boolean,
+    lyricKeepScreenOn: Boolean,
+    isPlaying: Boolean,
+    hasInnerAudioEffectOverlay: Boolean = false
+): Boolean = isVisibleOnScreen && !hasInnerAudioEffectOverlay && lyricKeepScreenOn && isPlaying
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingSheet(
@@ -495,10 +507,15 @@ fun NowPlayingSheet(
         onDispose {}
     }
 
-    // 歌词页与横屏页屏幕常亮控制
-    DisposableEffect(showLyricView, effectiveLandscape, lyricKeepScreenOn, isPlaying) {
-        val keepOn = (showLyricView || effectiveLandscape) && lyricKeepScreenOn && isPlaying
-        view.keepScreenOn = keepOn
+    // 全播放页（竖屏封面页 + 歌词页 + 横屏页）播放中屏幕常亮控制
+    val shouldKeepScreenOnNow = shouldKeepNowPlayingScreenOn(
+        isVisibleOnScreen = isVisibleOnScreen,
+        lyricKeepScreenOn = lyricKeepScreenOn,
+        isPlaying = isPlaying,
+        hasInnerAudioEffectOverlay = showAudioEffectScreen
+    )
+    DisposableEffect(view, shouldKeepScreenOnNow) {
+        view.keepScreenOn = shouldKeepScreenOnNow
         onDispose {
             view.keepScreenOn = false
         }
@@ -1184,10 +1201,12 @@ fun NowPlayingSheet(
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
             sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+            keepScreenOn = lyricKeepScreenOn,
             accentColor = activeAccentColor,
             onSelectCoverStyle = onSelectCoverStyle,
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
+            onSetKeepScreenOn = onSetLyricKeepScreenOn,
             onToggleClimaxMode = onToggleClimaxMode,
             onToggleAccompanyMode = onToggleAccompanyMode,
             onOpenSpeedPitch = {

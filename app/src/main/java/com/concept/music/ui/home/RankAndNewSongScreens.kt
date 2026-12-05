@@ -87,6 +87,8 @@ fun RankDetailScreen(
     initialRankId: Int,
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
+    onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
     onSubSheetOpenChanged: (Boolean) -> Unit = {}
@@ -152,6 +154,23 @@ fun RankDetailScreen(
             it.title.contains(q, ignoreCase = true) ||
                 it.artist.contains(q, ignoreCase = true) ||
                 it.album.contains(q, ignoreCase = true)
+        }
+    }
+
+    val rankSourceKey = remember(selectedRankId, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) "rank:$selectedRankId" else "rank:$selectedRankId:$q"
+    }
+    val playFromRank: (Song, List<Song>) -> Unit = { song, list ->
+        if (onSongClickWithSource != null) {
+            onSongClickWithSource(song, list, rankSourceKey)
+        } else {
+            onSongClick(song, list)
+        }
+    }
+    LaunchedEffect(rankSourceKey, filteredSongs) {
+        if (filteredSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke(rankSourceKey, filteredSongs)
         }
     }
 
@@ -335,7 +354,7 @@ fun RankDetailScreen(
                             Button(
                                 onClick = {
                                     if (filteredSongs.isNotEmpty()) {
-                                        onSongClick(filteredSongs.first(), filteredSongs)
+                                        playFromRank(filteredSongs.first(), filteredSongs)
                                     }
                                 },
                                 enabled = filteredSongs.isNotEmpty(),
@@ -466,7 +485,7 @@ fun RankDetailScreen(
                                                 song = song,
                                                 orderIndex = index + 1,
                                                 isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                                onClick = { onSongClick(song, latestFilteredRankSongs) },
+                                                onClick = { playFromRank(song, latestFilteredRankSongs) },
                                                 onMoreClick = { onSongMoreClick(song) }
                                             )
                                         }
@@ -609,7 +628,7 @@ fun RankDetailScreen(
                                     modifier = Modifier
                                         .softClickable(enabled = filteredSongs.isNotEmpty()) {
                                             if (filteredSongs.isNotEmpty()) {
-                                                onSongClick(filteredSongs.first(), filteredSongs)
+                                                playFromRank(filteredSongs.first(), filteredSongs)
                                             }
                                         }
                                 ) {
@@ -708,7 +727,7 @@ fun RankDetailScreen(
                                         song = song,
                                         orderIndex = index + 1,
                                         isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                        onClick = { onSongClick(song, latestFilteredRankSongs) },
+                                        onClick = { playFromRank(song, latestFilteredRankSongs) },
                                         onMoreClick = { onSongMoreClick(song) }
                                     )
                                 }
@@ -726,7 +745,7 @@ fun RankDetailScreen(
                             song = song,
                             orderIndex = index + 1,
                             isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                            onClick = { onSongClick(song, latestFilteredRankSongs) },
+                            onClick = { playFromRank(song, latestFilteredRankSongs) },
                             onMoreClick = { onSongMoreClick(song) }
                         )
                     }

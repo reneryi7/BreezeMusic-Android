@@ -720,7 +720,7 @@ internal fun DailyRecommendBanner(
         shadowElevation = if (isDark) 0.dp else 5.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(146.dp)
+            .heightIn(min = 146.dp)
             .softCardClickable(
                 shape = RoundedCornerShape(28.dp),
                 clip = false,
@@ -729,14 +729,15 @@ internal fun DailyRecommendBanner(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = 146.dp)
                 .background(bgBrush)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StaggeredThreeCovers(songs = songs.take(3))
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -752,7 +753,9 @@ internal fun DailyRecommendBanner(
                         letterSpacing = 1.2.sp
                     ),
                     textAlign = TextAlign.Center,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -763,10 +766,12 @@ internal fun DailyRecommendBanner(
                         fontWeight = FontWeight.ExtraBold,
                         color = titleColor,
                         fontSize = 20.5.sp,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.6.sp
                     ),
                     textAlign = TextAlign.Center,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(5.dp))
@@ -783,7 +788,7 @@ internal fun DailyRecommendBanner(
                 )
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             FilledIconButton(
                 onClick = onPlayAll,

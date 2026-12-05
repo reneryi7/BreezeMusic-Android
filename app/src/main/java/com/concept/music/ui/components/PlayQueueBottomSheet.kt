@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -76,6 +77,43 @@ import kotlinx.coroutines.launch
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 
 /**
+ * 计算队列抽屉顶部「当前序号」在常规播放、后台追加与实时拖拽排序下的精确索引，
+ * 确保顶部计数与列表本体始终同源且实时同步。
+ */
+internal fun computeQueueEffectivePlayingIndex(
+    queueSize: Int,
+    currentIndex: Int,
+    isReorderActive: Boolean,
+    dragStartIndex: Int?,
+    dragTargetIndex: Int?
+): Int {
+    if (queueSize <= 0) return -1
+    val safeCurrent = currentIndex.coerceIn(0, queueSize - 1)
+    if (!isReorderActive || dragStartIndex == null || dragTargetIndex == null) {
+        return safeCurrent
+    }
+    val safeStart = dragStartIndex.coerceIn(0, queueSize - 1)
+    val safeTarget = dragTargetIndex.coerceIn(0, queueSize - 1)
+    return when {
+        safeCurrent == safeStart -> safeTarget
+        safeStart < safeTarget && safeCurrent in (safeStart + 1)..safeTarget -> safeCurrent - 1
+        safeStart > safeTarget && safeCurrent in safeTarget until safeStart -> safeCurrent + 1
+        else -> safeCurrent
+    }
+}
+
+internal fun formatQueueCounterLabel(
+    showRecentDeckPage: Boolean,
+    recentCount: Int,
+    queueSize: Int,
+    playingIndex: Int
+): String = when {
+    showRecentDeckPage -> "${recentCount.coerceAtMost(5)}/5"
+    queueSize > 0 -> "${(playingIndex + 1).coerceIn(1, queueSize)}/$queueSize"
+    else -> "0/0"
+}
+
+/**
  * 现代一体化玻璃拟态「播放队列 (QueueBottomSheet)」：
  * 1. 彻底解决顶部有横线的区域与下方渐变区域的颜色分层问题：顶部手势横条与主体内容同处一个连续渐变玻璃容器；
  * 2. 彻底解决横屏下弹窗黑框与右侧未渲染问题：采用应用窗口内全屏遮罩 + 横屏居中宽幅悬浮玻璃面板；
@@ -112,8 +150,8 @@ fun QueueBottomSheet(
     var activeMoodMode by remember { mutableStateOf("") }
     var showRecentDeckPage by remember { mutableStateOf(false) }
 
-    var displayQueue by remember { mutableStateOf(queue) }
-    var displayCurrentIndex by remember { mutableIntStateOf(currentIndex) }
+    var dragWorkingQueue by remember { mutableStateOf<List<Song>?>(null) }
+    var dragWorkingCurrentIndex by remember { mutableIntStateOf(currentIndex) }
     var dragStartIndex by remember { mutableStateOf<Int?>(null) }
     var dragTargetIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -122,13 +160,16 @@ fun QueueBottomSheet(
     val rowHeightPx = with(density) { 56.5.dp.toPx() }
 
     val isReorderActive = dragStartIndex != null
-
-    LaunchedEffect(queue, currentIndex, isReorderActive) {
-        if (!isReorderActive) {
-            displayQueue = queue
-            displayCurrentIndex = currentIndex
-        }
+    // 统一顶部计数与列表本体的唯一数据源：非拖拽态直读实时 queue/currentIndex，零帧延迟同步后台分页/FM 追加与冷启动水合
+    val activeQueue = if (isReorderActive && dragWorkingQueue != null) dragWorkingQueue!! else queue
+    val activeCurrentIndex = if (isReorderActive && dragWorkingQueue != null) {
+        dragWorkingCurrentIndex
+    } else {
+        currentIndex
     }
+    val latestQueue by rememberUpdatedState(queue)
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestActiveQueue by rememberUpdatedState(activeQueue)
 
     fun resolveRowStridePx(): Float {
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -141,20 +182,25 @@ fun QueueBottomSheet(
 
     fun updateDragTargetFromOffset() {
         val startIdx = dragStartIndex ?: return
+        val working = dragWorkingQueue ?: latestActiveQueue
+        if (working.isEmpty()) return
         val stridePx = resolveRowStridePx()
         var currentShift = (dragTargetIndex ?: startIdx) - startIdx
         val rawShift = dragOffsetY / stridePx
-        while (rawShift - currentShift >= 0.52f && startIdx + currentShift < displayQueue.lastIndex) {
+        while (rawShift - currentShift >= 0.52f && startIdx + currentShift < working.lastIndex) {
             currentShift += 1
         }
         while (rawShift - currentShift <= -0.52f && startIdx + currentShift > 0) {
             currentShift -= 1
         }
-        dragTargetIndex = (startIdx + currentShift).coerceIn(0, displayQueue.lastIndex)
+        dragTargetIndex = (startIdx + currentShift).coerceIn(0, working.lastIndex)
     }
 
     fun startQueueDrag(index: Int) {
-        if (isSettlingDrop || index !in displayQueue.indices) return
+        val snapshot = latestQueue
+        if (isSettlingDrop || index !in snapshot.indices) return
+        dragWorkingQueue = snapshot
+        dragWorkingCurrentIndex = latestCurrentIndex
         dragStartIndex = index
         dragTargetIndex = index
         dragOffsetY = 0f
@@ -162,11 +208,12 @@ fun QueueBottomSheet(
 
     fun handleQueueDragDelta(deltaY: Float) {
         val startIdx = dragStartIndex ?: return
-        if (isSettlingDrop) return
+        val working = dragWorkingQueue ?: latestActiveQueue
+        if (isSettlingDrop || working.isEmpty()) return
         dragOffsetY += deltaY
         val stridePx = resolveRowStridePx()
         val minOffsetPx = -startIdx * stridePx
-        val maxOffsetPx = (displayQueue.lastIndex - startIdx) * stridePx
+        val maxOffsetPx = (working.lastIndex - startIdx) * stridePx
         dragOffsetY = dragOffsetY.coerceIn(minOffsetPx - stridePx * 0.25f, maxOffsetPx + stridePx * 0.25f)
         updateDragTargetFromOffset()
 
@@ -199,7 +246,16 @@ fun QueueBottomSheet(
 
     fun finishQueueDrag() {
         val startIdx = dragStartIndex ?: return
-        val targetIdx = (dragTargetIndex ?: startIdx).coerceIn(0, displayQueue.lastIndex)
+        val working = dragWorkingQueue ?: latestActiveQueue
+        if (working.isEmpty()) {
+            dragStartIndex = null
+            dragTargetIndex = null
+            dragWorkingQueue = null
+            dragOffsetY = 0f
+            isSettlingDrop = false
+            return
+        }
+        val targetIdx = (dragTargetIndex ?: startIdx).coerceIn(0, working.lastIndex)
         if (isSettlingDrop) return
         val stridePx = resolveRowStridePx()
         val targetSettleOffsetPx = (targetIdx - startIdx) * stridePx
@@ -213,20 +269,12 @@ fun QueueBottomSheet(
                     stiffness = Spring.StiffnessMedium
                 )
             )
-            if (startIdx in displayQueue.indices && targetIdx in displayQueue.indices && startIdx != targetIdx) {
-                val playingSongId = displayQueue.getOrNull(displayCurrentIndex)?.id
-                val updated = displayQueue.toMutableList()
-                val movedItem = updated.removeAt(startIdx)
-                updated.add(targetIdx, movedItem)
-                displayQueue = updated
-                if (playingSongId != null) {
-                    val newPlayingIdx = updated.indexOfFirst { it.id == playingSongId }
-                    if (newPlayingIdx >= 0) displayCurrentIndex = newPlayingIdx
-                }
+            if (startIdx in working.indices && targetIdx in working.indices && startIdx != targetIdx) {
                 onMoveQueueItem(startIdx, targetIdx)
             }
             dragStartIndex = null
             dragTargetIndex = null
+            dragWorkingQueue = null
             dragOffsetY = 0f
             isSettlingDrop = false
         }
@@ -255,10 +303,17 @@ fun QueueBottomSheet(
         RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
     }
 
-    val activePlayingSongId = displayQueue.getOrNull(displayCurrentIndex)?.id
+    val effectivePlayingIndex = computeQueueEffectivePlayingIndex(
+        queueSize = activeQueue.size,
+        currentIndex = activeCurrentIndex,
+        isReorderActive = isReorderActive,
+        dragStartIndex = dragStartIndex,
+        dragTargetIndex = dragTargetIndex
+    )
+    val activePlayingSongId = activeQueue.getOrNull(activeCurrentIndex)?.id
     LaunchedEffect(activePlayingSongId, showRecentDeckPage) {
-        if (!showRecentDeckPage && displayCurrentIndex in displayQueue.indices && !isReorderActive) {
-            listState.scrollToItem((displayCurrentIndex - 1).coerceAtLeast(0))
+        if (!showRecentDeckPage && activeCurrentIndex in activeQueue.indices && !isReorderActive) {
+            listState.scrollToItem((activeCurrentIndex - 1).coerceAtLeast(0))
         }
     }
 
@@ -370,17 +425,22 @@ fun QueueBottomSheet(
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = roles.secondaryContainer
+                            color = roles.secondaryContainer,
+                            modifier = Modifier.animateContentSize(tween(180))
                         ) {
                             Text(
-                                text = if (showRecentDeckPage) {
-                                    "${recentQueues.size.coerceAtMost(5)}/5"
-                                } else if (queue.isNotEmpty()) {
-                                    "${(currentIndex + 1).coerceAtMost(queue.size)}/${queue.size}"
-                                } else "0/0",
+                                text = formatQueueCounterLabel(
+                                    showRecentDeckPage = showRecentDeckPage,
+                                    recentCount = recentQueues.size,
+                                    queueSize = activeQueue.size,
+                                    playingIndex = effectivePlayingIndex
+                                ),
                                 color = roles.onSecondaryContainer,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
                         }
@@ -412,7 +472,7 @@ fun QueueBottomSheet(
                             }
                         )
 
-                        if (queue.isNotEmpty() && !showRecentDeckPage) {
+                        if (activeQueue.isNotEmpty() && !showRecentDeckPage) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = Color(0xFFFF6B6B).copy(alpha = 0.14f),
@@ -534,7 +594,7 @@ fun QueueBottomSheet(
                                     }
                                 }
 
-                                if (queue.size > 2) {
+                                if (activeQueue.size > 2) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = cardBg,
@@ -593,7 +653,7 @@ fun QueueBottomSheet(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            if (queue.isEmpty()) {
+                            if (activeQueue.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -612,9 +672,9 @@ fun QueueBottomSheet(
                                     }
                                 }
                             } else {
-                                val queueItemKeys = remember(displayQueue) {
-                                    val seen = HashSet<String>(displayQueue.size)
-                                    displayQueue.mapIndexed { idx, s ->
+                                val queueItemKeys = remember(activeQueue) {
+                                    val seen = HashSet<String>(activeQueue.size)
+                                    activeQueue.mapIndexed { idx, s ->
                                         val base = "q_${s.id}_${s.hash}"
                                         if (seen.add(base)) base else "${base}_dup_$idx"
                                     }
@@ -632,14 +692,15 @@ fun QueueBottomSheet(
                                     )
                                 ) {
                                     itemsIndexed(
-                                        items = displayQueue,
+                                        items = activeQueue,
                                         key = { idx, item -> queueItemKeys.getOrElse(idx) { "q_${item.id}_$idx" } },
                                         contentType = { _, _ -> "queue_song_row" }
                                     ) { index, item ->
                                         val itemKey = queueItemKeys.getOrElse(index) { "q_${item.id}_$index" }
                                         val activeStartIdx = dragStartIndex
                                         val activeTargetIdx = dragTargetIndex ?: activeStartIdx
-                                        val isPlayingThis = index == displayCurrentIndex
+                                        val isPlayingThis = index == activeCurrentIndex
+                                        val isUnavailable = item.copyrightUnavailable
                                         val isDraggingThis = isReorderActive && index == activeStartIdx
                                         val currentIdxState by rememberUpdatedState(index)
 
@@ -714,7 +775,7 @@ fun QueueBottomSheet(
                                                     },
                                                     shape = RoundedCornerShape(14.dp)
                                                 )
-                                                .pointerInput(displayQueue.size) {
+                                                .pointerInput(itemKey) {
                                                     detectDragGesturesAfterLongPress(
                                                         onDragStart = {
                                                             startQueueDrag(currentIdxState)
@@ -761,6 +822,9 @@ fun QueueBottomSheet(
                                                 Box(
                                                     modifier = Modifier
                                                         .size(40.dp)
+                                                        .graphicsLayer {
+                                                            alpha = if (isUnavailable && !isPlayingThis) 0.54f else 1f
+                                                        }
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(roles.secondaryContainer),
                                                     contentAlignment = Alignment.Center
@@ -787,7 +851,11 @@ fun QueueBottomSheet(
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = item.title,
-                                                        color = if (isPlayingThis) roles.onPrimaryContainer else textPrimary,
+                                                        color = when {
+                                                            isPlayingThis -> roles.onPrimaryContainer
+                                                            isUnavailable -> textPrimary.copy(alpha = 0.50f)
+                                                            else -> textPrimary
+                                                        },
                                                         style = MaterialTheme.typography.bodyMedium.copy(
                                                             fontWeight = if (isPlayingThis) FontWeight.Bold else FontWeight.Medium,
                                                             fontSize = 14.sp
@@ -797,6 +865,13 @@ fun QueueBottomSheet(
                                                     )
                                                     Spacer(modifier = Modifier.height(2.dp))
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        if (isUnavailable) {
+                                                            BadgeTag(
+                                                                text = "无版权",
+                                                                color = textSecondary.copy(alpha = 0.85f)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                        }
                                                         if (item.isHiRes) {
                                                             BadgeTag(text = "Hi-Res", color = VipGold)
                                                             Spacer(modifier = Modifier.width(4.dp))
@@ -806,7 +881,11 @@ fun QueueBottomSheet(
                                                         }
                                                         Text(
                                                             text = item.artist,
-                                                            color = if (isPlayingThis) roles.onPrimaryContainerSubtle else textSecondary,
+                                                            color = when {
+                                                                isPlayingThis -> roles.onPrimaryContainerSubtle
+                                                                isUnavailable -> textSecondary.copy(alpha = 0.58f)
+                                                                else -> textSecondary
+                                                            },
                                                             fontSize = 11.5.sp,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
@@ -817,7 +896,7 @@ fun QueueBottomSheet(
                                                 Box(
                                                     modifier = Modifier
                                                         .size(32.dp)
-                                                        .pointerInput(displayQueue.size) {
+                                                        .pointerInput(itemKey) {
                                                             detectVerticalDragGestures(
                                                                 onDragStart = {
                                                                     startQueueDrag(currentIdxState)

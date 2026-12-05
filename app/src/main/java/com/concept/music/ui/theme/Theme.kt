@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
 import android.view.View
@@ -42,13 +43,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class AppThemeMode(val label: String, val desc: String) {
     DARK_ABYSS_BLUE("幽邃微蓝", "深海暗夜基底，透出静谧微蓝光感"),
@@ -541,6 +547,91 @@ fun SystemBarAppearanceEffect(forceDarkBars: Boolean) {
     }
 }
 
+internal const val PHONE_REFERENCE_SHORT_SIDE_DP = 416.8f
+internal const val PHONE_MIN_FONT_SCALE = 0.90f
+internal const val PHONE_MAX_FONT_SCALE = 1.15f
+private const val PHONE_MIN_DENSITY_SCALE_RATIO = 0.65f
+
+/**
+ * 手机版 416.8dp 黄金视觉比例自适应密度计算（仅 phone 变体生效，严禁影响 tablet / car）：
+ * - 以实机 PGFM10（1240×2772 @ 476dpi → 416.8dp）为手机端统一视觉基准；
+ * - 当手机物理短边折算逻辑宽度 < 416.8dp（如系统默认 560dpi = 354.3dp）时，将 density 平滑映射为 `shortSidePx / 416.8f`，
+ *   使「默认缩放」与「小一档」呈现一致的最佳视觉比例，且横竖屏统一基于短边物理像素换算；
+ * - 当逻辑短边宽度 >= 416.8dp（小一档或更小）时保持原生 1.0x 密度完全不变；
+ * - 对 fontScale 温和钳制在 0.90f..1.15f，兼顾缩放一致性与系统大字体可读性。
+ */
+internal fun computeAdaptivePhoneDensity(
+    baseDensity: Density,
+    shortSidePx: Int,
+    isPhoneFlavor: Boolean
+): Density {
+    if (!isPhoneFlavor || shortSidePx <= 0 || baseDensity.density <= 0f) {
+        return baseDensity
+    }
+    val clampedFontScale = baseDensity.fontScale.coerceIn(PHONE_MIN_FONT_SCALE, PHONE_MAX_FONT_SCALE)
+    val logicalShortSideDp = shortSidePx / baseDensity.density
+    val targetDensity = if (logicalShortSideDp < PHONE_REFERENCE_SHORT_SIDE_DP) {
+        (shortSidePx / PHONE_REFERENCE_SHORT_SIDE_DP)
+            .coerceAtLeast(baseDensity.density * PHONE_MIN_DENSITY_SCALE_RATIO)
+    } else {
+        baseDensity.density
+    }
+    return Density(density = targetDensity, fontScale = clampedFontScale)
+}
+
+internal fun resolveWindowShortSidePx(
+    context: Context,
+    configuration: Configuration,
+    baseDensity: Density,
+    isInEditMode: Boolean = false
+): Int {
+    if (!isInEditMode) {
+        val activity = runCatching { context.findActivity() }.getOrNull()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {
+            val bounds = runCatching { activity.windowManager.currentWindowMetrics.bounds }.getOrNull()
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return minOf(bounds.width(), bounds.height())
+            }
+        }
+        val dm = runCatching { context.resources.displayMetrics }.getOrNull()
+        if (dm != null && dm.widthPixels > 0 && dm.heightPixels > 0) {
+            return minOf(dm.widthPixels, dm.heightPixels)
+        }
+    }
+    val cfgShortDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp)
+    return if (cfgShortDp > 0 && baseDensity.density > 0f) {
+        (cfgShortDp * baseDensity.density).roundToInt()
+    } else {
+        0
+    }
+}
+
+internal fun buildAdaptivePhoneConfiguration(
+    baseConfiguration: Configuration,
+    baseDensity: Density,
+    adaptiveDensity: Density,
+    isPhoneFlavor: Boolean
+): Configuration {
+    if (!isPhoneFlavor || adaptiveDensity.density <= 0f || baseDensity.density <= 0f) {
+        return baseConfiguration
+    }
+    val densityChanged = abs(adaptiveDensity.density - baseDensity.density) > 0.0005f
+    val fontScaleChanged = abs(adaptiveDensity.fontScale - baseDensity.fontScale) > 0.0005f
+    if (!densityChanged && !fontScaleChanged) {
+        return baseConfiguration
+    }
+    val invScale = baseDensity.density / adaptiveDensity.density
+    return Configuration(baseConfiguration).apply {
+        if (densityChanged) {
+            if (screenWidthDp > 0) screenWidthDp = (screenWidthDp * invScale).roundToInt()
+            if (screenHeightDp > 0) screenHeightDp = (screenHeightDp * invScale).roundToInt()
+            if (smallestScreenWidthDp > 0) smallestScreenWidthDp = (smallestScreenWidthDp * invScale).roundToInt()
+            densityDpi = (adaptiveDensity.density * 160f).roundToInt()
+        }
+        fontScale = adaptiveDensity.fontScale
+    }
+}
+
 @Composable
 fun ConceptMusicTheme(
     darkThemeOverride: Boolean? = null,
@@ -580,27 +671,60 @@ fun ConceptMusicTheme(
         }
     }
 
-    val adaptiveInfo = currentConceptAdaptiveInfo()
+    val baseDensity = LocalDensity.current
+    val baseConfiguration = LocalConfiguration.current
+    val isPhoneFlavor = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
+        !com.concept.music.BuildConfig.IS_CAR_FLAVOR
+    val shortSidePx = remember(baseConfiguration, baseDensity, context, view.isInEditMode) {
+        resolveWindowShortSidePx(
+            context = context,
+            configuration = baseConfiguration,
+            baseDensity = baseDensity,
+            isInEditMode = view.isInEditMode
+        )
+    }
+    val adaptiveDensity = remember(baseDensity, shortSidePx, isPhoneFlavor) {
+        computeAdaptivePhoneDensity(
+            baseDensity = baseDensity,
+            shortSidePx = shortSidePx,
+            isPhoneFlavor = isPhoneFlavor
+        )
+    }
+    val effectiveConfiguration = remember(baseConfiguration, baseDensity, adaptiveDensity, isPhoneFlavor) {
+        buildAdaptivePhoneConfiguration(
+            baseConfiguration = baseConfiguration,
+            baseDensity = baseDensity,
+            adaptiveDensity = adaptiveDensity,
+            isPhoneFlavor = isPhoneFlavor
+        )
+    }
+
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
     val sharedScreenActive = rememberIsScreenActiveAndVisibleStandalone()
     val sharedPowerSave = rememberIsPowerSaveModeStandalone()
     CompositionLocalProvider(
-        LocalIsDarkTheme provides isDark,
-        LocalReducedMotionEnabled provides reducedMotionEnabled,
-        LocalSharedScreenActiveAndVisible provides sharedScreenActive,
-        LocalSharedPowerSaveMode provides sharedPowerSave,
-        LocalConceptAdaptiveInfo provides adaptiveInfo,
-        androidx.compose.material3.LocalContentColor provides colorScheme.onSurface
+        LocalDensity provides adaptiveDensity,
+        LocalConfiguration provides effectiveConfiguration
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = Typography,
-            shapes = ConceptShapes
+        val adaptiveInfo = currentConceptAdaptiveInfo()
+        CompositionLocalProvider(
+            LocalIsDarkTheme provides isDark,
+            LocalReducedMotionEnabled provides reducedMotionEnabled,
+            LocalSharedScreenActiveAndVisible provides sharedScreenActive,
+            LocalSharedPowerSaveMode provides sharedPowerSave,
+            LocalConceptAdaptiveInfo provides adaptiveInfo,
+            androidx.compose.material3.LocalContentColor provides colorScheme.onSurface
         ) {
-            CompositionLocalProvider(
-                androidx.compose.material3.LocalContentColor provides colorScheme.onSurface,
-                content = content
-            )
+            MaterialTheme(
+                colorScheme = colorScheme,
+                typography = Typography,
+                shapes = ConceptShapes
+            ) {
+                CompositionLocalProvider(
+                    androidx.compose.material3.LocalContentColor provides colorScheme.onSurface,
+                    content = content
+                )
+            }
         }
     }
 }

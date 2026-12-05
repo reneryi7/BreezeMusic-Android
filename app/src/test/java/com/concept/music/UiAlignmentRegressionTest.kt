@@ -2115,11 +2115,12 @@ class UiAlignmentRegressionTest {
         val playlistGridItemCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlaylistGridItem.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("PlaylistGridItem 不应再渲染取消收藏悬浮按钮", playlistGridItemCode.contains("contentDescription = \"取消收藏\""))
 
-        // 2. 验证「我的」页分类标题切换与歌单页排序切换动画统一对齐新歌速递独立页和搜索结果页（我的页保留左右横滑，歌单排序无左右横滑）
+        // 2. 验证「我的」页资产列表恢复 LazyColumn 顶级 itemsIndexed 真懒加载、移出组合期同步磁盘读并保留 L2 横滑与切页动效
         val libScreenCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readModuleSourceText(Charsets.UTF_8)
-        assertTrue("LibraryScreen 资产分类切换应接入 AnimatedContent 与 conceptCategoryContentTransition", libScreenCode.contains("AnimatedContent(") && libScreenCode.contains("conceptCategoryContentTransition("))
-        assertTrue("LibraryScreen 资产分类切换应保留 horizontalCategorySwipe 左右滑动切换分类标题功能", libScreenCode.contains(".horizontalCategorySwipe("))
-        assertFalse("LibraryScreen 不应在 AnimatedContent 外层重复叠加 rememberCategorySwitchGraphicModifier 造成双重位移", libScreenCode.contains("rememberCategorySwitchGraphicModifier(selectedTab)"))
+        assertTrue("LibraryScreen 资产列表应拆回 LazyColumn 顶级 itemsIndexed 真懒加载", libScreenCode.contains("itemsIndexed("))
+        assertFalse("LibraryScreen 不应再将全量资产列表塞进单个非惰性 lib_asset_content_stage item", libScreenCode.contains("lib_asset_content_stage"))
+        assertTrue("LibraryScreen 资产分类切换应接入 L2 categoryL2SwipeHost 与 rememberCategorySwitchGraphicModifier", libScreenCode.contains(".categoryL2SwipeHost(") && libScreenCode.contains("rememberCategorySwitchGraphicModifier(selectedIndex = selectedTab)"))
+        assertFalse("LibraryScreen 组合期不应再同步调用 VipManager.history.get 或 listenStats.getTotalPlayCount", libScreenCode.contains("VipManager.history.get(") || libScreenCode.contains("VipManager.listenStats.getTotalPlayCount("))
 
         val plDetailCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaylistDetailScreen 切换排序标题时下方曲目列表应挂载 rememberCategorySwitchGraphicModifier(sortMode.ordinal)", plDetailCode.contains("rememberCategorySwitchGraphicModifier(sortMode.ordinal)"))
@@ -2259,6 +2260,8 @@ class UiAlignmentRegressionTest {
         assertTrue(com.concept.music.ui.navigation.shouldRenderMainTab(1, selectedTab = 1, progress = 0f, isAnimating = false))
         assertTrue("欠阻尼弹簧过冲穿越 1.0f 瞬间若仍在动画中不应提前卸载旧页", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 1f, isAnimating = true))
         assertFalse("动画彻底结束并停稳在 1.0f 后应卸载非激活页释放开销", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 1f, isAnimating = false))
+        assertTrue("首次访问后 hasVisited=true 的非激活主 Tab 应保活驻留，避免切回发现/我的从零全树重建", com.concept.music.ui.navigation.shouldRenderMainTab(0, selectedTab = 1, progress = 1f, isAnimating = false, hasVisited = true))
+        assertTrue("首次访问过「我的」后切回「发现」应保活驻留", com.concept.music.ui.navigation.shouldRenderMainTab(1, selectedTab = 0, progress = 0f, isAnimating = false, hasVisited = true))
 
         // 5. 逻辑路由映射：手机/平板竖屏按 Tab 映射，平板横屏双栏平铺恒归并至 Discover，二级路由原样透传
         assertEquals(
@@ -2690,6 +2693,7 @@ class UiAlignmentRegressionTest {
 
         val popupAdopters = listOf(
             "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt",
             "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt",
             "app/src/main/java/com/concept/music/ui/library/LocalMusicComponents.kt",
             "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt",
@@ -2833,5 +2837,190 @@ class UiAlignmentRegressionTest {
         // 3. 收起阶段各行统一平滑上收，避免下方日期头出现抖动；减弱动画模式跳过错峰直通进度
         assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = false, reducedMotion = false), 0.0001f)
         assertEquals(0.5f, com.concept.music.ui.home.computeCollapsibleRowProgress(0.5f, 5, isExpanding = true, reducedMotion = true), 0.0001f)
+    }
+
+    @Test
+    fun testPhone416_8DpAdaptiveDensityMappingAndTabletCarIsolation() {
+        // 1. PGFM10 默认缩放 560dpi (density=3.5f, 1240px -> 354.3dp < 416.8dp) 精准映射至 416.8dp 基准
+        val pgfmDefault = com.concept.music.ui.theme.computeAdaptivePhoneDensity(
+            baseDensity = androidx.compose.ui.unit.Density(density = 3.5f, fontScale = 1.0f),
+            shortSidePx = 1240,
+            isPhoneFlavor = true
+        )
+        assertEquals(1240f / 416.8f, pgfmDefault.density, 0.001f)
+        assertEquals(416.8f, 1240f / pgfmDefault.density, 0.05f)
+        assertEquals(1.0f, pgfmDefault.fontScale, 0.001f)
+
+        // 2. PGFM10 小一档 476dpi (density=2.975f, 1240px -> 416.81dp >= 416.8dp) 严格保持原生 1.0x 密度不变
+        val pgfmSmall = com.concept.music.ui.theme.computeAdaptivePhoneDensity(
+            baseDensity = androidx.compose.ui.unit.Density(density = 2.975f, fontScale = 1.0f),
+            shortSidePx = 1240,
+            isPhoneFlavor = true
+        )
+        assertEquals(2.975f, pgfmSmall.density, 0.0001f)
+        assertEquals(1.0f, pgfmSmall.fontScale, 0.0001f)
+
+        // 3. fontScale 温和钳制在 0.90f..1.15f
+        val tinyFont = com.concept.music.ui.theme.computeAdaptivePhoneDensity(
+            baseDensity = androidx.compose.ui.unit.Density(density = 2.975f, fontScale = 0.78f),
+            shortSidePx = 1240,
+            isPhoneFlavor = true
+        )
+        assertEquals(0.90f, tinyFont.fontScale, 0.0001f)
+        val hugeFont = com.concept.music.ui.theme.computeAdaptivePhoneDensity(
+            baseDensity = androidx.compose.ui.unit.Density(density = 3.5f, fontScale = 1.45f),
+            shortSidePx = 1240,
+            isPhoneFlavor = true
+        )
+        assertEquals(1.15f, hugeFont.fontScale, 0.0001f)
+
+        // 4. 非手机变体（tablet / car）严格透传原始密度与 fontScale，零干扰
+        val tabletBase = androidx.compose.ui.unit.Density(density = 2.5f, fontScale = 1.30f)
+        val tabletOut = com.concept.music.ui.theme.computeAdaptivePhoneDensity(
+            baseDensity = tabletBase,
+            shortSidePx = 900,
+            isPhoneFlavor = false
+        )
+        assertEquals(tabletBase, tabletOut)
+    }
+
+    @Test
+    fun testFullNowPlayingKeepScreenOnTruthTableAndToggleNaming() {
+        assertTrue(
+            "播放页可见 + 开启常亮 + 播放中应保持屏幕常亮（覆盖封面页/歌词页/横屏页）",
+            com.concept.music.ui.components.shouldKeepNowPlayingScreenOn(
+                isVisibleOnScreen = true,
+                lyricKeepScreenOn = true,
+                isPlaying = true
+            )
+        )
+        assertFalse(
+            "暂停播放时应立即释放屏幕常亮",
+            com.concept.music.ui.components.shouldKeepNowPlayingScreenOn(
+                isVisibleOnScreen = true,
+                lyricKeepScreenOn = true,
+                isPlaying = false
+            )
+        )
+        assertFalse(
+            "打开评论/音效或退出播放页 (isVisibleOnScreen=false) 时应立即释放屏幕常亮",
+            com.concept.music.ui.components.shouldKeepNowPlayingScreenOn(
+                isVisibleOnScreen = false,
+                lyricKeepScreenOn = true,
+                isPlaying = true
+            )
+        )
+        assertFalse(
+            "页内打开蝰蛇音效弹窗时应立即释放屏幕常亮",
+            com.concept.music.ui.components.shouldKeepNowPlayingScreenOn(
+                isVisibleOnScreen = true,
+                lyricKeepScreenOn = true,
+                isPlaying = true,
+                hasInnerAudioEffectOverlay = true
+            )
+        )
+        assertFalse(
+            "用户关闭常亮开关时不得保持常亮",
+            com.concept.music.ui.components.shouldKeepNowPlayingScreenOn(
+                isVisibleOnScreen = true,
+                lyricKeepScreenOn = false,
+                isPlaying = true
+            )
+        )
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("NowPlayingSheet 应统一使用 shouldKeepNowPlayingScreenOn 控制全播放页常亮", npCode.contains("shouldKeepNowPlayingScreenOn("))
+        val moreSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("PlayerMoreControlSheet 应新增『播放页屏幕常亮』直观开关", moreSheetCode.contains("播放页屏幕常亮") && moreSheetCode.contains("onSetKeepScreenOn"))
+        val lyricSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("LyricSettingsSheet 应将开关更名为『播放页屏幕常亮』", lyricSheetCode.contains("播放页屏幕常亮"))
+        assertFalse("LyricSettingsSheet 不应再残留旧名称『歌词屏幕常亮』", lyricSheetCode.contains("歌词屏幕常亮"))
+    }
+
+    @Test
+    fun testTopLayerErrorToastCopyrightWeakeningPersonalFmMenuAndLiveQueueSyncContracts() {
+        // 1. 猜你喜欢三模式直选菜单选项完整校验
+        val fmOptions = com.concept.music.ui.home.PERSONAL_FM_MODE_OPTIONS
+        assertEquals(listOf(0, 1, 2), fmOptions.map { it.poolId })
+        assertEquals(listOf("平衡", "熟悉", "尝鲜"), fmOptions.map { it.label })
+        assertTrue("每个模式都应附带简洁易懂的一句话说明", fmOptions.all { it.description.isNotBlank() })
+
+        // 2. 播放队列抽屉顶部序号/总数与拖拽/实时追加同源计算校验
+        assertEquals("0/0", com.concept.music.ui.components.formatQueueCounterLabel(false, 0, 0, -1))
+        assertEquals("1/20", com.concept.music.ui.components.formatQueueCounterLabel(false, 2, 20, 0))
+        assertEquals("1/40", com.concept.music.ui.components.formatQueueCounterLabel(false, 2, 40, 0))
+        assertEquals("3/5", com.concept.music.ui.components.formatQueueCounterLabel(true, 3, 40, 0))
+        assertEquals("5/5", com.concept.music.ui.components.formatQueueCounterLabel(true, 8, 40, 0))
+
+        // 拖拽当前播放曲目 (index=1 -> 4)：顶部序号实时跟随至 5/10
+        val movedPlayingIdx = com.concept.music.ui.components.computeQueueEffectivePlayingIndex(
+            queueSize = 10,
+            currentIndex = 1,
+            isReorderActive = true,
+            dragStartIndex = 1,
+            dragTargetIndex = 4
+        )
+        assertEquals(4, movedPlayingIdx)
+        assertEquals("5/10", com.concept.music.ui.components.formatQueueCounterLabel(false, 0, 10, movedPlayingIdx))
+
+        // 拖拽曲目跨过当前播放曲目 (index=0 -> 3, playing=2)：播放曲目实时左移至 index=1 (2/10)
+        val shiftedPlayingIdx = com.concept.music.ui.components.computeQueueEffectivePlayingIndex(
+            queueSize = 10,
+            currentIndex = 2,
+            isReorderActive = true,
+            dragStartIndex = 0,
+            dragTargetIndex = 3
+        )
+        assertEquals(1, shiftedPlayingIdx)
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+
+        // 3. 顶层 3 秒自动淡出轻提示条迁移与队列抽屉透传 isPersonalFm/queueSourceKey
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertFalse("MainAppScaffold 不应再保留底部 dismissedPlayerError 错误提示条", scaffoldCode.contains("dismissedPlayerError"))
+        assertTrue("MainAppScaffold 应将 syncOrAppendSourceQueue 与 personal_fm 源键接入各分页页", scaffoldCode.contains("syncOrAppendSourceQueue") && scaffoldCode.contains("queueSourceKey = \"personal_fm\""))
+
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MainGlobalOverlaysHost 应承载顶层 3 秒淡出错误提示条并调用 clearError()",
+            overlaysCode.contains("IsolatedPlayerErrorToastHost") &&
+                overlaysCode.contains("errorEventId") &&
+                overlaysCode.contains("clearError()") &&
+                overlaysCode.contains("3_000L") &&
+                overlaysCode.contains(".zIndex(120f)")
+        )
+        assertTrue(
+            "MainGlobalOverlaysHost 两处队列抽屉点歌均应透传 isPersonalFmQueue 与 activeQueueSourceKey",
+            Regex("""isPersonalFm\s*=\s*playerUiState\.isPersonalFmQueue""").findAll(overlaysCode).count() >= 2 &&
+                Regex("""queueSourceKey\s*=\s*playerUiState\.activeQueueSourceKey""").findAll(overlaysCode).count() >= 2
+        )
+
+        // 4. 无版权视觉弱化与「无版权」徽标校验
+        val songRowCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongItemRow.kt").readText(Charsets.UTF_8)
+        assertTrue("SongItemRow 应对 copyrightUnavailable 做视觉弱化并显示无版权徽标", songRowCode.contains("song.copyrightUnavailable") && songRowCode.contains("无版权"))
+        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("PlayQueueBottomSheet 应对 copyrightUnavailable 做视觉弱化并显示无版权徽标", queueSheetCode.contains("item.copyrightUnavailable") && queueSheetCode.contains("无版权"))
+
+        // 5. 猜你喜欢三模式直选菜单与防纵裁校验
+        val fmCardCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readText(Charsets.UTF_8)
+        assertFalse("PersonalFmStageCard 不应再盲点循环切换模式", fmCardCode.contains("(fmSongPoolId + 1) % 3"))
+        assertTrue("PersonalFmStageCard 右侧列不应写死 .height(82.dp) 造成纵裁", fmCardCode.contains(".heightIn(min = 82.dp)"))
+
+        // 6. 5 大分页/扩容页面均接入通用队列源追踪与实时追加
+        listOf(
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
+            "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt"
+        ).forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue("$relPath 应提供 onSongClickWithSource 与 onSyncActiveQueue 实时追加活跃队列", code.contains("onSongClickWithSource") && code.contains("onSyncActiveQueue"))
+        }
     }
 }

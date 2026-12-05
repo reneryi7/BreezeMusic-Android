@@ -86,6 +86,8 @@ fun RadioScreen(
     initialChannelId: String = "",
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
+    onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     onSongMoreClick: (Song) -> Unit = {}
@@ -134,6 +136,21 @@ fun RadioScreen(
     var stationSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var appending by remember { mutableStateOf(false) }
+
+    val radioSourceKey = "radio:${currentChannel.id}"
+    val playFromRadio: (Song, List<Song>, String) -> Unit = { song, list, sourceKey ->
+        if (onSongClickWithSource != null) {
+            onSongClickWithSource(song, list, sourceKey)
+        } else {
+            onSongClick(song, list)
+        }
+    }
+
+    LaunchedEffect(radioSourceKey, stationSongs) {
+        if (stationSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke(radioSourceKey, stationSongs)
+        }
+    }
 
     fun loadStationBatch(channelId: String, append: Boolean = false) {
         scope.launch {
@@ -539,7 +556,7 @@ fun RadioScreen(
                                 Button(
                                     onClick = {
                                         if (stationSongs.isNotEmpty()) {
-                                            onSongClick(stationSongs.first(), stationSongs)
+                                            playFromRadio(stationSongs.first(), stationSongs, radioSourceKey)
                                         }
                                     },
                                     enabled = stationSongs.isNotEmpty(),
@@ -700,7 +717,7 @@ fun RadioScreen(
                                                         )
                                                         stationSongs = songs
                                                         if (songs.isNotEmpty()) {
-                                                            onSongClick(songs.first(), songs)
+                                                            playFromRadio(songs.first(), songs, "radio:${ch.id}")
                                                         }
                                                     }
                                                 },
@@ -778,7 +795,7 @@ fun RadioScreen(
                                         song = song,
                                         orderIndex = index + 1,
                                         isPlaying = curRadioPlayingId != null && (curRadioPlayingId == song.id || (curRadioPlayingHash.isNotEmpty() && curRadioPlayingHash.equals(song.hash, ignoreCase = true))),
-                                        onClick = { onSongClick(song, latestStationSongs) },
+                                        onClick = { playFromRadio(song, latestStationSongs, radioSourceKey) },
                                         onMoreClick = { onSongMoreClick(song) }
                                     )
                                 }
@@ -801,7 +818,7 @@ fun RadioScreen(
                                 song = song,
                                 orderIndex = index + 1,
                                 isPlaying = curRadioPlayingId != null && (curRadioPlayingId == song.id || (curRadioPlayingHash.isNotEmpty() && curRadioPlayingHash.equals(song.hash, ignoreCase = true))),
-                                onClick = { onSongClick(song, latestStationSongs) },
+                                onClick = { playFromRadio(song, latestStationSongs, radioSourceKey) },
                                 onMoreClick = { onSongMoreClick(song) }
                             )
                         }

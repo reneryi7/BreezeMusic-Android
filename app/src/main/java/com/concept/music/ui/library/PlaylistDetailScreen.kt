@@ -216,6 +216,8 @@ fun PlaylistDetailScreen(
     playlistId: String,
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
+    onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onAddNextPlay: ((Song) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: ((Song, (() -> Unit)?) -> Unit)? = null,
@@ -356,6 +358,27 @@ fun PlaylistDetailScreen(
             }
         }
         sortPlaylistSongs(filtered, sortMode)
+    }
+
+    val playlistSourceKey = remember(playlistId, searchQuery, sortMode) {
+        val q = searchQuery.trim()
+        if (q.isBlank() && sortMode == PlaylistSortMode.DEFAULT) {
+            "playlist:$playlistId"
+        } else {
+            "playlist:$playlistId:${sortMode.name}:$q"
+        }
+    }
+    val playFromPlaylist: (Song, List<Song>) -> Unit = { song, list ->
+        if (onSongClickWithSource != null) {
+            onSongClickWithSource(song, list, playlistSourceKey)
+        } else {
+            onSongClick(song, list)
+        }
+    }
+    LaunchedEffect(playlistSourceKey, filteredAndSortedSongs) {
+        if (filteredAndSortedSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke(playlistSourceKey, filteredAndSortedSongs)
+        }
     }
 
     val playingSongIndex = remember(filteredAndSortedSongs, currentSong) {
@@ -748,7 +771,7 @@ fun PlaylistDetailScreen(
                             isInlineReorderMode = isInlineReorderMode,
                             onPlayAll = {
                                 if (filteredAndSortedSongs.isNotEmpty()) {
-                                    onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                    playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                 }
                             },
                             onCollectClick = onCollectToggle,
@@ -908,7 +931,7 @@ fun PlaylistDetailScreen(
                                                 orderIndex = index + 1,
                                                 isPlaying = isCurrentTrack,
                                                 onClick = {
-                                                    onSongClick(song, latestFilteredAndSortedSongs)
+                                                    playFromPlaylist(song, latestFilteredAndSortedSongs)
                                                 },
                                                 onLongClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -955,7 +978,7 @@ fun PlaylistDetailScreen(
                                     isInlineReorderMode = isInlineReorderMode,
                                     onPlayAll = {
                                         if (filteredAndSortedSongs.isNotEmpty()) {
-                                            onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                            playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                         }
                                     },
                                     onCollectClick = onCollectToggle,
@@ -1111,7 +1134,7 @@ fun PlaylistDetailScreen(
                                                 orderIndex = index + 1,
                                                 isPlaying = isCurrentTrack,
                                                 onClick = {
-                                                    onSongClick(song, latestFilteredAndSortedSongs)
+                                                    playFromPlaylist(song, latestFilteredAndSortedSongs)
                                                 },
                                                 onLongClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

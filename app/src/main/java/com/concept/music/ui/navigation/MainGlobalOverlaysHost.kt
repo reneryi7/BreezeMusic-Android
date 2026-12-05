@@ -2,6 +2,7 @@ package com.concept.music.ui.navigation
 
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -17,9 +18,25 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import com.concept.music.data.model.Song
@@ -38,8 +55,10 @@ import com.concept.music.ui.components.SongDetailSheet
 import com.concept.music.ui.components.ViperSoundEffectScreen
 import com.concept.music.ui.components.parseSongArtistNames
 import com.concept.music.ui.library.PlaylistOrderSortSheet
+import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
+import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
@@ -598,6 +617,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             musicPlayerViewModel = musicPlayerViewModel,
             libraryViewModel = libraryViewModel
         )
+
+        // 全局最顶层 3 秒自动平滑淡出播放提示胶囊（覆盖全屏播放页与所有抽屉之上，轻触立即关闭）
+        IsolatedPlayerErrorToastHost(
+            musicPlayerViewModel = musicPlayerViewModel
+        )
     }
 
 @Immutable
@@ -836,7 +860,14 @@ private fun IsolatedNowPlayingHost(
         onSeekToLyricLine = { musicPlayerViewModel.seekToLyricLine(it) },
         onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
         onSelectQuality = { musicPlayerViewModel.setPreferredQuality(it) },
-        onPlayQueueSong = { musicPlayerViewModel.playSong(it, playerUiState.playlistQueue) },
+        onPlayQueueSong = {
+            musicPlayerViewModel.playSong(
+                song = it,
+                queue = playerUiState.playlistQueue,
+                isPersonalFm = playerUiState.isPersonalFmQueue,
+                queueSourceKey = playerUiState.activeQueueSourceKey
+            )
+        },
         onRemoveFromQueue = { musicPlayerViewModel.removeFromQueue(it) },
         onClearQueue = { musicPlayerViewModel.clearQueue() },
         onOpenArtist = { selectedSong -> onOpenArtist(selectedSong) },
@@ -900,7 +931,12 @@ private fun GlobalQueueSheetHost(
         onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
         onDismiss = onDismiss,
         onSongClick = { song ->
-            musicPlayerViewModel.playSong(song, playerUiState.playlistQueue)
+            musicPlayerViewModel.playSong(
+                song = song,
+                queue = playerUiState.playlistQueue,
+                isPersonalFm = playerUiState.isPersonalFmQueue,
+                queueSourceKey = playerUiState.activeQueueSourceKey
+            )
             onDismiss()
         },
         onRemoveSong = { musicPlayerViewModel.removeFromQueue(it) },
@@ -908,4 +944,114 @@ private fun GlobalQueueSheetHost(
         onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
         onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) }
     )
+}
+
+internal const val PLAYER_ERROR_TOAST_AUTO_DISMISS_MS = 3_000L
+
+@Composable
+private fun BoxScope.IsolatedPlayerErrorToastHost(
+    musicPlayerViewModel: MusicPlayerViewModel
+) {
+    val errorSliceFlow = remember(musicPlayerViewModel) {
+        musicPlayerViewModel.uiState
+            .map { it.error to it.errorEventId }
+            .distinctUntilChanged()
+    }
+    val initialSlice = remember(musicPlayerViewModel) {
+        val st = musicPlayerViewModel.uiState.value
+        st.error to st.errorEventId
+    }
+    val errorSlice by errorSliceFlow.collectAsState(initial = initialSlice)
+    val playerError = errorSlice.first?.takeIf { it.isNotBlank() }
+    val errorEventId = errorSlice.second
+    val reducedMotion = LocalReducedMotionEnabled.current
+
+    var visible by remember { mutableStateOf(false) }
+    var displayedMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(errorEventId, playerError) {
+        if (playerError != null) {
+            displayedMessage = playerError
+            visible = true
+            delay(PLAYER_ERROR_TOAST_AUTO_DISMISS_MS)
+            visible = false
+            musicPlayerViewModel.clearError()
+        } else {
+            visible = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible && displayedMessage.isNotBlank(),
+        enter = if (reducedMotion) {
+            fadeIn(tween(120))
+        } else {
+            fadeIn(tween(220, easing = ConceptMotion.EmphasizedDecelerate)) +
+                slideInVertically(
+                    animationSpec = tween(240, easing = ConceptMotion.EmphasizedDecelerate),
+                    initialOffsetY = { -it / 2 }
+                )
+        },
+        exit = if (reducedMotion) {
+            fadeOut(tween(120))
+        } else {
+            fadeOut(tween(260, easing = ConceptMotion.GentleSpatialExitEasing)) +
+                slideOutVertically(
+                    animationSpec = tween(240, easing = ConceptMotion.GentleSpatialExitEasing),
+                    targetOffsetY = { -it / 3 }
+                )
+        },
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .zIndex(120f)
+            .statusBarsPadding()
+            .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xF01B2333),
+            contentColor = Color.White,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .softCardClickable(shape = RoundedCornerShape(16.dp)) {
+                    visible = false
+                    musicPlayerViewModel.clearError()
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = ConceptCoralAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = displayedMessage,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 17.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭提示",
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
 }

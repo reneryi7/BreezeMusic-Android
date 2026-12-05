@@ -79,7 +79,9 @@ internal val NEW_SONG_PERIOD_TABS = listOf(
 fun HomeScreen(
     viewModel: HomeViewModel,
     onSongClick: (Song, List<Song>) -> Unit,
+    onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onPlayPersonalFm: (Song, List<Song>) -> Unit = onSongClick,
+    onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onSearchClick: () -> Unit = {},
     onRecognizeClick: () -> Unit = {},
     onOpenDailyRecommend: () -> Unit = {},
@@ -133,6 +135,30 @@ fun HomeScreen(
     var quickFmSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var quickFmLoading by remember { mutableStateOf(false) }
     var quickFmLoadingMore by remember { mutableStateOf(false) }
+
+    val playFromSource: (Song, List<Song>, String) -> Unit = { song, list, sourceKey ->
+        if (onSongClickWithSource != null) {
+            onSongClickWithSource(song, list, sourceKey)
+        } else {
+            onSongClick(song, list)
+        }
+    }
+
+    LaunchedEffect(quickFmStation?.id, quickFmSongs) {
+        val stationId = quickFmStation?.id
+        if (!stationId.isNullOrBlank() && quickFmSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke("radio:$stationId", quickFmSongs)
+        }
+    }
+
+    var lastSyncedFmPoolId by remember { mutableIntStateOf(fmSongPoolId) }
+    LaunchedEffect(personalFmSongs, fmSongPoolId) {
+        if (fmSongPoolId != lastSyncedFmPoolId) {
+            lastSyncedFmPoolId = fmSongPoolId
+        } else if (personalFmSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke("personal_fm", personalFmSongs)
+        }
+    }
 
     // 发现页内直接打开的全量榜单分类宫格选择器
     var showRankGridSheet by remember { mutableStateOf(false) }
@@ -288,7 +314,7 @@ fun HomeScreen(
                                 onCardClick = onOpenDailyRecommend,
                                 onPlayAll = {
                                     if (dailySongs.isNotEmpty()) {
-                                        onSongClick(dailySongs.first(), dailySongs)
+                                        playFromSource(dailySongs.first(), dailySongs, "daily_recommend")
                                     } else {
                                         Toast.makeText(context, "每日推荐正在加载中", Toast.LENGTH_SHORT).show()
                                     }
@@ -379,7 +405,7 @@ fun HomeScreen(
                         onCardClick = onOpenDailyRecommend,
                         onPlayAll = {
                             if (dailySongs.isNotEmpty()) {
-                                onSongClick(dailySongs.first(), dailySongs)
+                                playFromSource(dailySongs.first(), dailySongs, "daily_recommend")
                             } else {
                                 Toast.makeText(context, "每日推荐正在加载中", Toast.LENGTH_SHORT).show()
                             }
@@ -489,11 +515,11 @@ fun HomeScreen(
                     onOpenFullScreen = onOpenNewSongExpress,
                     onPlayAll = {
                         if (currentNewSongs.isNotEmpty()) {
-                            onSongClick(currentNewSongs.first(), currentNewSongs)
+                            playFromSource(currentNewSongs.first(), currentNewSongs, "new_songs:$selectedNewSongPeriod")
                         }
                     },
                     onPlaySong = { song ->
-                        onSongClick(song, currentNewSongs)
+                        playFromSource(song, currentNewSongs, "new_songs:$selectedNewSongPeriod")
                     },
                     onSongMoreClick = onSongMoreClick
                 )
@@ -598,12 +624,12 @@ fun HomeScreen(
                                         onPlayRank = {
                                             val cached = viewModel.getCachedRankSongs(rank.rankId)
                                             if (cached.isNotEmpty()) {
-                                                onSongClick(cached.first(), cached)
+                                                playFromSource(cached.first(), cached, "rank:${rank.rankId}")
                                             } else {
                                                 coroutineScope.launch {
                                                     val firstPage = viewModel.getRankSongs(rank.rankId)
                                                     if (firstPage.isNotEmpty()) {
-                                                        onSongClick(firstPage.first(), firstPage)
+                                                        playFromSource(firstPage.first(), firstPage, "rank:${rank.rankId}")
                                                     } else {
                                                         Toast.makeText(context, "榜单歌曲加载失败", Toast.LENGTH_SHORT).show()
                                                     }
@@ -686,7 +712,7 @@ fun HomeScreen(
                                                         Toast.makeText(context, "正在调频至【${channel.name}】精选 20 首曲目...", Toast.LENGTH_SHORT).show()
                                                         val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true)
                                                         if (songs.isNotEmpty()) {
-                                                            onSongClick(songs.first(), songs)
+                                                            playFromSource(songs.first(), songs, "radio:${channel.id}")
                                                         }
                                                     }
                                                 }
@@ -712,7 +738,7 @@ fun HomeScreen(
                                                 Toast.makeText(context, "正在调频至【${channel.name}】精选 20 首曲目...", Toast.LENGTH_SHORT).show()
                                                 val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true)
                                                 if (songs.isNotEmpty()) {
-                                                    onSongClick(songs.first(), songs)
+                                                    playFromSource(songs.first(), songs, "radio:${channel.id}")
                                                 }
                                             }
                                         }
@@ -777,7 +803,7 @@ fun HomeScreen(
                             val resumeFm = recentDislikedWasPlayingFm
                             recentDislikeUndoToken = null
                             viewModel.undoPersonalFmDislike(tokenToRestore) { restored, list ->
-                                if (resumeFm) onSongClick(restored, list)
+                                if (resumeFm) onPlayPersonalFm(restored, list)
                             }
                             Toast.makeText(context, "已撤销偏好反馈并恢复推荐", Toast.LENGTH_SHORT).show()
                         }
@@ -1183,7 +1209,7 @@ fun HomeScreen(
                     Button(
                         onClick = {
                             if (quickFmSongs.isNotEmpty()) {
-                                onSongClick(quickFmSongs.first(), quickFmSongs)
+                                playFromSource(quickFmSongs.first(), quickFmSongs, "radio:${station.id}")
                                 requestDismiss()
                             }
                         },
@@ -1302,7 +1328,7 @@ fun HomeScreen(
                                 orderIndex = index + 1,
                                 isPlaying = curId != null && (curId == song.id || (curHash.isNotEmpty() && curHash.equals(song.hash, ignoreCase = true))),
                                 onClick = {
-                                    onSongClick(song, latestQuickFmSongs)
+                                    playFromSource(song, latestQuickFmSongs, "radio:${station.id}")
                                     requestDismiss()
                                 },
                                 onMoreClick = { onSongMoreClick(song) }

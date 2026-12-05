@@ -22,10 +22,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,7 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import androidx.lifecycle.Lifecycle
@@ -87,8 +84,6 @@ import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
-import com.concept.music.ui.theme.conceptSheetContainerColor
-import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
@@ -143,9 +138,10 @@ internal fun shouldRenderMainTab(
     tabIndex: Int,
     selectedTab: Int,
     progress: Float,
-    isAnimating: Boolean
+    isAnimating: Boolean,
+    hasVisited: Boolean = false
 ): Boolean {
-    if (tabIndex == selectedTab) return true
+    if (tabIndex == selectedTab || hasVisited) return true
     return isAnimating || abs(progress - selectedTab.toFloat()) > MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
 }
 
@@ -409,17 +405,15 @@ internal fun MainAppScaffold(
     // 独立叶子组件静默预热首页首屏封面图到 Coil 缓存，避免在根组件 MainContent 订阅高频列表引发整树重组
     CoverPrewarmEffect(homeViewModel = homeViewModel)
 
-    // 关键性能优化：在根组件 MainContent 层仅订阅低频状态（当前曲目、播放状态、错误提示），
-    // 高频播放进度由 playbackPositionFlow 与 currentSmoothPositionMs() 按需在叶节点绘制期读取
+    // 关键性能优化：在根组件 MainContent 层仅订阅低频状态（当前曲目、播放状态），
+    // 高频播放进度由 playbackPositionFlow 与 currentSmoothPositionMs() 按需在叶节点绘制期读取，
+    // 错误轻提示已上移至 MainGlobalOverlaysHost 顶层独立订阅，避免错误状态触发主壳层重组
     val playerStateHolder = musicPlayerViewModel.uiState.collectAsState()
     val currentSong by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.currentSong }
     }
     val isPlaying by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.isPlaying }
-    }
-    val playerError by remember(playerStateHolder) {
-        derivedStateOf { playerStateHolder.value.error }
     }
 
     // Android 13+ (API 33+) 首次真正起播音乐时轻量申请 POST_NOTIFICATIONS 运行时权限，
@@ -878,8 +872,23 @@ internal fun MainAppScaffold(
             onSongClick = { song, list ->
                 musicPlayerViewModel.playSong(song, list)
             },
+            onSongClickWithSource = { song, list, sourceKey ->
+                musicPlayerViewModel.playSong(
+                    song = song,
+                    queue = list,
+                    queueSourceKey = sourceKey
+                )
+            },
             onPlayPersonalFm = { song, list ->
-                musicPlayerViewModel.playSong(song, list, isPersonalFm = true)
+                musicPlayerViewModel.playSong(
+                    song = song,
+                    queue = list,
+                    isPersonalFm = true,
+                    queueSourceKey = "personal_fm"
+                )
+            },
+            onSyncActiveQueue = { sourceKey, songs ->
+                musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
             },
             onSearchClick = {
                 searchViewModel.resetTabToDefault()
@@ -977,14 +986,6 @@ internal fun MainAppScaffold(
         visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
         label = "navStageRecedeScale"
     )
-    var dismissedPlayerError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(playerError) {
-        if (playerError == null) {
-            dismissedPlayerError = null
-        } else if (dismissedPlayerError != null && dismissedPlayerError != playerError) {
-            dismissedPlayerError = null
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -1191,6 +1192,16 @@ internal fun MainAppScaffold(
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
+                        onSongClickWithSource = { song, list, sourceKey ->
+                            musicPlayerViewModel.playSong(
+                                song = song,
+                                queue = list,
+                                queueSourceKey = sourceKey
+                            )
+                        },
+                        onSyncActiveQueue = { sourceKey, songs ->
+                            musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
+                        },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
                             actionSheetSong = song
@@ -1209,6 +1220,16 @@ internal fun MainAppScaffold(
                         onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
+                        },
+                        onSongClickWithSource = { song, list, sourceKey ->
+                            musicPlayerViewModel.playSong(
+                                song = song,
+                                queue = list,
+                                queueSourceKey = sourceKey
+                            )
+                        },
+                        onSyncActiveQueue = { sourceKey, songs ->
+                            musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
                         },
                         currentSong = currentSong,
                         isPlaying = isPlaying,
@@ -1342,6 +1363,16 @@ internal fun MainAppScaffold(
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
+                        onSongClickWithSource = { song, list, sourceKey ->
+                            musicPlayerViewModel.playSong(
+                                song = song,
+                                queue = list,
+                                queueSourceKey = sourceKey
+                            )
+                        },
+                        onSyncActiveQueue = { sourceKey, songs ->
+                            musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
+                        },
                         onAddNextPlay = { song ->
                             musicPlayerViewModel.playNext(song)
                         },
@@ -1412,6 +1443,16 @@ internal fun MainAppScaffold(
                         onBack = { handleSubPageBackForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
+                        },
+                        onSongClickWithSource = { song, list, sourceKey ->
+                            musicPlayerViewModel.playSong(
+                                song = song,
+                                queue = list,
+                                queueSourceKey = sourceKey
+                            )
+                        },
+                        onSyncActiveQueue = { sourceKey, songs ->
+                            musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
                         },
                         onAlbumClick = { albumId ->
                             navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
@@ -1573,35 +1614,6 @@ internal fun MainAppScaffold(
                         translationY = miniBarOffsetYState.value
                     }
             ) {
-                val activeError = playerError?.takeIf { it.isNotBlank() && it != dismissedPlayerError }
-                AnimatedVisibility(
-                    visible = activeError != null,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
-                ) {
-                    activeError?.let { errorText ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = conceptSheetContainerColor(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                    dismissedPlayerError = errorText
-                                }
-                        ) {
-                            Text(
-                                text = "$errorText（轻触关闭）",
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-                }
-
                 // 控制条进出播放页/评论页/音效页及抽屉弹窗：统一纳入 !showCommentsScreen 与 !isMainSubSheetOpen，临界阻尼零过冲丝滑升降
                 val isMiniBarVisibleOnScreen = currentSong != null &&
                     !showNowPlaying &&
@@ -1663,10 +1675,9 @@ internal fun MainAppScaffold(
 
 /**
  * 主页面（「发现」与「我的」）120Hz 同平面水平滑轨舞台：
- * - 两页始终在全屏固定约束下测量，仅在 GPU `graphicsLayer` 阶段按临界阻尼连续弹簧相位做 100% 满屏宽水平位移 (`dir * fullWidth`)、
- *   C1 连续微景深缩放与速度联动方向性运动虚化，彻底杜绝 `navigation-compose 2.7.7` 下因 `visibleEntries` / `saveState` 竞态触发默认
- *   `SizeTransform(clip=true)` 而产生的「居中窗口向四周扩散填充满屏幕」异常，并配合亚像素收敛阈值 (`0.00025f`) 保证零过冲、零末端跳变；
- * - 支持中途快速往返点击时的连续速度平滑反转；静止后自动卸载非激活 Tab 并通过 `SaveableStateHolder` 无损保留两页滚动位置。
+ * - 两页始终在全屏固定约束下测量，仅在 GPU `graphicsLayer` 阶段按临界阻尼连续弹簧相位做 100% 满屏宽水平位移 (`dir * fullWidth`)
+ *   与 C1 连续微景深缩放，彻底杜绝 `navigation-compose 2.7.7` 下的居中窗口扩散异常，并配合亚像素收敛阈值 (`0.00025f`) 保证零过冲、零末端跳变；
+ * - 首次访问后双主 Tab 保持轻量驻留（冷启动仅挂载当前激活页），切页仅做 `graphicsLayer` 变换与动画/可见性门控，彻底消除每次切回「我的」全树重建卡顿。
  */
 @Composable
 private fun MainHomeTabsStage(
@@ -1683,6 +1694,14 @@ private fun MainHomeTabsStage(
         )
     }
 
+    var hasVisitedDiscover by rememberSaveable { mutableStateOf(selectedTab == 0) }
+    var hasVisitedLibrary by rememberSaveable { mutableStateOf(selectedTab == 1) }
+    if (selectedTab == 0 && !hasVisitedDiscover) {
+        hasVisitedDiscover = true
+    } else if (selectedTab == 1 && !hasVisitedLibrary) {
+        hasVisitedLibrary = true
+    }
+
     LaunchedEffect(selectedTab) {
         val target = selectedTab.toFloat()
         if (tabProgress.value != target || tabProgress.targetValue != target) {
@@ -1695,26 +1714,29 @@ private fun MainHomeTabsStage(
         }
     }
 
-    val renderDiscover by remember(selectedTab) {
+    val renderDiscover by remember(selectedTab, hasVisitedDiscover) {
         derivedStateOf {
             shouldRenderMainTab(
                 tabIndex = 0,
                 selectedTab = selectedTab,
                 progress = tabProgress.value,
-                isAnimating = tabProgress.isRunning
+                isAnimating = tabProgress.isRunning,
+                hasVisited = hasVisitedDiscover
             )
         }
     }
-    val renderLibrary by remember(selectedTab) {
+    val renderLibrary by remember(selectedTab, hasVisitedLibrary) {
         derivedStateOf {
             shouldRenderMainTab(
                 tabIndex = 1,
                 selectedTab = selectedTab,
                 progress = tabProgress.value,
-                isAnimating = tabProgress.isRunning
+                isAnimating = tabProgress.isRunning,
+                hasVisited = hasVisitedLibrary
             )
         }
     }
+    val parentCoveredByOverlay = LocalGlobalOverlayCoversNavContent.current
 
     Box(
         modifier = modifier
@@ -1722,10 +1744,11 @@ private fun MainHomeTabsStage(
             .clipToBounds()
     ) {
         if (renderDiscover) {
+            val isDiscoverActive = selectedTab == 0
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (selectedTab == 0) 1f else 0f)
+                    .zIndex(if (isDiscoverActive) 1f else 0f)
                     .graphicsLayer {
                         val tf = computeMainTabLayerTransform(
                             tabIndex = 0,
@@ -1739,17 +1762,22 @@ private fun MainHomeTabsStage(
                         alpha = tf.alpha
                     }
             ) {
-                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Discover.route) {
-                    discoverContent(selectedTab == 0)
+                CompositionLocalProvider(
+                    LocalGlobalOverlayCoversNavContent provides (parentCoveredByOverlay || !isDiscoverActive)
+                ) {
+                    tabSaveableStateHolder.SaveableStateProvider(key = Screen.Discover.route) {
+                        discoverContent(isDiscoverActive)
+                    }
                 }
             }
         }
 
         if (renderLibrary) {
+            val isLibraryActive = selectedTab == 1
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (selectedTab == 1) 1f else 0f)
+                    .zIndex(if (isLibraryActive) 1f else 0f)
                     .graphicsLayer {
                         val tf = computeMainTabLayerTransform(
                             tabIndex = 1,
@@ -1763,8 +1791,12 @@ private fun MainHomeTabsStage(
                         alpha = tf.alpha
                     }
             ) {
-                tabSaveableStateHolder.SaveableStateProvider(key = Screen.Library.route) {
-                    libraryContent(selectedTab == 1)
+                CompositionLocalProvider(
+                    LocalGlobalOverlayCoversNavContent provides (parentCoveredByOverlay || !isLibraryActive)
+                ) {
+                    tabSaveableStateHolder.SaveableStateProvider(key = Screen.Library.route) {
+                        libraryContent(isLibraryActive)
+                    }
                 }
             }
         }

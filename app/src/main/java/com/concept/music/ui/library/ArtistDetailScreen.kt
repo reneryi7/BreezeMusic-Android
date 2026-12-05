@@ -90,6 +90,8 @@ fun ArtistDetailScreen(
     artistId: String,
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
+    onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onAlbumClick: (String) -> Unit = {},
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
@@ -302,6 +304,27 @@ fun ArtistDetailScreen(
         }
     }
 
+    val artistSourceKey = remember(artistId, sortMethod, songSearchQuery) {
+        val q = songSearchQuery.trim()
+        if (q.isBlank() && sortMethod == "hot") {
+            "artist:$artistId"
+        } else {
+            "artist:$artistId:$sortMethod:$q"
+        }
+    }
+    val playFromArtist: (Song, List<Song>) -> Unit = { song, list ->
+        if (onSongClickWithSource != null) {
+            onSongClickWithSource(song, list, artistSourceKey)
+        } else {
+            onSongClick(song, list)
+        }
+    }
+    LaunchedEffect(artistSourceKey, filteredSongs) {
+        if (filteredSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke(artistSourceKey, filteredSongs)
+        }
+    }
+
     val totalSongCountDisplay = maxOf(artist?.songCount ?: 0, songs.size)
     val totalAlbumCountDisplay = maxOf(artist?.albumCount ?: 0, albums.size)
     val effectiveAvatarUrl = remember(artist?.avatarUrl, songs, albums) {
@@ -507,7 +530,7 @@ fun ArtistDetailScreen(
                                                 enabled = filteredSongs.isNotEmpty()
                                             ) {
                                                 if (filteredSongs.isNotEmpty()) {
-                                                    onSongClick(filteredSongs.first(), filteredSongs)
+                                                    playFromArtist(filteredSongs.first(), filteredSongs)
                                                 }
                                             }
                                     ) {
@@ -637,7 +660,7 @@ fun ArtistDetailScreen(
                                                     sortMethod = sortMethod,
                                                     onPlayAll = {
                                                         if (filteredSongs.isNotEmpty()) {
-                                                            onSongClick(filteredSongs.first(), filteredSongs)
+                                                            playFromArtist(filteredSongs.first(), filteredSongs)
                                                         }
                                                     },
                                                     onSelectSort = { reloadSongsBySort(it) }
@@ -663,7 +686,7 @@ fun ArtistDetailScreen(
                                                         song = song,
                                                         orderIndex = index + 1,
                                                         isPlaying = curArtistPlayingId != null && (curArtistPlayingId == song.id || (curArtistPlayingHash.isNotEmpty() && curArtistPlayingHash.equals(song.hash, ignoreCase = true))),
-                                                        onClick = { onSongClick(song, latestFilteredArtistSongs) },
+                                                        onClick = { playFromArtist(song, latestFilteredArtistSongs) },
                                                         onMoreClick = { onSongMoreClick(song) }
                                                     )
                                                 }
@@ -916,7 +939,7 @@ fun ArtistDetailScreen(
                                                 sortMethod = sortMethod,
                                                 onPlayAll = {
                                                     if (filteredSongs.isNotEmpty()) {
-                                                        onSongClick(filteredSongs.first(), filteredSongs)
+                                                        playFromArtist(filteredSongs.first(), filteredSongs)
                                                     }
                                                 },
                                                 onSelectSort = { reloadSongsBySort(it) }
@@ -961,7 +984,7 @@ fun ArtistDetailScreen(
                                                     song = song,
                                                     orderIndex = index + 1,
                                                     isPlaying = curArtistPlayingId != null && (curArtistPlayingId == song.id || (curArtistPlayingHash.isNotEmpty() && curArtistPlayingHash.equals(song.hash, ignoreCase = true))),
-                                                    onClick = { onSongClick(song, latestFilteredArtistSongs) },
+                                                    onClick = { playFromArtist(song, latestFilteredArtistSongs) },
                                                     onMoreClick = { onSongMoreClick(song) }
                                                 )
                                             }
