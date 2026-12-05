@@ -260,7 +260,7 @@ internal fun DownloadSettingsSectionContent(
             icon = Icons.Rounded.HighQuality
         ) {
             Text(
-                text = "优先按所选音质下载，若目标歌曲无该档位将按 Hi-Res → SQ → 320K → 128K 自动平滑降级",
+                text = "优先按所选音质下载，若该歌曲暂无此音质会自动选择最接近的可用音质",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.8.sp,
@@ -270,12 +270,12 @@ internal fun DownloadSettingsSectionContent(
 
             val qualityRows = listOf(
                 listOf(
-                    Triple(AudioQuality.HI_RES, "Hi-Res 高解析", "24bit 无损 FLAC"),
-                    Triple(AudioQuality.LOSSLESS, "SQ 无损音质", "16bit CD级 FLAC")
+                    Triple(AudioQuality.HI_RES, "Hi-Res 高解析", "高解析无损 (FLAC)"),
+                    Triple(AudioQuality.LOSSLESS, "SQ 无损音质", "CD 级无损 (FLAC)")
                 ),
                 listOf(
-                    Triple(AudioQuality.HIGH, "HQ 高品 320K", "320kbps MP3"),
-                    Triple(AudioQuality.STANDARD, "标准 128K", "128kbps MP3/OGG")
+                    Triple(AudioQuality.HIGH, "HQ 高品 320K", "高品音质 (MP3)"),
+                    Triple(AudioQuality.STANDARD, "标准 128K", "流畅标准 (MP3)")
                 )
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -313,9 +313,13 @@ internal fun DownloadSettingsSectionContent(
                                             text = qTitle,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                             color = if (isSelected) ConceptMintAccent else MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 13.5.sp
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         if (isSelected) {
+                                            Spacer(modifier = Modifier.width(4.dp))
                                             Icon(
                                                 imageVector = Icons.Rounded.CheckCircle,
                                                 contentDescription = null,
@@ -328,7 +332,9 @@ internal fun DownloadSettingsSectionContent(
                                         text = qSpec,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 11.sp
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -344,36 +350,45 @@ internal fun DownloadSettingsSectionContent(
             icon = Icons.Rounded.Folder
         ) {
             // 1. 音乐下载保存路径
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = "音乐保存路径",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(end = 8.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                ) {
                     TextButton(
                         onClick = { runCatching { downloadDirPickerLauncher.launch(null) } },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("选择文件夹", fontSize = 11.5.sp)
+                        Text("选择文件夹", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
                     TextButton(
                         onClick = {
                             customDownloadPathInput = config.downloadDirectoryPath
                             showCustomDownloadPathDialog = true
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("手动输入", fontSize = 11.5.sp)
+                        Text("手动输入", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -415,36 +430,45 @@ internal fun DownloadSettingsSectionContent(
             )
 
             // 2. 独立 .lrc 歌词保存路径
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = "歌词保存路径 (.lrc)",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(end = 8.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                ) {
                     TextButton(
                         onClick = { runCatching { lyricDirPickerLauncher.launch(null) } },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("选择文件夹", fontSize = 11.5.sp)
+                        Text("选择文件夹", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
                     TextButton(
                         onClick = {
                             customLyricPathInput = config.lyricDirectoryPath
                             showCustomLyricPathDialog = true
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("手动输入", fontSize = 11.5.sp)
+                        Text("手动输入", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -481,42 +505,54 @@ internal fun DownloadSettingsSectionContent(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 TextButton(
                     onClick = {
                         MusicDownloadManager.setLyricDirectoryPath(config.downloadDirectoryPath)
                         Toast.makeText(context, "已将歌词路径设为与音乐目录相同", Toast.LENGTH_SHORT).show()
                     },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(28.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
-                    Text("歌词与音乐同目录", fontSize = 11.5.sp, color = ConceptCyanAccent)
+                    Text(
+                        text = "歌词与音乐同目录",
+                        fontSize = 11.5.sp,
+                        color = ConceptCyanAccent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 TextButton(
                     onClick = {
                         MusicDownloadManager.resetDirectoriesToDefault()
                         Toast.makeText(context, "已恢复默认下载与歌词目录", Toast.LENGTH_SHORT).show()
                     },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(28.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
-                    Text("恢复默认路径", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "恢复默认路径",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
 
         // 卡片 4：音频标签内嵌与歌词导出选项
         SettingsSectionCard(
-            title = "音频内嵌与歌词选项",
+            title = "封面与歌词写入选项",
             icon = Icons.Rounded.Lyrics
         ) {
             SettingToggleRow(
-                title = "内嵌高清封面与歌曲信息",
-                subtitle = "自动写入 1000P 高清专辑封面、歌名、歌手、专辑与发行年份标签",
+                title = "写入高清封面与歌曲信息",
+                subtitle = "自动写入高清专辑封面、歌名、歌手、专辑和发行年份",
                 checked = config.embedHdCover,
                 onCheckedChange = { MusicDownloadManager.setEmbedHdCover(it) },
                 thumbColor = ConceptPrimary
@@ -528,8 +564,8 @@ internal fun DownloadSettingsSectionContent(
             )
 
             SettingToggleRow(
-                title = "内嵌歌词到音频文件",
-                subtitle = "自动将时间轴歌词写入 FLAC (LYRICS) 与 MP3 (USLT) 内嵌标签",
+                title = "将歌词写入音频文件",
+                subtitle = "自动把同步歌词写入音频文件内，其他本地播放器也能直接读取显示",
                 checked = config.embedLyrics,
                 onCheckedChange = { MusicDownloadManager.setEmbedLyrics(it) },
                 thumbColor = ConceptCyanAccent
@@ -555,7 +591,7 @@ internal fun DownloadSettingsSectionContent(
 
             SettingToggleRow(
                 title = "歌词包含双语翻译",
-                subtitle = "外语歌曲存在中文译文时，在内嵌与导出歌词中附加双语行",
+                subtitle = "外语歌曲有中文翻译时，保存歌词时一并写入双语内容",
                 checked = config.includeTranslationInLyric,
                 onCheckedChange = { MusicDownloadManager.setIncludeTranslationInLyric(it) },
                 thumbColor = ConceptVioletAccent
@@ -901,6 +937,8 @@ internal fun DownloadHistorySubPageContent() {
                                     text = "${task.actualQuality.shortBadge} · ${task.status.label}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = statusColor,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }

@@ -176,6 +176,7 @@ internal fun AboutAppSectionContent(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -195,6 +196,8 @@ internal fun AboutAppSectionContent(
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                     )
                                 }
@@ -259,6 +262,7 @@ internal fun AboutAppSectionContent(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -272,6 +276,8 @@ internal fun AboutAppSectionContent(
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = ConceptCyanAccent,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
                                     )
                                 }
@@ -361,6 +367,7 @@ internal fun AboutAppSectionContent(
                                             }
                                         }
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Button(
                                         onClick = { openExternalUrl(context, updateState.downloadUrl) },
                                         shape = RoundedCornerShape(10.dp),
@@ -372,7 +379,7 @@ internal fun AboutAppSectionContent(
                                     ) {
                                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("前往下载更新", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("前往下载更新", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -419,7 +426,7 @@ internal fun AboutAppSectionContent(
                                         onClick = { openExternalUrl(context, ProjectLinks.GITHUB_RELEASES_URL) },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
-                                        Text("查看 Releases", fontSize = 11.5.sp, color = ConceptMintAccent, fontWeight = FontWeight.Bold)
+                                        Text("查看发布页", fontSize = 11.5.sp, color = ConceptMintAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -463,7 +470,7 @@ internal fun AboutAppSectionContent(
             icon = Icons.Rounded.AutoAwesome
         ) {
             Text(
-                text = "BreezeMusic（微风音乐）是基于 Kotlin、Jetpack Compose 与 Media3 打造的第三方「酷狗概念版」原生客户端。项目参考开源方案 MakcRe/KuGouMusicApi 实现端侧直连与每日 VIP 畅听闭环，无任何中间服务器；集成了 Hi-Res 无损音源解析、64-bit 母带 DSP 音效、KRC 逐字流光与穿透桌面歌词、120fps 欠阻尼弹性物理动效与方向性运动虚化、全链路低功耗后台守护及多应用混音/硬件线控能力，致力于提供纯粹、丝滑的个人听歌体验。",
+                text = "BreezeMusic（微风音乐）是一款面向个人听歌体验打造的第三方「酷狗概念版」原生安卓客户端。项目参考开源方案 MakcRe/KuGouMusicApi 直接连接官方音乐接口，无需任何中间服务器；支持每日 VIP 畅听、Hi-Res 无损音质、蝰蛇音效调音、逐字同步与桌面悬浮歌词、流畅动效、桌面小组件、车载互联与耳机线控，致力于带来纯净、轻盈的听歌体验。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 12.5.sp,
@@ -477,13 +484,13 @@ internal fun AboutAppSectionContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
-                    "端侧零后端直连",
-                    "Hi-Res 无损与母带 DSP",
-                    "KRC 逐字与桌面歌词",
-                    "120fps 弹性物理动效",
-                    "全链路低功耗架构",
-                    "M3 封面动态取色",
-                    "混音同播与耳机线控"
+                    "直连官方无中转",
+                    "Hi-Res 无损与蝰蛇调音",
+                    "逐字同步与桌面歌词",
+                    "高刷丝滑交互动效",
+                    "封面智能动态配色",
+                    "多应用同播与耳机线控",
+                    "桌面小组件与车载互联"
                 ).forEach { tag ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -629,7 +636,9 @@ internal fun ChangelogVersionAccordionCard(
                             text = if (isExpanded) "收起" else "展开",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = ConceptPrimary
+                            color = ConceptPrimary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Icon(
                             imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,

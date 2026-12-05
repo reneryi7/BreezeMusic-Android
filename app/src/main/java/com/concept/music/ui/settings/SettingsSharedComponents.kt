@@ -1,6 +1,11 @@
 package com.concept.music.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,10 +126,11 @@ internal fun BluetoothLyricCompensationSection(
     onOffsetChange: (Long) -> Unit
 ) {
     var showCustomInput by remember { mutableStateOf(false) }
+    var showMorePresets by rememberSaveable { mutableStateOf(false) }
 
     SettingToggleRow(
-        title = "蓝牙音频输出延迟补偿",
-        subtitle = "连接蓝牙耳机或音箱时，自动为 KRC 逐字歌词与桌面歌词套用偏移量，断开蓝牙自动恢复 0ms",
+        title = "蓝牙耳机/音箱歌词延迟校准",
+        subtitle = "连接蓝牙耳机或音箱时自动校准歌词时间，断开蓝牙自动恢复；车载中控延迟请在「车载互联」中单独调节",
         checked = enabled,
         onCheckedChange = onEnabledChange
     )
@@ -136,7 +143,7 @@ internal fun BluetoothLyricCompensationSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isBluetoothConnected) "蓝牙音频已连接 · 补偿生效中" else "当前未连接蓝牙 · 连上后自动生效",
+                text = if (isBluetoothConnected) "蓝牙设备已连接 · 校准生效中" else "当前未连接蓝牙 · 连接后自动生效",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isBluetoothConnected) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -159,7 +166,9 @@ internal fun BluetoothLyricCompensationSection(
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = ConceptPrimary
-                        )
+                        ),
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Icon(
                         imageVector = Icons.Rounded.Edit,
@@ -173,10 +182,10 @@ internal fun BluetoothLyricCompensationSection(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "声音慢/歌词偏快 → 调负值（延后歌词）；歌词偏慢 → 调正值（提前歌词）；点右侧数值可手动输入",
+            text = "歌词比声音快请往左调（负值），歌词比声音慢请往右调（正值）；点击右侧数值可手动输入",
             style = MaterialTheme.typography.bodySmall,
             fontSize = 11.sp,
-            lineHeight = 15.sp,
+            lineHeight = 15.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
@@ -202,15 +211,9 @@ internal fun BluetoothLyricCompensationSection(
         ) {
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "延后 200ms",
+                label = "延后 100ms",
                 accentColor = ConceptPrimary,
-                onClick = { onOffsetChange(offsetMs - 200L) }
-            )
-            ConceptBorderlessChoicePill(
-                selected = false,
-                label = "延后 50ms",
-                accentColor = ConceptPrimary,
-                onClick = { onOffsetChange(offsetMs - 50L) }
+                onClick = { onOffsetChange(offsetMs - 100L) }
             )
             ConceptBorderlessChoicePill(
                 selected = offsetMs == -200L,
@@ -220,38 +223,80 @@ internal fun BluetoothLyricCompensationSection(
             )
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "提前 50ms",
+                label = "提前 100ms",
                 accentColor = ConceptPrimary,
-                onClick = { onOffsetChange(offsetMs + 50L) }
+                onClick = { onOffsetChange(offsetMs + 100L) }
             )
             ConceptBorderlessChoicePill(
-                selected = false,
-                label = "提前 200ms",
-                accentColor = ConceptPrimary,
-                onClick = { onOffsetChange(offsetMs + 200L) }
+                selected = showMorePresets,
+                label = if (showMorePresets) "收起更多档位" else "精细微调与常用档位",
+                accentColor = ConceptCyanAccent,
+                leadingIcon = if (showMorePresets) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                onClick = { showMorePresets = !showMorePresets }
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        AnimatedVisibility(
+            visible = showMorePresets,
+            enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
         ) {
-            listOf(-2000L, -1000L, -500L, -250L, 0L, 500L, 1000L).forEach { presetMs ->
-                ConceptBorderlessChoicePill(
-                    selected = offsetMs == presetMs,
-                    label = if (presetMs > 0) "+${presetMs}ms" else "${presetMs}ms",
-                    accentColor = ConceptCyanAccent,
-                    onClick = { onOffsetChange(presetMs) }
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ConceptBorderlessChoicePill(
+                        selected = false,
+                        label = "延后 200ms",
+                        accentColor = ConceptPrimary,
+                        onClick = { onOffsetChange(offsetMs - 200L) }
+                    )
+                    ConceptBorderlessChoicePill(
+                        selected = false,
+                        label = "延后 50ms",
+                        accentColor = ConceptPrimary,
+                        onClick = { onOffsetChange(offsetMs - 50L) }
+                    )
+                    ConceptBorderlessChoicePill(
+                        selected = false,
+                        label = "提前 50ms",
+                        accentColor = ConceptPrimary,
+                        onClick = { onOffsetChange(offsetMs + 50L) }
+                    )
+                    ConceptBorderlessChoicePill(
+                        selected = false,
+                        label = "提前 200ms",
+                        accentColor = ConceptPrimary,
+                        onClick = { onOffsetChange(offsetMs + 200L) }
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(-2000L, -1000L, -500L, -250L, 0L, 500L, 1000L).forEach { presetMs ->
+                        ConceptBorderlessChoicePill(
+                            selected = offsetMs == presetMs,
+                            label = if (presetMs > 0) "+${presetMs}ms" else "${presetMs}ms",
+                            accentColor = ConceptCyanAccent,
+                            onClick = { onOffsetChange(presetMs) }
+                        )
+                    }
+                }
             }
         }
     }
 
     if (showCustomInput) {
         LyricOffsetCustomInputDialog(
-            title = "手动设置蓝牙延迟补偿",
+            title = "手动设置蓝牙延迟校准",
             directionHint = "声音慢/歌词偏快请填负数（如 -800 延后歌词等待声音）；歌词偏慢请填正数（如 +500 提前歌词）。",
             currentMs = offsetMs,
             minMs = BLUETOOTH_LYRIC_OFFSET_MIN_MS,
@@ -445,7 +490,8 @@ internal fun ConceptBorderlessChoicePill(
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 color = contentColor,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -493,7 +539,8 @@ internal fun ConceptTonalActionButton(
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -551,12 +598,12 @@ internal fun SettingsSectionCard(
 ) {
     val sectionAccent = when {
         title.contains("外观") || title.contains("主题") || title.contains("视觉") -> ConceptVioletAccent
-        title.contains("推荐") || title.contains("语种") || title.contains("画像") -> ConceptMintAccent
+        title.contains("推荐") || title.contains("语种") || title.contains("画像") || title.contains("口味") -> ConceptMintAccent
         title.contains("曲风") -> ConceptVioletAccent
         title.contains("屏蔽") -> ConceptCoralAccent
         title.contains("音质") || title.contains("音效") -> ConceptMintAccent
-        title.contains("外设") || title.contains("焦点") || title.contains("播放行为") || title.contains("后台") -> ConceptCoralAccent
-        title.contains("歌词") || title.contains("蓝牙") -> ConceptCyanAccent
+        title.contains("歌词") || title.contains("蓝牙") || title.contains("曲库") -> ConceptCyanAccent
+        title.contains("外设") || title.contains("焦点") || title.contains("声音共存") || title.contains("耳机") || title.contains("播放") || title.contains("后台") -> ConceptCoralAccent
         title.contains("缓存") || title.contains("存储") -> ConceptAmberAccent
         title.contains("反馈") || title.contains("Issue") || title.contains("规范") -> ConceptRoseAccent
         else -> ConceptPrimary

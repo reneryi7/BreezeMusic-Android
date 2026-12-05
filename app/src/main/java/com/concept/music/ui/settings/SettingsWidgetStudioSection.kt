@@ -353,7 +353,7 @@ internal fun SettingsWidgetStudioSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             // 模拟深浅桌面壁纸切换胶囊
             Surface(
@@ -379,7 +379,9 @@ internal fun SettingsWidgetStudioSection(
                         text = if (darkWallpaperPreview) "暗壁纸" else "亮壁纸",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -480,7 +482,7 @@ internal fun SettingsWidgetStudioSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 Text(
                     text = "卡片背景不透明度",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -501,6 +503,8 @@ internal fun SettingsWidgetStudioSection(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = ConceptPrimary,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
@@ -529,7 +533,7 @@ internal fun SettingsWidgetStudioSection(
         // 显示元素独立开关
         SettingToggleRow(
             title = "封面智能动态取色",
-            subtitle = "复用 24-bin 取色与 WCAG 色阶，随专辑封面自动换肤",
+            subtitle = "根据专辑封面主色自动搭配背景与文字颜色，保证清晰易读",
             checked = config.dynamicCoverColor,
             onCheckedChange = { checked -> applyConfig { it.copy(dynamicCoverColor = checked) } },
             thumbColor = ConceptVioletAccent
@@ -537,7 +541,7 @@ internal fun SettingsWidgetStudioSection(
         Spacer(modifier = Modifier.height(10.dp))
         SettingToggleRow(
             title = "显示实时歌词",
-            subtitle = "4×2 与 4×1 展示当前句，4×4 展示杂志级双行主词与上下句",
+            subtitle = "在桌面卡片上同步展示当前演唱歌词（大尺寸卡片同时展示上下句）",
             checked = config.showLyric,
             onCheckedChange = { checked -> applyConfig { it.copy(showLyric = checked) } },
             thumbColor = ConceptCyanAccent
@@ -545,7 +549,7 @@ internal fun SettingsWidgetStudioSection(
         Spacer(modifier = Modifier.height(10.dp))
         SettingToggleRow(
             title = "显示音质徽标",
-            subtitle = "在曲名旁呈现 Hi-Res / SQ / FLAC 精致胶囊标识",
+            subtitle = "在歌名旁显示当前歌曲的 Hi-Res / 无损音质小标签",
             checked = config.showQualityBadge,
             onCheckedChange = { checked -> applyConfig { it.copy(showQualityBadge = checked) } },
             thumbColor = ConceptPrimary
@@ -617,7 +621,7 @@ internal fun SettingsWidgetStudioSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "本机已识别 ${detectedRom.displayName} · 查看全厂商手动放置图解与权限指引",
+                    text = "本机已识别 ${detectedRom.displayName} · 查看手动添加到桌面图解与权限指引",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

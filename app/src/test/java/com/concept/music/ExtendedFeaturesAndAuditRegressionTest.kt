@@ -1407,4 +1407,108 @@ class ExtendedFeaturesAndAuditRegressionTest {
         )
         assertFalse("历史日期切换不应再使用会随宽度偏移的 DropdownMenu", selectorBody.contains("DropdownMenu("))
     }
+
+    @Test
+    fun testSettingsGentleRefinementStorageLayoutGuardAndPlainCopy() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+
+        // 1. 产品边界守卫：保留全部 13 个设置分类枚举，重命名「推荐偏好」，下载入口默认隐藏于权限管理中
+        assertEquals(13, com.concept.music.ui.settings.SettingsCategory.entries.size)
+        assertEquals("推荐偏好", com.concept.music.ui.settings.SettingsCategory.RECOMMENDATION_PREFERENCE.title)
+        assertFalse(
+            "音乐下载开关默认必须为关闭，一级设置默认隐藏「下载」入口",
+            com.concept.music.service.AppPermissionState().musicDownloadEnabled
+        )
+        assertTrue(
+            "权限管理中音乐下载说明应直观告知开启后设置页将显示「下载」入口",
+            AppPermissionType.MUSIC_DOWNLOAD.purposeDescription.contains("下载") &&
+                AppPermissionType.MUSIC_DOWNLOAD.purposeDescription.contains("设置")
+        )
+
+        // 2. 存储与缓存页 Issue #3 挤压/错位修复与大白话文案守卫
+        val storageCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsStorageAndPermissionsSection.kt"
+        ).readText(Charsets.UTF_8)
+        val detailRowIdx = storageCode.indexOf("private fun CacheCategoryDetailRow(")
+        assertTrue("应存在 CacheCategoryDetailRow", detailRowIdx > 0)
+        val detailRowBody = storageCode.substring(detailRowIdx, (detailRowIdx + 2800).coerceAtMost(storageCode.length))
+        assertTrue(
+            "CacheCategoryDetailRow 标题应使用 weight(1f, fill = false) + maxLines = 2 + Ellipsis 防止挤扁右侧体积胶囊",
+            detailRowBody.contains("Modifier.weight(1f, fill = false)") &&
+                detailRowBody.contains("maxLines = 2") &&
+                detailRowBody.contains("TextOverflow.Ellipsis")
+        )
+        assertTrue("CacheCategoryDetailRow 体积胶囊必须设置 softWrap = false 保持单行完整展示", detailRowBody.contains("softWrap = false"))
+        assertTrue(
+            "刷新统计与一键清理按钮行必须显式垂直居中对齐并统一最小高度",
+            storageCode.contains("horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)") &&
+                storageCode.contains("verticalAlignment = Alignment.CenterVertically")
+        )
+        assertFalse("存储页不应再暴露 LRU / SWR / KRC 等开发术语", storageCode.contains("LRU") || storageCode.contains("KRC 逐字双语"))
+        assertTrue("存储页应改用自然大白话说明缓存清理规则与页面秒开缓存", storageCode.contains("超出上限后自动清理最久未听缓存") && storageCode.contains("页面秒开缓存"))
+
+        // 3. 下载页防大字体纵裁 & 推荐偏好四档胶囊防挤压守卫
+        val downloadCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsDownloadAndPermissions.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("下载页不应残留硬编码 .height(28.dp) 造成大字体纵裁", downloadCode.contains(".height(28.dp)"))
+        assertTrue("下载页路径操作按钮应改为 heightIn(min = 32.dp) 防纵裁", downloadCode.contains(".heightIn(min = 32.dp)"))
+
+        val recCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt"
+        ).readText(Charsets.UTF_8)
+        val intensityIdx = recCode.indexOf("private fun PreferenceIntensityRow(")
+        assertTrue("应存在 PreferenceIntensityRow", intensityIdx > 0)
+        val intensityBody = recCode.substring(intensityIdx, recCode.length)
+        assertTrue("四档强度行应通过 BoxWithConstraints 自适应窄屏/大字体避免胶囊变形", intensityBody.contains("BoxWithConstraints("))
+        assertFalse("推荐偏好页不应再暴露隐式权重与探针收敛术语", recCode.contains("重置本地隐式权重") || recCode.contains("尝鲜探针收敛"))
+        assertTrue("推荐偏好页应改用「日常听歌习惯记录」大白话文案", recCode.contains("重置日常听歌习惯记录"))
+
+        // 4. SettingsScreen 去重、三选一声音共存、归类修正与「播放页屏幕常亮」统一入口守卫
+        val settingsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
+        ).readText(Charsets.UTF_8)
+        val btSectionMatches = Regex("BluetoothLyricCompensationSection\\(").findAll(settingsCode).count()
+        assertEquals("设置页仅应在歌词显示设置保留唯一一份蓝牙耳机/音箱延迟校准，不得在播放控制重复渲染", 1, btSectionMatches)
+        assertFalse("设置页不应再保留与三选一冲突的独立「允许与其他应用同时播放」开关调用", settingsCode.contains("setAllowPlayWithOtherApps("))
+        assertTrue(
+            "播放控制应提供统一 3 选 1 声音共存卡片并写回 setAudioFocusMode",
+            settingsCode.contains("title = \"与其他应用的声音共存\"") &&
+                settingsCode.contains("\"独占播放\"") &&
+                settingsCode.contains("\"导航或提示音时柔和降音\"") &&
+                settingsCode.contains("\"与其他应用同时播放\"") &&
+                settingsCode.contains("viewModel.setAudioFocusMode(mode)")
+        )
+        assertFalse("设置页不应再残留旧名称「歌词屏幕常亮」", settingsCode.contains("歌词屏幕常亮"))
+        val keepScreenOnMatches = Regex("title = \"播放页屏幕常亮\"").findAll(settingsCode).count()
+        assertTrue("「播放页屏幕常亮」应在外观与歌词设置中均有清晰入口", keepScreenOnMatches >= 2)
+        assertTrue(
+            "「播放页屏幕常亮」副标题应清晰覆盖封面页、歌词页与横屏页",
+            settingsCode.contains("在封面页、歌词页与横屏页播放时保持屏幕常亮，暂停或离开即恢复息屏")
+        )
+
+        val appearanceIdx = settingsCode.indexOf("SettingsCategory.APPEARANCE ->")
+        val widgetsIdx = settingsCode.indexOf("SettingsCategory.WIDGETS ->")
+        val storageIdx = settingsCode.indexOf("SettingsCategory.STORAGE ->")
+        val downloadIdx = settingsCode.indexOf("SettingsCategory.DOWNLOAD ->")
+        assertTrue(appearanceIdx in 1 until widgetsIdx)
+        assertTrue(storageIdx in 1 until downloadIdx)
+        val appearanceBody = settingsCode.substring(appearanceIdx, widgetsIdx)
+        val storageBody = settingsCode.substring(storageIdx, downloadIdx)
+        assertFalse("本地与云盘曲库偏好不应继续错误归类在「外观与播放样式」中", appearanceBody.contains("本地与云盘曲库偏好"))
+        assertTrue("本地与云盘曲库偏好应已移入「存储与缓存」分类", storageBody.contains("本地与云盘曲库偏好"))
+
+        // 5. 小组件与共享组件大白话守卫
+        val widgetCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsWidgetStudioSection.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("小组件工坊不应再暴露 24-bin / WCAG 工程术语", widgetCode.contains("24-bin") || widgetCode.contains("WCAG"))
+    }
 }

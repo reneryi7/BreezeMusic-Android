@@ -70,11 +70,11 @@ internal fun FeedbackGuideSectionContent(context: Context) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 1. 介绍示例图卡片
         SettingsSectionCard(
-            title = "标准 GitHub Issue 反馈示例图",
+            title = "标准问题反馈示例",
             icon = Icons.Rounded.BugReport
         ) {
             Text(
-                text = "提交反馈时，请参照下方标准 GitHub Issue 示例图结构填写，帮助开发者快速复现并修复问题：",
+                text = "提交反馈时，参照下方示例写明场景与现象，能帮助更快定位并修复问题：",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 17.sp
@@ -101,7 +101,8 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         ) {
                             Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFFFF5F56)))
                             Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFFFFBD2E)))
@@ -112,7 +113,10 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF8B949E),
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                         Surface(
@@ -124,6 +128,8 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                                 fontSize = 10.sp,
                                 color = Color(0xFF3FB950),
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -244,7 +250,7 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "[在此拖拽或粘贴报错 Toast 截图、异常界面录屏或 Logcat 堆栈]",
+                                        text = "[在此粘贴报错提示截图、异常界面录屏或相关日志]",
                                         fontSize = 10.sp,
                                         color = Color(0xFF8B949E),
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
@@ -301,7 +307,7 @@ internal fun FeedbackGuideSectionContent(context: Context) {
             FeedbackRuleItem(
                 badge = "2. 正文写什么",
                 title = "四要素：环境 + 复现路径 + 现象对比 + 歌曲信息",
-                desc = "• 若遇到特定歌曲无音源、音质不对或 KRC 歌词错位，请务必写明「歌名 + 歌手 + 专辑名」（或在单曲详情中复制歌曲 Hash）。\n• 若遇到登录、VIP 领取或评论发送报错，请附上界面底部的 Toast 报错原文或错误码。"
+                desc = "• 若遇到某首歌无法播放、音质异常或歌词不同步，请写明「歌名 + 歌手 + 专辑名」（也可在单曲详情里复制歌曲编号）。\n• 若遇到登录、领 VIP 或发评论失败，请附上屏幕上的提示文字或错误码。"
             )
 
             HorizontalDivider(
@@ -311,8 +317,8 @@ internal fun FeedbackGuideSectionContent(context: Context) {
 
             FeedbackRuleItem(
                 badge = "3. 提交前检查",
-                title = "先搜已有 Issue，一事一议效率最高",
-                desc = "• 提交前可先在仓库 Issues 列表查看是否已有相同问题；\n• 每个 Issue 建议只反馈一个具体问题，方便独立追踪修复进度与关闭归档。"
+                title = "先看已有反馈，一次只提一个问题",
+                desc = "• 提交前可先在反馈列表查看是否已有相同问题；\n• 建议一条反馈只描述一个具体问题，方便逐项跟进修复。"
             )
         }
 
@@ -322,7 +328,7 @@ internal fun FeedbackGuideSectionContent(context: Context) {
             icon = Icons.AutoMirrored.Rounded.OpenInNew
         ) {
             Text(
-                text = "点击下方按钮可先自动生成包含您当前机型（${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}）的 Markdown 模板，再跳转到 GitHub Issues 页面直接粘贴提交：",
+                text = "点击下方按钮可自动生成包含您当前机型（${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}）的反馈模板，再前往 GitHub 粘贴提交：",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 17.sp
@@ -331,16 +337,16 @@ internal fun FeedbackGuideSectionContent(context: Context) {
             Spacer(modifier = Modifier.height(12.dp))
 
             ConceptTonalActionButton(
-                text = "复制标准 Issue 反馈模板（附带本机环境）",
+                text = "复制反馈模板（自动附带本机型号与版本）",
                 icon = Icons.Rounded.ContentCopy,
                 accentColor = ConceptPrimary,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp),
+                    .heightIn(min = 42.dp),
                 onClick = {
                     val template = buildStandardIssueMarkdownTemplate()
                     if (copyTextToClipboard(context, "GitHub Issue 模板", template)) {
-                        Toast.makeText(context, "已复制标准 Issue 模板（含本机环境信息），可直接前往粘贴", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "已复制反馈模板（含本机环境信息），可直接前往粘贴", Toast.LENGTH_LONG).show()
                     }
                 }
             )
@@ -362,12 +368,12 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .heightIn(min = 42.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "浏览仓库 Issues",
+                        text = "浏览已有反馈",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp,
                         maxLines = 1,
@@ -380,7 +386,7 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                     onClick = {
                         val template = buildStandardIssueMarkdownTemplate()
                         if (copyTextToClipboard(context, "GitHub Issue 模板", template)) {
-                            Toast.makeText(context, "已自动复制模板，正在打开新建 Issue 页面...", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已自动复制模板，正在打开新建反馈页面...", Toast.LENGTH_SHORT).show()
                         }
                         openExternalUrl(context, ProjectLinks.GITHUB_NEW_ISSUE_URL)
                     },
@@ -388,12 +394,12 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .heightIn(min = 42.dp)
                 ) {
                     Icon(Icons.Rounded.AddCircleOutline, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "直接新建 Issue",
+                        text = "去提交新反馈",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp,
                         maxLines = 1,
@@ -440,11 +446,11 @@ private fun IssueTagChip(text: String, color: Color) {
     Surface(
         shape = CircleShape,
         color = color.copy(alpha = 0.22f),
-        modifier = Modifier.height(22.dp)
+        modifier = Modifier.heightIn(min = 22.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 7.dp)
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
         ) {
             Text(
                 text = text,
@@ -476,6 +482,8 @@ private fun FeedbackRuleItem(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = ConceptRoseAccent,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
@@ -483,7 +491,8 @@ private fun FeedbackRuleItem(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
             )
         }
         Text(

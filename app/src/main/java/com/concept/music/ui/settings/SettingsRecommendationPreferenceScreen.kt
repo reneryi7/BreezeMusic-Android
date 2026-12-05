@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
  * 1. 推荐模式切换（平衡 / 熟悉 / 尝鲜，与发现页猜你喜欢卡片实时双向联动）；
  * 2. 官方语种与内容强度（双向同步 song_lang 10 项权重，含官方规则防呆）；
  * 3. 偏好曲风标签（双向同步 style 15 项流派）；
- * 4. 微风长期听歌画像概览与「重置本地隐式权重」；
+ * 4. 我的听歌口味总结与「重置日常听歌习惯记录」；
  * 5. 屏蔽名单管理（同步云端黑名单 KG-TID=474，支持歌曲/歌手一键恢复推荐）。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -178,7 +178,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "屏蔽项（0）在「猜你喜欢」所有模式中均严格拦截（每日推荐保持官方完整 30 首原貌）；减少（25）的语种仅在「尝鲜」模式保留极少破圈试探，连续跳过将自动收紧。",
+                text = "设为「屏蔽」的类型在猜你喜欢中不会再出现（每日推荐保持官方原样）；设为「减少」的类型仅偶尔尝试推荐，若连续跳过会自动进一步减少。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 fontSize = 11.2.sp,
@@ -194,7 +194,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             icon = Icons.Rounded.LibraryMusic
         ) {
             Text(
-                text = "选择常听曲风同步至官方画像，同时增强猜你喜欢与尝鲜模式同语种跨流派精排",
+                text = "勾选常听曲风后会同步至账号，让猜你喜欢和尝鲜推荐更贴合你的口味",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp,
@@ -218,14 +218,14 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
         }
     }
 
-    // ==================== 4. 微风本地长期听歌画像 ====================
+    // ==================== 4. 我的听歌口味总结 ====================
     item(key = "rec_pref_local_profile_card") {
         SettingsSectionCard(
-            title = "微风长期听歌画像",
+            title = "我的听歌口味总结",
             icon = Icons.Rounded.AutoGraph
         ) {
             Text(
-                text = "融合全站红心与有效收听（45天半衰期衰减），结合猜你喜欢内完播与秒切动态演进",
+                text = "根据你近期的红心收藏、完整收听和跳过习惯自动更新，越近听的歌参考比重越高",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp,
@@ -236,7 +236,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             // 语种自然分布
             if (tasteSummary.languageShares.isNotEmpty()) {
                 Text(
-                    text = "长期主力语种分布",
+                    text = "常听语种占比",
                     fontSize = 12.2.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -254,8 +254,11 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.width(52.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 52.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -279,7 +282,9 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ConceptPrimary,
-                                modifier = Modifier.width(34.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 36.dp)
                             )
                         }
                     }
@@ -290,7 +295,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             // 常听核心歌手 Top 5
             if (tasteSummary.topArtists.isNotEmpty()) {
                 Text(
-                    text = "核心偏爱歌手",
+                    text = "常听偏爱歌手",
                     fontSize = 12.2.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -319,7 +324,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // 时段微调与尝鲜探针收敛状态
+            // 日常听歌习惯记录状态
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
@@ -346,13 +351,13 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                     }
                     if (tasteSummary.tightenedProbeLanguages.isNotEmpty()) {
                         Text(
-                            text = "尝鲜探针收敛：${tasteSummary.tightenedProbeLanguages.joinToString("、")}已根据你的跳过习惯自动收紧",
+                            text = "已自动减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}（根据你的跳过习惯自动调整）",
                             fontSize = 11.3.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
-                        text = "已累计正向信号 ${tasteSummary.trackedPositiveCount} 次 · 猜你喜欢秒切降权 ${tasteSummary.quickSkipCount} 次",
+                        text = "已记录喜欢/完播 ${tasteSummary.trackedPositiveCount} 次 · 快速切歌 ${tasteSummary.quickSkipCount} 次",
                         fontSize = 11.2.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -365,7 +370,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 horizontalArrangement = Arrangement.End
             ) {
                 ConceptTonalActionButton(
-                    text = "重置本地隐式权重",
+                    text = "重置日常听歌习惯记录",
                     icon = Icons.Rounded.RestartAlt,
                     accentColor = ConceptCoralAccent,
                     onClick = onRequestResetImplicitDialog
@@ -380,9 +385,10 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             title = "屏蔽名单管理",
             icon = Icons.Rounded.Block
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ConceptBorderlessChoicePill(
                     selected = blacklistTab == 0,
@@ -549,7 +555,9 @@ private fun RecommendationModeOptionCard(
                 color = textColor,
                 fontSize = 13.5.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -560,7 +568,9 @@ private fun RecommendationModeOptionCard(
                 },
                 color = if (selected) accent.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.5.sp,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -573,30 +583,19 @@ private fun PreferenceIntensityRow(
     onSelectIntensity: (PreferenceIntensity) -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.2.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (currentIntensity == PreferenceIntensity.BLOCKED) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            maxLines = 1,
-            modifier = Modifier.widthIn(min = 66.dp)
-        )
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
 
+    @Composable
+    fun IntensityTierBar(equalWeight: Boolean, modifier: Modifier = Modifier) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f)
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f),
+            modifier = modifier
         ) {
             Row(
-                modifier = Modifier.padding(3.dp),
+                modifier = Modifier
+                    .then(if (equalWeight) Modifier.fillMaxWidth() else Modifier)
+                    .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -621,22 +620,79 @@ private fun PreferenceIntensityRow(
                     Surface(
                         shape = RoundedCornerShape(9.dp),
                         color = pillBg,
-                        modifier = Modifier.softClickable(
-                            pressScale = 0.94f,
-                            onClick = { onSelectIntensity(tier) }
-                        )
+                        modifier = Modifier
+                            .then(if (equalWeight) Modifier.weight(1f) else Modifier)
+                            .heightIn(min = 28.dp)
+                            .softClickable(
+                                pressScale = 0.94f,
+                                onClick = { onSelectIntensity(tier) }
+                            )
                     ) {
-                        Text(
-                            text = tier.label,
-                            color = pillFg,
-                            fontSize = 11.2.sp,
-                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(
+                                horizontal = if (equalWeight) 4.dp else 8.dp,
+                                vertical = 5.dp
+                            )
+                        ) {
+                            Text(
+                                text = tier.label,
+                                color = pillFg,
+                                fontSize = 11.2.sp,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackVertically = maxWidth < 276.dp || (fontScale > 1.12f && maxWidth < 308.dp)
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.2.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (currentIntensity == PreferenceIntensity.BLOCKED) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IntensityTierBar(equalWeight = true, modifier = Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.2.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (currentIntensity == PreferenceIntensity.BLOCKED) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                IntensityTierBar(equalWeight = false)
             }
         }
     }
@@ -767,7 +823,7 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
                 scope.launch(Dispatchers.IO) {
                     VipManager.tasteProfile.resetImplicitWeights(uid)
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "已重置微风本地隐式降权与探针收敛", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已重置日常听歌习惯记录", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
