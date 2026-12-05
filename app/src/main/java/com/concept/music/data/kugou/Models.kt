@@ -35,8 +35,62 @@ internal fun json(vararg values: Pair<String, Any?>): JsonObject = JsonObject().
 val CHINA_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 fun today(clock: Clock = Clock.systemUTC()): String = LocalDate.now(clock.withZone(CHINA_ZONE)).toString()
 
-data class KugouSession(val userId: String, val token: String, val t1: String? = null, val vipToken: String? = null)
-data class DeviceIdentity(val guid: String, val mid: String, val dev: String, val mac: String = "02:00:00:00:00:00", val dfid: String = "-")
+enum class LoginChannel(val defaultPlat: Int) {
+    QR_WEB(4),
+    QQ(1),
+    MOBILE(1),
+    LEGACY(1);
+
+    companion object {
+        fun fromRaw(raw: String?): LoginChannel? {
+            val clean = raw?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+            if (clean.isEmpty()) return null
+            return entries.firstOrNull { it.name == clean }
+        }
+    }
+}
+
+data class KugouSession(
+    val userId: String,
+    val token: String,
+    val t1: String? = null,
+    val vipToken: String? = null,
+    val loginChannel: String? = null,
+    val loginPlat: Int? = null
+) {
+    /**
+     * 解析会话来源通道（兼容旧版 JSON 缺失字段时 Gson 反序列化为 null 的场景）。
+     */
+    fun resolvedLoginChannel(): LoginChannel = LoginChannel.fromRaw(loginChannel) ?: LoginChannel.LEGACY
+
+    /**
+     * 解析续签与设备探测优先沿用的 plat 通道：
+     * - 显式记录了有效正整数 loginPlat 时优先沿用；
+     * - 否则按 loginChannel 默认值回退（QR_WEB -> 4；QQ / MOBILE / LEGACY -> 1）。
+     */
+    fun resolvedLoginPlat(): Int {
+        val explicit = loginPlat
+        if (explicit != null && explicit > 0) return explicit
+        return resolvedLoginChannel().defaultPlat
+    }
+
+    /** 是否为酷狗扫码跨端会话（plat=4），严禁强刷为 plat=1 移动端通道顶掉官方 App */
+    fun isQrWebSession(): Boolean =
+        resolvedLoginChannel() == LoginChannel.QR_WEB || resolvedLoginPlat() == 4
+}
+
+data class DeviceIdentity(
+    val guid: String,
+    val mid: String,
+    val dev: String,
+    val mac: String = "02:00:00:00:00:00",
+    val dfid: String = "-",
+    val brand: String = "",
+    val manufacturer: String = "",
+    val model: String = "",
+    val deviceCode: String = "",
+    val flavor: String = ""
+)
 data class AccountProfile(val userId: String, val nickname: String = "酷狗用户", val avatarUrl: String = "")
 data class SavedAccount(val userId: String, val nickname: String = "酷狗用户", val avatarUrl: String = "",
     val autoClaim: Boolean = false, val completedDay: String? = null, val needsLogin: Boolean = false)

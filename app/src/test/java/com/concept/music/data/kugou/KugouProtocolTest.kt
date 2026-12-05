@@ -473,10 +473,12 @@ class KugouProtocolTest {
             assertEquals("/v6/login_by_openplat", capturedPath)
             assertEquals("login.user.kugou.com", capturedRouter)
             assertNotNull(capturedBody)
+            assertEquals("QQ 扫码换取酷狗会话必须关闭 force_login=1 防顶号", 0, capturedBody?.number("force_login"))
             assertEquals("99887766", loginSuccess.session.userId)
             assertEquals("kugou_qq_token_ok", loginSuccess.session.token)
             assertEquals("kugou_t1_qq", loginSuccess.session.t1)
             assertEquals("kugou_vip_tok", loginSuccess.session.vipToken)
+            assertEquals(LoginChannel.QQ, loginSuccess.session.resolvedLoginChannel())
             assertEquals("QQ微风用户", loginSuccess.profile.nickname)
         }
     }

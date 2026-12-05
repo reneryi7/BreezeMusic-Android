@@ -81,7 +81,14 @@ private val KNOWN_DEVICE_LIST_KEYS = listOf(
     "login_devices",
     "login_dev_list",
     "login_dev",
-    "app_list"
+    "app_list",
+    "app_devs",
+    "other_list",
+    "other_devices",
+    "mobile_list",
+    "pc_list",
+    "terminal_list",
+    "terminals"
 )
 
 private val PLATFORM_BUCKET_KEYS = listOf(
@@ -95,14 +102,32 @@ private val PLATFORM_BUCKET_KEYS = listOf(
     "mobile",
     "pc",
     "windows",
+    "desktop",
     "mac",
     "ios",
+    "iphone",
     "android",
+    "harmony",
     "tablet",
     "ipad",
+    "pad",
     "car",
     "tv",
+    "smart_tv",
     "web"
+)
+
+private val SELF_BUCKET_KEYS = setOf("cur_dev", "current_device", "current", "self_dev")
+
+private val DIRECT_DEVICE_ID_KEYS = setOf(
+    "mid",
+    "t_mid",
+    "dev_id",
+    "device_id",
+    "devid",
+    "m_id",
+    "machine_id",
+    "target_mid"
 )
 
 private val DEVICE_IDENTITY_KEYS = setOf(
@@ -164,11 +189,54 @@ private fun tryDecryptHexJsonElement(rawCipher: String?, encryptKey: String?): J
     }.getOrNull()
 }
 
-private fun isLikelyDeviceObject(obj: JsonObject): Boolean {
+private fun hasNestedStructuredContainer(obj: JsonObject): Boolean {
+    for (k in KNOWN_DEVICE_LIST_KEYS) {
+        val child = obj.get(k) ?: continue
+        if (child.isJsonArray && child.asJsonArray.size() > 0) return true
+        if (child.isJsonObject && child.asJsonObject.size() > 0) return true
+    }
+    for (k in PLATFORM_BUCKET_KEYS) {
+        val child = obj.get(k) ?: continue
+        if (child.isJsonArray && child.asJsonArray.size() > 0) return true
+        if (child.isJsonObject && child.asJsonObject.size() > 0) return true
+    }
+    for (k in listOf("data", "result")) {
+        val child = obj.get(k) ?: continue
+        if (child.isJsonArray && child.asJsonArray.size() > 0) return true
+        if (child.isJsonObject && child.asJsonObject.size() > 0) return true
+    }
+    for ((_, value) in obj.entrySet()) {
+        if (value.isJsonArray && value.asJsonArray.any { it.isJsonObject }) return true
+    }
+    return false
+}
+
+internal fun isLikelyDeviceObject(obj: JsonObject): Boolean {
     val hasDeviceField = obj.keySet().any { it.lowercase(Locale.ROOT) in DEVICE_IDENTITY_KEYS }
     if (!hasDeviceField) return false
-    val hasNestedList = KNOWN_DEVICE_LIST_KEYS.any { k -> obj.arr(k)?.let { it.size() > 0 } == true }
-    return !hasNestedList
+    return !hasNestedStructuredContainer(obj)
+}
+
+private fun hasDirectPrimitiveDeviceId(obj: JsonObject): Boolean =
+    obj.entrySet().any { (k, v) ->
+        k.lowercase(Locale.ROOT) in DIRECT_DEVICE_ID_KEYS &&
+            v.isJsonPrimitive &&
+            v.asString.trim().isNotEmpty()
+    }
+
+private fun inferPlatformHintFromKey(rawKey: String, fallback: String): String {
+    val key = rawKey.lowercase(Locale.ROOT)
+    return when {
+        key == "pc" || key == "windows" || key == "desktop" || key.contains("pc") || key.contains("win") -> "windows"
+        key == "mac" || key.contains("mac") -> "mac"
+        key == "ios" || key == "iphone" || key.contains("ios") || key.contains("iphone") -> "ios"
+        key == "tablet" || key == "ipad" || key == "pad" || key.contains("tablet") || key.contains("ipad") -> "tablet"
+        key == "car" || key.contains("car") || key.contains("auto") -> "car"
+        key == "tv" || key == "smart_tv" || key.contains("tv") -> "tv"
+        key == "web" || key.contains("web") -> "web"
+        key == "android" || key == "mobile" || key == "harmony" || key.contains("android") || key.contains("mobile") -> "android"
+        else -> fallback
+    }
 }
 
 private fun collectDeviceObjectsFromElement(
@@ -179,7 +247,7 @@ private fun collectDeviceObjectsFromElement(
     selfHint: Boolean = false,
     depth: Int = 0
 ) {
-    if (element == null || element.isJsonNull || depth > 4) return
+    if (element == null || element.isJsonNull || depth > 5) return
     val identityHash = System.identityHashCode(element)
     if (!visited.add(identityHash)) return
 
@@ -204,30 +272,32 @@ private fun collectDeviceObjectsFromElement(
                 out.add(obj to (platHint to selfHint))
                 return
             }
-            var matchedStructuredKey = false
+            // 若外层容器本身带有直接的本机设备标识字段（且不含独立 cur_dev 自设备子桶），保留外层自身作为候选并继续递归子桶，绝不短路漏解析其他设备！
+            val hasExplicitSelfBucket = SELF_BUCKET_KEYS.any { k ->
+                val child = obj.get(k)
+                child != null && (child.isJsonObject || child.isJsonArray)
+            }
+            if (hasDirectPrimitiveDeviceId(obj) && !hasExplicitSelfBucket) {
+                out.add(obj to (platHint to selfHint))
+            }
             for (key in KNOWN_DEVICE_LIST_KEYS) {
                 val child = obj.get(key) ?: continue
                 if (child.isJsonArray || child.isJsonObject) {
-                    matchedStructuredKey = true
-                    collectDeviceObjectsFromElement(child, out, visited, platHint, selfHint, depth + 1)
+                    collectDeviceObjectsFromElement(
+                        child,
+                        out,
+                        visited,
+                        platHint = inferPlatformHintFromKey(key, platHint),
+                        selfHint = selfHint,
+                        depth = depth + 1
+                    )
                 }
             }
             for (bucketKey in PLATFORM_BUCKET_KEYS) {
                 val child = obj.get(bucketKey) ?: continue
                 if (child.isJsonArray || child.isJsonObject) {
-                    matchedStructuredKey = true
-                    val isSelfBucket = bucketKey in setOf("cur_dev", "current_device", "current", "self_dev")
-                    val nextPlatHint = when (bucketKey) {
-                        "pc", "windows" -> "windows"
-                        "mac" -> "mac"
-                        "ios" -> "ios"
-                        "android" -> "android"
-                        "tablet", "ipad" -> "tablet"
-                        "car" -> "car"
-                        "tv" -> "tv"
-                        "web" -> "web"
-                        else -> platHint
-                    }
+                    val isSelfBucket = bucketKey in SELF_BUCKET_KEYS
+                    val nextPlatHint = inferPlatformHintFromKey(bucketKey, platHint)
                     collectDeviceObjectsFromElement(
                         child,
                         out,
@@ -238,26 +308,25 @@ private fun collectDeviceObjectsFromElement(
                     )
                 }
             }
-            val nestedData = obj.get("data") ?: obj.get("result")
-            if (nestedData != null && (nestedData.isJsonObject || nestedData.isJsonArray)) {
-                matchedStructuredKey = true
-                collectDeviceObjectsFromElement(nestedData, out, visited, platHint, selfHint, depth + 1)
+            for (wrapperKey in listOf("data", "result")) {
+                val nestedData = obj.get(wrapperKey) ?: continue
+                if (nestedData.isJsonObject || nestedData.isJsonArray) {
+                    collectDeviceObjectsFromElement(nestedData, out, visited, platHint, selfHint, depth + 1)
+                }
             }
-            if (!matchedStructuredKey) {
-                // 通用兜底递归：扫描未知键名下的数组或子对象，防止酷狗服务端调整字段命名导致解析空白
-                for ((entryKey, entryVal) in obj.entrySet()) {
-                    if (entryVal.isJsonArray || entryVal.isJsonObject) {
-                        val lowerKey = entryKey.lowercase(Locale.ROOT)
-                        val inferredPlat = when {
-                            lowerKey.contains("pc") || lowerKey.contains("win") -> "windows"
-                            lowerKey.contains("mac") -> "mac"
-                            lowerKey.contains("ios") || lowerKey.contains("iphone") -> "ios"
-                            lowerKey.contains("car") -> "car"
-                            lowerKey.contains("tv") -> "tv"
-                            else -> platHint
-                        }
-                        collectDeviceObjectsFromElement(entryVal, out, visited, inferredPlat, selfHint, depth + 1)
-                    }
+            // 始终兜底扫描剩余尚未访问的对象/数组键，避免同一对象同时包含已知键与新增自定义分组键时漏解析
+            for ((entryKey, entryVal) in obj.entrySet()) {
+                if (entryVal.isJsonArray || entryVal.isJsonObject) {
+                    val inferredPlat = inferPlatformHintFromKey(entryKey, platHint)
+                    val isSelfKey = entryKey.lowercase(Locale.ROOT) in SELF_BUCKET_KEYS
+                    collectDeviceObjectsFromElement(
+                        entryVal,
+                        out,
+                        visited,
+                        platHint = inferredPlat,
+                        selfHint = selfHint || isSelfKey,
+                        depth = depth + 1
+                    )
                 }
             }
         }
@@ -460,6 +529,196 @@ internal fun parseLoginDevicesFromResponse(
     return items
 }
 
+private val ACTIVE_QUEUE_SOURCE_BUCKETS = listOf(
+    "pc",
+    "windows",
+    "mac",
+    "mobile",
+    "android",
+    "ios",
+    "iphone",
+    "tablet",
+    "ipad",
+    "car",
+    "tv",
+    "web"
+)
+
+internal fun parseActiveQueuePresenceDevices(
+    devQueResp: ApiResponse,
+    userId: String,
+    currentMid: String,
+    currentGuid: String = "",
+    currentFlavorDeviceType: String = when (resolveCurrentBuildFlavor()) {
+        "car" -> "car"
+        "tablet" -> "tablet"
+        else -> "android"
+    },
+    existingDevices: List<LoginDeviceItem> = emptyList()
+): List<LoginDeviceItem> {
+    if (!devQueResp.success) return emptyList()
+    val qData = devQueResp.data
+    val extracted = mutableListOf<LoginDeviceItem>()
+    val seenBucketTypes = HashSet<String>()
+
+    fun osHintForSource(source: String): Pair<String, String> {
+        val s = source.lowercase(Locale.ROOT)
+        return when {
+            s.contains("pc") || s.contains("win") || s.contains("desktop") -> "windows" to "1001"
+            s.contains("mac") -> "mac" to "1005"
+            s.contains("ios") || s.contains("iphone") -> "ios" to "1005"
+            s.contains("tablet") || s.contains("ipad") || s.contains("pad") -> "tablet" to "1005"
+            s.contains("car") || s.contains("auto") -> "car" to "1005"
+            s.contains("tv") -> "tv" to "1005"
+            s.contains("web") -> "web" to "2919"
+            else -> "android" to "1005"
+        }
+    }
+
+    fun tryBuildPresenceItem(
+        primaryNode: JsonObject?,
+        containerNode: JsonObject?,
+        rawSource: String
+    ): LoginDeviceItem? {
+        val devMid = (primaryNode?.text("t_mid")
+            ?: primaryNode?.text("mid")
+            ?: primaryNode?.text("dev_id")
+            ?: primaryNode?.text("device_id")
+            ?: containerNode?.text("t_mid")
+            ?: containerNode?.text("mid")
+            ?: containerNode?.text("dev_id")
+            ?: containerNode?.text("device_id")
+            ?: "").trim()
+        val devName = (primaryNode?.text("device_name")
+            ?: primaryNode?.text("dev_name")
+            ?: primaryNode?.text("client_name")
+            ?: primaryNode?.text("device_model")
+            ?: primaryNode?.text("model")
+            ?: containerNode?.text("device_name")
+            ?: containerNode?.text("dev_name")
+            ?: containerNode?.text("client_name")
+            ?: containerNode?.text("device_model")
+            ?: containerNode?.text("model")
+            ?: "").trim()
+        val (osHint, fallbackAppId) = osHintForSource(rawSource)
+        val appId = (primaryNode?.text("t_appid")
+            ?: primaryNode?.text("appid")
+            ?: containerNode?.text("t_appid")
+            ?: containerNode?.text("appid")
+            ?: fallbackAppId).trim()
+        val platRaw = (primaryNode?.text("plat")
+            ?: containerNode?.text("plat")
+            ?: rawSource).trim()
+        val osRaw = (primaryNode?.text("os")
+            ?: containerNode?.text("os")
+            ?: osHint).trim()
+        val rawTs = primaryNode?.longVal("update_time")
+            ?: primaryNode?.longVal("last_active_time")
+            ?: primaryNode?.longVal("ot")
+            ?: primaryNode?.longVal("play_time")
+            ?: primaryNode?.longVal("login_time")
+            ?: containerNode?.longVal("update_time")
+            ?: containerNode?.longVal("last_active_time")
+            ?: containerNode?.longVal("ot")
+            ?: containerNode?.longVal("play_time")
+            ?: 0L
+        val tsSec = if (rawTs > 10_000_000_000L) rawTs / 1000L else rawTs
+        val validTsSec = if (tsSec in 946_684_800L..4_102_444_800L) tsSec else 0L
+        val (cName, pLabel, dType) = classifyLoginDeviceMeta(
+            devNameRaw = devName,
+            appIdRaw = appId,
+            platRaw = platRaw,
+            osRaw = osRaw,
+            clientTypeRaw = rawSource
+        )
+        val isSelf = isMatchingCurrentDeviceMid(devMid, currentMid, currentGuid)
+        // 无真实 mid 的纯心跳记录去重：若 /v2/get_dev 已检出同端远程设备，或仅是同端匿名无标识回显，避免重复伪造卡片
+        if (devMid.isBlank()) {
+            val hasExistingRemoteSameType = existingDevices.any { !it.isCurrentDevice && it.deviceType == dType }
+            if (hasExistingRemoteSameType) return null
+            val isAmbiguousSelfEcho = dType == currentFlavorDeviceType &&
+                devName.isBlank() &&
+                (appId.isBlank() || appId == KugouSigner.APP_ID.toString())
+            if (isAmbiguousSelfEcho) return null
+            if (!seenBucketTypes.add(dType)) return null
+        }
+        val kickToken = (primaryNode?.text("t") ?: containerNode?.text("t")).orEmpty()
+        return LoginDeviceItem(
+            mid = devMid.ifBlank { "active_${dType}_$userId" },
+            deviceName = cName,
+            platform = pLabel,
+            deviceType = dType,
+            appId = appId,
+            clientVer = (primaryNode?.text("t_clientver")
+                ?: primaryNode?.text("clientver")
+                ?: containerNode?.text("t_clientver")
+                ?: containerNode?.text("clientver")).orEmpty(),
+            loginTime = if (validTsSec > 0L) formatEpochSeconds(validTsSec) else "近期活跃",
+            loginTimestampSec = validTsSec,
+            t = kickToken,
+            isCurrentDevice = isSelf,
+            canKickOut = !isSelf && devMid.isNotBlank() && kickToken.isNotBlank(),
+            detectedViaStandardChannel = appId != KugouSigner.APP_ID.toString()
+        )
+    }
+
+    // 1. 解析多端具名桶（pc / windows / mac / mobile / android / ios / tablet / car / tv / web）
+    for (bucketKey in ACTIVE_QUEUE_SOURCE_BUCKETS) {
+        val bucketEl = qData.get(bucketKey) ?: continue
+        when {
+            bucketEl.isJsonObject -> {
+                val bObj = bucketEl.asJsonObject
+                val songsArr = bObj.arr("songs") ?: bObj.arr("list") ?: bObj.arr("info")
+                val hasActivity = (songsArr?.size() ?: 0) > 0 ||
+                    bObj.has("mid") || bObj.has("t_mid") || bObj.has("dev_id") ||
+                    bObj.has("device_name") || bObj.has("dev_name") ||
+                    bObj.has("update_time") || bObj.has("ot")
+                if (hasActivity) {
+                    val firstSongObj = songsArr?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                    tryBuildPresenceItem(firstSongObj ?: bObj, bObj, bucketKey)?.let { extracted.add(it) }
+                }
+            }
+            bucketEl.isJsonArray && bucketEl.asJsonArray.size() > 0 -> {
+                val arr = bucketEl.asJsonArray
+                val objectItems = arr.mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject }
+                if (objectItems.isNotEmpty()) {
+                    val hasDistinctMids = objectItems.any { !it.text("mid").isNullOrBlank() || !it.text("t_mid").isNullOrBlank() || !it.text("dev_id").isNullOrBlank() }
+                    if (hasDistinctMids) {
+                        for (itemObj in objectItems) {
+                            tryBuildPresenceItem(itemObj, null, bucketKey)?.let { extracted.add(it) }
+                        }
+                    } else {
+                        tryBuildPresenceItem(objectItems.first(), null, bucketKey)?.let { extracted.add(it) }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 解析通用 devices / sources / queues / list 数组（全平台来源：pc / mobile / tablet / car / tv / ios / mac）
+    for (arrKey in listOf("devices", "sources", "queues", "list")) {
+        val devArr = qData.arr(arrKey) ?: continue
+        for (el in devArr) {
+            if (!el.isJsonObject) continue
+            val obj = el.asJsonObject
+            val src = (obj.text("source")
+                ?: obj.text("client_type")
+                ?: obj.text("device_type")
+                ?: obj.text("plat")
+                ?: obj.text("os")
+                ?: "").trim()
+            if (src.isEmpty() && obj.text("mid").isNullOrBlank() && obj.text("dev_name").isNullOrBlank() && obj.text("device_name").isNullOrBlank()) {
+                continue
+            }
+            val songsArr = obj.arr("songs") ?: obj.arr("list") ?: obj.arr("info")
+            val firstSongObj = songsArr?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+            tryBuildPresenceItem(obj, firstSongObj, src.ifEmpty { "mobile" })?.let { extracted.add(it) }
+        }
+    }
+
+    return extracted
+}
+
 private data class GetDevChannelResult(
     val response: ApiResponse? = null,
     val encryptKey: String = "",
@@ -550,9 +809,12 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
             )
         }
 
-        // 并发探测概念版通道（3116）+ 标准版/Windows 桌面端共享通道（1005 plat=1 & plat=0）+ 云端设备活跃心跳
+        // 并发探测概念版通道（3116；若为扫码会话同步探测 plat=4）+ 标准版/桌面端共享通道（1005 plat=1 & plat=0）+ 全端活跃队列心跳
         val mergedDevices = coroutineScope {
             val conceptDef = async { queryGetDevChannel(useStandardApp = false, platValue = 1) }
+            val conceptQrDef = if (session.isQrWebSession()) {
+                async { queryGetDevChannel(useStandardApp = false, platValue = 4) }
+            } else null
             val stdPlat1Def = async { queryGetDevChannel(useStandardApp = true, platValue = 1) }
             val stdPlat0Def = async { queryGetDevChannel(useStandardApp = true, platValue = 0) }
             val activeQueuePresenceDef = async {
@@ -580,17 +842,19 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
             }
 
             val cRes = conceptDef.await()
+            val c4Res = conceptQrDef?.await()
             val s1Res = stdPlat1Def.await()
             val s0Res = stdPlat0Def.await()
             val cResp = cRes.response
+            val c4Resp = c4Res?.response
             val s1Resp = s1Res.response
             val s0Resp = s0Res.response
-            val anyGetDevSucceeded = (cResp?.success == true) || (s1Resp?.success == true) || (s0Resp?.success == true)
-            // 首次调用若全部通道均失败且主通道返回 20010 / 20018，触发外层 auth {} 执行一次自动续签重试（不误杀有效登录态）
-            if (authAttempt == 1 && !anyGetDevSucceeded && cResp != null && !cResp.success &&
-                (cResp.code == 20010 || cResp.code == 20018)
-            ) {
-                throw ApiFailure(20010, cResp.errorMsg("登录凭证校验失败，请重试"))
+            val anyGetDevSucceeded = (cResp?.success == true) || (c4Resp?.success == true) ||
+                (s1Resp?.success == true) || (s0Resp?.success == true)
+            // 首次调用若全部通道均失败且概念版主通道返回 20010 / 20018，触发外层 auth {} 执行一次按需单飞续签重试（不误杀有效登录态）
+            val primaryAuthResp = listOfNotNull(cResp, c4Resp).firstOrNull { !it.success && (it.code == 20010 || it.code == 20018) }
+            if (authAttempt == 1 && !anyGetDevSucceeded && primaryAuthResp != null) {
+                throw ApiFailure(primaryAuthResp.code ?: 20010, primaryAuthResp.errorMsg("登录凭证校验失败，请重试"))
             }
 
             val collected = mutableListOf<LoginDeviceItem>()
@@ -603,6 +867,18 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
                         detectedViaStandard = false,
                         currentGuid = currentGuid,
                         encryptKey = cRes.encryptKey
+                    )
+                )
+            }
+            if (c4Resp != null && c4Resp.success) {
+                collected.addAll(
+                    parseLoginDevicesFromResponse(
+                        resp = c4Resp,
+                        currentMid = currentMid,
+                        defaultChannelAppId = "3116",
+                        detectedViaStandard = false,
+                        currentGuid = currentGuid,
+                        encryptKey = c4Res.encryptKey
                     )
                 )
             }
@@ -631,63 +907,23 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
                 )
             }
 
-            // 交叉校准：若 Windows 客户端正在线并同步过云端设备心跳（如 data.pc 或 devices[source=pc]），而 get_dev 未返回该 PC 项则补齐在线视图
+            // 交叉校准：从 /playque/devque/v1/get_latest_songs 提取全平台（pc / mobile / tablet / car / tv / ios / mac）活跃在线端
             val devQueResp = activeQueuePresenceDef.await()
-            if (devQueResp != null && devQueResp.success && collected.none { it.deviceType == "windows" || it.deviceType == "mac" }) {
-                val qData = devQueResp.data
-                val pcBucket = qData.get("pc")
-                fun extractActivePcDevice(node: JsonObject?, fallbackSource: String = "pc"): LoginDeviceItem? {
-                    val devMid = node?.text("mid") ?: node?.text("dev_id") ?: ""
-                    val devName = node?.text("device_name") ?: node?.text("dev_name") ?: node?.text("client_name") ?: ""
-                    val ts = node?.longVal("update_time") ?: node?.longVal("ot") ?: node?.longVal("play_time") ?: 0L
-                    val tsSec = if (ts > 10_000_000_000L) ts / 1000L else ts
-                    val (cName, pLabel, dType) = classifyLoginDeviceMeta(devName, "1005", fallbackSource, "windows", fallbackSource)
-                    val isSelf = isMatchingCurrentDeviceMid(devMid, currentMid, currentGuid)
-                    return LoginDeviceItem(
-                        mid = devMid.ifBlank { "active_pc_${session.userId}" },
-                        deviceName = cName,
-                        platform = pLabel,
-                        deviceType = dType,
-                        appId = "1005",
-                        clientVer = node?.text("clientver").orEmpty(),
-                        loginTime = if (ts > 0L) formatEpochSeconds(ts) else "近期活跃",
-                        loginTimestampSec = tsSec,
-                        t = node?.text("t").orEmpty(),
-                        isCurrentDevice = isSelf,
-                        canKickOut = !isSelf && devMid.isNotBlank() && !node?.text("t").isNullOrBlank(),
-                        detectedViaStandardChannel = true
+            if (devQueResp != null && devQueResp.success) {
+                collected.addAll(
+                    parseActiveQueuePresenceDevices(
+                        devQueResp = devQueResp,
+                        userId = session.userId,
+                        currentMid = currentMid,
+                        currentGuid = currentGuid,
+                        existingDevices = collected
                     )
-                }
-                when {
-                    pcBucket != null && pcBucket.isJsonObject -> {
-                        val bObj = pcBucket.asJsonObject
-                        val songsArr = bObj.arr("songs") ?: bObj.arr("list") ?: bObj.arr("info")
-                        if ((songsArr?.size() ?: 0) > 0 || bObj.has("device_name") || bObj.has("dev_name")) {
-                            val firstSongObj = songsArr?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-                            extractActivePcDevice(firstSongObj ?: bObj, "pc")?.let { collected.add(it) }
-                        }
-                    }
-                    pcBucket != null && pcBucket.isJsonArray && pcBucket.asJsonArray.size() > 0 -> {
-                        val firstObj = pcBucket.asJsonArray.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-                        extractActivePcDevice(firstObj, "pc")?.let { collected.add(it) }
-                    }
-                    else -> {
-                        val devArr = qData.arr("devices") ?: qData.arr("sources") ?: qData.arr("queues")
-                        devArr?.forEach { el ->
-                            if (!el.isJsonObject) return@forEach
-                            val obj = el.asJsonObject
-                            val src = (obj.text("source") ?: obj.text("client_type") ?: obj.text("plat") ?: "").lowercase(Locale.ROOT)
-                            if (src.contains("pc") || src.contains("win") || src.contains("desktop")) {
-                                extractActivePcDevice(obj, src)?.let { collected.add(it) }
-                            }
-                        }
-                    }
-                }
+                )
             }
 
-            // 不再静默吞错：若全部 /v2/get_dev 通道均失败/报错且未提取到任何设备，将真实服务端错误码或网络异常透传至 UI
-            if (collected.isEmpty() && !anyGetDevSucceeded) {
-                val primaryResp = cResp ?: s1Resp ?: s0Resp
+            // 不再静默吞错：若全部 /v2/get_dev 通道均失败/报错且未提取到任何其他远程设备，将真实服务端错误码或网络异常透传至 UI
+            if (!anyGetDevSucceeded && collected.none { !it.isCurrentDevice }) {
+                val primaryResp = cResp ?: c4Resp ?: s1Resp ?: s0Resp
                 if (primaryResp != null) {
                     val errCode = primaryResp.code
                     val readableMsg = when (errCode) {
@@ -705,7 +941,7 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
                     }
                     throw ApiFailure(errCode, readableMsg, primaryResp.ssaCode)
                 }
-                val primaryFailure = cRes.failure ?: s1Res.failure ?: s0Res.failure
+                val primaryFailure = cRes.failure ?: c4Res?.failure ?: s1Res.failure ?: s0Res.failure
                 if (primaryFailure != null) {
                     throw primaryFailure
                 }
@@ -750,7 +986,7 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
 suspend fun MusicApiRepository.kickLoginDevice(target: LoginDeviceItem): Boolean = auth { ctx ->
     val session = ctx.session
     if (session.token.isBlank()) throw ApiFailure(20010, "请先登录酷狗账号")
-    if (target.mid.isBlank() || target.mid.startsWith("active_pc_")) return@auth false
+    if (target.mid.isBlank() || target.mid.startsWith("active_")) return@auth false
     val d = device()
     val h5Token = runCatching { KugouSigner.rsaNoPadLiteToken(session.token) }
         .getOrElse { return@auth false }
@@ -792,7 +1028,7 @@ suspend fun MusicApiRepository.kickLoginDevice(target: LoginDeviceItem): Boolean
         KugouSigner.APP_ID.toString() to KugouSigner.CLIENT_VERSION.toString()
     }
     var resp = attemptKick(primaryCaller.first, primaryCaller.second)
-    if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
+    if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
     if (!resp.success) {
         val secondaryCaller = if (primaryCaller.first == "1005") {
             KugouSigner.APP_ID.toString() to KugouSigner.CLIENT_VERSION.toString()
@@ -800,7 +1036,7 @@ suspend fun MusicApiRepository.kickLoginDevice(target: LoginDeviceItem): Boolean
             "1005" to "20489"
         }
         resp = attemptKick(secondaryCaller.first, secondaryCaller.second)
-        if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
+        if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
     }
     resp.success
 }

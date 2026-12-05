@@ -141,6 +141,15 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                 ) {
                     when (activeTab) {
                         LoginTabs.PHONE -> {
+                            LoginCoexistenceHintCard(
+                                badge = "多端共存提示",
+                                title = "手机号直登可能影响同机官方 App 在线状态",
+                                body = "手机号验证码属于移动端同端登录通道，受酷狗官方风控策略影响，可能导致同设备的官方酷狗 App 被顶下线。如需与官方 App 同时在线，推荐使用「酷狗扫码」登录。",
+                                isRecommended = false,
+                                actionLabel = "改用酷狗扫码登录",
+                                actionEnabled = !state.busy,
+                                onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
+                            )
                             OutlinedTextField(state.mobile, viewModel::setMobile, Modifier.fillMaxWidth(), enabled = !state.busy,
                                 singleLine = true, label = { Text("中国大陆手机号") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                             OutlinedTextField(state.code, viewModel::setCode, Modifier.fillMaxWidth(), enabled = !state.busy,
@@ -163,6 +172,12 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                         }
                         LoginTabs.KUGOU_QR -> {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                LoginCoexistenceHintCard(
+                                    badge = "推荐共存",
+                                    title = "推荐酷狗扫码 · 减少与官方 App 冲突",
+                                    body = "酷狗扫码使用独立跨端通道登录，不会强刷为移动端会话顶掉官方酷狗 App，同时完整保留酷狗概念版权益与每日自动领 VIP。",
+                                    isRecommended = true
+                                )
                                 val bitmap = remember(state.qr?.imageUrl) { decodeQr(state.qr?.imageUrl) }
                                 if (bitmap != null) Image(bitmap.asImageBitmap(), "酷狗登录二维码", Modifier.size(240.dp))
                                 else if (state.qr != null) Text("二维码图片无法识别，请重新生成")
@@ -176,6 +191,15 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                         }
                         else -> {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                LoginCoexistenceHintCard(
+                                    badge = "多端说明",
+                                    title = "QQ 扫码已关闭强制顶号策略",
+                                    body = "已移除 QQ 授权的强制顶号标记与登录后二次刷端；若仍受官方账号风控策略影响导致官方 App 下线，建议优先改用「酷狗扫码」。",
+                                    isRecommended = false,
+                                    actionLabel = "改用酷狗扫码",
+                                    actionEnabled = !state.busy,
+                                    onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
+                                )
                                 val bitmap = remember(state.qqQrImageUrl) { decodeQr(state.qqQrImageUrl) }
                                 if (bitmap != null) Image(bitmap.asImageBitmap(), "QQ 登录二维码", Modifier.size(240.dp))
                                 else if (state.qqQrImageUrl != null) Text("二维码图片无法识别，请重新生成")
@@ -197,6 +221,87 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
         if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
     } }
+        }
+    }
+}
+
+@Composable
+private fun LoginCoexistenceHintCard(
+    badge: String,
+    title: String,
+    body: String,
+    isRecommended: Boolean,
+    actionLabel: String? = null,
+    actionEnabled: Boolean = true,
+    onAction: (() -> Unit)? = null
+) {
+    val containerColor = if (isRecommended) {
+        ConceptPrimary.copy(alpha = 0.10f)
+    } else {
+        conceptFloatingCardColor()
+    }
+    val badgeBg = if (isRecommended) {
+        ConceptPrimary.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val badgeFg = if (isRecommended) {
+        ConceptPrimary
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = badgeBg
+                ) {
+                    Text(
+                        text = badge,
+                        color = badgeFg,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    enabled = actionEnabled,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(actionLabel, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
@@ -610,6 +715,34 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                 }
                             }
                         } else {
+                            if (loginDevicesError != null) {
+                                item(key = "login_devices_inline_error") {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = loginDevicesError ?: "云端设备列表同步失败，请重试",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = {
+                                                deviceRefreshSpin += 1
+                                                viewModel.loadLoginDevices()
+                                            }) {
+                                                Text("重试", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             itemsIndexed(
                                 items = loginDevices,
                                 key = { idx, dev -> "dev_${idx}_${dev.mid}_${dev.t}" }

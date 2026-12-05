@@ -27,13 +27,17 @@ class ReviewRegressionTest {
     @Test fun switchDuringSlowRefreshStartsNewAccountAndDropsOldResponse() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val first = CompletableDeferred<Unit>()
+        var tokenRefreshCalls = 0
         val transport = ScriptedTransport { path, session, _ ->
             when {
                 path.endsWith("login_by_token") -> {
-                    if (session!!.userId == "123") first.await()
-                    response("""{"status":1,"data":{"userid":"${session.userId}","token":"new-${session.userId}"}}""")
+                    tokenRefreshCalls++
+                    response("""{"status":1,"data":{"userid":"${session!!.userId}","token":"new-${session.userId}"}}""")
                 }
-                path.endsWith("get_my_info") -> response("""{"status":1,"data":{"userid":"${session!!.userId}","nickname":"user-${session.userId}"}}""")
+                path.endsWith("get_my_info") -> {
+                    if (session!!.userId == "123") first.await()
+                    response("""{"status":1,"data":{"userid":"${session.userId}","nickname":"user-${session.userId}"}}""")
+                }
                 path.endsWith("get_union_vip") -> response("""{"status":1,"data":{"busi_vip":[]}}""")
                 else -> response("""{"status":1,"data":{"list":[]}}""")
             }
@@ -50,6 +54,7 @@ class ReviewRegressionTest {
             assertTrue(accounts.state.value.profileFresh)
             first.complete(Unit); advanceUntilIdle()
             assertEquals("456", accounts.state.value.currentId)
+            assertEquals("冷启动与切换账号恢复本地有效会话时不得无条件调用 /v5/login_by_token", 0, tokenRefreshCalls)
             vm.onForeground(false)
         } finally { Dispatchers.resetMain() }
     }

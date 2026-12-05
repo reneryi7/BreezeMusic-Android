@@ -1,14 +1,17 @@
 package com.concept.music.data.kugou
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import com.concept.music.BuildConfig
 import com.google.gson.reflect.TypeToken
 import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -76,6 +79,113 @@ internal fun isLegacySynthesizedDfid(guid: String, dev: String, mid: String, can
         candidate.equals(fake3, ignoreCase = true) ||
         candidate.equals(fake4, ignoreCase = true) ||
         candidate.startsWith("2localfallback", ignoreCase = true)
+}
+
+internal data class DeviceHardwareMeta(
+    val brand: String,
+    val manufacturer: String,
+    val model: String,
+    val deviceCode: String,
+    val flavor: String,
+    val displayDeviceName: String
+)
+
+internal fun normalizeDeviceFlavor(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+    "car" -> "car"
+    "tablet", "pad" -> "tablet"
+    else -> "phone"
+}
+
+internal fun resolveCurrentBuildFlavor(): String = when {
+    runCatching { BuildConfig.IS_CAR_FLAVOR }.getOrDefault(false) -> "car"
+    runCatching { BuildConfig.IS_TABLET_FLAVOR }.getOrDefault(false) -> "tablet"
+    else -> normalizeDeviceFlavor(runCatching { BuildConfig.DEVICE_FLAVOR }.getOrNull())
+}
+
+private fun sanitizeHardwareToken(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.equals("unknown", ignoreCase = true) || trimmed.equals("null", ignoreCase = true)) return ""
+    return trimmed
+}
+
+/**
+ * 读取真实 Android 设备品牌/厂商/型号并结合 phone/tablet/car 三端变体做区分，
+ * 彻底取代硬编码的假 Redmi/marble 指纹，并避免同一物理机或同账号多变体端被服务端判为同一设备互踢。
+ */
+internal fun resolveDeviceHardwareMeta(
+    rawBrand: String? = runCatching { Build.BRAND }.getOrNull(),
+    rawManufacturer: String? = runCatching { Build.MANUFACTURER }.getOrNull(),
+    rawModel: String? = runCatching { Build.MODEL }.getOrNull(),
+    rawDevice: String? = runCatching { Build.DEVICE }.getOrNull(),
+    flavorRaw: String = resolveCurrentBuildFlavor()
+): DeviceHardwareMeta {
+    val flavor = normalizeDeviceFlavor(flavorRaw)
+    val cleanBrand = sanitizeHardwareToken(rawBrand)
+    val cleanManufacturer = sanitizeHardwareToken(rawManufacturer)
+    val cleanModel = sanitizeHardwareToken(rawModel)
+    val cleanDevice = sanitizeHardwareToken(rawDevice)
+
+    val brand = cleanBrand.ifEmpty { cleanManufacturer.ifEmpty { "Android" } }
+    val manufacturer = cleanManufacturer.ifEmpty { brand }
+    val baseModel = cleanModel.ifEmpty {
+        cleanDevice.ifEmpty {
+            when (flavor) {
+                "car" -> "Android Car"
+                "tablet" -> "Android Tablet"
+                else -> "Android Phone"
+            }
+        }
+    }
+    val model = when (flavor) {
+        "car" -> if (baseModel.contains("car", ignoreCase = true)) baseModel else "$baseModel Car"
+        "tablet" -> if (baseModel.contains("tablet", ignoreCase = true) || baseModel.contains("pad", ignoreCase = true)) baseModel else "$baseModel Tablet"
+        else -> baseModel
+    }
+    val baseCode = cleanDevice.ifEmpty { baseModel }
+        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .trim('_')
+        .ifEmpty { "android_$flavor" }
+    val deviceCode = when (flavor) {
+        "car" -> if (baseCode.endsWith("-car", ignoreCase = true) || baseCode.endsWith("_car", ignoreCase = true)) baseCode else "$baseCode-car"
+        "tablet" -> if (baseCode.endsWith("-tablet", ignoreCase = true) || baseCode.endsWith("_tablet", ignoreCase = true)) baseCode else "$baseCode-tablet"
+        else -> baseCode
+    }
+    val displayBase = if (brand.equals("Android", ignoreCase = true) || baseModel.contains(brand, ignoreCase = true)) {
+        baseModel
+    } else {
+        "$brand $baseModel"
+    }
+    val displayDeviceName = when (flavor) {
+        "car" -> "$displayBase (车机)"
+        "tablet" -> "$displayBase (平板)"
+        else -> displayBase
+    }
+    return DeviceHardwareMeta(
+        brand = brand,
+        manufacturer = manufacturer,
+        model = model,
+        deviceCode = deviceCode,
+        flavor = flavor,
+        displayDeviceName = displayDeviceName
+    )
+}
+
+internal fun generateFlavorScopedGuid(
+    flavor: String = resolveCurrentBuildFlavor(),
+    seed: String = UUID.randomUUID().toString()
+): String {
+    val normalized = normalizeDeviceFlavor(flavor)
+    return KugouSigner.md5("breeze_${normalized}_$seed")
+}
+
+internal fun generateFlavorScopedDev(flavor: String = resolveCurrentBuildFlavor()): String {
+    val prefix = when (normalizeDeviceFlavor(flavor)) {
+        "car" -> "CR"
+        "tablet" -> "TB"
+        else -> "PH"
+    }
+    return prefix + KugouSigner.random(8).uppercase(Locale.ROOT)
 }
 
 class EncryptedSessionStore(context: Context) : SessionStore {
@@ -194,21 +304,40 @@ class EncryptedSessionStore(context: Context) : SessionStore {
 
     init {
         dfidRegistered = metadata.getBoolean("device.dfid_registered", false)
+        val hwMeta = resolveDeviceHardwareMeta()
         if (!metadata.contains("guid")) {
-            val guid = KugouSigner.md5(UUID.randomUUID().toString())
-            val dev = KugouSigner.random(10).uppercase()
+            val guid = generateFlavorScopedGuid(hwMeta.flavor)
+            val dev = generateFlavorScopedDev(hwMeta.flavor)
             metadata.edit()
                 .putString("guid", guid)
                 .putString("dev", dev)
                 .putString("dfid", "-")
+                .putString("device.flavor", hwMeta.flavor)
                 .putBoolean("device.dfid_registered", false)
                 .putBoolean("legacy_session_migrated", true)
                 .apply()
             dfidRegistered = false
-            cachedDevice = DeviceIdentity(guid, KugouSigner.mid(guid), dev, dfid = "-")
+            cachedDevice = DeviceIdentity(
+                guid = guid,
+                mid = KugouSigner.mid(guid),
+                dev = dev,
+                dfid = "-",
+                brand = hwMeta.brand,
+                manufacturer = hwMeta.manufacturer,
+                model = hwMeta.model,
+                deviceCode = hwMeta.deviceCode,
+                flavor = hwMeta.flavor
+            )
         } else {
-            val guid = metadata.getString("guid", null).orEmpty().ifBlank { KugouSigner.md5(UUID.randomUUID().toString()) }
-            val dev = metadata.getString("dev", null).orEmpty().ifBlank { KugouSigner.random(10).uppercase() }
+            // 严格保留老用户已持久化的 guid / mid / dev，确保覆盖升级后不改变设备指纹、不掉登录态
+            val persistedGuid = metadata.getString("guid", null).orEmpty()
+            val guid = persistedGuid.ifBlank {
+                generateFlavorScopedGuid(hwMeta.flavor).also { metadata.edit().putString("guid", it).apply() }
+            }
+            val persistedDev = metadata.getString("dev", null).orEmpty()
+            val dev = persistedDev.ifBlank {
+                generateFlavorScopedDev(hwMeta.flavor).also { metadata.edit().putString("dev", it).apply() }
+            }
             val mid = KugouSigner.mid(guid)
             val existingDfid = metadata.getString("dfid", "-")?.trim().orEmpty()
             val resolvedDfid = if (!dfidRegistered || isLegacySynthesizedDfid(guid, dev, mid, existingDfid)) {
@@ -218,7 +347,17 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             } else {
                 existingDfid
             }
-            cachedDevice = DeviceIdentity(guid, mid, dev, dfid = resolvedDfid)
+            cachedDevice = DeviceIdentity(
+                guid = guid,
+                mid = mid,
+                dev = dev,
+                dfid = resolvedDfid,
+                brand = hwMeta.brand,
+                manufacturer = hwMeta.manufacturer,
+                model = hwMeta.model,
+                deviceCode = hwMeta.deviceCode,
+                flavor = hwMeta.flavor
+            )
         }
         if (!metadata.getBoolean("legacy_session_migrated", false)) {
             val old = appContext.getSharedPreferences("kugou_session", Context.MODE_PRIVATE)
@@ -367,11 +506,12 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         cachedDevice?.let { return it }
         synchronized(deviceLock) {
             cachedDevice?.let { return it }
+            val hwMeta = resolveDeviceHardwareMeta()
             val guid = metadata.getString("guid", null).orEmpty().ifBlank {
-                KugouSigner.md5(UUID.randomUUID().toString()).also { metadata.edit().putString("guid", it).apply() }
+                generateFlavorScopedGuid(hwMeta.flavor).also { metadata.edit().putString("guid", it).apply() }
             }
             val dev = metadata.getString("dev", null).orEmpty().ifBlank {
-                KugouSigner.random(10).uppercase().also { metadata.edit().putString("dev", it).apply() }
+                generateFlavorScopedDev(hwMeta.flavor).also { metadata.edit().putString("dev", it).apply() }
             }
             val mid = KugouSigner.mid(guid)
             val rawDfid = metadata.getString("dfid", "-")?.trim().orEmpty()
@@ -380,7 +520,17 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             } else {
                 rawDfid
             }
-            return DeviceIdentity(guid, mid, dev, dfid = dfid).also {
+            return DeviceIdentity(
+                guid = guid,
+                mid = mid,
+                dev = dev,
+                dfid = dfid,
+                brand = hwMeta.brand,
+                manufacturer = hwMeta.manufacturer,
+                model = hwMeta.model,
+                deviceCode = hwMeta.deviceCode,
+                flavor = hwMeta.flavor
+            ).also {
                 cachedDevice = it
             }
         }

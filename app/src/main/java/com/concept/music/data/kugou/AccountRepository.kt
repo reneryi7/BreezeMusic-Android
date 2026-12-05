@@ -27,8 +27,19 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         generation.incrementAndGet()
         store.setActive(id)
         val saved = store.accounts().find { it.userId == id }
-        mutable.value = AccountState(store.accounts(), id, saved?.let { AccountProfile(it.userId, it.nickname, it.avatarUrl) },
-            if (id == null) AuthState.GUEST else if (!store.hasSessionRecord(id) || saved?.needsLogin == true) AuthState.NEEDS_LOGIN else AuthState.RESTORING)
+        // 冷启动/切换账号检测到本地加密会话存在且未标记失效时，直接信任本地 token 进入 READY，
+        // 绝不再进入 RESTORING 无条件触发 /v5/login_by_token(plat=1) 顶掉官方 App。
+        val nextAuth = when {
+            id == null -> AuthState.GUEST
+            !store.hasSessionRecord(id) || saved?.needsLogin == true -> AuthState.NEEDS_LOGIN
+            else -> AuthState.READY
+        }
+        mutable.value = AccountState(
+            accounts = store.accounts(),
+            currentId = id,
+            profile = saved?.let { AccountProfile(it.userId, it.nickname, it.avatarUrl) },
+            auth = nextAuth
+        )
     }
     fun accept(result: LoginResult.Success) {
         store.saveSession(result.session)
@@ -68,36 +79,46 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         store.saveAccounts(existing.map { if (it.userId == curId) transform(it) else it })
         mutable.update { it.copy(accounts = store.accounts()) }
     }
+    /**
+     * 本地会话恢复校验：直接信任本地加密存储中的有效 token 进入 READY（不主动调用 /v5/login_by_token），
+     * 仅当密文缺失/损坏无法读出有效 token 时才将状态转为 NEEDS_LOGIN；真正续签由业务请求触发 20010/20018 时按需单飞执行。
+     */
     suspend fun restore() {
-        val context = context() ?: return
+        val currentId = state.value.currentId ?: return
         if (state.value.auth == AuthState.NEEDS_LOGIN) return
-        try {
-            refreshSession(context)
-            ensureCurrent(context)
-            mutable.update { it.copy(auth = AuthState.READY, message = null) }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            ensureCurrent(context)
-            if (e is ApiFailure && e.invalidSession) {
-                invalidate(context)
-            } else {
-                // 当本地存有合法登录凭证且并非会话过期 (invalidSession) 时，容忍 /v5/login_by_token 的瞬时失败并进入 READY 状态，
-                // 本地已有持久化账号快照时静默降级不弹报错干扰用户，同时避免冷启动卡在 RESTORING 导致每日自动领取 VIP 不触发
-                val hasValidLocalToken = context.session.token.isNotBlank()
-                val hasCachedProfile = state.value.profile != null
-                mutable.update {
-                    it.copy(
-                        auth = if (hasValidLocalToken) AuthState.READY else it.auth,
-                        message = if (hasValidLocalToken && hasCachedProfile) null else "会话刷新失败，可重试：${e.message}"
-                    )
-                }
+        val expectedGen = generation.get()
+        val session = store.session(currentId)
+        if (session == null || session.token.isBlank()) {
+            val staleCtx = AccountContext(KugouSession(currentId, ""), expectedGen)
+            if (isCurrent(staleCtx)) {
+                invalidate(staleCtx)
             }
+            return
         }
-    }
-    suspend fun refreshSession(context: AccountContext): KugouSession = refreshMutex.withLock {
+        val context = AccountContext(session, expectedGen)
         ensureCurrent(context)
+        mutable.update { it.copy(auth = AuthState.READY, message = null) }
+    }
+
+    /**
+     * 按需单飞静默续签：
+     * - 仅在业务请求真实触发 20010/20018 ([onInvalidSession] = true) 时向 /v5/login_by_token 发起单飞续签；
+     * - 非失效场景下的旁路探测（例如 VIP 激活后发现 vipToken 为空）直接复用当前有效 token，避免把扫码会话刷成移动端引发互踢；
+     * - 账号已进入 NEEDS_LOGIN 或 15 秒内已校验过同一 token 时直接短路，彻底杜绝并发重试风暴与续签死循环。
+     */
+    suspend fun refreshSession(
+        context: AccountContext,
+        onInvalidSession: Boolean = false
+    ): KugouSession = refreshMutex.withLock {
+        ensureCurrent(context)
+        if (state.value.auth == AuthState.NEEDS_LOGIN || state.value.current?.needsLogin == true) {
+            throw ApiFailure(20010, "登录已失效，请重新登录")
+        }
         val latest = store.session(context.session.userId) ?: throw ApiFailure(20010, "请重新登录")
         if (latest.token != context.session.token) return@withLock latest
+        if (!onInvalidSession && latest.token.isNotBlank() && state.value.auth == AuthState.READY) {
+            return@withLock latest
+        }
         val nowMs = clock.millis()
         val recentlyVerified = synchronized(lastVerifiedSessionByUser) {
             val rec = lastVerifiedSessionByUser[context.session.userId]
@@ -106,7 +127,12 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         if (recentlyVerified && state.value.auth == AuthState.READY) {
             return@withLock latest
         }
-        val refreshed = auth.refresh(latest)
+        val refreshed = try {
+            auth.refresh(latest)
+        } catch (failure: ApiFailure) {
+            if (failure.invalidSession) invalidate(context)
+            throw failure
+        }
         ensureCurrent(context)
         if (store.accounts().none { it.userId == context.session.userId }) {
             throw CancellationException("账号已移除")
@@ -118,16 +144,16 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         updateCurrent { it.copy(needsLogin = false) }
         refreshed.session
     }
+
     suspend fun <T> authenticated(context: AccountContext, block: suspend (KugouSession) -> T): T {
         ensureCurrent(context)
         val latest = store.session(context.session.userId) ?: throw ApiFailure(20010, "请重新登录")
         try { return block(latest).also { ensureCurrent(context) } }
         catch (e: ApiFailure) {
             if (!e.invalidSession) throw e
-            // 仅当权威登录刷新接口 (/v5/login_by_token) 本身明确返回 20010 时才认定账号会话真正失效并置为 NEEDS_LOGIN；
-            // 一旦刷新成功（或刚确认会话有效），单一业务微服务重试仍报 20010 属于该子服务的参数/权限错误，绝不误杀全局登录态！
-            val refreshed = try { refreshSession(context.copy(session = latest)) }
-            catch (failure: ApiFailure) { if (failure.invalidSession) invalidate(context); throw failure }
+            // 仅当业务接口真实返回 20010/20018 时触发一次单飞按需续签，且最多重试一次业务调用（严防续签死循环）；
+            // 仅当权威登录刷新接口 (/v5/login_by_token) 自身明确返回 20010/20018 时才置为 NEEDS_LOGIN。
+            val refreshed = refreshSession(context.copy(session = latest), onInvalidSession = true)
             return block(refreshed).also { ensureCurrent(context) }
         }
     }

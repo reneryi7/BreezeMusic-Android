@@ -15,6 +15,56 @@ class AuthRepository(
 ) {
     private val registerDeviceMutex = Mutex()
 
+    internal fun buildRegisterDevicePayload(current: DeviceIdentity, activeUserId: String): JsonObject {
+        val hw = resolveDeviceHardwareMeta(
+            rawBrand = current.brand.ifBlank { null },
+            rawManufacturer = current.manufacturer.ifBlank { null },
+            rawModel = current.model.ifBlank { null },
+            rawDevice = current.deviceCode.ifBlank { null },
+            flavorRaw = current.flavor.ifBlank { resolveCurrentBuildFlavor() }
+        )
+        // 对齐 repo_kugou_api/module/register_dev.js：使用真实机型/品牌与三端变体隔离标识，
+        // 严禁硬编码假 Redmi/marble 或错写 "appid":"1014"（必须保持概念版 appid=3116）。
+        return json(
+            "availableRamSize" to 4983533568L,
+            "availableRomSize" to 48114719L,
+            "availableSDSize" to 48114717L,
+            "basebandVer" to "",
+            "batteryLevel" to 100,
+            "batteryStatus" to 3,
+            "brand" to hw.brand,
+            "buildSerial" to "unknown",
+            "device" to hw.deviceCode,
+            "model" to hw.model,
+            "imei" to current.guid,
+            "imsi" to "",
+            "manufacturer" to hw.manufacturer,
+            "uuid" to current.guid,
+            "accelerometer" to false,
+            "accelerometerValue" to "",
+            "gravity" to false,
+            "gravityValue" to "",
+            "gyroscope" to false,
+            "gyroscopeValue" to "",
+            "light" to false,
+            "lightValue" to "",
+            "magnetic" to false,
+            "magneticValue" to "",
+            "orientation" to false,
+            "orientationValue" to "",
+            "pressure" to false,
+            "pressureValue" to "",
+            "step_counter" to false,
+            "step_counterValue" to "",
+            "temperature" to false,
+            "temperatureValue" to "",
+            "uid" to activeUserId,
+            "mid" to current.mid,
+            "userid" to activeUserId,
+            "appid" to KugouSigner.APP_ID.toString()
+        )
+    }
+
     /**
      * [PROTO-02] 概念版设备注册 (对齐 MakcRe/KuGouMusicApi register_dev.js)
      * 首选通道请求 https://userservice.kugou.com/risk/v2/r_register_dev (playlistAesEncrypt + rsaPkcs1 + playlistAesDecrypt)，
@@ -32,34 +82,7 @@ class AuthRepository(
 
         // 1. 首选通道：对齐上游 register_dev.js -> https://userservice.kugou.com/risk/v2/r_register_dev
         val riskV2Dfid = suspendRunCatching {
-            val dataObj = json(
-                "availableRamSize" to 4983533568L,
-                "availableRomSize" to 52114419L,
-                "availableSDSize" to 52114419L,
-                "basebandVer" to "",
-                "batteryLevel" to 100,
-                "batteryStatus" to 3,
-                "brand" to "Redmi",
-                "buildSerial" to "unknown",
-                "device" to "marble",
-                "imei" to current.guid,
-                "imsi" to "",
-                "manufacturer" to "Xiaomi",
-                "uuid" to current.guid,
-                "accelerometer" to "0.098761976,9.653418,1.7669204",
-                "gravity" to "0.6056588,9.629955,1.8126096",
-                "gyroscope" to "-0.0010689613,5.3448064E-4,5.3448064E-4",
-                "light" to "152.04935",
-                "magnetic" to "-21.375,-12.5625,-34.9875",
-                "orientation" to "269.07898,-10.056603,3.5241492",
-                "pressure" to "1008.38965",
-                "step_counter" to "1508.0",
-                "temperature" to "0.0",
-                "uid" to activeUserId,
-                "mid" to current.mid,
-                "userid" to activeUserId,
-                "appid" to "1014"
-            )
+            val dataObj = buildRegisterDevicePayload(current, activeUserId)
             val dataPlain = KugouSigner.gson.toJson(dataObj)
             val (aesKey, aesCipher) = KugouSigner.playlistAesEncrypt(dataPlain)
             val pInner = KugouSigner.gson.toJson(
@@ -243,7 +266,7 @@ class AuthRepository(
         if (response.success && data.text("token").isNullOrBlank() && data.text("secu_params").isNullOrBlank() && candidates.isNotEmpty())
             return LoginResult.ChooseAccount(candidates)
         response.requireSuccess()
-        return decodeLogin(data, encrypted.key)
+        return decodeLogin(data, encrypted.key, channel = LoginChannel.MOBILE, plat = 1)
     }
 
     /**
@@ -321,7 +344,8 @@ class AuthRepository(
         device = store.device().copy(dfid = "-")
     ).requireSuccess()
 
-    fun qrSession(data: JsonObject): LoginResult.Success = decodeLogin(data, null)
+    fun qrSession(data: JsonObject): LoginResult.Success =
+        decodeLogin(data, null, channel = LoginChannel.QR_WEB, plat = 4)
 
     /**
      * 生成 QQ 扫码登录二维码（对齐 MakcRe/KuGouMusicApi module/login_qq_qr_create.js）
@@ -346,7 +370,8 @@ class AuthRepository(
         val encrypted = KugouSigner.encrypt(KugouSigner.gson.toJson(json("access_token" to accessToken)))
         val body = json(
             "dev" to d.dev,
-            "force_login" to 1,
+            // 关闭强制顶号标志（原上游参考为 force_login=1），避免 QQ 扫码授权主动将其他终端挤下线
+            "force_login" to 0,
             "partnerid" to 1,
             "clienttime_ms" to now,
             "t1" to t1(null, now),
@@ -364,11 +389,12 @@ class AuthRepository(
             body = body,
             headers = mapOf("x-router" to "login.user.kugou.com")
         ).requireSuccess()
-        return decodeLogin(response.data, encrypted.key)
+        return decodeLogin(response.data, encrypted.key, channel = LoginChannel.QQ, plat = 1)
     }
 
     suspend fun refresh(session: KugouSession): LoginResult.Success {
         val now = clock.millis()
+        val refreshPlat = session.resolvedLoginPlat()
         val encrypted = KugouSigner.encrypt("{}")
         val p3 = KugouSigner.aes(
             KugouSigner.gson.toJson(json("clienttime" to now / 1000, "token" to session.token)),
@@ -385,7 +411,8 @@ class AuthRepository(
             body = json(
                 "dfid" to d.dfid,
                 "p3" to p3,
-                "plat" to 1,
+                // 优先沿用原会话通道 plat（例如扫码会话保持 plat=4），严禁把扫码会话强刷成 plat=1 顶掉官方 App
+                "plat" to refreshPlat,
                 "t1" to t1(session.t1, now),
                 "t2" to t2(d, now),
                 "t3" to "MCwwLDAsMCwwLDAsMCwwLDA=",
@@ -396,12 +423,24 @@ class AuthRepository(
                 "dev" to d.dev
             )
         ).requireSuccess()
-        val decoded = decodeLogin(response.data, encrypted.key, session)
+        val decoded = decodeLogin(
+            data = response.data,
+            key = encrypted.key,
+            previous = session,
+            channel = session.resolvedLoginChannel(),
+            plat = refreshPlat
+        )
         check(decoded.session.userId == session.userId) { "刷新返回的账号不匹配，请重新登录" }
         return decoded
     }
 
-    private fun decodeLogin(data: JsonObject, key: String?, previous: KugouSession? = null): LoginResult.Success {
+    private fun decodeLogin(
+        data: JsonObject,
+        key: String?,
+        previous: KugouSession? = null,
+        channel: LoginChannel? = null,
+        plat: Int? = null
+    ): LoginResult.Success {
         val merged = data.deepCopy()
         if (key != null) data.text("secu_params")?.let { ciphertext ->
             val plain = KugouSigner.decrypt(ciphertext, key)
@@ -415,8 +454,17 @@ class AuthRepository(
         check(id.toLongOrNull()?.let { it > 0 } == true) { "登录返回了无效账号" }
         merged.text("dfid")?.let(store::saveDfid)
         val vipToken = value("vip_token") ?: value("viptoken") ?: previous?.vipToken
+        val resolvedChannel = channel?.name ?: previous?.loginChannel
+        val resolvedPlat = plat ?: previous?.loginPlat ?: channel?.defaultPlat
         return LoginResult.Success(
-            KugouSession(id, token, value("t1") ?: previous?.t1, vipToken),
+            KugouSession(
+                userId = id,
+                token = token,
+                t1 = value("t1") ?: previous?.t1,
+                vipToken = vipToken,
+                loginChannel = resolvedChannel,
+                loginPlat = resolvedPlat
+            ),
             AccountProfile(id, value("nickname") ?: "酷狗用户", imageUrl(value("pic") ?: value("avatar")))
         )
     }

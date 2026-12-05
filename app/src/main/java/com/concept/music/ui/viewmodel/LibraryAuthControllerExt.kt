@@ -16,7 +16,12 @@ internal fun LibraryViewModel.refreshAccountImpl() {
     if (accountJob?.isActive == true || claimJob?.isActive == true || loginVisible) return
     accountJob = viewModelScope.launch {
         if (accountState.value.auth == AuthState.RESTORING) accounts.restore()
-        val context = accounts.context() ?: return@launch
+        val context = accounts.context() ?: run {
+            if (accountState.value.currentId != null && accountState.value.auth == AuthState.READY) {
+                accounts.restore()
+            }
+            return@launch
+        }
         if (accountState.value.auth == AuthState.NEEDS_LOGIN) return@launch
         supervisorScope {
             val profileJob = launch { accounts.refreshProfile(context) }
@@ -170,13 +175,14 @@ internal fun LibraryViewModel.createQrImpl() {
                         1 -> loginMutable.value = login.value.copy(qrStatus = "等待扫码")
                         2 -> loginMutable.value = login.value.copy(qrStatus = "已扫码，请在酷狗音乐 App 确认")
                         4 -> {
-                            loginMutable.value = login.value.copy(busy = true, qrStatus = "授权成功，正在补全登录凭证")
+                            loginMutable.value = login.value.copy(busy = true, qrStatus = "授权成功，正在完成登录")
                             val initial = auth.qrSession(result.data)
-                            val refreshed = runCatching {
-                                verification.execute(initial.session, guard = { ensureLoginVisible() }) { auth.refresh(initial.session) }
-                            }.getOrDefault(initial)
-                            finishLogin(refreshed.copy(profile = if (refreshed.profile.nickname == "酷狗用户") initial.profile else refreshed.profile))
-                            loginMutable.value = login.value.copy(busy = false)
+                            // 对齐 repo_kugou_api/module/login_qr_check.js：酷狗扫码 (plat=4) 授权成功已直接获得有效 token，
+                            // 直接落盘生效，严禁再补刀调用 auth.refresh() (/v5/login_by_token, plat=1) 顶掉官方 App！
+                            finishLogin(initial)
+                            if (loginVisible) {
+                                loginMutable.value = login.value.copy(busy = false)
+                            }
                             break
                         }
                         else -> { loginMutable.value = login.value.copy(qrStatus = "二维码状态未知，请刷新"); break }
@@ -265,10 +271,9 @@ internal fun LibraryViewModel.createQqQrImpl() {
                             val initial = verification.execute(null, guard = { ensureLoginVisible() }) {
                                 auth.loginByQq(pollResult.credential.openId, pollResult.credential.accessToken)
                             }
-                            val refreshed = runCatching {
-                                verification.execute(initial.session, guard = { ensureLoginVisible() }) { auth.refresh(initial.session) }
-                            }.getOrDefault(initial)
-                            finishLogin(refreshed.copy(profile = if (refreshed.profile.nickname == "酷狗用户") initial.profile else refreshed.profile))
+                            // 对齐 repo_kugou_api/module/login_qq_qr_check.js：/v6/login_by_openplat 已返回完整会话凭证，
+                            // 直接落盘生效，严禁再补刀调用 auth.refresh() (/v5/login_by_token, plat=1) 诱发互踢。
+                            finishLogin(initial)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -300,8 +305,13 @@ internal fun mergeWithCurrentLocalDeviceFallback(
     currentMid: String,
     deviceModel: String,
     flavorLabel: String,
-    deviceType: String
+    deviceType: String,
+    hasCloudError: Boolean = false
 ): List<LoginDeviceItem> {
+    // 若云端查询已报错，严禁本地伪造本机卡片掩盖真实错误
+    if (hasCloudError) {
+        return remoteDevices
+    }
     if (remoteDevices.any { it.isCurrentDevice }) {
         return remoteDevices
     }
@@ -345,7 +355,11 @@ internal fun LibraryViewModel.loadLoginDevicesImpl() {
             if (accountState.value.currentId == uid) {
                 result.onSuccess { list ->
                     val currentMid = runCatching { accounts.device().mid }.getOrDefault("")
-                    val deviceModel = runCatching { android.os.Build.MODEL }.getOrNull().orEmpty()
+                    val hwMeta = resolveDeviceHardwareMeta()
+                    val deviceModel = runCatching { android.os.Build.MODEL }.getOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                        ?: hwMeta.displayDeviceName
                     val (flavorLabel, localDeviceType) = when {
                         com.concept.music.BuildConfig.IS_CAR_FLAVOR -> "车机版" to "car"
                         com.concept.music.BuildConfig.IS_TABLET_FLAVOR -> "平板版" to "tablet"
@@ -356,10 +370,15 @@ internal fun LibraryViewModel.loadLoginDevicesImpl() {
                         currentMid = currentMid,
                         deviceModel = deviceModel,
                         flavorLabel = flavorLabel,
-                        deviceType = localDeviceType
+                        deviceType = localDeviceType,
+                        hasCloudError = false
                     )
                     _loginDevicesError.value = null
                 }.onFailure { err ->
+                    // 云端报错时清除仅本地兜底伪造的占位卡片，确保真实错误信息完整透出给用户
+                    if (_loginDevices.value.all { it.isCurrentDevice && it.t.isBlank() }) {
+                        _loginDevices.value = emptyList()
+                    }
                     _loginDevicesError.value = err.message ?: "获取登录设备列表失败，请检查网络后重试"
                 }
             }
