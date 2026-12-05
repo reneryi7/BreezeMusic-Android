@@ -99,19 +99,14 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    TextButton(onClick = onBack) { Text("返回") }
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("登录酷狗账号", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) { LazyColumn(state = loginListState, modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item { Text("登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
         item {
             TabRow(state.tab) {
                 listOf("手机验证码", "酷狗扫码", "QQ 扫码").forEachIndexed { index, label ->
@@ -687,7 +682,7 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Text(
-                                                    text = device.platform.ifBlank { "未知设备" },
+                                                    text = device.platform.ifBlank { "MID: ${device.mid.take(12)}" },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontSize = 12.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

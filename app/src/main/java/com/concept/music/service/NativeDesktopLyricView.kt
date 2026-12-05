@@ -36,12 +36,7 @@ internal class NativeDesktopLyricView(
     private val onRequestWindowLayoutUpdate: () -> Unit
 ) : View(context) {
     private val d = resources.displayMetrics.density
-    // 桌面歌词自带专属字号滑块，手机版锁定 fontScale=1.0f 避免系统超大字体挤爆 3 行悬浮视口
-    private val sp = if (com.concept.music.ui.theme.PhoneDisplayScalePolicy.isPhoneFlavor()) {
-        d
-    } else {
-        resources.displayMetrics.scaledDensity
-    }
+    private val sp = resources.displayMetrics.scaledDensity
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private var showHud = false
@@ -695,7 +690,7 @@ internal class NativeDesktopLyricView(
                 setSettingsPanelVisible(false)
                 setHudVisible(false)
                 SystemLyricBridge.setFloatingCapsuleLocked(true)
-                Toast.makeText(context, "桌面歌词已锁定，可在下拉通知栏或回到播放页解锁", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "桌面歌词已锁定，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
             })
         }
 

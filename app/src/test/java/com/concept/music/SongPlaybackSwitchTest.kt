@@ -80,37 +80,15 @@ class SongPlaybackSwitchTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
 
-        // 1. 设置可读写模拟 SharedPreferences（保留未写入键的既有默认返回值）
-        val prefStore = java.util.concurrent.ConcurrentHashMap<String, Any?>()
+        // 1. 设置模拟 SharedPreferences
         val editorProxy = Proxy.newProxyInstance(
             SharedPreferences.Editor::class.java.classLoader,
             arrayOf(SharedPreferences.Editor::class.java)
-        ) { proxy, method, args ->
-            when (method.name) {
-                "putString", "putBoolean", "putFloat", "putInt", "putLong" -> {
-                    val key = args?.getOrNull(0) as? String
-                    val value = args?.getOrNull(1)
-                    if (key != null) {
-                        if (value == null) prefStore.remove(key) else prefStore[key] = value
-                    }
-                    proxy
-                }
-                "remove" -> {
-                    val key = args?.getOrNull(0) as? String
-                    if (key != null) prefStore.remove(key)
-                    proxy
-                }
-                "clear" -> {
-                    prefStore.clear()
-                    proxy
-                }
-                "commit" -> true
-                "apply" -> null
-                else -> when (method.returnType) {
-                    Boolean::class.javaPrimitiveType -> true
-                    Void.TYPE -> null
-                    else -> proxy
-                }
+        ) { proxy, method, _ ->
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> true
+                Void.TYPE -> null
+                else -> proxy
             }
         } as SharedPreferences.Editor
 
@@ -118,24 +96,13 @@ class SongPlaybackSwitchTest {
             SharedPreferences::class.java.classLoader,
             arrayOf(SharedPreferences::class.java)
         ) { _, method, args ->
-            val key = args?.getOrNull(0) as? String
             when (method.name) {
-                "getString" -> (if (key != null && prefStore.containsKey(key)) prefStore[key] as? String else null)
-                    ?: (args?.getOrNull(1) as? String)
-                    ?: "VINYL"
-                "getBoolean" -> (if (key != null) prefStore[key] as? Boolean else null)
-                    ?: (args?.getOrNull(1) as? Boolean)
-                    ?: false
-                "getFloat" -> (if (key != null) prefStore[key] as? Float else null)
-                    ?: (args?.getOrNull(1) as? Float)
-                    ?: 1.0f
-                "getInt" -> (if (key != null) prefStore[key] as? Int else null)
-                    ?: (args?.getOrNull(1) as? Int)
-                    ?: 0
-                "getLong" -> (if (key != null) prefStore[key] as? Long else null)
-                    ?: (args?.getOrNull(1) as? Long)
-                    ?: 0L
-                "contains" -> key != null && prefStore.containsKey(key)
+                "getString" -> args?.getOrNull(1) ?: "VINYL"
+                "getBoolean" -> (args?.getOrNull(1) as? Boolean) ?: false
+                "getFloat" -> (args?.getOrNull(1) as? Float) ?: 1.0f
+                "getInt" -> (args?.getOrNull(1) as? Int) ?: 0
+                "getLong" -> (args?.getOrNull(1) as? Long) ?: 0L
+                "contains" -> false
                 "edit" -> editorProxy
                 else -> null
             }
@@ -350,85 +317,6 @@ class SongPlaybackSwitchTest {
         assertEquals("第二首歌", state.currentSong?.title)
         assertEquals(1, state.currentIndex)
         assertEquals("第二首歌歌词 第一行", state.currentLyric.lines.firstOrNull()?.text)
-    }
-
-    @Test
-    fun testCopyrightUnavailableTrackAutoSkipsToNextPlayableWithFriendlyToast() = runTest(testDispatcher) {
-        viewModel.autoSkipDelayMs = 20L
-        val unavailableSong = Song(
-            id = "song_no_copyright",
-            hash = "hash_no_copyright_403",
-            title = "无版权歌曲",
-            artist = "歌手X",
-            durationMs = 210_000L,
-            availableQualities = listOf(AudioQuality.STANDARD)
-        )
-        val queue = listOf(song1, unavailableSong, song3)
-        viewModel.playSong(unavailableSong, queue)
-        var retries = 0
-        while (viewModel.uiState.value.currentSong?.id != "song_3" && retries < 40) {
-            Thread.sleep(25)
-            testScheduler.advanceTimeBy(100L)
-            testScheduler.advanceUntilIdle()
-            retries++
-        }
-
-        val state = viewModel.uiState.value
-        assertEquals("无版权曲目应自动跳过并起播下一首可播歌曲", "song_3", state.currentSong?.id)
-        assertEquals(2, state.currentIndex)
-        assertEquals("song_3", fakePlayerHolder.currentMediaItem?.mediaId)
-        assertTrue(
-            "跳过提示应清晰告知用户已自动跳过无版权曲目: ${state.toastMessage}",
-            state.toastMessage?.contains("已自动跳过") == true
-        )
-    }
-
-    @Test
-    fun testAllUnavailableTracksStopSafelyWithoutInfiniteLoop() = runTest(testDispatcher) {
-        viewModel.autoSkipDelayMs = 20L
-        val bad1 = Song(id = "bad_1", hash = "bad_hash_1", title = "不可播1", artist = "A", durationMs = 180_000L)
-        val bad2 = Song(id = "bad_2", hash = "bad_hash_2", title = "不可播2", artist = "B", durationMs = 180_000L)
-        viewModel.playSong(bad1, listOf(bad1, bad2))
-        var retries = 0
-        while ((viewModel.uiState.value.loading || viewModel.uiState.value.error == null) && retries < 60) {
-            Thread.sleep(25)
-            testScheduler.advanceTimeBy(100L)
-            testScheduler.advanceUntilIdle()
-            retries++
-        }
-
-        val state = viewModel.uiState.value
-        assertFalse("队列全部不可播时必须触发防死循环熔断停止加载", state.loading)
-        assertFalse("队列全部不可播时必须停止播放", state.isPlaying)
-        val msg = state.toastMessage ?: state.error.orEmpty()
-        assertTrue(
-            "全部不可播时应给出友好收敛提示: $msg",
-            msg.contains("暂无版权") || msg.contains("无法播放")
-        )
-    }
-
-    @Test
-    fun testShuffleModeSkipToPreviousBacktracksVisitedHistoryStack() = runTest(testDispatcher) {
-        val queue = listOf(song1, song2, song3)
-        viewModel.playSong(song1, queue)
-        testScheduler.advanceUntilIdle()
-
-        // 切到随机播放（REPEAT_ALL -> REPEAT_ONE -> SHUFFLE）
-        viewModel.cyclePlayMode()
-        viewModel.cyclePlayMode()
-        assertEquals(PlayMode.SHUFFLE, viewModel.uiState.value.playMode)
-
-        // 随机切下一首（记录 song1 入栈）
-        viewModel.skipToNext()
-        testScheduler.advanceUntilIdle()
-        val secondPlayedId = viewModel.uiState.value.currentSong?.id
-        assertNotNull(secondPlayedId)
-        assertNotEquals("随机切下一首不应原地重复", "song_1", secondPlayedId)
-
-        // 点击上一首必须回溯到真正听过的上一首 song1
-        viewModel.skipToPrevious()
-        testScheduler.advanceUntilIdle()
-        assertEquals("随机模式下点上一首必须精准回溯刚才听过的歌曲", "song_1", viewModel.uiState.value.currentSong?.id)
     }
 
     @Test
@@ -854,314 +742,6 @@ class SongPlaybackSwitchTest {
         assertEquals(0, fakePlayerHolder.setMediaItemCalls)
     }
 
-    @Test
-    fun testStartupAutoPlay_WarmLaunchWithPausedSurvivingService_FreshUrlResumesDirectly() = runTest(testDispatcher) {
-        // 模拟按返回退出后主界面重建，但后台 PlaybackService 仍存活于 PAUSED 状态且链接仍在 15 分钟有效期内
-        viewModel.setAutoPlayOnStartup(true)
-        viewModel.hasTriggeredStartupAutoPlay = false
-        val userScopeKey = viewModel.currentUser ?: "guest"
-        viewModel.prefs.edit()
-            .putString("saved_last_resolved_song_id_$userScopeKey", song1.id)
-            .putLong("saved_last_resolved_at_ms_$userScopeKey", System.currentTimeMillis() - 60_000L)
-            .commit()
-
-        fakePlayerHolder.mediaItems.clear()
-        fakePlayerHolder.mediaItems.add(MediaItem.Builder().setMediaId(song1.id).setUri("https://cdn.example/1.flac").build())
-        fakePlayerHolder.currentMediaItemIndex = 0
-        fakePlayerHolder.playbackState = Player.STATE_READY
-        fakePlayerHolder.isPlaying = false
-        fakePlayerHolder.playWhenReady = false
-        fakePlayerHolder.currentPosition = 74_500L
-
-        viewModel.mutableState.value = viewModel.mutableState.value.copy(
-            currentSong = song1,
-            playlistQueue = listOf(song1, song2),
-            currentIndex = 0,
-            currentPositionMs = 74_500L,
-            isPlaying = false
-        )
-
-        viewModel.scheduleStartupAutoPlayIfEligible()
-        testScheduler.advanceUntilIdle()
-
-        assertTrue("暖重开且后台服务仍存活于 PAUSED 时必须自动续播", fakePlayerHolder.isPlaying)
-        assertEquals("防盗链链接仍有效时应零网络直接 play() 无需重建 MediaItem", 0, fakePlayerHolder.setMediaItemCalls)
-        assertEquals(74_500L, fakePlayerHolder.currentPosition)
-    }
-
-    @Test
-    fun testStartupAutoPlay_WarmLaunchAfterLongIdle_ExpiredUrlReResolvesCleanly() = runTest(testDispatcher) {
-        // 模拟长时间静置（2 小时后）暖重开：后台 Service 残留已过期防盗链 URL 的媒体项
-        viewModel.setAutoPlayOnStartup(true)
-        viewModel.hasTriggeredStartupAutoPlay = false
-        val userScopeKey = viewModel.currentUser ?: "guest"
-        viewModel.prefs.edit()
-            .putString("saved_last_resolved_song_id_$userScopeKey", song1.id)
-            .putLong("saved_last_resolved_at_ms_$userScopeKey", System.currentTimeMillis() - 2L * 60L * 60L * 1000L)
-            .commit()
-
-        fakePlayerHolder.mediaItems.clear()
-        fakePlayerHolder.mediaItems.add(MediaItem.Builder().setMediaId(song1.id).setUri("https://cdn.example/expired.flac").build())
-        fakePlayerHolder.currentMediaItemIndex = 0
-        fakePlayerHolder.playbackState = Player.STATE_READY
-        fakePlayerHolder.isPlaying = false
-        fakePlayerHolder.playWhenReady = false
-        fakePlayerHolder.currentPosition = 88_000L
-
-        viewModel.mutableState.value = viewModel.mutableState.value.copy(
-            currentSong = song1,
-            playlistQueue = listOf(song1, song2),
-            currentIndex = 0,
-            currentPositionMs = 88_000L,
-            isPlaying = false
-        )
-
-        viewModel.scheduleStartupAutoPlayIfEligible()
-        testScheduler.advanceUntilIdle()
-
-        assertTrue("长时间静置暖重开应自动重解析并恢复播放", fakePlayerHolder.isPlaying)
-        assertEquals("超过 15 分钟防盗链窗口后必须重新解析新直链而非复用过期 URL", 1, fakePlayerHolder.setMediaItemCalls)
-        assertEquals(88_000L, fakePlayerHolder.currentPosition)
-    }
-
-    @Test
-    fun testTogglePlayPause_IdleOrExpiredUrlAfterLongPause_ReResolvesInsteadOfStalling() = runTest(testDispatcher) {
-        // 模拟长时间暂停或任务卡片停止后进入 STATE_IDLE，手动点击播放按钮必须自动重解析新链接并续播
-        val userScopeKey = viewModel.currentUser ?: "guest"
-        viewModel.prefs.edit()
-            .putString("saved_last_resolved_song_id_$userScopeKey", song1.id)
-            .putLong("saved_last_resolved_at_ms_$userScopeKey", System.currentTimeMillis() - 3L * 60L * 60L * 1000L)
-            .commit()
-
-        fakePlayerHolder.mediaItems.clear()
-        fakePlayerHolder.mediaItems.add(MediaItem.Builder().setMediaId(song1.id).setUri("https://cdn.example/stale.flac").build())
-        fakePlayerHolder.currentMediaItemIndex = 0
-        fakePlayerHolder.playbackState = Player.STATE_IDLE
-        fakePlayerHolder.isPlaying = false
-        fakePlayerHolder.playWhenReady = false
-        fakePlayerHolder.currentPosition = 63_000L
-
-        viewModel.mutableState.value = viewModel.mutableState.value.copy(
-            currentSong = song1,
-            playlistQueue = listOf(song1, song2),
-            currentIndex = 0,
-            currentPositionMs = 63_000L,
-            isPlaying = false,
-            loading = false
-        )
-
-        viewModel.togglePlayPause()
-        testScheduler.advanceUntilIdle()
-
-        assertTrue("STATE_IDLE 或过期链接下点击播放应成功重解析并起播", fakePlayerHolder.isPlaying)
-        assertEquals(1, fakePlayerHolder.setMediaItemCalls)
-        assertEquals(63_000L, fakePlayerHolder.currentPosition)
-    }
-
-    @Test
-    fun testStartupAutoPlay_CrossfadeEnabledDoesNotSlapVolumeDownAtTrackStart() = runTest(testDispatcher) {
-        viewModel.setCrossfadeSeconds(4)
-        viewModel.playSong(song1, listOf(song1, song2), seekToPositionMs = 200L, isStartupAutoResume = true)
-        testScheduler.advanceUntilIdle()
-
-        fakePlayerHolder.playbackState = Player.STATE_READY
-        fakePlayerHolder.isPlaying = true
-        fakePlayerHolder.currentPosition = 200L
-        fakePlayerHolder.duration = 210_000L
-        fakePlayerHolder.volume = 1.0f
-
-        viewModel.syncPlayer()
-        assertEquals("冷启动自动续播开头 1.5s 不应被交叉淡入逻辑一巴掌把音量打低至 0.35f", 1.0f, fakePlayerHolder.volume, 0.01f)
-    }
-
-    @Test
-    fun testStartupAutoPlay_TrialFreePartSeekBeyond55sClampsToZeroInsteadOfSkipping() = runTest(testDispatcher) {
-        val trialTransport = object : KugouTransport {
-            override suspend fun call(
-                path: String,
-                session: KugouSession?,
-                query: Map<String, String>,
-                body: JsonObject?,
-                host: String,
-                method: String,
-                web: Boolean,
-                headers: Map<String, String>,
-                device: DeviceIdentity?
-            ): ApiResponse {
-                if (path.contains("priv_url") || path.contains("/v5/url") || path.contains("/i/v2/") || path.contains("index.php")) {
-                    return ApiResponse(
-                        JsonObject().apply {
-                            addProperty("url", "https://cdn.example/trial_60s.mp3")
-                            addProperty("bitRate", 128)
-                            addProperty("fileSize", 960_000L)
-                            addProperty("extName", "mp3")
-                            addProperty("is_free_part", 1)
-                            addProperty("priv_status", 0)
-                        }
-                    )
-                }
-                return ApiResponse(JsonObject())
-            }
-        }
-        val trialStore = TestSessionStore()
-        val trialAuth = AuthRepository(trialTransport, trialStore)
-        val trialAccounts = AccountRepository(trialStore, trialAuth, trialTransport)
-        trialAccounts.select("user_1")
-        val trialMusic = MusicApiRepository(trialTransport, trialAccounts) { trialStore.device() }
-        VipManager.initializeForTest(
-            accounts = trialAccounts,
-            auth = trialAuth,
-            vip = VipRepository(trialTransport, trialAccounts, VerificationCoordinator(trialTransport)),
-            verification = VerificationCoordinator(trialTransport),
-            music = trialMusic,
-            lyric = VipManager.lyric,
-            history = VipManager.history
-        )
-
-        val trialSong = Song(
-            id = "trial_song_1",
-            hash = "trial_hash_1",
-            title = "VIP试听曲",
-            artist = "测试歌手",
-            durationMs = 240_000L,
-            availableQualities = listOf(AudioQuality.STANDARD)
-        )
-
-        viewModel.playSong(trialSong, listOf(trialSong, song2), seekToPositionMs = 142_000L, isStartupAutoResume = true)
-        val deadlineMs = System.currentTimeMillis() + 3_000L
-        while (viewModel.resolveJob?.isActive == true && System.currentTimeMillis() < deadlineMs) {
-            testScheduler.advanceUntilIdle()
-            Thread.sleep(10L)
-        }
-        testScheduler.advanceUntilIdle()
-
-        assertTrue("试听片段应安全起播而非越界直接 STATE_ENDED", fakePlayerHolder.isPlaying)
-        assertEquals("60s 试听流断点 >= 55s 时应自动归零从头播，杜绝越界误切下一首", 0L, fakePlayerHolder.currentPosition)
-        assertEquals("trial_song_1", fakePlayerHolder.currentMediaItem?.mediaId)
-    }
-
-    @Test
-    fun testStartupAutoPlay_TransientNetworkIoExceptionRetriesAndRecoversWithoutFalseCopyrightSkip() = runTest(testDispatcher) {
-        // 模拟长时间息屏唤醒瞬间 Wi-Fi 刚重连：第 1 轮全部直连/回退请求均抛 IOException，第 2 轮网络恢复正常返回音频直链
-        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
-        val flakyTransport = object : KugouTransport {
-            override suspend fun call(
-                path: String,
-                session: KugouSession?,
-                query: Map<String, String>,
-                body: JsonObject?,
-                host: String,
-                method: String,
-                web: Boolean,
-                headers: Map<String, String>,
-                device: DeviceIdentity?
-            ): ApiResponse {
-                if (path.contains("priv_url") || path.contains("/v5/url") || path.contains("/i/v2/") || path.contains("index.php")) {
-                    if (attempts.getAndIncrement() < 9) {
-                        throw java.io.IOException("Simulated cold-wake DNS/Socket timeout")
-                    }
-                    return ApiResponse(
-                        JsonObject().apply {
-                            addProperty("url", "https://cdn.example/recovered_after_wake.flac")
-                            addProperty("bitRate", 920)
-                            addProperty("fileSize", 24_000_000L)
-                            addProperty("extName", "flac")
-                        }
-                    )
-                }
-                return ApiResponse(JsonObject())
-            }
-        }
-        val flakyStore = TestSessionStore()
-        val flakyAuth = AuthRepository(flakyTransport, flakyStore)
-        val flakyAccounts = AccountRepository(flakyStore, flakyAuth, flakyTransport)
-        flakyAccounts.select("user_1")
-        val flakyMusic = MusicApiRepository(flakyTransport, flakyAccounts) { flakyStore.device() }
-        VipManager.initializeForTest(
-            accounts = flakyAccounts,
-            auth = flakyAuth,
-            vip = VipRepository(flakyTransport, flakyAccounts, VerificationCoordinator(flakyTransport)),
-            verification = VerificationCoordinator(flakyTransport),
-            music = flakyMusic,
-            lyric = VipManager.lyric,
-            history = VipManager.history
-        )
-
-        val wakeSong = Song(
-            id = "wake_song_1",
-            hash = "wake_hash_1",
-            title = "唤醒重连曲",
-            artist = "测试歌手",
-            durationMs = 210_000L,
-            availableQualities = listOf(AudioQuality.STANDARD)
-        )
-        viewModel.startupNetworkRetryDelaysMs = listOf(10L, 20L)
-        viewModel.playSong(wakeSong, listOf(wakeSong, song2), seekToPositionMs = 30_000L, isStartupAutoResume = true)
-        val deadlineMs = System.currentTimeMillis() + 3_000L
-        while (viewModel.resolveJob?.isActive == true && System.currentTimeMillis() < deadlineMs) {
-            testScheduler.advanceUntilIdle()
-            Thread.sleep(10L)
-        }
-        testScheduler.advanceUntilIdle()
-
-        assertTrue("冷启动遇瞬态网络异常应在静默重试后成功起播", fakePlayerHolder.isPlaying)
-        assertEquals("绝不应把瞬态网络异常误判为无版权并跳过原曲", "wake_song_1", fakePlayerHolder.currentMediaItem?.mediaId)
-        assertEquals(30_000L, fakePlayerHolder.currentPosition)
-        assertEquals(0, viewModel.consecutiveAutoSkipCount)
-    }
-
-    @Test
-    fun testPureNetworkPlaybackExceptionDoesNotAutoSkipAndManualPauseCancelsPendingAutoSkip() = runTest(testDispatcher) {
-        viewModel.autoSkipDelayMs = 500L
-        val queue = listOf(song1, song2)
-        viewModel.playSong(song1, queue)
-        testScheduler.advanceUntilIdle()
-        assertEquals("song_1", viewModel.uiState.value.currentSong?.id)
-
-        // 1. 纯断网 PlaybackException（ERROR_CODE_IO_NETWORK_CONNECTION_FAILED）不应触发自动连跳
-        val netErr = androidx.media3.common.PlaybackException(
-            "Source error",
-            java.net.UnknownHostException("Unable to resolve host"),
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-        )
-        assertTrue("应精准识别为纯网络异常", viewModel.isPureNetworkConnectivityError(netErr))
-        assertEquals("当前网络不稳定，请检查网络后重试", viewModel.formatFriendlyPlaybackError(netErr))
-        // 首次 onPlayerError 会原地重试 song1；二次同类网络错误必须停播提示而非自动跳过到 song2
-        viewModel.listener.onPlayerError(netErr)
-        testScheduler.advanceUntilIdle()
-        viewModel.listener.onPlayerError(netErr)
-        testScheduler.advanceTimeBy(1_000L)
-        testScheduler.advanceUntilIdle()
-        assertEquals("纯网络中断时必须停留在当前歌曲，绝不可连跳下一首", "song_1", viewModel.uiState.value.currentSong?.id)
-        assertEquals("当前网络不稳定，请检查网络后重试", viewModel.uiState.value.error)
-        assertEquals(0, viewModel.consecutiveAutoSkipCount)
-
-        // 2. 无版权触发待执行的自动跳过时，用户点击 togglePlayPause() 必须立即取消自动跳过
-        val noCopyrightSong = Song(
-            id = "song_nc_cancel",
-            hash = "hash_nc_cancel",
-            title = "无版权待取消",
-            artist = "歌手Z",
-            durationMs = 180_000L,
-            copyrightUnavailable = true
-        )
-        viewModel.playSong(noCopyrightSong, listOf(noCopyrightSong, song2))
-        var waitTicks = 0
-        while (viewModel.autoSkipJob?.isActive != true && waitTicks < 40) {
-            Thread.sleep(15)
-            testScheduler.advanceTimeBy(10L)
-            waitTicks++
-        }
-        assertTrue("无版权歌曲应已排入待执行自动跳过任务", viewModel.autoSkipJob?.isActive == true)
-
-        viewModel.togglePlayPause()
-        testScheduler.advanceTimeBy(1_500L)
-        testScheduler.advanceUntilIdle()
-        assertFalse("点击暂停后自动跳过任务必须被取消", viewModel.autoSkipJob?.isActive == true)
-        assertEquals("取消自动跳过后绝不能切到下一首", "song_nc_cancel", viewModel.uiState.value.currentSong?.id)
-        assertEquals(0, viewModel.consecutiveAutoSkipCount)
-    }
-
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"
@@ -1195,7 +775,6 @@ class SongPlaybackSwitchTest {
         var duration = 200_000L
         var bufferedPosition = 0L
         var repeatMode = Player.REPEAT_MODE_OFF
-        var volume = 1.0f
         var setMediaItemCalls = 0
         val listeners = mutableListOf<Player.Listener>()
 
@@ -1224,11 +803,6 @@ class SongPlaybackSwitchTest {
                 "getRepeatMode" -> repeatMode
                 "setRepeatMode" -> {
                     repeatMode = args[0] as Int
-                    null
-                }
-                "getVolume" -> volume
-                "setVolume" -> {
-                    volume = args[0] as Float
                     null
                 }
                 "play" -> {

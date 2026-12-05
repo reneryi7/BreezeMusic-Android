@@ -75,7 +75,6 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.softCardClickable
-import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricAlignment
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
@@ -496,9 +495,9 @@ fun NowPlayingSheet(
         onDispose {}
     }
 
-    // 播放页全场景屏幕常亮控制（竖屏封面页、全屏歌词页、横屏播放页均生效，暂停/遮挡/离页自动释放）
-    DisposableEffect(isPlayerRenderActive, lyricKeepScreenOn, isPlaying) {
-        val keepOn = isPlayerRenderActive && lyricKeepScreenOn && isPlaying
+    // 歌词页与横屏页屏幕常亮控制
+    DisposableEffect(showLyricView, effectiveLandscape, lyricKeepScreenOn, isPlaying) {
+        val keepOn = (showLyricView || effectiveLandscape) && lyricKeepScreenOn && isPlaying
         view.keepScreenOn = keepOn
         onDispose {
             view.keepScreenOn = false
@@ -662,19 +661,17 @@ fun NowPlayingSheet(
         label = "activeTertiaryAccent"
     )
 
-    // 将播放页当前目标封面主色（仅在目标色或歌曲变化时触发 1 次，杜绝 700ms 颜色渐变期触发 80+ 次 StateFlow 刷新）同步至桌面歌词
-    val targetDesktopPrimary = remember(extractedPalette.dominantAccent, dynamicCoverAccentEnabled) {
-        (if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary)
-            .readableOnDarkSurface(minLuminance = 0.46f)
+    // 将播放页当前实时计算的封面随动可读高亮色（受 dynamicCoverAccentEnabled 统一约束）同步至桌面歌词
+    val syncedDesktopPrimary = remember(activeAccentColor) {
+        activeAccentColor.readableOnDarkSurface(minLuminance = 0.46f)
     }
-    val targetDesktopSecondary = remember(extractedPalette.secondaryAccent, dynamicCoverAccentEnabled) {
-        (if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent)
-            .readableOnDarkSurface(minLuminance = 0.50f)
+    val syncedDesktopSecondary = remember(activeSecondaryAccent) {
+        activeSecondaryAccent.readableOnDarkSurface(minLuminance = 0.50f)
     }
-    LaunchedEffect(targetDesktopPrimary, targetDesktopSecondary, song.coverUrl, dynamicCoverAccentEnabled) {
+    LaunchedEffect(syncedDesktopPrimary, syncedDesktopSecondary, song.coverUrl, dynamicCoverAccentEnabled) {
         SystemLyricBridge.updateDynamicCoverColors(
-            primaryHex = targetDesktopPrimary.toArgb().toLong() and 0xFFFFFFFFL,
-            secondaryHex = targetDesktopSecondary.toArgb().toLong() and 0xFFFFFFFFL,
+            primaryHex = syncedDesktopPrimary.toArgb().toLong() and 0xFFFFFFFFL,
+            secondaryHex = syncedDesktopSecondary.toArgb().toLong() and 0xFFFFFFFFL,
             coverUrl = song.coverUrl
         )
     }
@@ -940,11 +937,6 @@ fun NowPlayingSheet(
                         climaxUnlocked = climaxUnlockedForCurrentSong,
                         sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
                         sleepRemainingSec = sleepTimerRemainingSec,
-                        desktopLyricLocked = systemLyricState.floatingCapsuleEnabled && systemLyricState.floatingCapsuleLocked,
-                        onUnlockDesktopLyric = {
-                            SystemLyricBridge.setFloatingCapsuleLocked(false)
-                            Toast.makeText(context, "桌面歌词已解锁", Toast.LENGTH_SHORT).show()
-                        },
                         onBackOrDismiss = {
                             if (showLyricView) {
                                 showLyricView = false
@@ -965,15 +957,7 @@ fun NowPlayingSheet(
                         },
                         onOpenSleepTimer = { showSleepTimerDialog = true },
                         onOpenCarControl = { showCarQuickControlSheet = true },
-                        onShareClick = { showShareSongSheet = true },
-                        onArtistClick = {
-                            val artistNames = parseSongArtistNames(song.artist)
-                            if (artistNames.size >= 2) {
-                                showArtistPickerDialog = true
-                            } else {
-                                onOpenArtist(song)
-                            }
-                        }
+                        onShareClick = { showShareSongSheet = true }
                     )
                 }
 
@@ -1422,15 +1406,12 @@ private fun RedesignedTopHeaderBar(
     climaxUnlocked: Boolean,
     sleepActive: Boolean,
     sleepRemainingSec: Long,
-    desktopLyricLocked: Boolean = false,
-    onUnlockDesktopLyric: () -> Unit = {},
     onBackOrDismiss: () -> Unit,
     onQualityClick: () -> Unit,
     onUnlockFullTrack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenCarControl: (() -> Unit)? = null,
-    onShareClick: () -> Unit = {},
-    onArtistClick: (() -> Unit)? = null
+    onShareClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsState()
@@ -1558,37 +1539,18 @@ private fun RedesignedTopHeaderBar(
             },
             label = "headerSongArtistTransition"
         ) { displayArtist ->
-            val canOpenArtist = onArtistClick != null && artist.isNotBlank()
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .padding(horizontal = 40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .then(if (canOpenArtist) Modifier.softClickable { onArtistClick?.invoke() } else Modifier)
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = displayArtist,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = Color.White.copy(alpha = 0.74f),
-                        fontSize = if (isLargeScreen) 15.5.sp else 13.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (canOpenArtist) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "查看歌手",
-                        tint = Color.White.copy(alpha = 0.56f),
-                        modifier = Modifier.size(if (isLargeScreen) 16.dp else 14.dp)
-                    )
-                }
-            }
+            Text(
+                text = displayArtist,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = if (isLargeScreen) 15.5.sp else 13.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 40.dp)
+            )
         }
 
         AnimatedVisibility(
@@ -1709,16 +1671,14 @@ private fun RedesignedTopHeaderBar(
                         )
                     ) {
                         Text(
-                            text = if (sleepActive) "副歌·听整首" else "副歌速刷 · 听整首",
+                            text = "副歌速刷 · 听整首",
                             color = VipGold,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
-                }
-                if (sleepActive) {
+                } else if (sleepActive) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -1733,49 +1693,10 @@ private fun RedesignedTopHeaderBar(
                             color = ConceptPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = desktopLyricLocked,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(140))
-        ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = ConceptCyanAccent.copy(alpha = 0.22f),
-                modifier = Modifier
-                    .padding(top = 5.dp)
-                    .softCardClickable(
-                        shape = RoundedCornerShape(999.dp),
-                        onClick = onUnlockDesktopLyric
-                    )
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LockOpen,
-                        contentDescription = "解除桌面歌词锁定",
-                        tint = ConceptCyanAccent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "桌面歌词已锁定 · 解除锁定",
-                        color = ConceptCyanAccent,
-                        fontSize = 10.8.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
             }
         }

@@ -80,20 +80,24 @@ enum class SettingsCategory(
         subtitle = "蝰蛇调音 · 默认音质 · 切歌过渡"
     ),
     PLAYBACK_CONTROL(
-        title = "播放与外设",
-        subtitle = "多应用出声 · 耳机线控 · 启动续播"
+        title = "外设与播放控制",
+        subtitle = "多应用混音 · 耳机线控 · 启动续播"
     ),
     CAR_INTERCONNECT(
-        title = "车载模式",
-        subtitle = "上车自动开启 · 座舱音效 · 蓝牙识别"
+        title = "车载互联与座舱声学",
+        subtitle = "主驾皇帝位 · 导航闪避 · 中控蓝牙歌词"
     ),
     RECOMMENDATION_PREFERENCE(
-        title = "推荐偏好",
-        subtitle = "推荐模式 · 语种曲风 · 屏蔽与听歌画像"
+        title = "偏好设置",
+        subtitle = "推荐模式 · 语种曲风强度 · 屏蔽与本地画像"
     ),
     LYRICS(
-        title = "歌词设置",
-        subtitle = "字号排版 · 播放页常亮 · 蓝牙校准"
+        title = "歌词显示设置",
+        subtitle = "字号排版 · 景深虚化 · 蓝牙校准"
+    ),
+    SPEED_SLEEP(
+        title = "倍速与睡眠定时",
+        subtitle = "倍速升降调 · 睡眠定时自动停止"
     ),
     STORAGE(
         title = "存储与缓存",
@@ -107,9 +111,13 @@ enum class SettingsCategory(
         title = "权限管理",
         subtitle = "透明用途说明 · 独立自主开关"
     ),
+    FEEDBACK(
+        title = "问题反馈与建议",
+        subtitle = "Issue 规范示例 · 一键复制环境"
+    ),
     ABOUT(
         title = "关于微风音乐",
-        subtitle = "版本更新 · 更新日志 · 问题反馈"
+        subtitle = "版本检查更新 · 更新日志 · 开源声明"
     )
 }
 
@@ -134,13 +142,22 @@ fun SettingsScreen(
     val lyricWordByWord = uiState.lyricWordByWord
     val lyricBlurEnabled = uiState.lyricBlurEnabled
     val lyricKeepScreenOn = uiState.lyricKeepScreenOn
+    val playbackSpeed = uiState.playbackSpeed
+    val playbackPitch = uiState.playbackPitch
+    val linkPitchToSpeed = uiState.linkPitchToSpeed
+    val sleepTimerRemainingSec = uiState.sleepTimerRemainingSec
+    val sleepStopAfterCurrentSong = uiState.sleepStopAfterCurrentSong
+    val sleepPendingStopAtTrackEnd = uiState.sleepPendingStopAtTrackEnd
+    val climaxModeEnabled = uiState.climaxModeEnabled
     val crossfadeSeconds = uiState.crossfadeSeconds
     val volumeNormalization = uiState.volumeNormalization
     val wifiOnlyLossless = uiState.wifiOnlyLossless
     val pauseOnHeadsetDisconnect = uiState.pauseOnHeadsetDisconnect
+    val allowPlayWithOtherApps = uiState.allowPlayWithOtherApps
     val audioFocusMode = uiState.audioFocusMode
     val wiredHeadsetControlEnabled = uiState.wiredHeadsetControlEnabled
     val swapHeadsetDoubleTripleClick = uiState.swapHeadsetDoubleTripleClick
+    val headsetClickSensitivity = uiState.headsetClickSensitivity
     val autoPlayOnHeadsetConnect = uiState.autoPlayOnHeadsetConnect
     val autoPlayOnWiredConnect = uiState.autoPlayOnWiredConnect
     val autoPlayOnBluetoothConnect = uiState.autoPlayOnBluetoothConnect
@@ -167,6 +184,7 @@ fun SettingsScreen(
     var recBlacklistExpanded by rememberSaveable { mutableStateOf(false) }
     var showResetImplicitDialog by remember { mutableStateOf(false) }
 
+    var batteryWhitelisted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var systemPermissionRefreshTick by remember { mutableIntStateOf(0) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
     LaunchedEffect(context) {
@@ -180,6 +198,7 @@ fun SettingsScreen(
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                batteryWhitelisted = isIgnoringBatteryOptimizations(context)
                 activeWidgetCount = com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context)
                 systemPermissionRefreshTick += 1
             }
@@ -193,14 +212,12 @@ fun SettingsScreen(
 
     var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     var showChangelogSubPage by rememberSaveable { mutableStateOf(false) }
-    var showFeedbackSubPage by rememberSaveable { mutableStateOf(false) }
     var showDownloadHistorySubPage by rememberSaveable { mutableStateOf(false) }
     var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsState()
     LaunchedEffect(pendingWidgetStudioRequest) {
         val req = pendingWidgetStudioRequest ?: return@LaunchedEffect
         showChangelogSubPage = false
-        showFeedbackSubPage = false
         showDownloadHistorySubPage = false
         activeCategoryName = SettingsCategory.WIDGETS.name
         requestedWidgetStudioSizeName = req.second
@@ -219,18 +236,17 @@ fun SettingsScreen(
         }
     }
 
-    // 处于更新日志、问题反馈、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层
+    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（平板左右分栏模式下仅对三级子页拦截返回，且受全局浮层门控）
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(
         enabled = !isCoveredByGlobalOverlay && if (isMasterDetail) {
-            showChangelogSubPage || showFeedbackSubPage || showDownloadHistorySubPage
+            showChangelogSubPage || showDownloadHistorySubPage
         } else {
-            activeCategory != null || showChangelogSubPage || showFeedbackSubPage || showDownloadHistorySubPage
+            activeCategory != null || showChangelogSubPage || showDownloadHistorySubPage
         }
     ) {
         when {
             showChangelogSubPage -> showChangelogSubPage = false
-            showFeedbackSubPage -> showFeedbackSubPage = false
             showDownloadHistorySubPage -> showDownloadHistorySubPage = false
             else -> activeCategoryName = null
         }
@@ -242,11 +258,18 @@ fun SettingsScreen(
         }
     }
 
+    val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
+    val sleepStatusText = when {
+        sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
+        sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
+        else -> "定时未开启"
+    }
+
     val masterListState = rememberLazyListState()
     val detailListState = rememberLazyListState()
-    val isSettingsTopBarScrolled by remember(isMasterDetail, activeCategoryName, showChangelogSubPage, showFeedbackSubPage, showDownloadHistorySubPage) {
+    val isSettingsTopBarScrolled by remember(isMasterDetail, activeCategoryName, showChangelogSubPage, showDownloadHistorySubPage) {
         derivedStateOf {
-            if (!isMasterDetail && activeCategoryName == null && !showChangelogSubPage && !showFeedbackSubPage && !showDownloadHistorySubPage) {
+            if (!isMasterDetail && activeCategoryName == null && !showChangelogSubPage && !showDownloadHistorySubPage) {
                 masterListState.canScrollBackward
             } else {
                 detailListState.canScrollBackward || (isMasterDetail && masterListState.canScrollBackward)
@@ -265,7 +288,6 @@ fun SettingsScreen(
                         Text(
                             text = when {
                                 showChangelogSubPage -> "更新日志"
-                                showFeedbackSubPage -> "问题反馈与建议"
                                 showDownloadHistorySubPage -> "最近下载记录"
                                 isMasterDetail -> "设置 · ${effectiveMasterDetailCategory.title}"
                                 activeCategory != null -> activeCategory.title
@@ -284,7 +306,6 @@ fun SettingsScreen(
                             onClick = {
                                 when {
                                     showChangelogSubPage -> showChangelogSubPage = false
-                                    showFeedbackSubPage -> showFeedbackSubPage = false
                                     showDownloadHistorySubPage -> showDownloadHistorySubPage = false
                                     !isMasterDetail && activeCategory != null -> activeCategoryName = null
                                     else -> onBackClick()
@@ -307,7 +328,6 @@ fun SettingsScreen(
         ) { innerPadding ->
             val selectCategoryAction: (SettingsCategory) -> Unit = { cat ->
                 showChangelogSubPage = false
-                showFeedbackSubPage = false
                 showDownloadHistorySubPage = false
                 activeCategoryName = cat.name
             }
@@ -390,16 +410,11 @@ fun SettingsScreen(
                         )
                     }
                     item {
-                        val focusBrief = when (audioFocusMode) {
-                            AudioFocusMode.EXCLUSIVE -> "自动暂停"
-                            AudioFocusMode.DUCK -> "压低当背景音"
-                            AudioFocusMode.MIX -> "始终同时播"
-                        }
                         SettingsMenuEntryCard(
                             category = SettingsCategory.PLAYBACK_CONTROL,
                             icon = Icons.Rounded.Headphones,
                             accentColor = ConceptCoralAccent,
-                            statusText = focusBrief,
+                            statusText = audioFocusMode.label,
                             selected = highlightedCat == SettingsCategory.PLAYBACK_CONTROL,
                             onClick = { selectCategoryAction(SettingsCategory.PLAYBACK_CONTROL) }
                         )
@@ -409,8 +424,8 @@ fun SettingsScreen(
                             val carStatus = when {
                                 carInterconnectState.isCarModeActive -> carInterconnectState.cabinAcousticMode.shortBadge
                                 !carInterconnectState.featureEnabled -> "已关闭"
-                                carInterconnectState.activeBluetoothCategory != null -> carInterconnectState.activeBluetoothCategory!!.shortLabel
-                                else -> "自动识别"
+                                carInterconnectState.confirmedCarCount > 0 -> "已绑${carInterconnectState.confirmedCarCount}台"
+                                else -> "座舱就绪"
                             }
                             SettingsMenuEntryCard(
                                 category = SettingsCategory.CAR_INTERCONNECT,
@@ -421,6 +436,26 @@ fun SettingsScreen(
                                 onClick = { selectCategoryAction(SettingsCategory.CAR_INTERCONNECT) }
                             )
                         }
+                    }
+                    item {
+                        val speedPitchStatus = when {
+                            isSleepActive -> sleepStatusText
+                            kotlin.math.abs(playbackPitch - 1.0f) > 0.01f -> String.format(
+                                Locale.getDefault(),
+                                "%.2fx · 调%.2f",
+                                playbackSpeed,
+                                playbackPitch
+                            )
+                            else -> "${String.format(Locale.getDefault(), "%.2f", playbackSpeed)}x"
+                        }
+                        SettingsMenuEntryCard(
+                            category = SettingsCategory.SPEED_SLEEP,
+                            icon = Icons.Rounded.Speed,
+                            accentColor = ConceptPrimary,
+                            statusText = speedPitchStatus,
+                            selected = highlightedCat == SettingsCategory.SPEED_SLEEP,
+                            onClick = { selectCategoryAction(SettingsCategory.SPEED_SLEEP) }
+                        )
                     }
 
                     item {
@@ -450,15 +485,25 @@ fun SettingsScreen(
                         }
                     }
                     item {
-                        val coreDisabledCnt = com.concept.music.service.AppPermissionType.entries
-                            .count { it != com.concept.music.service.AppPermissionType.MUSIC_DOWNLOAD && !permissionState.isEnabled(it) }
+                        val permEnabledCnt = permissionState.enabledCount
+                        val permTotalCnt = permissionState.totalCount
                         SettingsMenuEntryCard(
                             category = SettingsCategory.PERMISSIONS,
                             icon = Icons.Rounded.VerifiedUser,
                             accentColor = ConceptMintAccent,
-                            statusText = if (coreDisabledCnt == 0) "全部正常" else "关闭${coreDisabledCnt}项",
+                            statusText = "已开 $permEnabledCnt/$permTotalCnt",
                             selected = highlightedCat == SettingsCategory.PERMISSIONS,
                             onClick = { selectCategoryAction(SettingsCategory.PERMISSIONS) }
+                        )
+                    }
+                    item {
+                        SettingsMenuEntryCard(
+                            category = SettingsCategory.FEEDBACK,
+                            icon = Icons.Rounded.BugReport,
+                            accentColor = ConceptRoseAccent,
+                            statusText = "GitHub Issue",
+                            selected = highlightedCat == SettingsCategory.FEEDBACK,
+                            onClick = { selectCategoryAction(SettingsCategory.FEEDBACK) }
                         )
                     }
                     item {
@@ -474,7 +519,7 @@ fun SettingsScreen(
                 }
             }
 
-            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isFeedbackPage, isDownloadHistoryPage ->
+            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage ->
                 LazyColumn(
                     state = detailListState,
                     modifier = detailMod,
@@ -615,6 +660,53 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+
+                                item {
+                                    SettingsSectionCard(
+                                        title = "本地与云盘曲库偏好",
+                                        icon = Icons.Rounded.LibraryMusic
+                                    ) {
+                                        Text(
+                                            text = "「本地/云盘」默认显示页面",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "从「我的」进入本地/云盘时默认展示的页面，也可在页面右上角菜单随时切换",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.5.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            com.concept.music.data.model.LocalCloudDefaultTab.entries.forEach { tab ->
+                                                ConceptBorderlessChoicePill(
+                                                    selected = localDefaultTab == tab,
+                                                    label = tab.label,
+                                                    accentColor = ConceptCyanAccent,
+                                                    onClick = {
+                                                        com.concept.music.data.vip.VipManager.localMusic.setDefaultTab(tab)
+                                                        Toast.makeText(context, "默认显示页已设为「${tab.label}」", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+
+                                        SettingToggleRow(
+                                            title = "本地歌曲缺失歌词时自动联网匹配",
+                                            subtitle = "优先读取单曲绑定、同目录、独立歌词目录与内嵌歌词，均无时联网匹配酷狗逐字歌词",
+                                            checked = localOnlineLyricFallback,
+                                            onCheckedChange = { enabled ->
+                                                com.concept.music.data.vip.VipManager.localMusic.setOnlineLyricFallbackEnabled(enabled)
+                                            }
+                                        )
+                                    }
+                                }
                             }
 
                             SettingsCategory.WIDGETS -> {
@@ -692,9 +784,18 @@ fun SettingsScreen(
 
                                         SettingToggleRow(
                                             title = "音量均衡",
-                                            subtitle = "平衡不同歌曲间的音量差异，避免忽大忽小",
+                                            subtitle = "平衡不同歌曲间的音量差异",
                                             checked = volumeNormalization,
                                             onCheckedChange = { viewModel.setVolumeNormalization(it) }
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        SettingToggleRow(
+                                            title = "夜间小音量等响度补偿",
+                                            subtitle = "低音量聆听时自动补偿低频与高频细节",
+                                            checked = audioEffectState.equalLoudnessCompensation,
+                                            onCheckedChange = { AudioEffectManager.setEqualLoudnessCompensation(it) }
                                         )
                                     }
                                 }
@@ -773,6 +874,19 @@ fun SettingsScreen(
                                             steps = 5,
                                             colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
                                         )
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+
+                                        SettingToggleRow(
+                                            title = "副歌速刷",
+                                            subtitle = "直达歌曲副歌精华段落",
+                                            checked = climaxModeEnabled,
+                                            onCheckedChange = { viewModel.setClimaxMode(it) },
+                                            thumbColor = VipGold
+                                        )
                                     }
                                 }
                             }
@@ -780,60 +894,51 @@ fun SettingsScreen(
                             SettingsCategory.PLAYBACK_CONTROL -> {
                                 item {
                                     SettingsSectionCard(
-                                        title = "与其他应用同时出声",
+                                        title = "音频焦点与多应用并发",
                                         icon = Icons.Rounded.Layers
                                     ) {
+                                        SettingToggleRow(
+                                            title = "允许与其他应用同时播放",
+                                            subtitle = "开启后刷视频、玩游戏或发语音时不中断音乐播放",
+                                            checked = allowPlayWithOtherApps,
+                                            onCheckedChange = { enabled ->
+                                                viewModel.setAllowPlayWithOtherApps(enabled)
+                                                val msg = if (enabled) "已开启与其他应用同时播放" else "已恢复独占音频焦点模式"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+
                                         Text(
-                                            text = "看视频、刷语音或听导航时，微风音乐怎么配合？",
+                                            text = "音频焦点与导航/通知音闪避策略",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = audioFocusMode.subtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             lineHeight = 16.sp
                                         )
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf(
-                                                Triple(AudioFocusMode.EXCLUSIVE, "自动暂停（默认）", "看视频或听语音时自动暂停音乐，导航播报时自动压低音量"),
-                                                Triple(AudioFocusMode.DUCK, "压低当背景音", "导航或短语音播报时自动调轻音乐，播完恢复"),
-                                                Triple(AudioFocusMode.MIX, "始终同时播放", "刷视频、打游戏或发语音都不暂停，也不降音量")
-                                            ).forEach { (mode, modeTitle, modeDesc) ->
-                                                val selected = audioFocusMode == mode
-                                                Surface(
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = if (selected) ConceptCoralAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                                            viewModel.setAudioFocusMode(mode)
-                                                            Toast.makeText(context, "已设为：$modeTitle", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                            Text(
-                                                                text = modeTitle,
-                                                                fontWeight = FontWeight.Bold,
-                                                                fontSize = 13.5.sp,
-                                                                color = if (selected) ConceptCoralAccent else MaterialTheme.colorScheme.onSurface
-                                                            )
-                                                            Text(
-                                                                text = modeDesc,
-                                                                fontSize = 11.2.sp,
-                                                                lineHeight = 15.5.sp,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                        }
-                                                        RadioButton(
-                                                            selected = selected,
-                                                            onClick = { viewModel.setAudioFocusMode(mode) },
-                                                            colors = RadioButtonDefaults.colors(selectedColor = ConceptCoralAccent)
-                                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            AudioFocusMode.entries.forEach { mode ->
+                                                ConceptBorderlessChoicePill(
+                                                    selected = audioFocusMode == mode,
+                                                    label = mode.label,
+                                                    accentColor = ConceptCoralAccent,
+                                                    onClick = {
+                                                        viewModel.setAudioFocusMode(mode)
+                                                        Toast.makeText(context, "音频焦点模式：${mode.label}", Toast.LENGTH_SHORT).show()
                                                     }
-                                                }
+                                                )
                                             }
                                         }
                                     }
@@ -841,7 +946,7 @@ fun SettingsScreen(
 
                                 item {
                                     SettingsSectionCard(
-                                        title = "耳机与外设控制",
+                                        title = "外设与有线耳机线控",
                                         icon = Icons.Rounded.Headphones
                                     ) {
                                         SettingToggleRow(
@@ -866,6 +971,53 @@ fun SettingsScreen(
                                                     viewModel.setSwapHeadsetDoubleTripleClick(swapped)
                                                 }
                                             )
+
+                                            Spacer(modifier = Modifier.height(10.dp))
+
+                                            Text(
+                                                text = "线控连击灵敏度（多击判定间隔）",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                HeadsetClickSensitivity.entries.forEach { sens ->
+                                                    ConceptBorderlessChoicePill(
+                                                        selected = headsetClickSensitivity == sens,
+                                                        label = sens.label,
+                                                        accentColor = ConceptCoralAccent,
+                                                        onClick = { viewModel.setHeadsetClickSensitivity(sens) }
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            val doubleActionText = if (swapHeadsetDoubleTripleClick) "切换上一首" else "切换下一首"
+                                            val tripleActionText = if (swapHeadsetDoubleTripleClick) "切换下一首" else "切换上一首"
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "有线耳机按键操作说明（${headsetClickSensitivity.label}）",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = ConceptCoralAccent
+                                                    )
+                                                    Text(
+                                                        text = "• 单击暂停键（中键）：播放 / 暂停\n• 双击暂停键（中键）：$doubleActionText\n• 三击暂停键（中键）：$tripleActionText",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        lineHeight = 18.sp
+                                                    )
+                                                }
+                                            }
                                         }
 
                                         HorizontalDivider(
@@ -875,7 +1027,7 @@ fun SettingsScreen(
 
                                         SettingToggleRow(
                                             title = "断开耳机自动暂停",
-                                            subtitle = "拔出有线耳机或蓝牙断开时自动暂停播放",
+                                            subtitle = "拔出有线耳机或蓝牙断开时暂停播放",
                                             checked = pauseOnHeadsetDisconnect,
                                             onCheckedChange = { viewModel.setPauseOnHeadsetDisconnect(it) }
                                         )
@@ -883,61 +1035,49 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         SettingToggleRow(
-                                            title = "连接外设自动续播",
-                                            subtitle = if (!BuildConfig.IS_TABLET_FLAVOR) {
-                                                "插入有线耳机、连上蓝牙耳机或车载蓝牙时自动恢复播放（智能手表与蓝牙音箱已自动排除）"
-                                            } else {
-                                                "插入有线耳机或连上蓝牙耳机时自动恢复播放（智能手表与蓝牙音箱已自动排除）"
-                                            },
-                                            checked = autoPlayOnHeadsetConnect || (!BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect),
+                                            title = "连接耳机（有线/蓝牙）自动开始播放",
+                                            subtitle = "插入有线耳机或蓝牙音频设备连接成功时自动恢复播放",
+                                            checked = autoPlayOnHeadsetConnect,
                                             onCheckedChange = { enabled ->
                                                 viewModel.setAutoPlayOnHeadsetConnect(enabled)
-                                                if (!enabled && !BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect) {
-                                                    com.concept.music.service.CarSessionManager.setAutoPlayOnCarConnect(false)
-                                                }
-                                                val msg = if (enabled) "已开启连接外设自动续播" else "已关闭连接外设自动续播"
+                                                val msg = if (enabled) "已开启连接耳机自动播放" else "已关闭连接耳机自动播放"
                                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                             }
                                         )
 
-                                        if (autoPlayOnHeadsetConnect || (!BuildConfig.IS_TABLET_FLAVOR && carInterconnectState.autoPlayOnCarConnect)) {
+                                        if (autoPlayOnHeadsetConnect) {
                                             Spacer(modifier = Modifier.height(8.dp))
-                                            FlowRow(
+                                            Row(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 ConceptBorderlessChoicePill(
-                                                    selected = autoPlayOnHeadsetConnect && autoPlayOnWiredConnect,
+                                                    selected = autoPlayOnWiredConnect,
                                                     label = "有线耳机插入自动播",
                                                     accentColor = ConceptCoralAccent,
-                                                    onClick = {
-                                                        if (!autoPlayOnHeadsetConnect) viewModel.setAutoPlayOnHeadsetConnect(true)
-                                                        viewModel.setAutoPlayOnWiredConnect(!autoPlayOnWiredConnect)
-                                                    }
+                                                    onClick = { viewModel.setAutoPlayOnWiredConnect(!autoPlayOnWiredConnect) }
                                                 )
                                                 ConceptBorderlessChoicePill(
-                                                    selected = autoPlayOnHeadsetConnect && autoPlayOnBluetoothConnect,
+                                                    selected = autoPlayOnBluetoothConnect,
                                                     label = "蓝牙耳机连接自动播",
                                                     accentColor = ConceptCoralAccent,
-                                                    onClick = {
-                                                        if (!autoPlayOnHeadsetConnect) viewModel.setAutoPlayOnHeadsetConnect(true)
-                                                        viewModel.setAutoPlayOnBluetoothConnect(!autoPlayOnBluetoothConnect)
-                                                    }
+                                                    onClick = { viewModel.setAutoPlayOnBluetoothConnect(!autoPlayOnBluetoothConnect) }
                                                 )
-                                                if (!BuildConfig.IS_TABLET_FLAVOR) {
-                                                    ConceptBorderlessChoicePill(
-                                                        selected = carInterconnectState.autoPlayOnCarConnect,
-                                                        label = "车载蓝牙连接自动播",
-                                                        accentColor = ConceptCyanAccent,
-                                                        onClick = {
-                                                            com.concept.music.service.CarSessionManager.setAutoPlayOnCarConnect(
-                                                                !carInterconnectState.autoPlayOnCarConnect
-                                                            )
-                                                        }
-                                                    )
-                                                }
                                             }
                                         }
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+
+                                        BluetoothLyricCompensationSection(
+                                            enabled = bluetoothLyricOffsetEnabled,
+                                            offsetMs = bluetoothLyricOffsetMs,
+                                            isBluetoothConnected = isBluetoothAudioConnected,
+                                            onEnabledChange = { viewModel.setBluetoothLyricOffsetEnabled(it) },
+                                            onOffsetChange = { viewModel.setBluetoothLyricOffsetMs(it) }
+                                        )
                                     }
                                 }
 
@@ -972,33 +1112,6 @@ fun SettingsScreen(
                                                 viewModel.setMotionOrientationPermissionEnabled(enabled)
                                             }
                                         )
-
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
-
-                                        Text(
-                                            text = "「本地/云盘」默认进入页面",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            com.concept.music.data.model.LocalCloudDefaultTab.entries.forEach { tab ->
-                                                ConceptBorderlessChoicePill(
-                                                    selected = localDefaultTab == tab,
-                                                    label = tab.label,
-                                                    accentColor = ConceptCyanAccent,
-                                                    onClick = {
-                                                        com.concept.music.data.vip.VipManager.localMusic.setDefaultTab(tab)
-                                                        Toast.makeText(context, "默认显示页已设为「${tab.label}」", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -1006,28 +1119,15 @@ fun SettingsScreen(
                             SettingsCategory.LYRICS -> {
                                 item {
                                     SettingsSectionCard(
-                                        title = "歌词排版与显示",
+                                        title = "歌词排版与视觉",
                                         icon = Icons.Rounded.Lyrics
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(
-                                                "全屏歌词字号",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                            )
-                                            Text(
-                                                "${lyricFontSize.toInt()} sp",
-                                                color = ConceptPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            Text("全屏歌词字号", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            Text("${lyricFontSize.toInt()} sp", color = ConceptPrimary, fontWeight = FontWeight.Bold)
                                         }
                                         Slider(
                                             value = lyricFontSize,
@@ -1039,23 +1139,10 @@ fun SettingsScreen(
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(
-                                                "译文/注音字号比例",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                            )
-                                            Text(
-                                                "${(lyricTranslationScale * 100).roundToInt()}%",
-                                                color = ConceptPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            Text("译文/注音字号比例", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            Text("${(lyricTranslationScale * 100).roundToInt()}%", color = ConceptPrimary, fontWeight = FontWeight.Bold)
                                         }
                                         Slider(
                                             value = lyricTranslationScale,
@@ -1064,20 +1151,21 @@ fun SettingsScreen(
                                             colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
                                         )
 
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text("歌词对齐方式", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            LyricAlignment.entries.forEach { align ->
-                                                ConceptBorderlessChoicePill(
-                                                    selected = lyricAlignment == align,
-                                                    label = align.label,
-                                                    accentColor = ConceptCyanAccent,
-                                                    onClick = { viewModel.setLyricAlignment(align) }
-                                                )
+                                            Text("歌词对齐方式", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                LyricAlignment.entries.forEach { align ->
+                                                    ConceptBorderlessChoicePill(
+                                                        selected = lyricAlignment == align,
+                                                        label = align.label,
+                                                        accentColor = ConceptCyanAccent,
+                                                        onClick = { viewModel.setLyricAlignment(align) }
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1088,7 +1176,7 @@ fun SettingsScreen(
 
                                         SettingToggleRow(
                                             title = "逐字流光歌词",
-                                            subtitle = "开启逐字渐变高亮，关闭则切换整行高亮更省电",
+                                            subtitle = "开启 KRC 逐字渐变高亮，关闭则切换整行高亮更省电",
                                             checked = lyricWordByWord,
                                             onCheckedChange = { viewModel.setLyricWordByWord(it) }
                                         )
@@ -1096,7 +1184,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         SettingToggleRow(
-                                            title = "阶梯景深虚化",
+                                            title = "阶梯景深模糊",
                                             subtitle = "非当前唱诵行随距离自然虚化",
                                             checked = lyricBlurEnabled,
                                             onCheckedChange = { viewModel.setLyricBlurEnabled(it) }
@@ -1105,52 +1193,139 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         SettingToggleRow(
-                                            title = "播放页屏幕常亮",
-                                            subtitle = "常驻封面页、歌词页或横屏播放页且播放时保持屏幕常亮不息屏",
+                                            title = "歌词屏幕常亮",
+                                            subtitle = "处于全屏歌词页或横屏播放页时保持屏幕常亮不息屏",
                                             checked = lyricKeepScreenOn,
                                             onCheckedChange = { viewModel.setLyricKeepScreenOn(it) }
-                                        )
-
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
-
-                                        SettingToggleRow(
-                                            title = "本地歌曲缺失歌词时自动联网匹配",
-                                            subtitle = "优先读取本地绑定与内嵌歌词，均无时自动联网匹配逐字歌词",
-                                            checked = localOnlineLyricFallback,
-                                            onCheckedChange = { enabled ->
-                                                com.concept.music.data.vip.VipManager.localMusic.setOnlineLyricFallbackEnabled(enabled)
-                                            }
                                         )
                                     }
                                 }
 
                                 item {
                                     SettingsSectionCard(
-                                        title = "蓝牙歌词校准与同步",
+                                        title = "蓝牙歌词音画同步补偿",
                                         icon = Icons.Rounded.BluetoothAudio
                                     ) {
-                                        SettingToggleRow(
-                                            title = "蓝牙设备实时歌词",
-                                            subtitle = "连接车机中控，或支持歌词的蓝牙耳机、音箱、手表时自动同步当前歌词",
-                                            checked = carInterconnectState.carBluetoothLyricEnabled,
-                                            thumbColor = ConceptCyanAccent,
-                                            onCheckedChange = {
-                                                com.concept.music.service.CarSessionManager.setCarBluetoothLyricEnabled(it)
-                                            }
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
                                         BluetoothLyricCompensationSection(
                                             enabled = bluetoothLyricOffsetEnabled,
                                             offsetMs = bluetoothLyricOffsetMs,
                                             isBluetoothConnected = isBluetoothAudioConnected,
                                             onEnabledChange = { viewModel.setBluetoothLyricOffsetEnabled(it) },
                                             onOffsetChange = { viewModel.setBluetoothLyricOffsetMs(it) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            SettingsCategory.SPEED_SLEEP -> {
+                                item {
+                                    SettingsSectionCard(
+                                        title = "倍速与音调调节",
+                                        icon = Icons.Rounded.Speed
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "倍速 ${String.format(Locale.getDefault(), "%.2f", playbackSpeed)}x · 音调 ${String.format(Locale.getDefault(), "%.2f", playbackPitch)}x",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            if (playbackSpeed != 1.0f || playbackPitch != 1.0f) {
+                                                TextButton(onClick = { viewModel.resetSpeedAndPitch() }) {
+                                                    Text("恢复原速", color = ConceptPrimary)
+                                                }
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { preset ->
+                                                ConceptBorderlessChoicePill(
+                                                    selected = abs(playbackSpeed - preset) < 0.03f,
+                                                    label = "${preset}x",
+                                                    accentColor = ConceptPrimary,
+                                                    onClick = { viewModel.setPlaybackSpeed(preset) }
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        SettingToggleRow(
+                                            title = "变速联动变调",
+                                            subtitle = "音调随倍速同步升降",
+                                            checked = linkPitchToSpeed,
+                                            onCheckedChange = { viewModel.setLinkPitchToSpeed(it) }
+                                        )
+                                    }
+                                }
+
+                                item {
+                                    SettingsSectionCard(
+                                        title = "睡眠定时关闭",
+                                        icon = Icons.Rounded.Bedtime
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("睡眠定时", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                                Text(
+                                                    text = sleepStatusText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (isSleepActive) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (isSleepActive) {
+                                                TextButton(onClick = { viewModel.cancelSleepTimer() }) {
+                                                    Text("取消定时", color = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(15, 30, 45, 60).forEach { mins ->
+                                                val targetSec = mins * 60L
+                                                val isPresetActive = sleepTimerRemainingSec in (targetSec - 14 * 60L).coerceAtLeast(1L)..targetSec
+                                                ConceptBorderlessChoicePill(
+                                                    selected = isPresetActive,
+                                                    label = "${mins}分钟",
+                                                    accentColor = ConceptPrimary,
+                                                    onClick = {
+                                                        viewModel.setSleepTimer(mins, sleepStopAfterCurrentSong)
+                                                        Toast.makeText(context, "已设置 $mins 分钟后停止", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            }
+                                            ConceptBorderlessChoicePill(
+                                                selected = sleepPendingStopAtTrackEnd && sleepTimerRemainingSec == 0L,
+                                                label = "播完本首",
+                                                accentColor = ConceptPrimary,
+                                                onClick = {
+                                                    viewModel.setSleepTimer(0, true)
+                                                    Toast.makeText(context, "将在当前歌曲播完后暂停", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        SettingToggleRow(
+                                            title = "播完当前歌曲再停",
+                                            subtitle = "倒计时结束后等待当前歌曲自然播完",
+                                            checked = sleepStopAfterCurrentSong,
+                                            onCheckedChange = { viewModel.setSleepStopAfterCurrentSongPreference(it) }
                                         )
                                     }
                                 }
@@ -1204,17 +1379,22 @@ fun SettingsScreen(
                                 }
                             }
 
+                            SettingsCategory.FEEDBACK -> {
+                                item {
+                                    FeedbackGuideSectionContent(context = context)
+                                }
+                            }
+
                             SettingsCategory.ABOUT -> {
                                 item {
-                                    when {
-                                        isChangelogPage -> ChangelogSubPageContent(appVersionInfo = appVersionInfo)
-                                        isFeedbackPage -> FeedbackGuideSectionContent(context = context)
-                                        else -> AboutAppSectionContent(
+                                    if (isChangelogPage) {
+                                        ChangelogSubPageContent(appVersionInfo = appVersionInfo)
+                                    } else {
+                                        AboutAppSectionContent(
                                             context = context,
                                             appVersionInfo = appVersionInfo,
                                             updateState = updateCheckState,
                                             onOpenChangelog = { showChangelogSubPage = true },
-                                            onOpenFeedback = { showFeedbackSubPage = true },
                                             onTriggerCheckUpdate = {
                                                 if (updateCheckState !is UpdateCheckResult.Checking) {
                                                     updateCheckState = UpdateCheckResult.Checking
@@ -1268,7 +1448,7 @@ fun SettingsScreen(
                         effectiveMasterDetailCategory
                     )
 
-                    val detailTransitionState = listOf(effectiveMasterDetailCategory, showChangelogSubPage, showFeedbackSubPage, showDownloadHistorySubPage)
+                    val detailTransitionState = Triple(effectiveMasterDetailCategory, showChangelogSubPage, showDownloadHistorySubPage)
                     val settingsReducedMotion = LocalReducedMotionEnabled.current
                     AnimatedContent(
                         targetState = detailTransitionState,
@@ -1287,22 +1467,17 @@ fun SettingsScreen(
                             )
                         },
                         label = "MasterDetailRightPaneTransition"
-                    ) { stateList ->
-                        val cat = stateList[0] as SettingsCategory
-                        val isChangelogPage = stateList[1] as Boolean
-                        val isFeedbackPage = stateList[2] as Boolean
-                        val isDownloadHistoryPage = stateList[3] as Boolean
+                    ) { (cat, isChangelogPage, isDownloadHistoryPage) ->
                         renderDetailCategoryPane(
                             Modifier.fillMaxSize(),
                             cat,
                             isChangelogPage,
-                            isFeedbackPage,
                             isDownloadHistoryPage
                         )
                     }
                 }
             } else {
-                val subPageTransitionState = listOf(activeCategory, showChangelogSubPage, showFeedbackSubPage, showDownloadHistorySubPage)
+                val subPageTransitionState = Triple(activeCategory, showChangelogSubPage, showDownloadHistorySubPage)
                 val settingsReducedMotion = LocalReducedMotionEnabled.current
 
                 AnimatedContent(
@@ -1311,9 +1486,9 @@ fun SettingsScreen(
                         .fillMaxSize()
                         .padding(innerPadding),
                     transitionSpec = {
-                        fun depth(state: List<Any?>): Int = when {
-                            state[1] == true || state[2] == true || state[3] == true -> 2
-                            state[0] != null -> 1
+                        fun depth(state: Triple<SettingsCategory?, Boolean, Boolean>): Int = when {
+                            state.second || state.third -> 2
+                            state.first != null -> 1
                             else -> 0
                         }
                         if (settingsReducedMotion) {
@@ -1366,11 +1541,7 @@ fun SettingsScreen(
                         }
                     },
                     label = "SettingsSubPageTransition"
-                ) { stateList ->
-                    val category = stateList[0] as SettingsCategory?
-                    val isChangelogPage = stateList[1] as Boolean
-                    val isFeedbackPage = stateList[2] as Boolean
-                    val isDownloadHistoryPage = stateList[3] as Boolean
+                ) { (category, isChangelogPage, isDownloadHistoryPage) ->
                     val sidePad = if (adaptiveInfo.isLargeScreenDevice) 24.dp else 16.dp
                     val maxCardW = if (adaptiveInfo.isLargeScreenDevice) 820.dp else androidx.compose.ui.unit.Dp.Unspecified
                     Box(
@@ -1393,7 +1564,6 @@ fun SettingsScreen(
                                     .padding(horizontal = sidePad),
                                 category,
                                 isChangelogPage,
-                                isFeedbackPage,
                                 isDownloadHistoryPage
                             )
                         }
@@ -1409,13 +1579,13 @@ fun SettingsScreen(
                 containerColor = conceptFloatingCardColor(),
                 title = {
                     Text(
-                        text = "重置推荐学习记录？",
+                        text = "重置本地隐式权重？",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
                     )
                 },
                 text = {
                     Text(
-                        text = "将清空本机记录的「猜你喜欢」跳过习惯与时段偏好微调。\n\n你的听歌统计、红心收藏、语种曲风偏好与云端屏蔽名单都会完整保留。",
+                        text = "将清空微风本机记录的「猜你喜欢」秒切降权、尝鲜探针自动收紧记录与时段微调。\n\n你的听歌统计、红心收藏、官方语种/曲风偏好与云端屏蔽名单都会完整保留。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 19.sp

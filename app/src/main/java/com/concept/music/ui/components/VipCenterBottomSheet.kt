@@ -256,13 +256,25 @@ private fun VipCenterContentBody(
     val goldAccent = if (isDark) Color(0xFFFFD54F) else Color(0xFFC68400)
     val greenSuccess = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
 
-    // 进入页面时若设备标识尚未初始化，静默在后台自动激活凭证，无需向用户暴露工程调试面板
+    var currentDevice by remember {
+        mutableStateOf(
+            runCatching { VipManager.device() }.getOrElse {
+                DeviceIdentity(guid = "-", mid = "-", dev = "-", dfid = "-")
+            }
+        )
+    }
+    var showFullDeviceIds by remember { mutableStateOf(false) }
+    var refreshingDfid by remember { mutableStateOf(false) }
+    var diagnosing by remember { mutableStateOf(false) }
+    var diagnosticSummary by remember { mutableStateOf<String?>(null) }
+
+    // 进入页面时若设备标识尚未初始化，自动注册并激活概念版 DFID 凭证
     LaunchedEffect(Unit) {
-        val device = runCatching { VipManager.device() }.getOrNull()
-        if (device == null || device.dfid.isBlank() || device.dfid == "-") {
+        if (currentDevice.dfid.isBlank() || currentDevice.dfid == "-") {
             withContext(Dispatchers.IO) {
                 runCatching { VipManager.auth.registerDevice(forceRefresh = false) }
             }
+            currentDevice = runCatching { VipManager.device() }.getOrDefault(currentDevice)
         }
     }
 
@@ -604,11 +616,230 @@ private fun VipCenterContentBody(
                 }
             }
         }
+
+        // 4. 设备标识与音源鉴权凭证（深度重构：真实展示/复制 DFID/MID/GUID、支持强制重签与多节点链路诊断）
+        val isDfidHealthy = currentDevice.dfid.isNotBlank() && currentDevice.dfid != "-"
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cardBgColor,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ConceptPrimary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fingerprint,
+                                contentDescription = null,
+                                tint = ConceptPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "设备标识与音源鉴权凭证",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            )
+                            Text(
+                                text = "用于保障概念版 VIP 音源与每日权益正常鉴权",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.5.sp
+                                )
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isDfidHealthy) ConceptMintAccent.copy(alpha = 0.16f) else VipGold.copy(alpha = 0.18f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable { showFullDeviceIds = !showFullDeviceIds }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDfidHealthy) ConceptMintAccent else VipGold)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (showFullDeviceIds) "收起明文" else if (isDfidHealthy) "凭证有效" else "待激活",
+                                color = if (isDfidHealthy) ConceptMintAccent else goldAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // 设备标识核心参数矩阵（点击任意一行即可复制完整凭证）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(elevatedColor.copy(alpha = 0.65f))
+                        .border(0.6.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DeviceCredentialItemRow(
+                        label = "DFID 指纹",
+                        rawValue = currentDevice.dfid,
+                        showFull = showFullDeviceIds,
+                        accentColor = ConceptPrimary,
+                        onCopy = { copyDeviceValue(context, "DFID 设备指纹", currentDevice.dfid) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                    DeviceCredentialItemRow(
+                        label = "MID 终端码",
+                        rawValue = currentDevice.mid,
+                        showFull = showFullDeviceIds,
+                        accentColor = ConceptCyanAccent,
+                        onCopy = { copyDeviceValue(context, "MID 终端码", currentDevice.mid) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                    DeviceCredentialItemRow(
+                        label = "GUID 标识",
+                        rawValue = currentDevice.guid,
+                        showFull = showFullDeviceIds,
+                        accentColor = goldAccent,
+                        onCopy = { copyDeviceValue(context, "GUID 会话标识", currentDevice.guid) }
+                    )
+                }
+
+                diagnosticSummary?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ConceptPrimary.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            color = if (isDark) ConceptCyanAccent else ConceptPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            refreshingDfid = true
+                            scope.launch {
+                                val updatedDevice = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        VipManager.music.clearPlaybackCache()
+                                        VipManager.auth.registerDevice(forceRefresh = true)
+                                        VipManager.device()
+                                    }.getOrNull()
+                                }
+                                refreshingDfid = false
+                                if (updatedDevice != null) {
+                                    currentDevice = updatedDevice
+                                }
+                                val dfidTail = currentDevice.dfid.takeLast(6)
+                                diagnosticSummary = "已重签概念版设备标识（尾号 $dfidTail）并清空音源URL缓存"
+                                Toast.makeText(context, "设备标识已更新", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !refreshingDfid,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = ConceptPrimary.copy(alpha = 0.15f),
+                            contentColor = ConceptPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SecurityUpdateGood,
+                            contentDescription = null,
+                            tint = ConceptPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (refreshingDfid) "重签中..." else "刷新设备标识",
+                            fontSize = 12.sp,
+                            color = ConceptPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            diagnosing = true
+                            scope.launch {
+                                val t0 = System.currentTimeMillis()
+                                val diagResult = withContext(Dispatchers.IO) {
+                                    val ensuredDfid: String = runCatching {
+                                        VipManager.auth.registerDevice(forceRefresh = false)
+                                    }.getOrNull() ?: currentDevice.dfid
+                                    val hotOk = runCatching { VipManager.music.searchHot().isNotEmpty() }.getOrDefault(false)
+                                    val latestDev = runCatching { VipManager.device() }.getOrDefault(currentDevice)
+                                    Triple(ensuredDfid, hotOk, latestDev)
+                                }
+                                val latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                currentDevice = diagResult.third
+                                diagnosing = false
+                                val dfidValid = !diagResult.first.isNullOrBlank() && diagResult.first != "-"
+                                diagnosticSummary = if (diagResult.second && dfidValid) {
+                                    "概念版网关连通正常 · 延迟 ${latencyMs}ms · DFID 鉴权已就绪"
+                                } else if (dfidValid) {
+                                    "本地 DFID 凭证已就绪 · 网络响应耗时 ${latencyMs}ms，请检查网络环境"
+                                } else {
+                                    "响应超时 (${latencyMs}ms)，请点击左侧「刷新设备标识」重试"
+                                }
+                            }
+                        },
+                        enabled = !diagnosing,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ConceptPrimary,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (diagnosing) "诊断中..." else "音源链路诊断", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
         }
     }
 
     if (useTwoColumnDashboard) {
-        // 平板横屏双栏看板：左栏核心权益与一键领取，右栏打卡日历与自动领取开关
+        // 平板横屏双栏看板：左栏核心权益与一键领取，右栏打卡日历与设备凭证诊断，告别单列超高与底部按钮挤出屏幕
         Row(
             modifier = modifier,
             horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -630,6 +861,86 @@ private fun VipCenterContentBody(
             renderVipCalendarAndCredentials()
         }
     }
+}
+
+@Composable
+private fun DeviceCredentialItemRow(
+    label: String,
+    rawValue: String,
+    showFull: Boolean,
+    accentColor: Color,
+    onCopy: () -> Unit
+) {
+    val formattedValue = remember(rawValue, showFull) {
+        val clean = rawValue.trim()
+        if (clean.isBlank() || clean == "-") {
+            "正在激活..."
+        } else if (showFull || clean.length <= 16) {
+            clean
+        } else {
+            "${clean.take(8)}••••${clean.takeLast(6)}"
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onCopy)
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Text(
+                text = formattedValue,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = "复制",
+                tint = accentColor.copy(alpha = 0.8f),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+    }
+}
+
+private fun copyDeviceValue(context: Context, label: String, value: String) {
+    if (value.isBlank() || value == "-") {
+        Toast.makeText(context, "$label 尚未生成，请点击刷新设备标识", Toast.LENGTH_SHORT).show()
+        return
+    }
+    com.concept.music.service.AppPermissionManager.copyTextToClipboard(
+        context = context,
+        label = label,
+        text = value,
+        toastMessage = "已复制 $label"
+    )
 }
 
 @Composable

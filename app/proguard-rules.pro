@@ -13,7 +13,6 @@
 -keep class com.concept.music.service.DownloadTaskItem { *; }
 -keep enum com.concept.music.service.DownloadTaskStatus { *; }
 -keep class com.concept.music.service.CarBluetoothDeviceRecord { *; }
--keep enum com.concept.music.service.BluetoothAudioDeviceCategory { *; }
 -keep enum com.concept.music.service.CarDeviceClassification { *; }
 -keep class com.concept.music.service.PreCarEverydaySnapshot { *; }
 -keep enum com.concept.music.service.CarCabinAcousticMode { *; }

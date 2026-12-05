@@ -87,7 +87,6 @@ internal fun ProfessionalEqualizerPage(
     val selectedBandQ = state.tenBandQFactors.getOrElse(selectedBandIdx) { 1.20f }
     val selectedBandHz = state.tenBandCenterHz.getOrElse(selectedBandIdx) { AudioEffectManager.DEFAULT_TEN_BAND_HZ[selectedBandIdx] }
     val selectedBandType = state.tenBandFilterTypes.getOrElse(selectedBandIdx) { com.concept.music.service.PeqFilterType.PEAK }
-    var showProPeqTools by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -208,7 +207,7 @@ internal fun ProfessionalEqualizerPage(
             }
         }
 
-        // 2. 常用曲风预设（简洁单行，发烧友目标曲线与记忆槽收纳至进阶区）
+        // 2. 发烧友声学目标参考曲线 & 曲风预设 & 自定义存档槽位 (A / B / C 含载入/存入/删除重置)
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -217,278 +216,16 @@ internal fun ProfessionalEqualizerPage(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "曲风均衡预设",
-                        color = primaryText,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(eqPresets) { preset ->
-                            val isSelected = state.isEnabled && state.currentPreset == preset
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) ConceptPrimary else elevatedBg,
-                                contentColor = if (isSelected) Color.White else primaryText,
-                                modifier = Modifier.softCardClickable(
-                                    shape = RoundedCornerShape(12.dp),
-                                    onClick = { AudioEffectManager.setPreset(preset) }
-                                )
-                            ) {
-                                Text(
-                                    text = preset.label,
-                                    color = if (isSelected) Color.White else primaryText,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. 10段频响推杆矩阵 + 防破音保护开关
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(vertical = 16.dp, horizontal = 10.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "10 段均衡推杆",
+                            text = "目标参考曲线与自定义存档",
                             color = primaryText,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "上下拖动微调频段",
-                            color = subText,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp,
-                            softWrap = false,
-                            maxLines = 1
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    val tenBands = state.tenBandLevels.let {
-                        if (it.size == 10) it else List(10) { 0 }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        tenBands.forEachIndexed { index, level ->
-                            val isBandSelected = index == selectedBandIdx
-                            val bandType = state.tenBandFilterTypes.getOrElse(index) { com.concept.music.service.PeqFilterType.PEAK }
-                            val bandAccent = if (isBandSelected && showProPeqTools) ConceptCyanAccent else ConceptPrimary
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isBandSelected && showProPeqTools) bandAccent.copy(alpha = 0.10f) else Color.Transparent)
-                                    .softClickable { AudioEffectManager.setSelectedPeqBandIndex(index) }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                val dbVal = level / 100f
-                                Text(
-                                    text = if (level > 0) String.format(Locale.getDefault(), "+%.1f", dbVal)
-                                    else if (level < 0) String.format(Locale.getDefault(), "%.1f", dbVal)
-                                    else "0.0",
-                                    color = if (isBandSelected && showProPeqTools) bandAccent else if (level != 0) ConceptPrimary else subText,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    softWrap = false,
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .height(144.dp)
-                                        .width(28.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isBandSelected && showProPeqTools) bandAccent.copy(alpha = 0.18f) else elevatedBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(14.dp)
-                                            .height(1.dp)
-                                            .background(subText.copy(alpha = 0.25f))
-                                    )
-                                    Slider(
-                                        value = level.toFloat(),
-                                        onValueChange = { AudioEffectManager.setTenBandLevel(index, it.toInt()) },
-                                        valueRange = -1000f..1000f,
-                                        enabled = true,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = bandAccent,
-                                            activeTrackColor = bandAccent,
-                                            inactiveTrackColor = bandAccent.copy(alpha = 0.16f)
-                                        ),
-                                        modifier = Modifier
-                                            .requiredWidth(130.dp)
-                                            .requiredHeight(30.dp)
-                                            .graphicsLayer {
-                                                rotationZ = -90f
-                                            }
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = AudioEffectManager.TEN_BAND_FREQUENCIES.getOrElse(index) { "" },
-                                    color = if (isBandSelected && showProPeqTools) bandAccent else subText,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = if (isBandSelected && showProPeqTools) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    softWrap = false,
-                                    maxLines = 1
-                                )
-                                if (showProPeqTools) {
-                                    Text(
-                                        text = bandType.shortTag,
-                                        color = if (isBandSelected) bandAccent else subText.copy(alpha = 0.65f),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        softWrap = false,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                        color = primaryText.copy(alpha = 0.08f)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp)
-                        ) {
-                            Text(
-                                text = "智能防破音保护",
-                                color = primaryText,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "调高增益时自动平稳限幅，避免声音失真破音",
-                                color = subText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = state.antiClippingEnabled,
-                            onCheckedChange = { AudioEffectManager.setAntiClippingEnabled(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = ConceptPrimary
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        // 4. 进阶参量模式 (PEQ) 折叠开关
-        item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .softCardClickable(shape = RoundedCornerShape(18.dp)) {
-                        showProPeqTools = !showProPeqTools
-                    }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "进阶参量模式 (PEQ)",
-                            color = primaryText,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "哈曼等参考曲线、单频段 Q 值、高低通滤波、记忆槽 A/B/C",
-                            color = subText,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = if (showProPeqTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showProPeqTools) "收起" else "展开",
-                        tint = ConceptPrimary
-                    )
-                }
-            }
-        }
-
-        if (showProPeqTools) {
-        // 进阶 1：发烧友声学目标参考曲线 & 自定义存档槽位 (A / B / C)
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "目标参考曲线与记忆槽",
-                            color = primaryText,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -512,9 +249,18 @@ internal fun ProfessionalEqualizerPage(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
+                        } else {
+                            Text(
+                                text = "哈曼 / 弥散场 / 记忆槽",
+                                color = subText,
+                                fontSize = 11.sp,
+                                softWrap = false,
+                                maxLines = 1
+                            )
                         }
                     }
 
+                    // 发烧目标参考曲线横滑栏
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -554,6 +300,36 @@ internal fun ProfessionalEqualizerPage(
                         }
                     }
 
+                    // 经典曲风预设横滑栏
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(eqPresets) { preset ->
+                            val isSelected = state.isEnabled && state.currentPreset == preset
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) ConceptPrimary else elevatedBg,
+                                contentColor = if (isSelected) Color.White else primaryText,
+                                modifier = Modifier.softCardClickable(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = { AudioEffectManager.setPreset(preset) }
+                                )
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    color = if (isSelected) Color.White else primaryText,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // 3 个用户自定义记忆槽位 (槽位 A / B / C：支持点击载入、覆盖存入、独立删除重置)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -645,7 +421,7 @@ internal fun ProfessionalEqualizerPage(
             }
         }
 
-        // 进阶 2：单频段参量精调工作台 (Frequency / Q-Factor / Filter Topology / 0.1dB Gain)
+        // 3. 10段频响推杆矩阵 + 单频段发烧级参量精调工作台 (Frequency / Q-Factor / Filter Topology / 0.1dB Gain)
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -653,12 +429,128 @@ internal fun ProfessionalEqualizerPage(
                 contentColor = primaryText,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(vertical = 16.dp, horizontal = 10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "10段参量均衡推杆",
+                            color = primaryText,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "点击频段精调 Q 值与频点",
+                            color = ConceptPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            softWrap = false,
+                            maxLines = 1
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    val tenBands = state.tenBandLevels.let {
+                        if (it.size == 10) it else List(10) { 0 }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        tenBands.forEachIndexed { index, level ->
+                            val isBandSelected = index == selectedBandIdx
+                            val bandType = state.tenBandFilterTypes.getOrElse(index) { com.concept.music.service.PeqFilterType.PEAK }
+                            val bandAccent = if (isBandSelected) ConceptCyanAccent else ConceptPrimary
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isBandSelected) bandAccent.copy(alpha = 0.10f) else Color.Transparent)
+                                    .softClickable { AudioEffectManager.setSelectedPeqBandIndex(index) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                val dbVal = level / 100f
+                                Text(
+                                    text = if (level > 0) String.format(Locale.getDefault(), "+%.1f", dbVal)
+                                    else if (level < 0) String.format(Locale.getDefault(), "%.1f", dbVal)
+                                    else "0.0",
+                                    color = if (isBandSelected) bandAccent else if (level != 0) ConceptPrimary else subText,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .height(144.dp)
+                                        .width(28.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (isBandSelected) bandAccent.copy(alpha = 0.18f) else elevatedBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(14.dp)
+                                            .height(1.dp)
+                                            .background(subText.copy(alpha = 0.25f))
+                                    )
+                                    Slider(
+                                        value = level.toFloat(),
+                                        onValueChange = { AudioEffectManager.setTenBandLevel(index, it.toInt()) },
+                                        valueRange = -1000f..1000f,
+                                        enabled = true,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = bandAccent,
+                                            activeTrackColor = bandAccent,
+                                            inactiveTrackColor = bandAccent.copy(alpha = 0.16f)
+                                        ),
+                                        modifier = Modifier
+                                            .requiredWidth(130.dp)
+                                            .requiredHeight(30.dp)
+                                            .graphicsLayer {
+                                                rotationZ = -90f
+                                            }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = AudioEffectManager.TEN_BAND_FREQUENCIES.getOrElse(index) { "" },
+                                    color = if (isBandSelected) bandAccent else subText,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (isBandSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = bandType.shortTag,
+                                    color = if (isBandSelected) bandAccent else subText.copy(alpha = 0.65f),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     // 单频段发烧级参量精调工作台 (Selected Band Parametric Inspector)
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = elevatedBg,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -947,9 +839,49 @@ internal fun ProfessionalEqualizerPage(
                         accentColor = ConceptCyanAccent,
                         onValueChange = { AudioEffectManager.setChannelBalance(it) }
                     )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = primaryText.copy(alpha = 0.08f)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp)
+                        ) {
+                            Text(
+                                text = "双声道耦合真包络防削波保护",
+                                color = primaryText,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "智能峰值余量校准 + 双声道平滑包络控峰，彻底杜绝破音",
+                                color = subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = state.antiClippingEnabled,
+                            onCheckedChange = { AudioEffectManager.setAntiClippingEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ConceptPrimary
+                            )
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }

@@ -1,7 +1,6 @@
 package com.concept.music.ui.components
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -477,7 +476,7 @@ private fun LyricThemeAndAlignCompactCard(
                                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Visible
                                     )
                                 }
                             }
@@ -557,9 +556,9 @@ private fun LyricThemeAndAlignCompactCard(
                     )
                     if (bluetoothOffsetMs != 0L) {
                         val compLabel = if (isCarBluetoothOffset) "含车机补偿" else "含蓝牙补偿"
-                        val compSec = String.format(Locale.getDefault(), "%+.1fs", bluetoothOffsetMs / 1000f)
+                        val compSign = if (bluetoothOffsetMs > 0L) "+" else ""
                         Text(
-                            text = "$compLabel $compSec",
+                            text = "$compLabel ${compSign}${bluetoothOffsetMs}ms",
                             color = roles.primary.copy(alpha = 0.85f),
                             fontSize = if (isTablet) 11.sp else 9.5.sp,
                             maxLines = 1,
@@ -656,8 +655,6 @@ private fun LyricSlidersCompactCard(
     onSetBlurIntensity: (Float) -> Unit
 ) {
     val isTablet = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
-    var showAdvancedSliders by remember { mutableStateOf(false) }
-    val roles = rememberCoverColorRoles(themeAccent)
     Surface(
         shape = RoundedCornerShape(if (isTablet) 20.dp else 18.dp),
         color = cardBg,
@@ -682,6 +679,16 @@ private fun LyricSlidersCompactCard(
                 onValueChange = onSetFontSize
             )
             CompactInlineSliderRow(
+                label = "译文比例",
+                valueText = "${(translationScale * 100).roundToInt()}%",
+                value = translationScale,
+                valueRange = 0.65f..0.95f,
+                steps = 0,
+                accentColor = themeAccent,
+                textPrimary = textPrimary,
+                onValueChange = onSetTranslationScale
+            )
+            CompactInlineSliderRow(
                 label = "行间距离",
                 valueText = "${lineSpacing.toInt()}dp",
                 value = lineSpacing,
@@ -691,68 +698,27 @@ private fun LyricSlidersCompactCard(
                 textPrimary = textPrimary,
                 onValueChange = onSetLineSpacing
             )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .softClickable { showAdvancedSliders = !showAdvancedSliders }
-                    .padding(vertical = if (isTablet) 6.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "更多排版微调（译文比例 / 背景压暗 / 景深）",
-                    color = roles.primary,
-                    fontSize = if (isTablet) 12.5.sp else 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+            CompactInlineSliderRow(
+                label = "背景压暗",
+                valueText = "${(backgroundDim * 100).toInt()}%",
+                value = backgroundDim,
+                valueRange = 0.40f..0.92f,
+                steps = 0,
+                accentColor = themeAccent,
+                textPrimary = textPrimary,
+                onValueChange = onSetBackgroundDim
+            )
+            if (blurEnabled) {
+                CompactInlineSliderRow(
+                    label = "景深强度",
+                    valueText = String.format(Locale.getDefault(), "%.1fx", blurIntensity),
+                    value = blurIntensity,
+                    valueRange = 0.4f..1.8f,
+                    steps = 0,
+                    accentColor = themeAccent,
+                    textPrimary = textPrimary,
+                    onValueChange = onSetBlurIntensity
                 )
-                Icon(
-                    imageVector = if (showAdvancedSliders) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (showAdvancedSliders) "收起" else "展开",
-                    tint = roles.primary,
-                    modifier = Modifier.size(if (isTablet) 18.dp else 16.dp)
-                )
-            }
-
-            AnimatedVisibility(visible = showAdvancedSliders) {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTablet) 7.dp else 3.dp)) {
-                    CompactInlineSliderRow(
-                        label = "译文比例",
-                        valueText = "${(translationScale * 100).roundToInt()}%",
-                        value = translationScale,
-                        valueRange = 0.65f..0.95f,
-                        steps = 0,
-                        accentColor = themeAccent,
-                        textPrimary = textPrimary,
-                        onValueChange = onSetTranslationScale
-                    )
-                    CompactInlineSliderRow(
-                        label = "背景压暗",
-                        valueText = "${(backgroundDim * 100).toInt()}%",
-                        value = backgroundDim,
-                        valueRange = 0.40f..0.92f,
-                        steps = 0,
-                        accentColor = themeAccent,
-                        textPrimary = textPrimary,
-                        onValueChange = onSetBackgroundDim
-                    )
-                    if (blurEnabled) {
-                        CompactInlineSliderRow(
-                            label = "景深强度",
-                            valueText = String.format(Locale.getDefault(), "%.1fx", blurIntensity),
-                            value = blurIntensity,
-                            valueRange = 0.4f..1.8f,
-                            steps = 0,
-                            accentColor = themeAccent,
-                            textPrimary = textPrimary,
-                            onValueChange = onSetBlurIntensity
-                        )
-                    }
-                }
             }
         }
     }
@@ -784,8 +750,7 @@ private fun CompactInlineSliderRow(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(min = if (isTablet) 68.dp else 56.dp)
+            modifier = Modifier.width(if (isTablet) 68.dp else 56.dp)
         )
         Slider(
             value = value,
@@ -803,10 +768,10 @@ private fun CompactInlineSliderRow(
         )
         Box(
             modifier = Modifier
-                .widthIn(min = if (isTablet) 54.dp else 46.dp)
+                .width(if (isTablet) 54.dp else 46.dp)
                 .clip(RoundedCornerShape(if (isTablet) 8.dp else 6.dp))
                 .background(roles.secondaryContainer)
-                .padding(horizontal = 6.dp, vertical = if (isTablet) 4.dp else 2.dp),
+                .padding(vertical = if (isTablet) 4.dp else 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -842,7 +807,7 @@ private fun LyricTogglesGridCard(
         CompactTogglePillTile(
             icon = Icons.Rounded.AutoAwesome,
             title = "逐字流光歌词",
-            subtitle = if (wordByWord) "开启逐字渐变高亮" else "整行高亮模式（省电）",
+            subtitle = if (wordByWord) "开启 KRC 逐字渐变渲染" else "整行高亮模式（省电）",
             checked = wordByWord,
             accentColor = themeAccent,
             cardBg = cardBg,
@@ -869,8 +834,8 @@ private fun LyricTogglesGridCard(
             )
             CompactTogglePillTile(
                 icon = Icons.Rounded.LightMode,
-                title = "播放页屏幕常亮",
-                subtitle = if (keepScreenOn) "封面/歌词不息屏" else "跟随系统",
+                title = "歌词屏幕常亮",
+                subtitle = if (keepScreenOn) "播放不息屏" else "跟随系统",
                 checked = keepScreenOn,
                 accentColor = themeAccent,
                 cardBg = cardBg,

@@ -46,12 +46,6 @@ internal fun DownloadSettingsSectionContent(
     refreshTick: Int,
     onOpenDownloadHistory: () -> Unit
 ) {
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            MusicDownloadManager.init(context)
-        }
-    }
-
     val config by MusicDownloadManager.config.collectAsState()
     val tasks by MusicDownloadManager.tasks.collectAsState()
 
@@ -357,8 +351,7 @@ internal fun DownloadSettingsSectionContent(
             ) {
                 Text(
                     text = "音乐保存路径",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(
@@ -416,102 +409,97 @@ internal fun DownloadSettingsSectionContent(
                 }
             }
 
-            // 仅在开启「独立保存 .lrc 歌词文件」时才展开歌词路径设置，避免平时占屏冗余
-            if (config.saveStandaloneLrcFile) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 12.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                )
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+            )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "歌词保存路径",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.weight(1f).padding(end = 6.dp)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = { runCatching { lyricDirPickerLauncher.launch(null) } },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("选择文件夹", fontSize = 11.5.sp)
-                        }
-                        TextButton(
-                            onClick = {
-                                customLyricPathInput = config.lyricDirectoryPath
-                                showCustomLyricPathDialog = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("手动输入", fontSize = 11.5.sp)
-                        }
+            // 2. 独立 .lrc 歌词保存路径
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "歌词保存路径 (.lrc)",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { runCatching { lyricDirPickerLauncher.launch(null) } },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("选择文件夹", fontSize = 11.5.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            customLyricPathInput = config.lyricDirectoryPath
+                            showCustomLyricPathDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("手动输入", fontSize = 11.5.sp)
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
-                    modifier = Modifier.fillMaxWidth()
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = null,
-                            tint = ConceptCyanAccent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = config.lyricDirectoryPath,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 11.8.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = null,
+                        tint = ConceptCyanAccent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = config.lyricDirectoryPath,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 11.8.sp,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (config.saveStandaloneLrcFile) Arrangement.SpaceBetween else Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (config.saveStandaloneLrcFile) {
-                    TextButton(
-                        onClick = {
-                            MusicDownloadManager.setLyricDirectoryPath(config.downloadDirectoryPath)
-                            Toast.makeText(context, "已将歌词路径设为与音乐目录相同", Toast.LENGTH_SHORT).show()
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Text("歌词与音乐同目录", fontSize = 11.5.sp, color = ConceptCyanAccent)
-                    }
+                TextButton(
+                    onClick = {
+                        MusicDownloadManager.setLyricDirectoryPath(config.downloadDirectoryPath)
+                        Toast.makeText(context, "已将歌词路径设为与音乐目录相同", Toast.LENGTH_SHORT).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("歌词与音乐同目录", fontSize = 11.5.sp, color = ConceptCyanAccent)
                 }
                 TextButton(
                     onClick = {
                         MusicDownloadManager.resetDirectoriesToDefault()
-                        Toast.makeText(context, "已恢复默认下载路径", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已恢复默认下载与歌词目录", Toast.LENGTH_SHORT).show()
                     },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.height(28.dp)
@@ -716,14 +704,10 @@ internal fun DownloadSettingsSectionContent(
 fun DownloadQueueScreen(
     onBack: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val adaptive = LocalConceptAdaptiveInfo.current
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            MusicDownloadManager.init(context)
-        }
         MusicDownloadManager.markDownloadQueueViewed()
     }
     DisposableEffect(Unit) {
@@ -792,23 +776,17 @@ fun DownloadQueueScreen(
  */
 @Composable
 internal fun DownloadHistorySubPageContent() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            MusicDownloadManager.init(context)
-        }
-    }
-    val rawTasks by MusicDownloadManager.tasks.collectAsState()
-    val tasks = remember(rawTasks) {
-        rawTasks.mapNotNull {
-            MusicDownloadManager.sanitizeRestoredTaskItem(it, normalizeStaleActiveToFailed = false).first
-        }
-    }
+    val tasks by MusicDownloadManager.tasks.collectAsState()
     val completedCount = remember(tasks) {
         tasks.count { it.status == DownloadTaskStatus.COMPLETED || it.status == DownloadTaskStatus.SKIPPED_EXISTING }
     }
     val activeCount = remember(tasks) {
-        tasks.count { MusicDownloadManager.isActiveStatus(it.status) }
+        tasks.count {
+            it.status == DownloadTaskStatus.QUEUED ||
+                it.status == DownloadTaskStatus.RESOLVING ||
+                it.status == DownloadTaskStatus.DOWNLOADING ||
+                it.status == DownloadTaskStatus.EMBEDDING
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

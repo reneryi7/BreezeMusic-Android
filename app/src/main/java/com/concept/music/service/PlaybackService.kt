@@ -348,16 +348,14 @@ class PlaybackService : MediaLibraryService() {
             else -> false
         }
 
-        internal fun isBluetoothMediaAudioDeviceType(type: Int): Boolean = when (type) {
+        internal fun isBluetoothAudioDeviceType(type: Int): Boolean = when (type) {
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
             AudioDeviceInfo.TYPE_BLE_HEADSET,
             AudioDeviceInfo.TYPE_BLE_SPEAKER,
             AudioDeviceInfo.TYPE_BLE_BROADCAST -> true
             else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == AudioDeviceInfo.TYPE_HEARING_AID
         }
-
-        internal fun isBluetoothAudioDeviceType(type: Int): Boolean =
-            isBluetoothMediaAudioDeviceType(type) || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
 
         internal fun resolveActiveBluetoothAudioOutput(am: AudioManager, fallbackConnected: Boolean): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -369,7 +367,7 @@ class PlaybackService : MediaLibraryService() {
                     am.getAudioDevicesForAttributes(attrs)
                 }.getOrNull()
                 if (!routed.isNullOrEmpty()) {
-                    return routed.any { isBluetoothMediaAudioDeviceType(it.type) }
+                    return routed.any { isBluetoothAudioDeviceType(it.type) }
                 }
             }
             return fallbackConnected
@@ -628,7 +626,7 @@ class PlaybackService : MediaLibraryService() {
                             newlyAddedWired = true
                         }
                     }
-                    if (isBluetoothMediaAudioDeviceType(dev.type)) {
+                    if (isBluetoothAudioDeviceType(dev.type)) {
                         if (connectedBluetoothIds.add(dev.id) && initialDeviceEnumerationDone) {
                             newlyAddedBluetooth = true
                         }
@@ -653,22 +651,17 @@ class PlaybackService : MediaLibraryService() {
                     newlyAddedBluetooth = newlyAddedCarSink,
                     isInitialBoot = false
                 )
-                refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
 
-                // 智能四类外设响应：
-                // - 车机：严格交由车载专属自动续播开关控制；
-                // - 蓝牙音箱 / 智能手表：绝不因通电回连或抬腕连接突然外放自动播；
-                // - 蓝牙耳机：按「连接蓝牙耳机自动续播」开关响应。
+                // 若新增蓝牙/车机总线设备已归属认证车机白名单，严格交由车载专属自动续播开关 (`autoPlayOnCarConnect`) 独立控制
                 val handledByCarPolicy = newlyAddedCarSink &&
                     CarSessionManager.state.value.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH
-                val hasHeadphoneSink = CarSessionManager.hasConnectedBluetoothHeadphone()
 
                 if (!handledByCarPolicy &&
                     autoPlayOnHeadsetConnectEnabled &&
                     AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
                 ) {
                     val shouldTriggerWired = newlyAddedWired && autoPlayOnWiredConnectEnabled
-                    val shouldTriggerBt = newlyAddedBluetooth && autoPlayOnBluetoothConnectEnabled && hasHeadphoneSink
+                    val shouldTriggerBt = newlyAddedBluetooth && autoPlayOnBluetoothConnectEnabled
                     if (shouldTriggerWired || shouldTriggerBt) {
                         PlaybackCoordinator.handleResumeOnHeadsetConnected(applicationContext, player)
                     }
@@ -693,7 +686,6 @@ class PlaybackService : MediaLibraryService() {
                     newlyAddedBluetooth = false,
                     isInitialBoot = false
                 )
-                refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
             }
         }
         audioDeviceCallback = callback
@@ -862,14 +854,9 @@ class PlaybackService : MediaLibraryService() {
                         scheduleListenStatsTick()
                     }
                 } else {
-                    // 仅在真正暂停/停止（!playWhenReady）时弃焦并落盘精确进度；缓冲与切歌过渡期间保持现有焦点与闪避状态
-                    if (!exoPlayer.playWhenReady) {
-                        if (currentAudioFocusMode == AudioFocusMode.DUCK) {
-                            abandonDuckAudioFocusRequest()
-                        }
-                        if (exoPlayer.mediaItemCount > 0 && exoPlayer.currentPosition > 0L) {
-                            PlaybackCoordinator.persistPlaybackPositionSnapshot(applicationContext, exoPlayer.currentPosition)
-                        }
+                    // 仅在真正暂停/停止（!playWhenReady）时弃焦；缓冲与切歌过渡期间保持现有焦点与闪避状态
+                    if (currentAudioFocusMode == AudioFocusMode.DUCK && !exoPlayer.playWhenReady) {
+                        abandonDuckAudioFocusRequest()
                     }
                     stopBackgroundDesktopLyricProgressTicker()
                     stopListenStatsTick()
@@ -1107,13 +1094,8 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private fun isCarBluetoothLyricActive(): Boolean {
         val car = CarSessionManager.state.value
-        val hasBluetoothOrCarTarget = car.isCarModeActive ||
-            isBluetoothAudioOutputConnected ||
-            CarSessionManager.hasConnectedBluetoothMediaOrCarDevice()
-        // 统一蓝牙设备歌词：手机连接车机、支持歌词的蓝牙耳机/音箱/手表时均自动通过 AVRCP 推送实时歌词，
-        // 同时手机本机通知栏由 DefaultMediaNotificationProvider 锁定原歌名/歌手零闪烁
         return CarSessionManager.isPhoneCarFeatureSupported() &&
-            hasBluetoothOrCarTarget &&
+            car.isCarModeActive &&
             car.carBluetoothLyricEnabled &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
     }
@@ -1121,33 +1103,22 @@ class PlaybackService : MediaLibraryService() {
     private fun resolveCarAdjustedLyricPositionMs(rawPosMs: Long): Long {
         val car = CarSessionManager.state.value
         val hwAllowed = AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
-        // 直接实时合并基础手动偏移 + 当前蓝牙设备类型对应偏移（车机用车载偏移，普通蓝牙耳机/音箱用普通蓝牙偏移）
-        val playerPrefs = runCatching {
-            applicationContext.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
-        }.getOrNull()
+        // 直接实时合并基础手动偏移 + 权威车载偏移，彻底消除修改车机滑块瞬间的协程快照竞态
         val baseSongOffset = if (PlaybackCoordinator.onTogglePlayDelegate != null) {
             SystemLyricBridge.manualLyricOffsetMsSnapshot
         } else {
-            playerPrefs?.getLong("lyric_offset_ms", 0L) ?: 0L
+            runCatching {
+                applicationContext.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
+                    .getLong("lyric_offset_ms", 0L)
+            }.getOrDefault(0L)
         }
-        val btOffset = if (!hwAllowed) {
-            0L
-        } else if (car.isCarModeActive) {
+        val carOffset = if (hwAllowed) {
             car.carLyricOffsetMs.coerceIn(
                 CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
                 CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
             )
-        } else {
-            val btDelayEligible = CarSessionManager.hasConnectedBluetoothDelayEligibleDevice() ||
-                (car.currentBluetoothSinks.isEmpty() && isBluetoothAudioOutputConnected)
-            val btOffsetEnabled = btDelayEligible &&
-                playerPrefs?.getBoolean("bluetooth_lyric_offset_enabled", false) == true
-            if (btOffsetEnabled) {
-                (playerPrefs?.getLong("bluetooth_lyric_offset_ms", -200L) ?: -200L)
-                    .coerceIn(CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS, CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS)
-            } else 0L
-        }
-        val effectiveOffset = (baseSongOffset + btOffset).coerceIn(-10_000L, 10_000L)
+        } else 0L
+        val effectiveOffset = (baseSongOffset + carOffset).coerceIn(-10_000L, 10_000L)
         return (rawPosMs + effectiveOffset).coerceAtLeast(0L)
     }
 
@@ -1520,18 +1491,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** 退出停服前先持久化当前精确进度，再暂停、停止并清空会话播放器促使 CacheDataSink 优雅提交已缓冲音频分片，
-     * 避免系统通知栏/流体云仍绑定 MediaSession 时残留 STATE_IDLE + mediaItemCount=1 导致重开无法自动续播。 */
+    /** 退出停服前暂停会话播放器并主动 stop() 促使 CacheDataSink 优雅提交已缓冲音频分片。 */
     private fun pauseAllPlayersAndStopSelf() {
         val p = player
         runCatching {
-            if (p != null && p.mediaItemCount > 0 && p.currentPosition > 0L) {
-                PlaybackCoordinator.persistPlaybackPositionSnapshot(applicationContext, p.currentPosition)
-            }
             mediaSession?.player?.playWhenReady = false
             p?.pause()
             p?.stop()
-            p?.clearMediaItems()
         }
         stopSelf()
     }
@@ -1585,13 +1551,6 @@ class PlaybackService : MediaLibraryService() {
         carForwardingPlayer = null
         runCatching { mediaSession?.release() }
         mediaSession = null
-        runCatching {
-            player?.let { p ->
-                if (p.mediaItemCount > 0 && p.currentPosition > 0L) {
-                    PlaybackCoordinator.persistPlaybackPositionSnapshot(applicationContext, p.currentPosition)
-                }
-            }
-        }
         runCatching { player?.release() }
         player = null
         super.onDestroy()

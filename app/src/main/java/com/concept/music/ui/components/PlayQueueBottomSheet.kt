@@ -109,8 +109,8 @@ fun QueueBottomSheet(
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    var activeMoodMode by remember { mutableStateOf("") }
     var showRecentDeckPage by remember { mutableStateOf(false) }
-    var showClearConfirmDialog by remember { mutableStateOf(false) }
 
     var displayQueue by remember { mutableStateOf(queue) }
     var displayCurrentIndex by remember { mutableIntStateOf(currentIndex) }
@@ -243,6 +243,7 @@ fun QueueBottomSheet(
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val roles = rememberCoverColorRoles(accentColor)
     val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val goldRoles = rememberCoverColorRoles(VipGold)
 
     // 从顶部横线区域到底部列表的一体化平滑连续渐变，彻底消除顶部颜色分层
     val panelTopColor = roles.primaryContainer.copy(alpha = 0.55f).compositeOver(baseSheetBg.copy(alpha = 0.96f))
@@ -417,7 +418,7 @@ fun QueueBottomSheet(
                                 color = Color(0xFFFF6B6B).copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .height(32.dp)
-                                    .softClickable { showClearConfirmDialog = true }
+                                    .softClickable(onClick = onClear)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +495,104 @@ fun QueueBottomSheet(
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
+                            // 副歌速刷 + AI 漫游智能工具条（无描边，色阶容器分离）
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (climaxModeEnabled) goldRoles.primaryContainer else cardBg,
+                                    modifier = Modifier
+                                        .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                            onToggleClimaxMode()
+                                            Toast.makeText(
+                                                context,
+                                                if (!climaxModeEnabled) "已开启副歌速刷 (30秒高潮连播)" else "已关闭副歌速刷",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Whatshot,
+                                            contentDescription = "副歌速刷",
+                                            tint = if (climaxModeEnabled) goldRoles.onPrimaryContainer else roles.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (climaxModeEnabled) "副歌速刷·开" else "副歌速刷",
+                                            color = if (climaxModeEnabled) goldRoles.onPrimaryContainer else textPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+
+                                if (queue.size > 2) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = cardBg,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = roles.primary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            listOf(
+                                                "sleep" to "睡前渐缓",
+                                                "commute" to "通勤渐燃",
+                                                "harmonic" to "声学漫游"
+                                            ).forEach { (modeKey, label) ->
+                                                val isSelected = activeMoodMode == modeKey
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isSelected) roles.primary else roles.secondaryContainer,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .softCardClickable(shape = RoundedCornerShape(8.dp)) {
+                                                            activeMoodMode = modeKey
+                                                            val msg = onReorderQueueByMood(modeKey)
+                                                            if (msg.isNotBlank()) {
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                ) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier.padding(vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = label,
+                                                            color = if (isSelected) roles.onPrimary else roles.onSecondaryContainer,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
                             if (queue.isEmpty()) {
                                 Box(
                                     modifier = Modifier
@@ -776,40 +875,6 @@ fun QueueBottomSheet(
                 Spacer(modifier = Modifier.height(6.dp))
             }
         }
-    }
-
-    if (showClearConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirmDialog = false },
-            title = {
-                Text(
-                    text = "清空播放队列",
-                    fontWeight = FontWeight.ExtraBold
-                )
-            },
-            text = {
-                Text("确认清空全部 ${queue.size} 首歌曲并停止当前播放？")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirmDialog = false
-                        onClear()
-                    }
-                ) {
-                    Text(
-                        text = "确认清空",
-                        color = Color(0xFFFF6B6B),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirmDialog = false }) {
-                    Text("取消")
-                }
-            }
-        )
     }
 }
 

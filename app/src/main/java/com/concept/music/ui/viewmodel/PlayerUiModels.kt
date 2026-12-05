@@ -159,9 +159,7 @@ data class PlayerUiState(
     val songDetail: SongDetailInfo? = null,
     val loading: Boolean = false,
     val lyricLoading: Boolean = false,
-    val error: String? = null,
-    val toastMessage: String? = null,
-    val toastEventId: Long = 0L
+    val error: String? = null
 ) {
     val effectiveLyricOffsetMs: Long
         get() {

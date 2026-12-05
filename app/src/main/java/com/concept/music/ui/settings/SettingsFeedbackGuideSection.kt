@@ -244,7 +244,7 @@ internal fun FeedbackGuideSectionContent(context: Context) {
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "[在此拖拽或粘贴报错提示截图、异常界面录屏或文字说明]",
+                                        text = "[在此拖拽或粘贴报错 Toast 截图、异常界面录屏或 Logcat 堆栈]",
                                         fontSize = 10.sp,
                                         color = Color(0xFF8B949E),
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)

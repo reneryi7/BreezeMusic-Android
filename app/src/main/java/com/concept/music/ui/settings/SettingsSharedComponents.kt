@@ -122,18 +122,13 @@ internal fun BluetoothLyricCompensationSection(
     var showCustomInput by remember { mutableStateOf(false) }
 
     SettingToggleRow(
-        title = "蓝牙耳机/音箱歌词延迟补偿",
-        subtitle = "连接蓝牙音频时自动微调歌词进度，断开蓝牙自动归零",
+        title = "蓝牙音频输出延迟补偿",
+        subtitle = "连接蓝牙耳机或音箱时，自动为 KRC 逐字歌词与桌面歌词套用偏移量，断开蓝牙自动恢复 0ms",
         checked = enabled,
         onCheckedChange = onEnabledChange
     )
 
     if (enabled) {
-        val secLabel = if (offsetMs == 0L) {
-            "0.0s"
-        } else {
-            String.format(java.util.Locale.getDefault(), "%+.1fs", offsetMs / 1000f)
-        }
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -141,7 +136,7 @@ internal fun BluetoothLyricCompensationSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isBluetoothConnected) "蓝牙音频已连接 · 补偿生效中" else "未连接蓝牙 · 连上后自动生效",
+                text = if (isBluetoothConnected) "蓝牙音频已连接 · 补偿生效中" else "当前未连接蓝牙 · 连上后自动生效",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isBluetoothConnected) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -160,13 +155,11 @@ internal fun BluetoothLyricCompensationSection(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = secLabel,
+                        text = "${if (offsetMs > 0) "+" else ""}${offsetMs} ms",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = ConceptPrimary
-                        ),
-                        maxLines = 1,
-                        softWrap = false
+                        )
                     )
                     Icon(
                         imageVector = Icons.Rounded.Edit,
@@ -180,46 +173,86 @@ internal fun BluetoothLyricCompensationSection(
 
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "歌词比歌声快 → 点「延后」；歌词比歌声慢 → 点「提前」；点数值可精调毫秒",
+            text = "声音慢/歌词偏快 → 调负值（延后歌词）；歌词偏慢 → 调正值（提前歌词）；点右侧数值可手动输入",
             style = MaterialTheme.typography.bodySmall,
             fontSize = 11.sp,
             lineHeight = 15.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Slider(
+            value = offsetMs.toFloat().coerceIn(
+                BLUETOOTH_LYRIC_OFFSET_MIN_MS.toFloat(),
+                BLUETOOTH_LYRIC_OFFSET_MAX_MS.toFloat()
+            ),
+            onValueChange = { raw ->
+                val stepped = ((raw / 50f).roundToInt() * 50L).coerceIn(
+                    BLUETOOTH_LYRIC_OFFSET_MIN_MS,
+                    BLUETOOTH_LYRIC_OFFSET_MAX_MS
+                )
+                onOffsetChange(stepped)
+            },
+            valueRange = BLUETOOTH_LYRIC_OFFSET_MIN_MS.toFloat()..BLUETOOTH_LYRIC_OFFSET_MAX_MS.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "延后 0.1s",
+                label = "延后 200ms",
                 accentColor = ConceptPrimary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOffsetChange(offsetMs - 100L) }
-            )
-            ConceptBorderlessChoicePill(
-                selected = offsetMs == 0L,
-                label = "归零",
-                accentColor = ConceptPrimary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOffsetChange(0L) }
+                onClick = { onOffsetChange(offsetMs - 200L) }
             )
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "提前 0.1s",
+                label = "延后 50ms",
                 accentColor = ConceptPrimary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOffsetChange(offsetMs + 100L) }
+                onClick = { onOffsetChange(offsetMs - 50L) }
             )
+            ConceptBorderlessChoicePill(
+                selected = offsetMs == -200L,
+                label = "默认 -200ms",
+                accentColor = ConceptPrimary,
+                onClick = { onOffsetChange(-200L) }
+            )
+            ConceptBorderlessChoicePill(
+                selected = false,
+                label = "提前 50ms",
+                accentColor = ConceptPrimary,
+                onClick = { onOffsetChange(offsetMs + 50L) }
+            )
+            ConceptBorderlessChoicePill(
+                selected = false,
+                label = "提前 200ms",
+                accentColor = ConceptPrimary,
+                onClick = { onOffsetChange(offsetMs + 200L) }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(-2000L, -1000L, -500L, -250L, 0L, 500L, 1000L).forEach { presetMs ->
+                ConceptBorderlessChoicePill(
+                    selected = offsetMs == presetMs,
+                    label = if (presetMs > 0) "+${presetMs}ms" else "${presetMs}ms",
+                    accentColor = ConceptCyanAccent,
+                    onClick = { onOffsetChange(presetMs) }
+                )
+            }
         }
     }
 
     if (showCustomInput) {
         LyricOffsetCustomInputDialog(
-            title = "手动设置蓝牙歌词延迟",
-            directionHint = "歌词比歌声快请填负数（如 -300 延后 0.3 秒）；歌词比歌声慢请填正数（如 +300 提前 0.3 秒）。",
+            title = "手动设置蓝牙延迟补偿",
+            directionHint = "声音慢/歌词偏快请填负数（如 -800 延后歌词等待声音）；歌词偏慢请填正数（如 +500 提前歌词）。",
             currentMs = offsetMs,
             minMs = BLUETOOTH_LYRIC_OFFSET_MIN_MS,
             maxMs = BLUETOOTH_LYRIC_OFFSET_MAX_MS,
@@ -412,8 +445,7 @@ internal fun ConceptBorderlessChoicePill(
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 color = contentColor,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
         }
     }
@@ -461,8 +493,7 @@ internal fun ConceptTonalActionButton(
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
         }
     }

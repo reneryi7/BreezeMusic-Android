@@ -173,7 +173,7 @@ fun FocusPodBottomSheet(
                     }
                     Column {
                         Text(
-                            text = "心流专注",
+                            text = "心流舱",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = primaryText,
@@ -235,8 +235,8 @@ fun FocusPodBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(tabGap)
                     ) {
                         val tabs = listOf(
-                            0 to "专注计时",
-                            1 to if (ambientState.masterEnabled) "环境白噪音 · 已开" else "环境白噪音"
+                            0 to "心流专注定时",
+                            1 to if (ambientState.masterEnabled) "环境伴音舱 · 已开" else "环境伴音舱"
                         )
                         tabs.forEach { (idx, label) ->
                             val selected = selectedSection == idx

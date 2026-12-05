@@ -392,107 +392,105 @@ fun LibraryScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // 4. 心流专注状态条（仅运行专注计时或环境白噪音时展开显示；闲置时收起至右上角快捷图标，将首屏留给用户歌单）
-            val podActive = focusPodState.isRunning || focusPodState.activeTracks.isNotEmpty()
-            if (podActive) {
-                item(key = "lib_focus_pod", contentType = "lib_focus_pod") {
-                    val podAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
-                    val podBrush = if (isDark) {
-                        Brush.linearGradient(listOf(Color(0xFF1A1E36), Color(0xFF121829)))
-                    } else {
-                        Brush.linearGradient(listOf(Color(0xFFEEEBFF), Color(0xFFEAF4FF)))
-                    }
+            // 4. 概念胶囊工作台 · Focus Pod（单行紧凑版，把首屏核心视野留给自建/收藏歌单）
+            item(key = "lib_focus_pod", contentType = "lib_focus_pod") {
+                val podActive = focusPodState.isRunning || focusPodState.activeTracks.isNotEmpty()
+                val podAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
+                val podBrush = if (isDark) {
+                    Brush.linearGradient(listOf(Color(0xFF1A1E36), Color(0xFF121829)))
+                } else {
+                    Brush.linearGradient(listOf(Color(0xFFEEEBFF), Color(0xFFEAF4FF)))
+                }
 
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Transparent,
-                        shadowElevation = 0.dp,
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Transparent,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .softCardClickable(shape = RoundedCornerShape(20.dp)) { showFocusPodSheet = true }
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .softCardClickable(shape = RoundedCornerShape(20.dp)) { showFocusPodSheet = true }
+                            .background(podBrush)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .background(podBrush)
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(podAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(podAccent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SelfImprovement,
-                                    contentDescription = "心流专注",
-                                    tint = podAccent,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.SelfImprovement,
+                                contentDescription = "概念胶囊工作台",
+                                tint = podAccent,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
 
-                            Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "心流专注",
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (focusPodState.isRunning) {
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "倒计时 ${focusPodState.formattedRemaining}",
-                                            color = podAccent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                                        )
-                                    }
-                                }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = if (focusPodState.activeTracks.isNotEmpty()) {
-                                        "正在播放 ${focusPodState.activeTracks.size} 路环境白噪音"
-                                    } else {
-                                        "专注计时运行中"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 11.sp
+                                    text = "概念胶囊 · Focus Pod",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (focusPodState.isRunning) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "专注 ${focusPodState.formattedRemaining}",
+                                        color = podAccent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                                    )
+                                }
                             }
+                            Text(
+                                text = if (focusPodState.activeTracks.isNotEmpty()) {
+                                    "正在混音 ${focusPodState.activeTracks.size} 路环境音"
+                                } else {
+                                    "专注定时与环境伴音舱"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                            Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "打开",
-                                    color = podAccent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = podAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (podActive) "控制台" else "开启心流",
+                                color = podAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = podAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
                 }
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // 5. 开放式极简音乐资产导航栏（右侧收敛为「+」与「更多」，保障 38dp+ 热区且不挤压 Tab）
@@ -1204,35 +1202,6 @@ fun LibraryScreen(
                                     onOpenDownloadQueue()
                                 }
                             )
-                        }
-
-                        val podShortcutActive = focusPodState.isRunning || focusPodState.activeTracks.isNotEmpty()
-                        val podIconTint = if (podShortcutActive) {
-                            if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                        IconButton(
-                            onClick = { showFocusPodSheet = true },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SelfImprovement,
-                                    contentDescription = "心流专注",
-                                    tint = podIconTint,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                                if (podShortcutActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(podIconTint)
-                                    )
-                                }
-                            }
                         }
 
                         // 平板横屏双栏平铺模式（DUAL_PANE_HOME）下，左侧发现页已常驻搜索入口，右侧我的页不再重复显示搜索按钮；

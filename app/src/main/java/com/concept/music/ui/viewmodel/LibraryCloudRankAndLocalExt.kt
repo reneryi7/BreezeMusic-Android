@@ -125,8 +125,7 @@ internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
     }
     if (_cloudDiskLoading.value) return
     viewModelScope.launch(Dispatchers.IO) {
-        delay(450L)
-        com.concept.music.service.PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 500L)
+        delay(360L)
         if (accountState.value.currentId != uid || accountState.value.auth != AuthState.READY) return@launch
         if (_cloudDiskLoading.value) return@launch
         suspendRunCatching {

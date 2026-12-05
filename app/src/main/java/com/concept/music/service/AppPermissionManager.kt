@@ -36,8 +36,8 @@ enum class AppPermissionType(
         key = "perm_network_access",
         title = "网络访问与网络状态检测",
         badge = "核心通信",
-        manifestPermissionName = "网络通信 · 连接状态",
-        purposeDescription = "用于端侧直连音乐接口加载在线音频流、逐字歌词、高清专辑封面、歌单评论与账号登录；同时识别 Wi-Fi 与移动网络状态，以执行移动网络省流策略及检查版本更新。",
+        manifestPermissionName = "INTERNET · ACCESS_NETWORK_STATE",
+        purposeDescription = "用于端侧直连酷狗概念版接口加载在线音频流、KRC 逐字歌词、高清专辑封面、歌单评论与账号登录鉴权；同时识别 Wi-Fi 与移动数据网络状态，以执行移动网络省流策略及检查 GitHub 版本更新。",
         privacyCommitment = "采用纯端侧直连架构，无任何第三方中转服务器，绝不上传您的个人隐私数据。",
         disabledImpactDescription = "关闭后将进入应用内离线隔离模式：无法播放未缓存的在线音乐、无法搜索或刷新推荐、无法加载评论与检查更新。"
     ),
@@ -45,8 +45,8 @@ enum class AppPermissionType(
         key = "perm_notification_media",
         title = "通知栏媒体控制与前台播放服务",
         badge = "系统通知",
-        manifestPermissionName = "系统通知 · 后台音乐播放",
-        purposeDescription = "用于在系统通知栏与锁屏界面展示当前播放曲目、封面、进度及上下首切歌按钮，并维持后台音频播放服务稳定运行。",
+        manifestPermissionName = "POST_NOTIFICATIONS · FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        purposeDescription = "用于在系统通知栏与锁屏界面展示当前播放曲目、封面、进度及上下首切歌按钮，并维持 AndroidX Media3 后台音频播放服务稳定运行。",
         privacyCommitment = "仅用于展示实时音乐播放控制器，绝不推送任何商业广告、营销弹窗或无关消息。",
         disabledImpactDescription = "关闭后将停用通知栏媒体控制扩展按钮与锁屏通知栏自定义交互。"
     ),
@@ -54,26 +54,26 @@ enum class AppPermissionType(
         key = "perm_system_overlay",
         title = "跨应用全局悬浮窗（桌面歌词）",
         badge = "桌面歌词",
-        manifestPermissionName = "悬浮窗显示",
-        purposeDescription = "用于在退回手机桌面或切换至其他应用时，在屏幕上方常驻显示可拖拽、可调色及支持穿透锁定的逐字桌面歌词。",
+        manifestPermissionName = "SYSTEM_ALERT_WINDOW",
+        purposeDescription = "用于在退回手机桌面或切换至其他应用时，在屏幕上方常驻渲染可拖拽、可调色及支持穿透锁定的「KRC 逐字桌面歌词」。",
         privacyCommitment = "仅在您主动开启桌面歌词时绘制歌词视图，绝不读取屏幕内容或记录任何输入信息。",
-        disabledImpactDescription = "关闭后将立即隐藏并禁止开启跨应用全局桌面悬浮歌词。"
+        disabledImpactDescription = "关闭后将立即隐藏并禁止开启跨应用全局桌面悬浮歌词与内嵌桌面歌词胶囊。"
     ),
     STORAGE_EXPORT(
         key = "perm_storage_export",
         title = "存储读写与相册导出",
         badge = "存储权限",
-        manifestPermissionName = "相册与公共目录写入",
-        purposeDescription = "用于将高清歌曲封面、专辑封面、歌单封面、歌手头像、歌词海报及登录二维码保存至系统相册或手机公共目录（Android 11+ 默认免全盘权限直接写入）。",
-        privacyCommitment = "仅在您主动触发保存或导出时向目标目录写入文件，绝不扫描、读取或上传您手机中的私人照片与无关文件。",
-        disabledImpactDescription = "关闭后将无法向手机存储或系统相册保存封面、头像、歌词海报及登录二维码等导出文件。"
+        manifestPermissionName = "WRITE_EXTERNAL_STORAGE · READ_MEDIA_AUDIO · MANAGE_EXTERNAL_STORAGE · MediaStore",
+        purposeDescription = "用于申请与管理手机存储读写权限，支持将高清歌曲封面、专辑封面、歌单封面、歌手头像、2K 超清歌词海报及登录二维码图片导出保存至系统相册或手机存储。",
+        privacyCommitment = "仅在您主动触发封面/头像保存、海报导出或本地文件保存时向目标路径写入文件，绝不扫描、读取或上传您手机中的私人照片与无关文件。",
+        disabledImpactDescription = "关闭后将无法向手机存储或系统相册保存高清歌曲/专辑/歌单封面、歌手头像、歌词海报及登录二维码等本地导出文件。"
     ),
     LOCAL_AUDIO_IMPORT(
         key = "perm_local_audio_import",
         title = "本地音乐与歌词目录读取",
         badge = "本地曲库",
-        manifestPermissionName = "用户选定文件夹读取",
-        purposeDescription = "用于通过系统文件夹选择器扫描您主动选定的本地音乐文件夹与独立歌词目录，离线解析 FLAC / WAV / Hi-Res / MP3 / AAC 的音质信息、内嵌封面与歌词。",
+        manifestPermissionName = "READ_MEDIA_AUDIO · READ_EXTERNAL_STORAGE · SAF DocumentTree",
+        purposeDescription = "用于通过系统文件夹选择器（SAF）与音频读取权限扫描您主动选定的本地音乐文件夹与独立歌词目录，离线解析 FLAC / WAV / Hi-Res / ALAC / MP3 / AAC 的真实采样率、位深、内嵌封面与歌词。",
         privacyCommitment = "仅访问您主动选定授权的文件夹与歌词文件，所有音频扫描、解码与封面提取均在设备端纯离线完成，绝不上传任何本地文件信息。",
         disabledImpactDescription = "关闭后将暂停新增扫描与导入本地音乐文件夹或独立歌词目录（已导入索引保持可见，重新开启后即可继续导入与刷新）。"
     ),
@@ -81,8 +81,8 @@ enum class AppPermissionType(
         key = "perm_music_download",
         title = "音乐下载与歌词保存",
         badge = "独立开关 · 默认关闭",
-        manifestPermissionName = "手动开启 · 默认关闭",
-        purposeDescription = "独立控制单曲多音质音频文件下载、歌曲信息与高清封面内嵌、歌词内嵌及独立 .lrc 歌词文件保存功能。项目默认关闭此开关，必须由您手动开启后才能正常使用。",
+        manifestPermissionName = "Local Audio & LRC Export (需手动开启并授权存储权限)",
+        purposeDescription = "独立控制单曲多音质音频文件下载、歌曲详细信息与高清封面内嵌、歌词内嵌及独立 .lrc 歌词文件保存功能。项目默认关闭此开关，必须由您手动开启后才能正常使用。",
         privacyCommitment = "默认处于关闭状态且不在设置页展示；仅在您手动开启此开关后，设置页才会显示独立的「下载」设置项并开放歌曲下载能力。",
         disabledImpactDescription = "关闭后设置页将自动隐藏「下载」设置项，同时歌曲更多菜单与播放页中的音乐下载及歌词保存功能也将停用隐藏。"
     ),
@@ -90,8 +90,8 @@ enum class AppPermissionType(
         key = "perm_background_guardian",
         title = "息屏唤醒锁与 VIP 自动守护",
         badge = "后台守护",
-        manifestPermissionName = "息屏防断流 · 后台定时签到",
-        purposeDescription = "用于在手机息屏状态下保持音频播放不断流，并定时在后台静默完成概念版每日 VIP 签到与权益续期。",
+        manifestPermissionName = "WAKE_LOCK · REQUEST_IGNORE_BATTERY_OPTIMIZATIONS · RECEIVE_BOOT_COMPLETED",
+        purposeDescription = "用于在手机息屏状态下保持音频解码不断流，并通过系统 JobScheduler 定时在后台静默完成概念版每日 VIP 签到与权益续期。",
         privacyCommitment = "后台任务仅在满足网络条件时轻量触发概念版 VIP 签到接口，不进行任何无关后台唤醒。",
         disabledImpactDescription = "关闭后将停用每日自动领 VIP 后台守护任务与息屏网络唤醒锁，且不发起电池优化白名单请求。"
     ),
@@ -99,7 +99,7 @@ enum class AppPermissionType(
         key = "perm_motion_orientation",
         title = "设备动作与方向传感器",
         badge = "传感交互",
-        manifestPermissionName = "方向感应",
+        manifestPermissionName = "OrientationEventListener (Sensor)",
         purposeDescription = "在打开全屏封面播放页时检测手机横竖握持倾角，当横放手机且系统开启自动旋转时，自动平滑进入全屏横屏播放模式。",
         privacyCommitment = "仅在全屏封面播放页前台展示期间临时监听倾角，离开播放页立即注销监听，不保存任何传感器数据。",
         disabledImpactDescription = "关闭后将停用方向传感器监听，横放手机时不再自动切换至横屏播放页。"
@@ -108,36 +108,36 @@ enum class AppPermissionType(
         key = "perm_audio_hardware",
         title = "外设音频检测与耳机线控",
         badge = "外设控制",
-        manifestPermissionName = "耳机路由 · 线控按键",
-        purposeDescription = "用于识别有线耳机、蓝牙耳机与 USB 音频外设连接状态，支持拔出耳机自动暂停、连接外设自动续播、蓝牙歌词延迟补偿及有线耳机中键双击/三击切歌。",
+        manifestPermissionName = "AudioManager · MEDIA_BUTTON",
+        purposeDescription = "用于识别有线耳机、蓝牙耳机与 USB DAC 连接状态，支持拔出耳机自动暂停、连接耳机自动续播、蓝牙歌词延迟自动补偿及有线耳机中键双击/三击切歌。",
         privacyCommitment = "仅监听音频输出路由变化与耳机按键事件，绝不调用麦克风录音或获取蓝牙位置信息。",
-        disabledImpactDescription = "关闭后将停用有线耳机双击/三击切歌、拔插耳机自动暂停/播放及蓝牙音频歌词延迟补偿。"
+        disabledImpactDescription = "关闭后将停用有线耳机双击/三击切歌、拔插耳机自动暂停/播放及蓝牙音频歌词延迟自动补偿。"
     ),
     CLIPBOARD_ACCESS(
         key = "perm_clipboard_access",
-        title = "剪贴板口令自动识别",
-        badge = "分享口令识别",
-        manifestPermissionName = "前台剪贴板读取（不影响主动复制）",
-        purposeDescription = "用于在应用切回前台或打开搜索/歌单导入面板时，自动识别剪贴板中的酷狗音乐与概念版分享链接，一键打开或导入。",
-        privacyCommitment = "仅在应用处于前台且开启本权限时检查是否存在音乐分享链接；绝不后台轮询、绝不上传或留存任何非音乐链接的私人剪贴板文本。",
-        disabledImpactDescription = "关闭后仅停止自动读取剪贴板识别音乐分享口令，绝不拦截您在应用内主动点击「复制链接」或「复制信息」。"
+        title = "剪贴板读取与写入",
+        badge = "分享口令识别与复制",
+        manifestPermissionName = "ClipboardManager · READ/WRITE_CLIPBOARD",
+        purposeDescription = "用于将歌曲/歌单分享链接、歌曲特征码 Hash 及诊断信息写入系统剪贴板，并在应用切回前台或打开搜索/歌单导入面板时自动识别剪贴板中的酷狗音乐与概念版分享链接。",
+        privacyCommitment = "仅在您主动点击复制按钮，或应用处于前台且开启本权限时检测是否存在「kugou.com / kugouyouth://」音乐分享链接；绝不后台轮询、绝不上传或留存任何非音乐链接的私人剪贴板文本。",
+        disabledImpactDescription = "关闭后将禁止应用读取剪贴板识别音乐分享口令，同时停用应用内一键复制分享链接与复制特征码功能（您仍可通过系统原生分享面板发送文本）。"
     ),
     BLUETOOTH_CAR_INTERCONNECT(
         key = "perm_bluetooth_car",
         title = "车载蓝牙识别与车机列表",
         badge = "车载互联",
-        manifestPermissionName = "附近蓝牙设备（不获取定位）",
-        purposeDescription = "用于自动区分车载音响、蓝牙耳机、蓝牙音箱与智能手表，并支持离线查看与调整已配对蓝牙设备类型，上车自动开启车载音效与中控歌词。",
-        privacyCommitment = "严格声明零定位用途，绝不扫描附近未配对设备或推导物理位置；未授予系统蓝牙权限时自动通过系统音频路由零权限识别。",
-        disabledImpactDescription = "关闭后将停止读取蓝牙配对列表与硬件类型标识，且不再通过蓝牙自动触发车载模式。"
+        manifestPermissionName = "BLUETOOTH_CONNECT (neverForLocation) · AudioDeviceInfo",
+        purposeDescription = "用于识别已连接的车载蓝牙音响名称、车载音频硬件类别码（CAR_AUDIO），并支持在未上车时离线浏览和管理手机「已配对车机蓝牙列表」，自动挂载 64-bit 座舱声学与车载蓝牙歌词。",
+        privacyCommitment = "严格声明 neverForLocation 零定位标记，绝不扫描附近未配对蓝牙设备或推导物理位置；未授予系统蓝牙权限时自动降级为通过零权限音频输出路由识别当前设备。",
+        disabledImpactDescription = "关闭后将停止读取蓝牙配对列表与车载硬件类别码，且不再通过蓝牙特征自动触发车载模式。"
     ),
     MICROPHONE_RECOGNITION(
         key = "perm_microphone_recognition",
         title = "麦克风拾音（听歌识曲）",
         badge = "听歌识曲",
-        manifestPermissionName = "麦克风录音",
-        purposeDescription = "用于在您主动点击「听歌识曲」时临时采集 3–12 秒环境音频片段，匹配当前周围播放的歌曲。",
-        privacyCommitment = "仅在您主动停留在听歌识曲页面并点击拾音期间临时调用麦克风，音频片段仅驻留内存用于当次匹配、绝不落盘保存录音文件；识别完成、退出页面或切回后台瞬间立即释放麦克风。",
+        manifestPermissionName = "RECORD_AUDIO",
+        purposeDescription = "用于在您主动点击「听歌识曲」时临时采集 3–12 秒环境音频片段（8000 Hz 单声道 PCM），直连酷狗官方音频指纹网关匹配当前周围播放的歌曲。",
+        privacyCommitment = "仅在您主动停留在听歌识曲页面并点击拾音期间临时调用麦克风，音频片段仅驻留内存用于当次匹配、绝不落盘保存录音文件；识别完成、退出页面或切回后台瞬间立即释放麦克风硬件句柄。",
         disabledImpactDescription = "关闭后将禁止听歌识曲功能调用系统麦克风拾音（您仍可正常浏览此前的本地识曲历史记录）。"
     )
 }
@@ -566,9 +566,9 @@ object AppPermissionManager {
                 val btGranted = hasBluetoothConnectSystemPermission(context)
                 SystemPermissionGrantStatus(
                     statusLabel = if (btGranted) {
-                        "已授权 · 设备列表可用"
+                        "附近设备(蓝牙连接)已授权 · 完整车机列表可用"
                     } else {
-                        "连接时自动识别 · 可授权列表"
+                        "零权限音频路由兜底中 · 授权后支持离线配对列表"
                     },
                     isSystemGranted = btGranted,
                     actionButtonLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !btGranted) "蓝牙权限设置" else null
@@ -578,9 +578,9 @@ object AppPermissionManager {
                 val micGranted = hasMicrophoneRecordPermission(context)
                 SystemPermissionGrantStatus(
                     statusLabel = if (micGranted) {
-                        "麦克风已授权 · 识曲就绪"
+                        "系统麦克风权限已授权 · 听歌识曲就绪"
                     } else {
-                        "使用识曲时按需申请"
+                        "按需授权 · 首次使用听歌识曲时申请"
                     },
                     isSystemGranted = micGranted,
                     actionButtonLabel = "麦克风权限设置"
@@ -623,8 +623,7 @@ object AppPermissionManager {
     }
 
     /**
-     * 统一剪贴板写入方法：
-     * 用户主动点击「复制链接 / 复制模板 / 复制地址」属于明确主动意图，绝不因关闭「剪贴板自动读取」而误拦截。
+     * 受「设置 - 权限管理 - 剪贴板读取与写入」开关管控的统一剪贴板写入方法
      */
     fun copyTextToClipboard(
         context: Context,
@@ -632,6 +631,14 @@ object AppPermissionManager {
         text: String,
         toastMessage: String? = "已复制到剪贴板"
     ): Boolean {
+        if (!isPermissionEnabled(AppPermissionType.CLIPBOARD_ACCESS)) {
+            Toast.makeText(
+                context,
+                "已在「设置 - 权限管理」中关闭剪贴板读写权限",
+                Toast.LENGTH_SHORT
+            ).show()
+            return false
+        }
         return runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 ?: return false
@@ -722,8 +729,11 @@ object AppPermissionManager {
             }
             AppPermissionType.STORAGE_EXPORT,
             AppPermissionType.MUSIC_DOWNLOAD -> {
-                // 默认公共音乐目录基于系统 MediaStore 保存，无需动辄跳转高危全盘文件访问页
-                openAppDetailsSettings(context)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    openAllFilesAccessSettings(context)
+                } else {
+                    openAppDetailsSettings(context)
+                }
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
                 if (!isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {

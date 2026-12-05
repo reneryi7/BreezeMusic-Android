@@ -8,46 +8,6 @@
 
 ---
 
-## [1.5.7] - 2026-12-05
-
-### 新增 (Added)
-- **手机版全站 `416dp` 黄金缩放锁定架构（手机版专属，平板/车机严格旁路）**：
-  - 新增 `PhoneDisplayScalePolicy`，在 `MainActivity.attachBaseContext`、`onConfigurationChanged` 与 `ConceptMusicTheme` 建立双层配置与密度闭环，统一将手机版短边逻辑宽映射为 `416dp` 并锁定 `fontScale = 1.0f`，使各品牌手机在「默认 / 小一档 / 大字号」系统设置下均呈现一致比例，根除播放页封面与按钮重叠、存储容量胶囊挤压及文案截断；同时限制桌面悬浮歌词不随系统极端字号失控放大。
-- **四类蓝牙外设智能自动识别引擎与通用蓝牙实时歌词**：
-  - 新增 `BluetoothAudioDeviceCategory`（车载音响 / 蓝牙耳机 / 蓝牙音箱 / 智能手表），自动识别外设并匹配差异化响应；高置信度车机直连即自动无感开启车载模式（取消阻断式底部询问弹窗），首次识别新车机时顶部展示一次性 4 秒轻提示，支持在设置页「当前音频设备」卡片或车载快捷面板一键改类型并永久记住。
-  - 将蓝牙 AVRCP 实时歌词从车载白名单扩展至全部蓝牙音频外设（车机 / 支持歌词的蓝牙耳机 / 带屏蓝牙音箱 / 智能手表），全程不污染手机本机通知栏，且智能手表自动排除蓝牙延迟补偿。
-- **无版权自动跳过、顶层自动淡出悬浮提示、播放页全场景常亮与随机回溯上一首**：
-  - 多首队列遇无版权/下架歌曲时自动平滑跳过下一首（内置连续跳过上限与已访防死循环守卫，支持手动暂停或清空队列即时取消待跳任务，并将底层英文异常统一译为通俗中文）。
-  - 新增顶层 100% 不透明自动淡出悬浮 Toast（层级高于全屏播放页与所有浮层，兼顾 3.2s 播放提示与 4.0s 新车机自动识别轻提示）；播放页「屏幕常亮」扩展至竖屏封面页 + 全屏歌词页 + 横屏播放页全场景；随机播放新增 50 首历史栈支持真正回溯上一首。
-
-### 优化 (Changed)
-- **全链路算法、64-bit DSP、音频解析、I/O 与 120Hz Compose UI 深度性能优化**：
-  - **核心算法与协议热路径**：零正则重构歌手/歌名/表情/评论/歌词解析，搜索版本分桶 `O(N)` 提速 `41.6x`，`CommentTreeEngine` 索引提速 `20.1x`，`CoverColorRolesEngine` LUT+LRU 提速 `23.0x`，`SongIdentityIndex` 与批量歌单操作提速 `15.6x`，个性化推荐单遍打分分桶提速 `4.5x`，`ThreadLocal` 复用 `Collator/CollationKey/Inflater/Cipher` 与 `JsonReader` 流式解码，新增 14 项热路径基准套件（总耗时 `396.68ms → 68.93ms`）。
-  - **64-bit DSP 与本地音频解析**：块主序 L/R 交错 ILP=2 双二阶滤波、分段无回绕 Schroeder 混响、相量环绕振荡器、批量 PEQ 频响评估（`16.4x`）、流式直取 APIC 封面（`7.1x`），以及仅开响度均衡时的轻量快路径；广播缓存亮屏检测消除 `73Hz` Binder IPC，小组件高斯模糊升级为 `O(W*H)` 定点计算。
-  - **冷启动卡顿根治与 120Hz 零重组**：冷启动 `t=0ms` 启动起播静默护航窗（`StartupAudioQuietWindow`）并为音频流配备独立 OkHttp 线程池/连接池，榜单/FM 惰性水合、本地仓库异步水合、`Coil 640×640` 封面像素限幅，实现方封动效、进度条、播放按钮、听歌识曲、PEQ、队列与车机卡片 Draw-Phase 零重组及 `RenderEffect` LRU 缓存；同步加固划掉任务进度落盘、暖重开续播、>15 分钟过期防盗链 URL 自动刷新、隔夜 VIP 补领、60s 试听断点保护与冷唤醒网络重试。
-- **全站「简单好用 · 人性化」体验精简与去工程黑话**：
-  - 设置一级菜单精简归位（移出冗余项、归位本地/云盘与缺词联网匹配）；合并单一三选一「与其他应用同时出声」；「播放与外设」合并「连接外设自动续播」（有线耳机 / 蓝牙耳机 / 车载蓝牙三项清晰可控）；蓝牙歌词延迟补偿去重收归歌词设置并瘦身为 4 控件。
-  - 蝰蛇声场、10 段 PEQ 与歌词微调分层为「大众简洁区 + 专业参数折叠区」，清理虚构人数与假 VIP 徽章；「我的」页心流专注轻量化至顶栏快捷入口；播放页顶栏支持直点歌手、横屏补齐「更多」入口、队列/历史/识曲/全清缓存全部增加二次确认、分享一步直达去除包名选择、VIP 权益中心移出调试卡片、本地/云盘菜单解耦并去除 SAF 冗余弹窗，全站清理晦涩英文与工程黑话。
-  - 权限管理默认状态改为绿色「核心权限正常」，精简卡片说明文案并明确关闭「剪贴板口令自动识别」绝不拦截应用内主动复制；车载设置页设备类型选择器全部迁移至 `ConceptAnchoredPopup`。
-
-### 修复 (Fixed)
-- **彻底修复覆盖升级后下载无法使用、点击下载与打开下载记录闪退问题**：
-  - 解决旧版 Release 未保留 `DownloadTaskItem` / `DownloadTaskStatus` 字段名导致的历史持久化 JSON 反序列化出空字段引发 `isActiveStatus` 与 `DownloadHistorySubPageContent` NPE 闪退的问题：冷启动恢复自动清洗损坏历史条目、归一化异常中断任务并立即回写净化 JSON；同步修复冷启动延迟初始化竞态，确保早期触发下载或修改配置不丢失。
-  - 修复 Android 10–16 下独立 `.lrc` 歌词及自定义路径导出至 `MediaStore` 时的目录与集合不匹配异常（`Music/` 音频走 `MediaStore.Audio`，`Download/` 走 `MediaStore.Downloads`，`Documents/` 走 `MediaStore.Files`，非音频默认路径自动安全映射并支持兜底重试）。
-- **彻底修复手机端横屏播放页显示错乱问题**：
-  - 修复 `PhoneDisplayScalePolicy.enforceOnActivityResources` 在横竖屏旋转回调期间误用滞后的竖屏 `DisplayMetrics` 尺寸覆盖横屏 `screenWidthDp / screenHeightDp`（导致横屏窗口被误判为竖屏）的缺陷，并同步修复 `MainActivity.onConfigurationChanged` 回写与 `ConceptMusicTheme` 下 `LocalConfiguration`、`LocalDensity`、`LocalConceptAdaptiveInfo` 一致性。
-- **修复蓝牙误判、本地仓库冷启动竞态、断网误跳过与桌面歌词假开启缺陷**：
-  - 剔除误伤普通耳机的 `AUDIO_VIDEO_HANDSFREE` 车机判定与纯 `SCO` 通道触发，修复同设备多 `AudioDeviceInfo` 通道合并时硬件标志被覆盖的问题；在 `proguard-rules.pro` 补齐 `BluetoothAudioDeviceCategory` 保留规则防止 Release 混淆丢失已记住设备类型。
-  - 补全 `LocalPlaylistRepository` 与 `LocalMusicRepository` 全部公开读写方法的异步加载守卫，消除冷启动早期并发操作覆盖数据的风险。
-  - 修复 `onPlayerError` 将纯断网 `PlaybackException` 误触发无版权自动连跳的问题，并在手动暂停与清空队列时即时取消待执行的自动跳过任务。
-  - 修复未授予系统悬浮窗权限时提前将桌面歌词标记为开启的问题（改为挂起等待授权返回后自动开启），并在桌面歌词锁定时于播放页顶栏展示醒目一键「解除锁定」胶囊。
-
-### 安全 (Security)
-- **Android 11+ 免全盘权限默认公共目录写入与剪贴板最小读取边界**：
-  - 默认公共目录音频与歌词导出优先走合法分区存储 `MediaStore` 集合，不再动辄索要高危 `MANAGE_EXTERNAL_STORAGE` 全盘访问权限；剪贴板权限开关严格仅管控前台自动读取分享口令，绝不后台轮询且不干扰用户主动复制行为。
-
----
-
 ## [1.5.6] - 2026-12-04
 
 ### 新增 (Added)
@@ -333,8 +293,7 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.7...HEAD
-[1.5.7]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...v1.5.7
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...HEAD
 [1.5.6]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...v1.5.4

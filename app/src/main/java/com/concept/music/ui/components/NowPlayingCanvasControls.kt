@@ -203,7 +203,7 @@ internal fun CometTailProgressBar(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
-    val trackHeightDpState = animateDpAsState(
+    val trackHeightDp by animateDpAsState(
         targetValue = if (compact) {
             if (isInteracting) 5.8.dp else 3.4.dp
         } else {
@@ -215,7 +215,7 @@ internal fun CometTailProgressBar(
         ),
         label = "cometTrackHeight"
     )
-    val thumbScaleState = animateFloatAsState(
+    val thumbScale by animateFloatAsState(
         targetValue = if (isInteracting) 1.32f else 1.0f,
         animationSpec = spring(
             dampingRatio = 0.65f,
@@ -224,11 +224,11 @@ internal fun CometTailProgressBar(
         label = "cometThumbScale"
     )
 
-    val cometPulseState: State<Float>?
-    val stardustPhaseState: State<Float>?
+    val cometPulse: Float
+    val stardustPhase: Float
     if (shouldAnimateComet) {
         val infiniteTransition = rememberInfiniteTransition(label = "cometOpticalFlow")
-        cometPulseState = infiniteTransition.animateFloat(
+        val animatedPulse by infiniteTransition.animateFloat(
             initialValue = 0.90f,
             targetValue = 1.12f,
             animationSpec = infiniteRepeatable(
@@ -237,7 +237,7 @@ internal fun CometTailProgressBar(
             ),
             label = "cometBreath"
         )
-        stardustPhaseState = infiniteTransition.animateFloat(
+        val animatedStardust by infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -246,12 +246,12 @@ internal fun CometTailProgressBar(
             ),
             label = "stardustPhase"
         )
+        cometPulse = animatedPulse
+        stardustPhase = animatedStardust
     } else {
-        cometPulseState = null
-        stardustPhaseState = null
+        cometPulse = 1.0f
+        stardustPhase = 0f
     }
-    val outerTeardropPath = remember { Path() }
-    val innerTeardropPath = remember { Path() }
 
     Box(
         modifier = Modifier
@@ -299,7 +299,7 @@ internal fun CometTailProgressBar(
             val h = size.height
             if (w <= 2f || h <= 2f) return@Canvas
             val centerY = h / 2f
-            val barH = trackHeightDpState.value.toPx().coerceIn(2f, h)
+            val barH = trackHeightDp.toPx().coerceIn(2f, h)
             val barRadius = CornerRadius(barH / 2f, barH / 2f)
             val topY = centerY - barH / 2f
 
@@ -331,11 +331,8 @@ internal fun CometTailProgressBar(
 
             val headX = (w * fraction.coerceIn(0f, 1f)).coerceIn(0f, w)
             val headCenter = Offset(headX, centerY)
-            val thumbScaleNow = thumbScaleState.value
-            val thumbRadius = (if (compact) 3.8.dp else 5.0.dp).toPx() * thumbScaleNow
-            val cometPulseNow = cometPulseState?.value ?: 1.0f
-            val stardustPhaseNow = stardustPhaseState?.value ?: 0f
-            val pulseFactor = (if (isPlaying) cometPulseNow else 1f).coerceIn(0.88f, 1.16f)
+            val thumbRadius = (if (compact) 3.8.dp else 5.0.dp).toPx() * thumbScale
+            val pulseFactor = (if (isPlaying) cometPulse else 1f).coerceIn(0.88f, 1.16f)
 
             if (headX > 1f) {
                 drawRoundRect(
@@ -361,8 +358,7 @@ internal fun CometTailProgressBar(
                 val outerCapR = (thumbRadius * 1.38f * pulseFactor).coerceAtLeast(barH * 0.9f)
                 val innerCapR = (thumbRadius * 0.82f).coerceAtLeast(barH * 0.55f)
 
-                outerTeardropPath.reset()
-                outerTeardropPath.apply {
+                val outerTeardropPath = Path().apply {
                     moveTo(tailStartX, centerY)
                     cubicTo(
                         tailStartX + maxTailLen * 0.45f, centerY - outerCapR * 0.15f,
@@ -403,8 +399,7 @@ internal fun CometTailProgressBar(
                 )
 
                 val coreStart = tailStartX + maxTailLen * 0.20f
-                innerTeardropPath.reset()
-                innerTeardropPath.apply {
+                val innerTeardropPath = Path().apply {
                     moveTo(coreStart, centerY)
                     cubicTo(
                         tailStartX + maxTailLen * 0.58f, centerY - innerCapR * 0.22f,
@@ -444,7 +439,7 @@ internal fun CometTailProgressBar(
                 )
 
                 for (i in 0 until 5) {
-                    val pNorm = (stardustPhaseNow + i * 0.20f) % 1f
+                    val pNorm = (stardustPhase + i * 0.20f) % 1f
                     val distRatio = 1f - pNorm
                     val px = tailStartX + maxTailLen * (0.24f + 0.70f * distRatio)
                     val spread = distRatio * outerCapR * 0.55f
@@ -461,7 +456,7 @@ internal fun CometTailProgressBar(
             }
 
             // 彗星晶核头部：多层同心柔光晕 + 融合炽白核心
-            val haloRadius = (if (compact) 9.5.dp else 13.5.dp).toPx() * thumbScaleNow * pulseFactor
+            val haloRadius = (if (compact) 9.5.dp else 13.5.dp).toPx() * thumbScale * pulseFactor
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
@@ -739,9 +734,9 @@ internal fun AnimatedPlayPauseCenterButton(
     val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val shouldAnimateAura = isPlaying && isRenderActive && isScreenVisible && !isReducedMotion
 
-    val auraScaleState: State<Float>? = if (shouldAnimateAura) {
+    val auraScale: Float = if (shouldAnimateAura) {
         val infiniteTransition = rememberInfiniteTransition(label = "playButtonAura")
-        infiniteTransition.animateFloat(
+        val animatedAura by infiniteTransition.animateFloat(
             initialValue = 1.0f,
             targetValue = 1.12f,
             animationSpec = infiniteRepeatable(
@@ -750,22 +745,22 @@ internal fun AnimatedPlayPauseCenterButton(
             ),
             label = "auraScale"
         )
+        animatedAura
     } else {
-        null
+        1.0f
     }
 
     Box(
         modifier = Modifier.size(if (isLargeScreen) 88.dp else 76.dp),
         contentAlignment = Alignment.Center
     ) {
-        // 动态封面色彩呼吸光环（延迟至 graphicsLayer 绘制阶段读取，零重组）
+        // 动态封面色彩呼吸光环
         Box(
             modifier = Modifier
                 .size(if (isLargeScreen) 86.dp else 74.dp)
                 .graphicsLayer {
-                    val s = auraScaleState?.value ?: 1.0f
-                    scaleX = s
-                    scaleY = s
+                    scaleX = auraScale
+                    scaleY = auraScale
                     alpha = if (isPlaying) 0.38f else 0.20f
                 }
                 .clip(CircleShape)

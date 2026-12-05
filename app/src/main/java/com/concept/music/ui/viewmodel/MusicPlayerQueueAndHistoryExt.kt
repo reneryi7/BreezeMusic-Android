@@ -84,7 +84,6 @@ internal fun MusicPlayerViewModel.startNewPlaybackSegment(song: Song, mediaIdVal
         // 错峰延后扫描磁盘缓存目录，避免切歌/冷启动续播瞬间 walkTopDown() 与 SimpleCache 争抢磁盘 I/O
         viewModelScope.launch(Dispatchers.IO) {
             delay(2_500L)
-            PlaybackCoordinator.awaitStartupAudioStabilized()
             AudioCacheManager.refreshCacheSize(getApplication())
         }
     }
@@ -630,9 +629,8 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                     PlaybackCoordinator.syncQueueSnapshot(mergedQueue, matchedIdx, mutableState.value.playMode.name)
                 }
             }
-            // 延后至冷启动音频起播稳定后再读取并反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
+            // 延后 1.2s 再从独立文件读取并反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
             delay(1_200L)
-            PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 300L)
             if (currentUser != restoreTargetUser) return@launch
             val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
             val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
@@ -706,7 +704,6 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                 scheduleStartupAutoPlayIfEligible()
             }
             delay(1_200L)
-            PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 300L)
             if (currentUser != restoreTargetUser) return@launch
             val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
             val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
@@ -842,48 +839,6 @@ internal fun MusicPlayerViewModel.persistLastResolvedStartupTrack(
         putLong("saved_last_resolved_climax_start_$userScopeKey", climaxStartMs)
         putLong("saved_last_resolved_climax_end_$userScopeKey", climaxEndMs)
         putLong("saved_last_resolved_at_ms_$userScopeKey", nowMs)
-    }
-}
-
-/**
- * 判断在线歌曲上次解析的防盗链 URL 是否已超过安全有效期（15 分钟）且未在本地 SimpleCache 完整落盘：
- * - 本地歌曲或已 100% 完整落盘缓存的在线歌曲返回 false（可直接秒播不回源）；
- * - 长时间静置（如 15 分钟~数小时后）重开或手动续播时返回 true，强制走新 URL 解析，彻底规避 HTTP 403 断流与报错重试。
- */
-internal fun MusicPlayerViewModel.isPersistedStartupUrlStaleForResume(
-    song: Song,
-    nowMs: Long = System.currentTimeMillis()
-): Boolean {
-    if (song.isLocalSong) return false
-    // 优先命中本次进程内刚下发给播放器的新鲜直链时间戳（覆盖伴奏模式与异步 prefs 落盘前瞬间暂停恢复）
-    if (lastLoadedMediaSongId == song.id && lastLoadedMediaUrlAtMs > 0L) {
-        val memAgeMs = nowMs - lastLoadedMediaUrlAtMs
-        if (memAgeMs in 0L..PlaybackCoordinator.FRESH_RESOLVED_URL_MAX_AGE_MS) {
-            return false
-        }
-    }
-    val userScopeKey = currentUser ?: "guest"
-    val savedId = prefs.getString("saved_last_resolved_song_id_$userScopeKey", null)
-    if (savedId != song.id) return true
-    val resolvedAtMs = prefs.getLong("saved_last_resolved_at_ms_$userScopeKey", 0L)
-    val ageMs = nowMs - resolvedAtMs
-    if (resolvedAtMs > 0L && ageMs in 0L..PlaybackCoordinator.FRESH_RESOLVED_URL_MAX_AGE_MS) {
-        return false
-    }
-    val savedCacheKey = prefs.getString("saved_last_resolved_cache_key_$userScopeKey", null).orEmpty()
-    if (playerOverride == null && savedCacheKey.isNotBlank()) {
-        val fullyCached = runCatching {
-            AudioCacheManager.isFullyCached(getApplication(), savedCacheKey)
-        }.getOrDefault(false)
-        if (fullyCached) return false
-    }
-    return true
-}
-
-internal fun MusicPlayerViewModel.clearPersistedStartupResolvedUrlTimestamp() {
-    val userScopeKey = currentUser ?: "guest"
-    PlaybackCoordinator.persistAsync(prefs) {
-        putLong("saved_last_resolved_at_ms_$userScopeKey", 0L)
     }
 }
 
@@ -1141,7 +1096,6 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
 }
 
 internal fun MusicPlayerViewModel.clearQueueImpl() {
-    cancelPendingAutoSkip(resetLoopGuard = true)
     settleCurrentPlaybackSegment(
         state = "手动停止",
         clearActiveSong = true,

@@ -41,21 +41,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
         val appCtx = applicationContext
-        // 将 SharedPreferences 加载、SimpleCache 索引初始化、冷启动会话恢复与续播曲目预解析全部下沉至后台 IO 并发执行，
+        // 将 SharedPreferences 加载、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
         // 彻底避免主线程首次访问 SharedPreferences 时触发 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
-        val bootIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        bootIoScope.launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
             val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
-            if (autoPlayOnStartup) {
-                // 在进程启动 t=0ms 即开启起播静默保护窗，确保 HomeViewModel / LibraryViewModel / 缓存扫描全部主动礼让起播
-                com.concept.music.service.PlaybackCoordinator.beginStartupAudioQuietWindow(6_500L)
-            }
-            // 若已登录账号处于冷启动 RESTORING 状态，在 t=0ms 立即提前并发刷新会话 Token（内部由 refreshMutex 单飞去重），
-            // 彻底消除隔夜/长时间静置后因等待 MainAppScaffold.ON_RESUME 才开始刷 Token 导致的续播竞态与试听降级
-            if (VipManager.accounts.state.value.auth == com.concept.music.data.kugou.AuthState.RESTORING) {
-                launch { runCatching { VipManager.accounts.restore() } }
-            }
             runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
             // 统一在后台 IO 预热 Coil ImageLoader（不受 autoPlayOnStartup 开关限制），消除首帧主线程构建 OkHttp+DiskCache 卡顿
             launch { runCatching { imageLoader } }
@@ -64,8 +54,8 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
         }
         // 将音效、桌面歌词与下载等组件的磁盘配置读取全部下沉至后台 IO 线程池，缩短冷启动图标页停留时间；
-        // 非首播必需组件（下载队列/白噪音/专注舱/VIP守护）等待冷启动音频稳定后再初始化，把全部 CPU 与磁盘带宽让给音频起播。
-        bootIoScope.launch {
+        // 车机独立包（IS_CAR_FLAVOR）彻底跳过悬浮歌词/下载/白噪音/专注舱初始化，并将 VIP 守护延后 8 秒错峰执行，优先保障点火即播。
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) }
             runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
             if (BuildConfig.IS_CAR_FLAVOR) {
@@ -74,7 +64,6 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 runCatching { VipGuardianManager.init(appCtx) }
             } else {
                 runCatching { SystemLyricBridge.init(appCtx) }
-                com.concept.music.service.PlaybackCoordinator.awaitStartupAudioStabilized(extraSettleMs = 200L)
                 runCatching { MusicDownloadManager.init(appCtx) }
                 runCatching { AmbientSoundManager.init(appCtx) }
                 runCatching { FocusPodManager.init(appCtx) }
@@ -164,9 +153,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
         }
 
-        // 未命中本地音频缓存、确需联网解析播放链接时，事件驱动等待 t=0ms 发起的会话刷新落定（最多 1200ms，零 40ms 轮询）
+        // 未命中本地音频缓存、确需联网解析播放链接时，事件驱动避让冷启动 RESTORING 会话刷新（最多 600ms，零 40ms 轮询）
         if (VipManager.accounts.state.value.auth == com.concept.music.data.kugou.AuthState.RESTORING) {
-            withTimeoutOrNull(1_200L) {
+            withTimeoutOrNull(600L) {
                 VipManager.accounts.state.first { it.auth != com.concept.music.data.kugou.AuthState.RESTORING }
             }
         }

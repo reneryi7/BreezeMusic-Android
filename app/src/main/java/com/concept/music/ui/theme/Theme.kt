@@ -580,46 +580,11 @@ fun ConceptMusicTheme(
         }
     }
 
+    val adaptiveInfo = currentConceptAdaptiveInfo()
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
     val sharedScreenActive = rememberIsScreenActiveAndVisibleStandalone()
     val sharedPowerSave = rememberIsPowerSaveModeStandalone()
-    val rawDensity = androidx.compose.ui.platform.LocalDensity.current
-    val rawConfig = androidx.compose.ui.platform.LocalConfiguration.current
-    val phoneTarget = remember(context, rawDensity.density, rawConfig.densityDpi, rawConfig.orientation) {
-        PhoneDisplayScalePolicy.resolveForContext(context)
-    }
-    val lockedPhoneDensity = remember(phoneTarget, rawDensity) {
-        if (phoneTarget.shouldOverride) {
-            androidx.compose.ui.unit.Density(
-                density = phoneTarget.effectiveDensity,
-                fontScale = phoneTarget.targetFontScale
-            )
-        } else {
-            rawDensity
-        }
-    }
-    val normalizedConfig = remember(context, phoneTarget, rawConfig) {
-        if (phoneTarget.shouldOverride) {
-            PhoneDisplayScalePolicy.normalizeConfigurationForCompose(context, rawConfig, phoneTarget)
-        } else {
-            rawConfig
-        }
-    }
-    val adaptiveInfo = remember(
-        normalizedConfig.screenWidthDp,
-        normalizedConfig.screenHeightDp,
-        normalizedConfig.smallestScreenWidthDp
-    ) {
-        computeAdaptiveLayoutInfo(
-            widthDp = normalizedConfig.screenWidthDp,
-            heightDp = normalizedConfig.screenHeightDp,
-            smallestWidthDp = normalizedConfig.smallestScreenWidthDp,
-            isTabletFlavor = com.concept.music.BuildConfig.IS_TABLET_FLAVOR
-        )
-    }
     CompositionLocalProvider(
-        androidx.compose.ui.platform.LocalConfiguration provides normalizedConfig,
-        androidx.compose.ui.platform.LocalDensity provides lockedPhoneDensity,
         LocalIsDarkTheme provides isDark,
         LocalReducedMotionEnabled provides reducedMotionEnabled,
         LocalSharedScreenActiveAndVisible provides sharedScreenActive,

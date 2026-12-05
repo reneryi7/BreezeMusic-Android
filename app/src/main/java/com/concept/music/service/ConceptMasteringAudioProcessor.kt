@@ -713,7 +713,6 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             out.flip()
             return
         }
-
         updateDspCoefficientsIfNeeded(state, sampleRate)
 
         // 智能导航中频人声频谱让位（Spectral Ducking: 800Hz~3.2kHz 动态柔和陷波 -3.5dB）

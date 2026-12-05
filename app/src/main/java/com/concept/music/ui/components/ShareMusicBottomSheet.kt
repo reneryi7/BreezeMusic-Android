@@ -75,7 +75,9 @@ fun ShareMusicBottomSheet(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val useCenteredCompactDialog = isLandscape || adaptiveInfo.isLargeScreenDevice
-    val selectedEdition = ShareTargetEdition.STANDARD_EDITION
+    val permissionState by AppPermissionManager.state.collectAsState()
+
+    var selectedEdition by remember { mutableStateOf(ShareTargetEdition.STANDARD_EDITION) }
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val panelShape = if (useCenteredCompactDialog) {
@@ -236,7 +238,7 @@ fun ShareMusicBottomSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 }
 
-                // 2. 分享动作区（直接一键分享、复制链接或生成歌词海报，去除技术向包名版本选择）
+                // 2. 唤醒协议模式切换与分享动作区
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -244,10 +246,64 @@ fun ShareMusicBottomSheet(
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Text(
+                        text = "目标唤醒版本选择",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ShareTargetEdition.entries.forEach { edition ->
+                            val selected = selectedEdition == edition
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) {
+                                    ConceptPrimary.copy(alpha = 0.22f)
+                                } else {
+                                    conceptElevatedSurfaceColor()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .softCardClickable(
+                                        shape = RoundedCornerShape(12.dp),
+                                        onClick = { selectedEdition = edition }
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = edition.shortBadge,
+                                        fontSize = 11.8.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (selected) ConceptPrimary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = selectedEdition.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+
+                    // 主分享操作卡片
                     ShareActionRowCard(
                         icon = Icons.Rounded.Share,
                         title = "发送给微信 / QQ / 系统分享",
-                        subtitle = "生成音乐分享卡片与链接，好友点击即可直达收听",
+                        subtitle = "携带${selectedEdition.shortBadge}官方唤醒链接，对方点击即可唤起对应酷狗 App",
                         accentColor = ConceptPrimary,
                         onClick = {
                             dismissWithAction {
@@ -258,9 +314,17 @@ fun ShareMusicBottomSheet(
 
                     ShareActionRowCard(
                         icon = Icons.Rounded.ContentCopy,
-                        title = "复制分享口令与链接",
-                        subtitle = "复制到剪贴板，支持发送给好友或在本应用内打开",
-                        accentColor = ConceptMintAccent,
+                        title = if (permissionState.clipboardAccessEnabled) {
+                            "复制分享口令与唤醒链接"
+                        } else {
+                            "复制分享口令（剪贴板权限已关闭）"
+                        },
+                        subtitle = if (permissionState.clipboardAccessEnabled) {
+                            "复制完整分享文案至剪贴板，支持粘贴到微信/QQ或在本应用内解析"
+                        } else {
+                            "已在「设置 - 权限管理」中关闭剪贴板读写权限，点击将提示开启"
+                        },
+                        accentColor = if (permissionState.clipboardAccessEnabled) ConceptMintAccent else ConceptAmberAccent,
                         onClick = {
                             val copied = KugouShareManager.copyShareText(context, payload, selectedEdition)
                             if (copied) {

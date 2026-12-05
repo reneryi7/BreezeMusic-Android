@@ -738,9 +738,7 @@ private fun IsolatedNowPlayingHost(
     val playerUiState by musicPlayerViewModel.uiState.collectAsState()
     val currentSong = playerUiState.currentSong ?: return
     val likedSongs by libraryViewModel.likedSongs.collectAsState()
-    val isCurrentSongLiked = remember(currentSong.id, likedSongs) {
-        libraryViewModel.isSongLiked(currentSong, likedSongs)
-    }
+    val isCurrentSongLiked = libraryViewModel.isSongLiked(currentSong, likedSongs)
     val positionProvider = remember(musicPlayerViewModel) { { musicPlayerViewModel.currentSmoothPositionMs() } }
 
     NowPlayingSheet(

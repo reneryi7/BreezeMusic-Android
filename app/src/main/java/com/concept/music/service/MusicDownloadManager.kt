@@ -57,11 +57,6 @@ object MusicDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // 有界并发信号量：限制同时最多 2 路音频流下载与标签内嵌，避免批量下载数十首时触发接口限流或内存抖动
     private val downloadSemaphore = Semaphore(permits = 2)
-    private val initLock = Any()
-    @Volatile
-    private var isInitialized: Boolean = false
-    @Volatile
-    private var configMutatedBeforeInit: Boolean = false
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
 
@@ -76,136 +71,27 @@ object MusicDownloadManager {
 
     private val sessionTrackedTaskIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
-    /**
-     * Gson 在反序列化旧版混淆/残缺 JSON 时会通过 Unsafe 绕过 Kotlin 构造器写入 null 到非空字段；
-     * 经由泛型擦除包装读取，避免触发 Kotlin Intrinsics.checkNotNull 导致 NPE。
-     */
-    private fun <T> asRuntimeNullable(value: T): T? = value
-
-    internal fun isActiveStatus(status: DownloadTaskStatus?): Boolean =
+    internal fun isActiveStatus(status: DownloadTaskStatus): Boolean =
         status == DownloadTaskStatus.QUEUED ||
             status == DownloadTaskStatus.RESOLVING ||
             status == DownloadTaskStatus.DOWNLOADING ||
             status == DownloadTaskStatus.EMBEDDING
 
-    internal fun sanitizeRestoredTaskItem(
-        raw: DownloadTaskItem?,
-        normalizeStaleActiveToFailed: Boolean = true
-    ): Pair<DownloadTaskItem?, Boolean> {
-        if (raw == null) return null to true
-        val safeTaskId = asRuntimeNullable(raw.taskId)?.trim()
-        val safeSong = asRuntimeNullable(raw.song)
-        val safeStatus = asRuntimeNullable(raw.status)
-        val safeRequestedQuality = asRuntimeNullable(raw.requestedQuality)
-        if (safeTaskId.isNullOrBlank() || safeSong == null || safeStatus == null || safeRequestedQuality == null) {
-            return null to true
-        }
-        val safeTitle = asRuntimeNullable(safeSong.title)
-        val safeArtist = asRuntimeNullable(safeSong.artist)
-        val safeId = asRuntimeNullable(safeSong.id)
-        val safeHash = asRuntimeNullable(safeSong.hash)
-        if (safeTitle == null || safeArtist == null || safeId == null || safeHash == null) {
-            return null to true
-        }
-
-        val rawActualQuality = asRuntimeNullable(raw.actualQuality)
-        val safeActualQuality = rawActualQuality ?: safeRequestedQuality
-        val rawFileName = asRuntimeNullable(raw.fileName)
-        val rawSavedAudioPath = asRuntimeNullable(raw.savedAudioPath)
-        val rawSavedLrcPath = asRuntimeNullable(raw.savedLrcPath)
-
-        var modified = rawActualQuality == null ||
-            rawFileName == null ||
-            rawSavedAudioPath == null ||
-            rawSavedLrcPath == null
-
-        // 上次应用进程退出时遗留的进行中任务不会自动续传，仅在冷启动磁盘恢复阶段归一化为失败态
-        val normalizedStatus = if (normalizeStaleActiveToFailed && isActiveStatus(safeStatus)) {
-            modified = true
-            DownloadTaskStatus.FAILED
-        } else {
-            safeStatus
-        }
-        val normalizedError = if (normalizedStatus == DownloadTaskStatus.FAILED && raw.errorMessage.isNullOrBlank()) {
-            modified = true
-            "上次下载因应用退出中断，请重试"
-        } else {
-            raw.errorMessage
-        }
-        val safeProgress = if (raw.progress.isFinite()) raw.progress.coerceIn(0f, 1f) else {
-            modified = true
-            0f
-        }
-        val normalized = DownloadTaskItem(
-            taskId = safeTaskId,
-            song = safeSong,
-            requestedQuality = safeRequestedQuality,
-            actualQuality = safeActualQuality,
-            status = normalizedStatus,
-            progress = safeProgress,
-            downloadedBytes = raw.downloadedBytes.coerceAtLeast(0L),
-            totalBytes = raw.totalBytes.coerceAtLeast(0L),
-            fileName = rawFileName.orEmpty(),
-            savedAudioPath = rawSavedAudioPath.orEmpty(),
-            savedLrcPath = rawSavedLrcPath.orEmpty(),
-            embeddedCover = raw.embeddedCover,
-            embeddedLyric = raw.embeddedLyric,
-            embeddedMetadata = raw.embeddedMetadata,
-            errorMessage = normalizedError,
-            createdAtMs = raw.createdAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-        )
-        return normalized to modified
-    }
-
-    internal fun parseAndSanitizeTaskHistoryJson(historyJson: String?): Pair<List<DownloadTaskItem>, Boolean> {
-        if (historyJson.isNullOrBlank()) return emptyList<DownloadTaskItem>() to false
-        return runCatching {
-            val type = object : TypeToken<List<DownloadTaskItem?>>() {}.type
-            val restored: List<DownloadTaskItem?>? = com.concept.music.data.kugou.KugouSigner.gson.fromJson(historyJson, type)
-            if (restored == null) {
-                emptyList<DownloadTaskItem>() to true
-            } else {
-                var needsRepair = false
-                val cleaned = ArrayList<DownloadTaskItem>(restored.size.coerceAtMost(100))
-                val seenIds = HashSet<String>()
-                for (entry in restored) {
-                    val (safeItem, itemModified) = sanitizeRestoredTaskItem(entry)
-                    if (itemModified) needsRepair = true
-                    if (safeItem != null && seenIds.add(safeItem.taskId)) {
-                        cleaned.add(safeItem)
-                        if (cleaned.size >= 100) break
-                    } else {
-                        needsRepair = true
-                    }
-                }
-                cleaned to needsRepair
-            }
-        }.getOrElse {
-            emptyList<DownloadTaskItem>() to true
-        }
-    }
-
     private fun refreshShortcutBadgeState(triggerUnseenOnIdle: Boolean = false) {
-        val allTasks = _tasks.value.filter {
-            asRuntimeNullable(it.status) != null && asRuntimeNullable(it.taskId) != null
-        }
-        val activeTasks = allTasks.filter { isActiveStatus(asRuntimeNullable(it.status)) }
+        val allTasks = _tasks.value
+        val activeTasks = allTasks.filter { isActiveStatus(it.status) }
         val activeCount = activeTasks.size
         val avgProgress = if (activeTasks.isNotEmpty()) {
-            activeTasks.map { it.progress.takeIf { p -> p.isFinite() }?.coerceIn(0f, 1f) ?: 0f }
-                .average()
-                .toFloat()
-                .coerceIn(0f, 1f)
+            activeTasks.map { it.progress.coerceIn(0f, 1f) }.average().toFloat().coerceIn(0f, 1f)
         } else {
             0f
         }
         val trackedSnapshot = synchronized(sessionTrackedTaskIds) { sessionTrackedTaskIds.toSet() }
         val sessionTasks = if (trackedSnapshot.isEmpty()) emptyList() else allTasks.filter { it.taskId in trackedSnapshot }
         val completedCnt = sessionTasks.count {
-            val st = asRuntimeNullable(it.status)
-            st == DownloadTaskStatus.COMPLETED || st == DownloadTaskStatus.SKIPPED_EXISTING
+            it.status == DownloadTaskStatus.COMPLETED || it.status == DownloadTaskStatus.SKIPPED_EXISTING
         }
-        val failedCnt = sessionTasks.count { asRuntimeNullable(it.status) == DownloadTaskStatus.FAILED }
+        val failedCnt = sessionTasks.count { it.status == DownloadTaskStatus.FAILED }
         val prevUnseen = _shortcutBadgeState.value.hasUnseenSessionCompletion
         val nextUnseen = when {
             activeCount > 0 -> false
@@ -223,10 +109,7 @@ object MusicDownloadManager {
     }
 
     fun markDownloadQueueViewed() {
-        val activeIds = _tasks.value
-            .filter { isActiveStatus(asRuntimeNullable(it.status)) }
-            .mapNotNull { asRuntimeNullable(it.taskId) }
-            .toHashSet()
+        val activeIds = _tasks.value.filter { isActiveStatus(it.status) }.map { it.taskId }.toHashSet()
         synchronized(sessionTrackedTaskIds) {
             sessionTrackedTaskIds.retainAll(activeIds)
         }
@@ -237,86 +120,57 @@ object MusicDownloadManager {
 
     fun init(context: Context) {
         val ctx = context.applicationContext
-        if (isInitialized && prefs != null) return
-        synchronized(initLock) {
-            if (isInitialized && prefs != null) return
-            appContext = ctx
-            val p = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs = p
+        appContext = ctx
+        val p = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = p
 
-            val defaultAudioPath = resolveDefaultPublicMusicDir("BreezeMusic")
-            val defaultLyricPath = resolveDefaultPublicMusicDir("BreezeMusic/Lyrics")
-            val appDataDir = runCatching { ctx.dataDir?.absolutePath }.getOrNull()
+        val defaultAudioPath = resolveDefaultPublicMusicDir("BreezeMusic")
+        val defaultLyricPath = resolveDefaultPublicMusicDir("BreezeMusic/Lyrics")
+        val appDataDir = runCatching { ctx.dataDir?.absolutePath }.getOrNull()
 
-            if (configMutatedBeforeInit) {
-                val memCfg = _config.value
-                p.edit()
-                    .putString(KEY_AUDIO_DIR, memCfg.downloadDirectoryPath)
-                    .putString(KEY_LYRIC_DIR, memCfg.lyricDirectoryPath)
-                    .putString(KEY_DEFAULT_QUALITY, memCfg.defaultDownloadQuality.name)
-                    .putBoolean(KEY_EMBED_HD_COVER, memCfg.embedHdCover)
-                    .putBoolean(KEY_EMBED_LYRICS, memCfg.embedLyrics)
-                    .putBoolean(KEY_SAVE_STANDALONE_LRC, memCfg.saveStandaloneLrcFile)
-                    .putBoolean(KEY_INCLUDE_TRANSLATION_LRC, memCfg.includeTranslationInLyric)
-                    .putBoolean(KEY_SKIP_EXISTING, memCfg.skipExistingFiles)
-                    .apply()
-            } else {
-                val savedAudioDir = SecurityGuards.sanitizeSafeExportDirectoryPath(
-                    rawPath = p.getString(KEY_AUDIO_DIR, defaultAudioPath),
-                    defaultPath = defaultAudioPath,
-                    appDataDirPath = appDataDir
-                )
-                val savedLyricDir = SecurityGuards.sanitizeSafeExportDirectoryPath(
-                    rawPath = p.getString(KEY_LYRIC_DIR, defaultLyricPath),
-                    defaultPath = defaultLyricPath,
-                    appDataDirPath = appDataDir
-                )
-                val savedQuality = runCatching {
-                    AudioQuality.valueOf(p.getString(KEY_DEFAULT_QUALITY, AudioQuality.HI_RES.name) ?: AudioQuality.HI_RES.name)
-                }.getOrDefault(AudioQuality.HI_RES)
-                val savedEmbedCover = p.getBoolean(KEY_EMBED_HD_COVER, true)
-                val savedEmbedLyrics = p.getBoolean(KEY_EMBED_LYRICS, true)
-                val savedStandaloneLrc = p.getBoolean(KEY_SAVE_STANDALONE_LRC, false)
-                val savedIncludeTrans = p.getBoolean(KEY_INCLUDE_TRANSLATION_LRC, true)
-                val savedSkipExisting = p.getBoolean(KEY_SKIP_EXISTING, true)
+        val savedAudioDir = SecurityGuards.sanitizeSafeExportDirectoryPath(
+            rawPath = p.getString(KEY_AUDIO_DIR, defaultAudioPath),
+            defaultPath = defaultAudioPath,
+            appDataDirPath = appDataDir
+        )
+        val savedLyricDir = SecurityGuards.sanitizeSafeExportDirectoryPath(
+            rawPath = p.getString(KEY_LYRIC_DIR, defaultLyricPath),
+            defaultPath = defaultLyricPath,
+            appDataDirPath = appDataDir
+        )
+        val savedQuality = runCatching {
+            AudioQuality.valueOf(p.getString(KEY_DEFAULT_QUALITY, AudioQuality.HI_RES.name) ?: AudioQuality.HI_RES.name)
+        }.getOrDefault(AudioQuality.HI_RES)
+        val savedEmbedCover = p.getBoolean(KEY_EMBED_HD_COVER, true)
+        val savedEmbedLyrics = p.getBoolean(KEY_EMBED_LYRICS, true)
+        val savedStandaloneLrc = p.getBoolean(KEY_SAVE_STANDALONE_LRC, false)
+        val savedIncludeTrans = p.getBoolean(KEY_INCLUDE_TRANSLATION_LRC, true)
+        val savedSkipExisting = p.getBoolean(KEY_SKIP_EXISTING, true)
 
-                _config.value = MusicDownloadConfig(
-                    downloadDirectoryPath = savedAudioDir,
-                    lyricDirectoryPath = savedLyricDir,
-                    defaultDownloadQuality = savedQuality,
-                    embedHdCover = savedEmbedCover,
-                    embedLyrics = savedEmbedLyrics,
-                    saveStandaloneLrcFile = savedStandaloneLrc,
-                    includeTranslationInLyric = savedIncludeTrans,
-                    skipExistingFiles = savedSkipExisting
-                )
+        _config.value = MusicDownloadConfig(
+            downloadDirectoryPath = savedAudioDir,
+            lyricDirectoryPath = savedLyricDir,
+            defaultDownloadQuality = savedQuality,
+            embedHdCover = savedEmbedCover,
+            embedLyrics = savedEmbedLyrics,
+            saveStandaloneLrcFile = savedStandaloneLrc,
+            includeTranslationInLyric = savedIncludeTrans,
+            skipExistingFiles = savedSkipExisting
+        )
+
+        val historyJson = p.getString(KEY_HISTORY_JSON, null)
+        if (!historyJson.isNullOrBlank()) {
+            runCatching {
+                val type = object : TypeToken<List<DownloadTaskItem>>() {}.type
+                val restored: List<DownloadTaskItem>? = com.concept.music.data.kugou.KugouSigner.gson.fromJson(historyJson, type)
+                if (!restored.isNullOrEmpty()) {
+                    _tasks.value = restored.take(100)
+                }
             }
-
-            val historyJson = p.getString(KEY_HISTORY_JSON, null)
-            val (restoredTasks, needsRepair) = parseAndSanitizeTaskHistoryJson(historyJson)
-            val inMemoryTasks = _tasks.value
-            val mergedTasks = if (inMemoryTasks.isEmpty()) {
-                restoredTasks.take(100)
-            } else {
-                val seenIds = inMemoryTasks.mapNotNull { asRuntimeNullable(it.taskId) }.toHashSet()
-                (inMemoryTasks + restoredTasks.filter { it.taskId !in seenIds }).take(100)
-            }
-            _tasks.value = mergedTasks
-            isInitialized = true
-            if (needsRepair || inMemoryTasks.isNotEmpty()) {
-                persistTasksHistory()
-            }
-            refreshShortcutBadgeState(triggerUnseenOnIdle = false)
         }
     }
 
     fun resetForTest() {
-        synchronized(initLock) {
-            isInitialized = false
-            configMutatedBeforeInit = false
-            prefs = null
-            appContext = null
-        }
         _config.value = MusicDownloadConfig()
         _tasks.value = emptyList()
         synchronized(sessionTrackedTaskIds) { sessionTrackedTaskIds.clear() }
@@ -384,7 +238,6 @@ object MusicDownloadManager {
             defaultPath = DEFAULT_AUDIO_DOWNLOAD_PATH,
             appDataDirPath = runCatching { appContext?.dataDir?.absolutePath }.getOrNull()
         )
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(downloadDirectoryPath = cleaned) }
         prefs?.edit()?.putString(KEY_AUDIO_DIR, cleaned)?.apply()
     }
@@ -395,7 +248,6 @@ object MusicDownloadManager {
             defaultPath = DEFAULT_LYRIC_DOWNLOAD_PATH,
             appDataDirPath = runCatching { appContext?.dataDir?.absolutePath }.getOrNull()
         )
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(lyricDirectoryPath = cleaned) }
         prefs?.edit()?.putString(KEY_LYRIC_DIR, cleaned)?.apply()
     }
@@ -403,7 +255,6 @@ object MusicDownloadManager {
     fun resetDirectoriesToDefault() {
         val defaultAudio = resolveDefaultPublicMusicDir("BreezeMusic")
         val defaultLyric = resolveDefaultPublicMusicDir("BreezeMusic/Lyrics")
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update {
             it.copy(
                 downloadDirectoryPath = defaultAudio,
@@ -417,47 +268,45 @@ object MusicDownloadManager {
     }
 
     fun setDefaultDownloadQuality(quality: AudioQuality) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(defaultDownloadQuality = quality) }
         prefs?.edit()?.putString(KEY_DEFAULT_QUALITY, quality.name)?.apply()
     }
 
     fun setEmbedHdCover(enabled: Boolean) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(embedHdCover = enabled) }
         prefs?.edit()?.putBoolean(KEY_EMBED_HD_COVER, enabled)?.apply()
     }
 
     fun setEmbedLyrics(enabled: Boolean) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(embedLyrics = enabled) }
         prefs?.edit()?.putBoolean(KEY_EMBED_LYRICS, enabled)?.apply()
     }
 
     fun setSaveStandaloneLrcFile(enabled: Boolean) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(saveStandaloneLrcFile = enabled) }
         prefs?.edit()?.putBoolean(KEY_SAVE_STANDALONE_LRC, enabled)?.apply()
     }
 
     fun setIncludeTranslationInLyric(enabled: Boolean) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(includeTranslationInLyric = enabled) }
         prefs?.edit()?.putBoolean(KEY_INCLUDE_TRANSLATION_LRC, enabled)?.apply()
     }
 
     fun setSkipExistingFiles(enabled: Boolean) {
-        if (!isInitialized) configMutatedBeforeInit = true
         _config.update { it.copy(skipExistingFiles = enabled) }
         prefs?.edit()?.putBoolean(KEY_SKIP_EXISTING, enabled)?.apply()
     }
 
     fun clearCompletedTasks() {
         _tasks.update { list ->
-            list.filter { isActiveStatus(asRuntimeNullable(it.status)) }
+            list.filter {
+                it.status == DownloadTaskStatus.QUEUED ||
+                    it.status == DownloadTaskStatus.RESOLVING ||
+                    it.status == DownloadTaskStatus.DOWNLOADING ||
+                    it.status == DownloadTaskStatus.EMBEDDING
+            }
         }
         persistTasksHistory()
-        refreshShortcutBadgeState(triggerUnseenOnIdle = false)
     }
 
     private fun persistTasksHistory() {
@@ -582,7 +431,10 @@ object MusicDownloadManager {
     ): List<Song> {
         val activeKeys = existingTasks.asSequence()
             .filter {
-                isActiveStatus(asRuntimeNullable(it.status)) && asRuntimeNullable(it.song) != null
+                it.status == DownloadTaskStatus.QUEUED ||
+                    it.status == DownloadTaskStatus.RESOLVING ||
+                    it.status == DownloadTaskStatus.DOWNLOADING ||
+                    it.status == DownloadTaskStatus.EMBEDDING
             }
             .map { songDownloadDedupeKey(it.song) }
             .toHashSet()
@@ -603,7 +455,6 @@ object MusicDownloadManager {
         quality: AudioQuality = _config.value.defaultDownloadQuality,
         onPermissionRequired: ((Array<String>) -> Unit)? = null
     ): Int {
-        if (!isInitialized) init(context)
         if (songs.isEmpty()) return 0
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
             Toast.makeText(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT).show()
@@ -691,7 +542,6 @@ object MusicDownloadManager {
         quality: AudioQuality = _config.value.defaultDownloadQuality,
         onPermissionRequired: ((Array<String>) -> Unit)? = null
     ) {
-        if (!isInitialized) init(context)
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
             Toast.makeText(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT).show()
             return
@@ -1069,7 +919,4 @@ object MusicDownloadManager {
 
     internal fun resolveMediaStoreRelativePath(rawPath: String, isAudio: Boolean): String =
         resolveMediaStoreRelativePathImpl(rawPath, isAudio)
-
-    internal fun resolveMediaStoreTargetBucket(relativePath: String, isAudio: Boolean): MediaStoreTargetBucket =
-        resolveMediaStoreTargetBucketImpl(relativePath, isAudio)
 }

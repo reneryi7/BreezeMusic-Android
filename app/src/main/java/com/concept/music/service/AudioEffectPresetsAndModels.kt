@@ -182,8 +182,8 @@ enum class EffectPreset(
         desc = "原汁原味原生直通输出",
         category = ViperEffectCategory.FLAGSHIP,
         isEqPreset = true,
-        usageBadge = "原声直通",
-        acousticTags = listOf("零音染", "原生输出")
+        usageBadge = "FastMixer直通",
+        acousticTags = listOf("0音染", "Bit-Perfect")
     ),
     FLAT(
         label = "平直均衡",
@@ -199,7 +199,7 @@ enum class EffectPreset(
         label = "3D丽音",
         desc = "环绕立体声场与晶莹高频泛音，给你极致听觉感受",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "旗舰百搭",
+        usageBadge = "5.4亿人使用",
         acousticTags = listOf("3D声场", "高频晶莹", "旗舰王牌"),
         modeId = "1001"
     ),
@@ -207,7 +207,7 @@ enum class EffectPreset(
         label = "超重低音",
         desc = "澎湃低频下潜与弹性瞬态冲击，低音浑厚不轰头",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "重低音推荐",
+        usageBadge = "5.8亿人使用",
         acousticTags = listOf("深沉下潜", "低频动态", "节奏澎湃"),
         modeId = "1002"
     ),
@@ -215,7 +215,7 @@ enum class EffectPreset(
         label = "纯净人声",
         desc = "还原音频中每一个人声呼吸细节，中频温润贴耳",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "人声首选",
+        usageBadge = "4.2亿人使用",
         acousticTags = listOf("人声贴耳", "齿音柔化", "通透中频"),
         modeId = "1003"
     ),
@@ -223,7 +223,7 @@ enum class EffectPreset(
         label = "HiFi现场",
         desc = "逼真丰富的现场微动态与宽阔舞台结像感",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "高保真还原",
+        usageBadge = "3.1亿人使用",
         acousticTags = listOf("临场还原", "微动态", "高保真"),
         modeId = "1004"
     ),
@@ -231,7 +231,7 @@ enum class EffectPreset(
         label = "5.1全景声",
         desc = "多声道球形全息影院声场，沉浸式环绕听感",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "影院环绕",
+        usageBadge = "2.5亿人使用",
         acousticTags = listOf("5.1多声道", "分轨空间", "影院包裹"),
         modeId = "1005"
     ),
@@ -239,16 +239,16 @@ enum class EffectPreset(
         label = "黑钻蝰蛇·母带",
         desc = "多重谐波修复技术，还原黑胶母带光泽与微细节",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "母带重塑",
-        acousticTags = listOf("谐波修复", "母带重塑", "高解析"),
+        usageBadge = "1.9亿人使用",
+        acousticTags = listOf("谐波修复", "母带重塑", "VIP臻享"),
         modeId = "1006"
     ),
     VIPER_CLEAR_MASTER(
         label = "蝰蛇·超清母带",
-        desc = "高频细节与声学空间补偿，展现通透空气泛音",
+        desc = "192kHz采样率声学补偿，展现极高频空气泛音",
         category = ViperEffectCategory.FLAGSHIP,
-        usageBadge = "超清解析",
-        acousticTags = listOf("高清补偿", "空气泛音", "超高解析"),
+        usageBadge = "2.2亿人使用",
+        acousticTags = listOf("192kHz感", "空气泛音", "超高解析"),
         modeId = "1007"
     ),
 
@@ -257,7 +257,7 @@ enum class EffectPreset(
         label = "3D旋转",
         desc = "声源360°环绕头部动态轨迹旋转，灵动空间漫游",
         category = ViperEffectCategory.SPATIAL_3D,
-        usageBadge = "动态环绕",
+        usageBadge = "1.6亿人使用",
         acousticTags = listOf("360°轨迹", "双耳渲染", "头部环绕"),
         modeId = "2001"
     ),
@@ -265,23 +265,23 @@ enum class EffectPreset(
         label = "全景环绕",
         desc = "360°沉浸式声场扩展，打破耳机头中效应",
         category = ViperEffectCategory.SPATIAL_3D,
-        usageBadge = "宽阔声场",
+        usageBadge = "2.1亿人使用",
         acousticTags = listOf("全息声场", "消除头中感", "宽阔包裹"),
         modeId = "2002"
     ),
     VIPER_CONCERT(
         label = "大型演唱会",
-        desc = "大型露天体育场恢弘声学反射与舞台纵深感",
+        desc = "万人露天体育场恢弘声学反射与舞台纵深感",
         category = ViperEffectCategory.SPATIAL_3D,
-        usageBadge = "现场纵深",
-        acousticTags = listOf("大场馆", "远场混响", "恢弘声场"),
+        usageBadge = "1.3亿人使用",
+        acousticTags = listOf("万人场馆", "远场混响", "恢弘声场"),
         modeId = "2003"
     ),
     VIPER_LIVEHOUSE(
         label = "Livehouse前排",
         desc = "近场舞台监听与热烈低频空气感，犹如置身第一排",
         category = ViperEffectCategory.SPATIAL_3D,
-        usageBadge = "近场热浪",
+        usageBadge = "9400万人使用",
         acousticTags = listOf("近场舞台", "乐队现场", "鼓点扎实"),
         modeId = "2004"
     ),
@@ -289,7 +289,7 @@ enum class EffectPreset(
         label = "录音棚监听",
         desc = "近场声学消音室精准结像，还原混音师母带监听台",
         category = ViperEffectCategory.SPATIAL_3D,
-        usageBadge = "专业监听",
+        usageBadge = "7600万人使用",
         acousticTags = listOf("精准结像", "近场监听", "三频均衡"),
         modeId = "2005"
     ),
@@ -299,15 +299,15 @@ enum class EffectPreset(
         label = "黑胶唱片",
         desc = "温润复古模拟偶次谐波，柔和顺滑耐听",
         category = ViperEffectCategory.RETRO_ANALOG,
-        usageBadge = "复古温润",
+        usageBadge = "1.8亿人使用",
         acousticTags = listOf("偶次谐波", "温润模拟", "黑胶声底"),
         modeId = "3001"
     ),
     VIPER_TAPE(
         label = "复古磁带机",
-        desc = "80年代随身听磁带微饱和与温暖中低频",
+        desc = "80年代Walkman二氧化铬磁带微饱和与温暖中低频",
         category = ViperEffectCategory.RETRO_ANALOG,
-        usageBadge = "怀旧模拟",
+        usageBadge = "1.1亿人使用",
         acousticTags = listOf("磁带饱和", "复古怀旧", "柔和顺滑"),
         modeId = "3002"
     ),
@@ -315,7 +315,7 @@ enum class EffectPreset(
         label = "黄金胆机电子管",
         desc = "经典甲类真空电子管放大器润色，人声醇厚浓郁",
         category = ViperEffectCategory.RETRO_ANALOG,
-        usageBadge = "醇厚胆味",
+        usageBadge = "8500万人使用",
         acousticTags = listOf("真空胆味", "醇厚中频", "柔和泛音"),
         modeId = "3003"
     ),
@@ -323,7 +323,7 @@ enum class EffectPreset(
         label = "岁月留声机",
         desc = "复古号角中频聚焦与老唱片温暖年代质感",
         category = ViperEffectCategory.RETRO_ANALOG,
-        usageBadge = "年代胶片",
+        usageBadge = "5200万人使用",
         acousticTags = listOf("年代号角", "复古胶片", "叙事感"),
         modeId = "3004"
     ),
@@ -333,7 +333,7 @@ enum class EffectPreset(
         label = "声乐古风",
         desc = "强化竹笛古筝空灵泛音与国风戏腔清亮穿透力",
         category = ViperEffectCategory.GENRE_VOCAL,
-        usageBadge = "国风器乐",
+        usageBadge = "1.4亿人使用",
         acousticTags = listOf("国风器乐", "戏腔清亮", "空灵余韵"),
         modeId = "4001"
     ),
@@ -341,7 +341,7 @@ enum class EffectPreset(
         label = "民谣木吉他",
         desc = "突出木吉他拨弦箱体共鸣与温暖叙事男/女声",
         category = ViperEffectCategory.GENRE_VOCAL,
-        usageBadge = "原声民谣",
+        usageBadge = "9600万人使用",
         acousticTags = listOf("原声吉他", "箱体共鸣", "温暖叙事"),
         modeId = "4002"
     ),
@@ -349,7 +349,7 @@ enum class EffectPreset(
         label = "ACG燃曲女毒",
         desc = "高密度瞬态响应与清甜高频延伸，专为二次元定制",
         category = ViperEffectCategory.GENRE_VOCAL,
-        usageBadge = "燃曲特调",
+        usageBadge = "8900万人使用",
         acousticTags = listOf("清甜女毒", "高速瞬态", "华丽高频"),
         modeId = "4003"
     ),
@@ -357,15 +357,15 @@ enum class EffectPreset(
         label = "电音俱乐部",
         desc = "极速超低频冲程与合成器高频空气感，燃爆节拍",
         category = ViperEffectCategory.GENRE_VOCAL,
-        usageBadge = "电音节拍",
-        acousticTags = listOf("重低音", "电音冲击", "高频空气"),
+        usageBadge = "1.5亿人使用",
+        acousticTags = listOf("Sub-Bass", "电音冲击", "高频空气"),
         modeId = "4004"
     ),
     VIPER_RNB(
         label = "R&B丝滑律动",
         desc = "醇厚贝斯鼓点弹性与丝滑转音润色，律动感拉满",
         category = ViperEffectCategory.GENRE_VOCAL,
-        usageBadge = "律动氛围",
+        usageBadge = "7300万人使用",
         acousticTags = listOf("律动贝斯", "丝滑人声", "氛围包裹"),
         modeId = "4005"
     ),
@@ -373,9 +373,9 @@ enum class EffectPreset(
     // 5. 耳机与车载专属 (Headphone & Car Audio)
     VIPER_IEM(
         label = "入耳式耳塞特调",
-        desc = "平滑耳道高频刺耳感，拓宽入耳式横向声场",
+        desc = "平滑耳道6kHz刺耳谐振峰，拓宽入耳式横向声场",
         category = ViperEffectCategory.DEVICE_CAR,
-        usageBadge = "耳塞优化",
+        usageBadge = "1.1亿人使用",
         acousticTags = listOf("耳道补偿", "去齿音毛刺", "声场拓宽"),
         modeId = "5001"
     ),
@@ -383,15 +383,15 @@ enum class EffectPreset(
         label = "头戴式大耳声场",
         desc = "模拟开放式旗舰头戴大耳自然声场与顺滑三频",
         category = ViperEffectCategory.DEVICE_CAR,
-        usageBadge = "大耳宽松",
+        usageBadge = "6800万人使用",
         acousticTags = listOf("开放式声场", "自然宽松", "大耳模拟"),
         modeId = "5002"
     ),
     VIPER_TWS(
         label = "TWS真无线增强",
-        desc = "补偿蓝牙音频高频衰减，强化低频下潜与凝聚力",
+        desc = "补偿蓝牙AAC/SBC高频衰减，强化低频下潜与凝聚力",
         category = ViperEffectCategory.DEVICE_CAR,
-        usageBadge = "蓝牙耳机",
+        usageBadge = "1.7亿人使用",
         acousticTags = listOf("蓝牙补偿", "高频修复", "低频凝聚"),
         modeId = "5003"
     ),
@@ -399,7 +399,7 @@ enum class EffectPreset(
         label = "豪车柏林之声",
         desc = "针对车厢玻璃反射声学优化的皇帝位环绕声场",
         category = ViperEffectCategory.DEVICE_CAR,
-        usageBadge = "车载声场",
+        usageBadge = "1.3亿人使用",
         acousticTags = listOf("车载皇帝位", "多扬声器", "座舱声学"),
         modeId = "5004"
     ),
@@ -407,7 +407,7 @@ enum class EffectPreset(
         label = "车载重低音炮",
         desc = "强化车门与后备箱低音炮共鸣，高速行车依然澎湃",
         category = ViperEffectCategory.DEVICE_CAR,
-        usageBadge = "车载低音",
+        usageBadge = "1.0亿人使用",
         acousticTags = listOf("车载低音炮", "胎噪补偿", "胸腔共鸣"),
         modeId = "5005"
     ),

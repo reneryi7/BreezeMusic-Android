@@ -218,6 +218,9 @@ internal fun LandscapePlayerPage(
         songKey = song.id.ifBlank { song.coverUrl },
         activeAndVisible = isRenderActive && isUsingRoundedLandscapeCover
     )
+    val haloBreath = coverMotionState.haloPulse
+    val dispersionPhase = coverMotionState.dispersionPhase
+    val playTransition = coverMotionState.playTransition
 
     val coverPlayScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.92f,
@@ -390,9 +393,7 @@ internal fun LandscapePlayerPage(
                                 modifier = Modifier
                                     .size(coverSide)
                                     .graphicsLayer {
-                                        val phase = coverMotionState.dispersionPhase
-                                        val transition = coverMotionState.playTransition
-                                        val tilt = sin(phase) * (0.55f + 1.05f * transition)
+                                        val tilt = sin(dispersionPhase) * (0.55f + 1.05f * playTransition)
                                         rotationY = tilt
                                         rotationX = -tilt * 0.50f
                                         scaleX = coverPlayScale
@@ -405,10 +406,10 @@ internal fun LandscapePlayerPage(
                                             cornerPx = cornerRadiusDp.toPx(),
                                             accentPrimary = accentPrimary,
                                             accentSecondary = accentSecondary,
-                                            dispersionPhase = coverMotionState.dispersionPhase,
-                                            haloPulse = coverMotionState.haloPulse,
+                                            dispersionPhase = dispersionPhase,
+                                            haloPulse = haloBreath,
                                             isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition
+                                            playTransition = playTransition
                                         )
                                     }
                                     .clip(RoundedCornerShape(cornerRadiusDp))
@@ -419,9 +420,9 @@ internal fun LandscapePlayerPage(
                                             cornerPx = cornerRadiusDp.toPx(),
                                             accentPrimary = accentPrimary,
                                             accentSecondary = accentSecondary,
-                                            dispersionPhase = coverMotionState.dispersionPhase,
+                                            dispersionPhase = dispersionPhase,
                                             isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition
+                                            playTransition = playTransition
                                         )
                                     },
                                 contentAlignment = Alignment.Center
@@ -1035,45 +1036,19 @@ internal fun LandscapePlayerPage(
             modifier = Modifier.align(Alignment.TopEnd),
             horizontalAlignment = Alignment.End
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .softClickable(
+                        pressScale = 0.82f,
+                        onClick = { showBgPickerMenu = !showBgPickerMenu }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .softClickable(
-                            pressScale = 0.82f,
-                            onClick = { showBgPickerMenu = !showBgPickerMenu }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    LandscapeBackgroundPrismCanvasIcon(
-                        accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
-                        secondaryColor = readableAccentSecondary
-                    )
-                }
-                if (!isTabletLandscape) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .softClickable(
-                                pressScale = 0.82f,
-                                onClick = {
-                                    showBgPickerMenu = false
-                                    onOpenMoreSheet()
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "更多播放控制",
-                            tint = Color.White.copy(alpha = 0.86f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
+                LandscapeBackgroundPrismCanvasIcon(
+                    accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
+                    secondaryColor = readableAccentSecondary
+                )
             }
 
             AnimatedVisibility(

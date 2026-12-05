@@ -32,10 +32,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
@@ -119,16 +117,12 @@ internal fun MasterVinylTurntableView(
                 )
         )
 
-        val coverContext = LocalContext.current
         Box(
             modifier = Modifier
                 .offset(x = (-8f * s).dp)
                 .size((266f * s).dp)
-                .graphicsLayer {
-                    rotationZ = rotationProvider()
-                    clip = true
-                    shape = CircleShape
-                },
+                .clip(CircleShape)
+                .graphicsLayer { rotationZ = rotationProvider() },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -214,15 +208,8 @@ internal fun MasterVinylTurntableView(
                         contentAlignment = Alignment.Center
                     ) {
                         if (activeCoverUrl.isNotBlank()) {
-                            val sizedCoverReq = remember(activeCoverUrl, coverContext) {
-                                ImageRequest.Builder(coverContext)
-                                    .data(activeCoverUrl)
-                                    .size(640, 640)
-                                    .crossfade(false)
-                                    .build()
-                            }
                             AsyncImage(
-                                model = sizedCoverReq,
+                                model = activeCoverUrl,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -410,33 +397,13 @@ private const val ROUNDED_COVER_DECEL_EXPONENT = 2.2f
  * - [haloPulse]：光晕呼吸缩放因子，随播放/暂停平滑收放；
  * - [playTransition]：0f（静止暂停态）到 1f（饱满播放态）的连续插值因子。
  */
-@Stable
-internal class RoundedCoverMotionState(
-    private val dispersionPhaseState: State<Float>,
-    private val breathPhaseState: State<Float>,
-    private val playTransitionState: State<Float>,
-    private val coverScaleState: State<Float>,
-    private val fixedHaloPulse: Float? = null
-) {
-    constructor(
-        dispersionPhase: Float,
-        haloPulse: Float,
-        playTransition: Float,
-        coverScale: Float
-    ) : this(
-        dispersionPhaseState = mutableFloatStateOf(dispersionPhase),
-        breathPhaseState = mutableFloatStateOf(0f),
-        playTransitionState = mutableFloatStateOf(playTransition),
-        coverScaleState = mutableFloatStateOf(coverScale),
-        fixedHaloPulse = haloPulse
-    )
-
-    val dispersionPhase: Float get() = dispersionPhaseState.value
-    val playTransition: Float get() = playTransitionState.value
-    val coverScale: Float get() = coverScaleState.value
-    val haloPulse: Float
-        get() = fixedHaloPulse ?: (0.94f + playTransitionState.value * (0.065f + 0.055f * sin(breathPhaseState.value)))
-}
+@Immutable
+internal data class RoundedCoverMotionState(
+    val dispersionPhase: Float,
+    val haloPulse: Float,
+    val playTransition: Float,
+    val coverScale: Float = 1.0f
+)
 
 /**
  * 方案 A：计算「播放 -> 暂停」时顺势向前滑行归位的最近 45° (mod 90°) 对角交错对称目标角（弧度）。
@@ -524,17 +491,17 @@ internal fun rememberRoundedCoverMotionState(
     songKey: Any? = null,
     activeAndVisible: Boolean = true
 ): RoundedCoverMotionState {
-    val phaseRadState = remember(songKey) { mutableFloatStateOf(ROUNDED_COVER_INITIAL_REST_PHASE_RAD) }
-    val velocityRadPerSecState = remember(songKey) { mutableFloatStateOf(0f) }
-    val breathPhaseRadState = remember(songKey) { mutableFloatStateOf(0f) }
+    var phaseRad by remember(songKey) { mutableFloatStateOf(ROUNDED_COVER_INITIAL_REST_PHASE_RAD) }
+    var velocityRadPerSec by remember(songKey) { mutableFloatStateOf(0f) }
+    var breathPhaseRad by remember(songKey) { mutableFloatStateOf(0f) }
     var hasEverPlayed by remember(songKey) { mutableStateOf(isPlaying) }
 
-    val playTransitionState = animateFloatAsState(
+    val playTransition by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
         animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
         label = "roundedCoverPlayTransition"
     )
-    val coverScaleState = animateFloatAsState(
+    val coverScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.92f,
         animationSpec = ConceptMotion.gentleBounceSpring(),
         label = "squareCoverScale"
@@ -546,7 +513,7 @@ internal fun rememberRoundedCoverMotionState(
         val twoPi = ROUNDED_COVER_TWO_PI_RAD
         if (isPlaying) {
             hasEverPlayed = true
-            val startOmega = velocityRadPerSecState.floatValue.coerceAtLeast(0f)
+            val startOmega = velocityRadPerSec.coerceAtLeast(0f)
             var elapsedSec = 0f
             var lastFrameNanos = -1L
             while (isActive) {
@@ -562,14 +529,14 @@ internal fun rememberRoundedCoverMotionState(
                         startOmegaRadPerSec = startOmega,
                         elapsedSec = elapsedSec
                     )
-                    velocityRadPerSecState.floatValue = currentOmega
-                    phaseRadState.floatValue = (phaseRadState.floatValue + currentOmega * dt) % twoPi
-                    breathPhaseRadState.floatValue = (breathPhaseRadState.floatValue + dt * (twoPi / 6.0f)) % twoPi
+                    velocityRadPerSec = currentOmega
+                    phaseRad = (phaseRad + currentOmega * dt) % twoPi
+                    breathPhaseRad = (breathPhaseRad + dt * (twoPi / 6.0f)) % twoPi
                 }
             }
-        } else if (hasEverPlayed || velocityRadPerSecState.floatValue > 0.005f) {
-            val startPhase = phaseRadState.floatValue
-            val startVelocity = velocityRadPerSecState.floatValue.coerceAtLeast(0.15f)
+        } else if (hasEverPlayed || velocityRadPerSec > 0.005f) {
+            val startPhase = phaseRad
+            val startVelocity = velocityRadPerSec.coerceAtLeast(0.15f)
             val targetPhase = computeRoundedCoverSymmetryStopTargetRad(
                 currentPhaseRad = startPhase,
                 currentVelocityRadPerSec = startVelocity
@@ -597,25 +564,24 @@ internal fun rememberRoundedCoverMotionState(
                             durationSec = durationSec,
                             elapsedSec = elapsedSec
                         )
-                        phaseRadState.floatValue = nextPhase
-                        velocityRadPerSecState.floatValue = nextVel
-                        breathPhaseRadState.floatValue = (breathPhaseRadState.floatValue + dt * (twoPi / 6.0f) * (1f - elapsedSec / durationSec)) % twoPi
+                        phaseRad = nextPhase
+                        velocityRadPerSec = nextVel
+                        breathPhaseRad = (breathPhaseRad + dt * (twoPi / 6.0f) * (1f - elapsedSec / durationSec)) % twoPi
                     }
                 }
             }
-            phaseRadState.floatValue = ((targetPhase % twoPi) + twoPi) % twoPi
-            velocityRadPerSecState.floatValue = 0f
+            phaseRad = ((targetPhase % twoPi) + twoPi) % twoPi
+            velocityRadPerSec = 0f
         }
     }
 
-    return remember(phaseRadState, breathPhaseRadState, playTransitionState, coverScaleState) {
-        RoundedCoverMotionState(
-            dispersionPhaseState = phaseRadState,
-            breathPhaseState = breathPhaseRadState,
-            playTransitionState = playTransitionState,
-            coverScaleState = coverScaleState
-        )
-    }
+    val haloPulse = 0.94f + playTransition * (0.065f + 0.055f * sin(breathPhaseRad))
+    return RoundedCoverMotionState(
+        dispersionPhase = phaseRad,
+        haloPulse = haloPulse,
+        playTransition = playTransition,
+        coverScale = coverScale
+    )
 }
 
 /**
@@ -836,15 +802,17 @@ internal fun StaticRoundedSquareCoverView(
         isPlaying = isPlaying,
         songKey = coverUrl
     )
-    val squareCoverContext = LocalContext.current
+    val coverScale = resolvedMotionState.coverScale
+    val haloPulse = resolvedMotionState.haloPulse
+    val dispersionPhase = resolvedMotionState.dispersionPhase
+    val playTransition = resolvedMotionState.playTransition
 
     Box(
         modifier = Modifier
             .size(coverSize)
             .graphicsLayer {
-                val scaleNow = resolvedMotionState.coverScale
-                scaleX = scaleNow
-                scaleY = scaleNow
+                scaleX = coverScale
+                scaleY = coverScale
                 clip = false
             }
             .drawBehind {
@@ -852,10 +820,10 @@ internal fun StaticRoundedSquareCoverView(
                     cornerPx = cornerRadius.toPx(),
                     accentPrimary = accentColor,
                     accentSecondary = secondaryAccentColor,
-                    dispersionPhase = resolvedMotionState.dispersionPhase,
-                    haloPulse = resolvedMotionState.haloPulse,
+                    dispersionPhase = dispersionPhase,
+                    haloPulse = haloPulse,
                     isPlaying = isPlaying,
-                    playTransition = resolvedMotionState.playTransition
+                    playTransition = playTransition
                 )
             }
             .clip(RoundedCornerShape(cornerRadius))
@@ -866,9 +834,9 @@ internal fun StaticRoundedSquareCoverView(
                     cornerPx = cornerRadius.toPx(),
                     accentPrimary = accentColor,
                     accentSecondary = secondaryAccentColor,
-                    dispersionPhase = resolvedMotionState.dispersionPhase,
+                    dispersionPhase = dispersionPhase,
                     isPlaying = isPlaying,
-                    playTransition = resolvedMotionState.playTransition
+                    playTransition = playTransition
                 )
             },
         contentAlignment = Alignment.Center
@@ -883,15 +851,8 @@ internal fun StaticRoundedSquareCoverView(
                 contentAlignment = Alignment.Center
             ) {
                 if (activeCoverUrl.isNotBlank()) {
-                    val sizedCoverReq = remember(activeCoverUrl, squareCoverContext) {
-                        ImageRequest.Builder(squareCoverContext)
-                            .data(activeCoverUrl)
-                            .size(640, 640)
-                            .crossfade(false)
-                            .build()
-                    }
                     AsyncImage(
-                        model = sizedCoverReq,
+                        model = activeCoverUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

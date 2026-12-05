@@ -56,14 +56,13 @@ internal fun AcousticFieldTuningTab(
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    var showProAcousticTuning by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 卡片 1：日常声场调音（高频四维简洁入口：低音 / 环绕 / 人声 / 混响 + 夜间清晰）
+        // 卡片 1：低频动态与瞬态微动态引擎
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -87,20 +86,20 @@ internal fun AcousticFieldTuningTab(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(ConceptPrimary.copy(alpha = 0.15f)),
+                                    .background(ConceptCoralAccent.copy(alpha = 0.15f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Tune,
+                                    imageVector = Icons.Rounded.Speaker,
                                     contentDescription = null,
-                                    tint = ConceptPrimary,
+                                    tint = ConceptCoralAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "常用听感调节",
+                                    text = "低频下潜与瞬态动态",
                                     color = primaryText,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -108,7 +107,7 @@ internal fun AcousticFieldTuningTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "拖动即可实时调节低音、环绕与人声清晰度",
+                                    text = "64-Bit 线性低架滤波 · 235Hz 防浑浊净空补偿",
                                     color = subText,
                                     fontSize = 11.sp,
                                     maxLines = 1,
@@ -140,8 +139,8 @@ internal fun AcousticFieldTuningTab(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     ParameterSliderItem(
-                        title = "低音增强",
-                        valueText = "${state.bassBoostStrength / 10}%",
+                        title = "超重低音下潜",
+                        valueText = "${state.bassBoostStrength / 10}% · ${state.bassCutoffHz}Hz",
                         value = state.bassBoostStrength.toFloat(),
                         valueRange = 0f..1000f,
                         enabled = true,
@@ -150,224 +149,7 @@ internal fun AcousticFieldTuningTab(
                     )
 
                     ParameterSliderItem(
-                        title = "环绕声场",
-                        valueText = "${state.virtualizerStrength / 10}%",
-                        value = state.virtualizerStrength.toFloat(),
-                        valueRange = 0f..1000f,
-                        enabled = true,
-                        accentColor = ConceptCyanAccent,
-                        onValueChange = { AudioEffectManager.setVirtualizerStrength(it.toInt()) }
-                    )
-
-                    ParameterSliderItem(
-                        title = "人声清晰",
-                        valueText = "${state.vocalClarityStrength / 10}%",
-                        value = state.vocalClarityStrength.toFloat(),
-                        valueRange = 0f..1000f,
-                        enabled = true,
-                        accentColor = ConceptPrimary,
-                        onValueChange = { AudioEffectManager.setVocalClarityStrength(it.toInt()) }
-                    )
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = primaryText.copy(alpha = 0.08f)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp)
-                        ) {
-                            Text(
-                                text = "夜间小音量清晰",
-                                color = primaryText,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "音量较小时自动补偿高低音，晚上轻声听歌也清晰",
-                                color = subText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = state.equalLoudnessCompensation,
-                            onCheckedChange = { AudioEffectManager.setEqualLoudnessCompensation(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = ConceptPrimary
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        // 卡片 2：空间混响氛围（日常直接切换房间/大厅氛围）
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(ConceptVioletAccent.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stadium,
-                                contentDescription = null,
-                                tint = ConceptVioletAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "空间混响氛围",
-                                color = primaryText,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "模拟不同房间与音乐厅的现场回响感",
-                                color = subText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(ReverbMode.entries) { mode ->
-                            val isSelected = state.reverbMode == mode
-                            Surface(
-                                color = if (isSelected) ConceptPrimary else elevatedBg,
-                                contentColor = if (isSelected) Color.White else subText,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.softCardClickable(
-                                    enabled = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    onClick = { AudioEffectManager.setReverbMode(mode) }
-                                )
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    color = if (isSelected) Color.White else subText,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = state.reverbMode != ReverbMode.NONE) {
-                        Column(modifier = Modifier.padding(top = 12.dp)) {
-                            ParameterSliderItem(
-                                title = "混响强度",
-                                valueText = "${state.reverbWetMix / 10}%",
-                                value = state.reverbWetMix.toFloat(),
-                                valueRange = 0f..1000f,
-                                enabled = true,
-                                accentColor = ConceptPrimary,
-                                onValueChange = { AudioEffectManager.setReverbWetMix(it.toInt()) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 折叠入口：专业声学微调（默认折叠，按需展开全部发烧级参数）
-        item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .softCardClickable(shape = RoundedCornerShape(18.dp)) {
-                        showProAcousticTuning = !showProAcousticTuning
-                    }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = "专业声学微调",
-                            color = primaryText,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "分频频点、耳机自然声场、齿音柔化、暖色调等进阶调节",
-                            color = subText,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = if (showProAcousticTuning) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showProAcousticTuning) "收起" else "展开",
-                        tint = ConceptPrimary
-                    )
-                }
-            }
-        }
-
-        if (showProAcousticTuning) {
-        // 专业卡 1：低频弹性与分频频点
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cardBg,
-                contentColor = primaryText,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "低频弹性与分频细节",
-                        color = primaryText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    ParameterSliderItem(
-                        title = "低频弹性冲击",
+                        title = "低频瞬态弹性冲击",
                         valueText = "${state.bassPunchStrength / 10}%",
                         value = state.bassPunchStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -384,7 +166,7 @@ internal fun AcousticFieldTuningTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "低音中心频点",
+                            text = "低频分频谐振中心频点",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = subText,
@@ -400,6 +182,7 @@ internal fun AcousticFieldTuningTab(
                         )
                     }
 
+                    // 六档等宽分频频点网格（一屏完整展示，彻底消除右侧截断）
                     val cutoffOptions = remember {
                         listOf(
                             Triple(40, "40Hz", "极深潜"),
@@ -453,7 +236,7 @@ internal fun AcousticFieldTuningTab(
                     }
 
                     ParameterSliderItem(
-                        title = "鼓点清晰度",
+                        title = "瞬态微动态与鼓点清晰度",
                         valueText = "${state.transientAttackStrength / 10}%",
                         value = state.transientAttackStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -465,7 +248,7 @@ internal fun AcousticFieldTuningTab(
             }
         }
 
-        // 专业卡 2：声场纵深与耳机自然声场
+        // 卡片 2：3D 全息声场与双耳交叉馈送
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -474,16 +257,55 @@ internal fun AcousticFieldTuningTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "声场纵深与空间细节",
-                        color = primaryText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ConceptCyanAccent.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SurroundSound,
+                                contentDescription = null,
+                                tint = ConceptCyanAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "全息声场与双耳渲染",
+                                color = primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "140Hz 低频锚定居中 M/S 拓宽 · Bauer 双耳交叉馈送",
+                                color = subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     ParameterSliderItem(
-                        title = "舞台距离感",
+                        title = "3D 环绕声场宽度",
+                        valueText = "${state.virtualizerStrength / 10}%",
+                        value = state.virtualizerStrength.toFloat(),
+                        valueRange = 0f..1000f,
+                        enabled = true,
+                        accentColor = ConceptCyanAccent,
+                        onValueChange = { AudioEffectManager.setVirtualizerStrength(it.toInt()) }
+                    )
+
+                    ParameterSliderItem(
+                        title = "舞台纵深与前后距离感",
                         valueText = "${state.soundstageDepthStrength / 10}%",
                         value = state.soundstageDepthStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -493,7 +315,7 @@ internal fun AcousticFieldTuningTab(
                     )
 
                     ParameterSliderItem(
-                        title = "耳机自然声场（减轻听歌疲劳）",
+                        title = "Bauer 耳机交叉馈送 (消除头中效应)",
                         valueText = "${state.crossfeedStrength / 10}%",
                         value = state.crossfeedStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -503,7 +325,7 @@ internal fun AcousticFieldTuningTab(
                     )
 
                     ParameterSliderItem(
-                        title = "360° 环绕旋转速率",
+                        title = "360° 动态环绕轨迹速率",
                         valueText = if (state.surroundRotationSpeed == 0) "固定声场" else "${state.surroundRotationSpeed}%",
                         value = state.surroundRotationSpeed.toFloat(),
                         valueRange = 0f..100f,
@@ -511,33 +333,11 @@ internal fun AcousticFieldTuningTab(
                         accentColor = ConceptVioletAccent,
                         onValueChange = { AudioEffectManager.setSurroundRotationSpeed(it.toInt()) }
                     )
-
-                    if (state.reverbMode != ReverbMode.NONE) {
-                        ParameterSliderItem(
-                            title = "混响预延迟（人声前置）",
-                            valueText = "${state.reverbPreDelayMs} ms",
-                            value = state.reverbPreDelayMs.toFloat(),
-                            valueRange = 0f..80f,
-                            enabled = true,
-                            accentColor = ConceptCyanAccent,
-                            onValueChange = { AudioEffectManager.setReverbPreDelayMs(it.toInt()) }
-                        )
-
-                        ParameterSliderItem(
-                            title = "混响高频柔和度",
-                            valueText = "${state.reverbDamping / 10}%",
-                            value = state.reverbDamping.toFloat(),
-                            valueRange = 50f..900f,
-                            enabled = true,
-                            accentColor = ConceptVioletAccent,
-                            onValueChange = { AudioEffectManager.setReverbDamping(it.toInt()) }
-                        )
-                    }
                 }
             }
         }
 
-        // 专业卡 3：高频柔化、空气感与温暖音色
+        // 卡片 3：空间混响声学矩阵 (支持干湿比、预延迟与高频阻尼精调)
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -546,16 +346,167 @@ internal fun AcousticFieldTuningTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "人声细节与音色润色",
-                        color = primaryText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ConceptVioletAccent.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stadium,
+                                contentDescription = null,
+                                tint = ConceptVioletAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "空间声学混响矩阵",
+                                color = primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "185Hz-6.2kHz 频带净化 · 独立预延迟防人声浑浊",
+                                color = subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(ReverbMode.entries) { mode ->
+                            val isSelected = state.reverbMode == mode
+                            Surface(
+                                color = if (isSelected) ConceptPrimary else elevatedBg,
+                                contentColor = if (isSelected) Color.White else subText,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.softCardClickable(
+                                    enabled = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = { AudioEffectManager.setReverbMode(mode) }
+                                )
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    color = if (isSelected) Color.White else subText,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = state.reverbMode != ReverbMode.NONE) {
+                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                            ParameterSliderItem(
+                                title = "混响空间干湿比",
+                                valueText = "${state.reverbWetMix / 10}%",
+                                value = state.reverbWetMix.toFloat(),
+                                valueRange = 0f..1000f,
+                                enabled = true,
+                                accentColor = ConceptPrimary,
+                                onValueChange = { AudioEffectManager.setReverbWetMix(it.toInt()) }
+                            )
+
+                            ParameterSliderItem(
+                                title = "混响预延迟 (人声前置分离)",
+                                valueText = "${state.reverbPreDelayMs} ms",
+                                value = state.reverbPreDelayMs.toFloat(),
+                                valueRange = 0f..80f,
+                                enabled = true,
+                                accentColor = ConceptCyanAccent,
+                                onValueChange = { AudioEffectManager.setReverbPreDelayMs(it.toInt()) }
+                            )
+
+                            ParameterSliderItem(
+                                title = "空间高频吸收阻尼",
+                                valueText = "${state.reverbDamping / 10}%",
+                                value = state.reverbDamping.toFloat(),
+                                valueRange = 50f..900f,
+                                enabled = true,
+                                accentColor = ConceptVioletAccent,
+                                onValueChange = { AudioEffectManager.setReverbDamping(it.toInt()) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 卡片 4：人声精修与模拟胆机温暖度
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = cardBg,
+                contentColor = primaryText,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VipGold.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = VipGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "人声精修与模拟胆机母带",
+                                color = primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "2.75kHz 贴耳人声 · 6.2kHz 齿音柔化 · 胆机线性温润滤波",
+                                color = subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     ParameterSliderItem(
-                        title = "人声齿音柔化",
+                        title = "人声通透与贴耳存在感",
+                        valueText = "${state.vocalClarityStrength / 10}%",
+                        value = state.vocalClarityStrength.toFloat(),
+                        valueRange = 0f..1000f,
+                        enabled = true,
+                        accentColor = ConceptPrimary,
+                        onValueChange = { AudioEffectManager.setVocalClarityStrength(it.toInt()) }
+                    )
+
+                    ParameterSliderItem(
+                        title = "人声齿音柔化抑制 (6.2kHz)",
                         valueText = "${state.deEsserStrength / 10}%",
                         value = state.deEsserStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -565,7 +516,7 @@ internal fun AcousticFieldTuningTab(
                     )
 
                     ParameterSliderItem(
-                        title = "高频空气通透感",
+                        title = "极高频空气泛音 (12kHz+)",
                         valueText = "${state.trebleAirStrength / 10}%",
                         value = state.trebleAirStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -575,7 +526,7 @@ internal fun AcousticFieldTuningTab(
                     )
 
                     ParameterSliderItem(
-                        title = "黑胶温暖音色",
+                        title = "黑胶与黄金胆机温暖度",
                         valueText = "${state.analogWarmthStrength / 10}%",
                         value = state.analogWarmthStrength.toFloat(),
                         valueRange = 0f..1000f,
@@ -593,9 +544,49 @@ internal fun AcousticFieldTuningTab(
                         accentColor = ConceptMintAccent,
                         onValueChange = { AudioEffectManager.setLoudnessGain(it.toInt()) }
                     )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = primaryText.copy(alpha = 0.08f)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Text(
+                                text = "夜间小音量等响度补偿",
+                                color = primaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "低音量聆听时自动补偿高低频细节 (Fletcher-Munson)",
+                                color = subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = state.equalLoudnessCompensation,
+                            onCheckedChange = { AudioEffectManager.setEqualLoudnessCompensation(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ConceptPrimary
+                            )
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }

@@ -372,9 +372,9 @@ internal fun detectAudioOutputRouteLabel(context: Context): String {
                 val name = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙音频"
                 "蓝牙 · ${name.take(12)}"
             }
-            usb != null -> "USB 音频设备"
-            wired != null -> "有线耳机"
-            else -> "手机扬声器"
+            usb != null -> "USB DAC · 高解析独占"
+            wired != null -> "Hi-Fi 有线耳机"
+            else -> "立体声扬声器"
         }
-    }.getOrDefault("手机扬声器")
+    }.getOrDefault("立体声扬声器")
 }

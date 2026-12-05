@@ -20,8 +20,8 @@ android {
         applicationId = "com.concept.music"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.5.7"
+        versionCode = 22
+        versionName = "1.5.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rHK", "zh-rTW", "en")
