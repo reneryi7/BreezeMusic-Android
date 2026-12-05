@@ -155,11 +155,11 @@ object CarAvrcpLyricFormatter {
 
     /**
      * 生成非车机模式（扬声器 / 普通蓝牙耳机 / 音箱 / 手表）下的锁屏/通知栏卡片实时歌词元数据快照：
-     * - 播放且命中有效唱词时：
-     *   - `notificationTitle`（`displayTitle` / 通知主标题）= 当前实时歌词行；
-     *   - `notificationArtist` & `avrArtist`（`subtitle` & `artist` / 通知副标题）= `"$歌名 - $歌手"`；
-     *   - `avrTitle`（`MediaMetadata.title`）= 原歌名（保护普通蓝牙耳机、手表与第三方应用读取常规歌名）；
-     * - 暂停、无歌词、纯音乐、前奏制作行或超过 5 秒长间奏时，平滑回显原歌名与原歌手。
+     * - 实机验证 ColorOS 16 / Android 16 系统媒体控制卡片优先读取 `MediaMetadata.title`（`METADATA_KEY_TITLE`），
+     *   因此在亮屏播放且命中有效唱词时：
+     *   - `avrTitle` & `notificationTitle`（`title` & `displayTitle` / 通知主标题）= 当前实时歌词行；
+     *   - `avrArtist` & `notificationArtist`（`artist` & `subtitle` / 通知副标题）= `"$歌名 - $歌手"`；
+     * - 暂停、熄屏、无歌词、纯音乐、前奏制作行或超过 5 秒长间奏时，平滑回显原歌名与原歌手（不触发车机专属音符呼吸样式）。
      */
     fun formatNotificationCardSnapshot(
         song: Song?,
@@ -251,7 +251,7 @@ object CarAvrcpLyricFormatter {
 
         val songArtistSubtitle = formatNotificationSongArtistSubtitle(origTitle, origArtist)
         return CarAvrcpMetadataSnapshot(
-            avrTitle = origTitle,
+            avrTitle = lyricText,
             avrArtist = songArtistSubtitle,
             notificationTitle = lyricText,
             notificationArtist = songArtistSubtitle

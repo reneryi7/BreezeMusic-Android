@@ -497,7 +497,8 @@ class BluetoothCategoryAndNotificationLyricTest {
             )
         )
 
-        // 1. 播放中命中唱词：displayTitle = 实时歌词，subtitle & artist = "歌名 - 歌手"，title 保留原歌名
+        // 1. 亮屏播放命中唱词：title & displayTitle = 实时歌词（兼容 ColorOS 16 / Android 16 锁屏卡片优先读 METADATA_KEY_TITLE），
+        //    artist & subtitle = "歌名 - 歌手"
         val playingSnap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(
             song = song,
             lyricData = lyric,
@@ -505,11 +506,11 @@ class BluetoothCategoryAndNotificationLyricTest {
             isPlaying = true
         )
         assertEquals("故事的小黄花", playingSnap.notificationTitle)
+        assertEquals("故事的小黄花", playingSnap.avrTitle)
         assertEquals("晴天 - 周杰伦", playingSnap.notificationArtist)
         assertEquals("晴天 - 周杰伦", playingSnap.avrArtist)
-        assertEquals("非车机模式下 MediaMetadata.title 必须保持原歌名保护普通蓝牙外设", "晴天", playingSnap.avrTitle)
 
-        // 2. 暂停时平滑回显原歌名与原歌手
+        // 2. 暂停或熄屏（isPlaying = false）时平滑回显原歌名与原歌手
         val pausedSnap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(
             song = song,
             lyricData = lyric,
@@ -521,12 +522,14 @@ class BluetoothCategoryAndNotificationLyricTest {
         assertEquals("晴天", pausedSnap.avrTitle)
         assertEquals("周杰伦", pausedSnap.avrArtist)
 
-        // 3. 前奏制作行、长间奏 (>=5s)、无歌词、纯音乐占位行均回显原歌名与原歌手
+        // 3. 前奏制作行、长间奏 (>=5s，不触发车机专属音符呼吸)、无歌词、纯音乐占位行均回显原歌名与原歌手
         val introSnap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(song, lyric, 1_500L, isPlaying = true)
+        assertEquals("晴天", introSnap.avrTitle)
         assertEquals("晴天", introSnap.notificationTitle)
         assertEquals("周杰伦", introSnap.notificationArtist)
 
         val interludeSnap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(song, lyric, 15_500L, isPlaying = true)
+        assertEquals("非车机通知卡片长间奏必须回显原歌名而非车机专属呼吸音符", "晴天", interludeSnap.avrTitle)
         assertEquals("晴天", interludeSnap.notificationTitle)
         assertEquals("周杰伦", interludeSnap.notificationArtist)
 
@@ -575,26 +578,29 @@ class BluetoothCategoryAndNotificationLyricTest {
 
         val pushedDisplayTitles = mutableListOf<String>()
         val pushedTitles = mutableListOf<String>()
+        val pushedArtists = mutableListOf<String>()
         forwarding.addListener(object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 pushedDisplayTitles.add(mediaMetadata.displayTitle?.toString().orEmpty())
                 pushedTitles.add(mediaMetadata.title?.toString().orEmpty())
+                pushedArtists.add(mediaMetadata.artist?.toString().orEmpty())
             }
         })
 
         // 第一句歌词推送
         assertEquals(0L, forwarding.pushAvrcpMetadataIfChanged(force = false))
-        // 切到第二句歌词（title 仍为 "晴天"，仅 displayTitle 变为 "从出生那年就飘着"）
+        // 切到第二句歌词（title 与 displayTitle 同步更新为 "从出生那年就飘着"）
         curPosMs = 21_000L
         nowElapsedMs = 2_000L
         assertEquals(0L, forwarding.pushAvrcpMetadataIfChanged(force = false))
-        // 暂停回显原歌名
+        // 暂停/熄屏回显原歌名与原歌手
         playingFlag = false
         nowElapsedMs = 3_000L
         assertEquals(0L, forwarding.pushAvrcpMetadataIfChanged(force = false))
 
         assertEquals(listOf("故事的小黄花", "从出生那年就飘着", "晴天"), pushedDisplayTitles)
-        assertEquals(listOf("晴天", "晴天", "晴天"), pushedTitles)
+        assertEquals(listOf("故事的小黄花", "从出生那年就飘着", "晴天"), pushedTitles)
+        assertEquals(listOf("晴天 - 周杰伦", "晴天 - 周杰伦", "周杰伦"), pushedArtists)
 
         // 5. 锁屏亮屏即时响应 + 黑屏零耗电调度判定
         assertTrue(PlaybackService.shouldRunLiveLyricTicker(true, LiveLyricMetadataMode.NOTIFICATION_CARD, isScreenInteractive = true))

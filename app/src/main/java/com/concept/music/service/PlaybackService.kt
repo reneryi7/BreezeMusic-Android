@@ -1417,7 +1417,7 @@ class PlaybackService : MediaLibraryService() {
                     song = resolvedSong,
                     lyricData = lyricData,
                     adjustedPositionMs = adjustedPos,
-                    isPlaying = isPlayingNow,
+                    isPlaying = isPlayingNow && isScreenInteractive,
                     fallbackTitle = fallbackTitle,
                     fallbackArtist = fallbackArtist
                 )
@@ -1512,9 +1512,10 @@ class PlaybackService : MediaLibraryService() {
                     // 手机熄屏锁屏后立即停止后台桌面歌词与小组件精确换行调度，消除熄屏待机耗电
                     stopBackgroundDesktopLyricProgressTicker()
                     stopWidgetLyricTicker()
-                    // 若仅通知卡片歌词激活（非车载蓝牙激活），黑屏立即暂停实时歌词 ticker 实现零唤醒省电
+                    // 若仅通知卡片歌词激活（非车载蓝牙激活），黑屏立即停止 ticker 零唤醒省电，并平滑回显原歌名与原歌手
                     if (resolveCurrentLiveLyricMode() != LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP) {
                         stopCarAvrcpLyricTicker()
+                        carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = true)
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
