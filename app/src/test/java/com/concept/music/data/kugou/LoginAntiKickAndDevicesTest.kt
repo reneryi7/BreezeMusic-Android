@@ -9,11 +9,15 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -125,7 +129,9 @@ class LoginAntiKickAndDevicesTest {
             assertEquals(4, savedSession?.resolvedLoginPlat())
             model.onForeground(false)
         } finally {
-            vm?.viewModelScope?.cancel()
+            withContext(NonCancellable) {
+                vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+            }
             Dispatchers.resetMain()
         }
     }
@@ -202,7 +208,9 @@ class LoginAntiKickAndDevicesTest {
             assertEquals("qq_valid_token", savedSession?.token)
             model.onForeground(false)
         } finally {
-            vm?.viewModelScope?.cancel()
+            withContext(NonCancellable) {
+                vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+            }
             Dispatchers.resetMain()
         }
     }

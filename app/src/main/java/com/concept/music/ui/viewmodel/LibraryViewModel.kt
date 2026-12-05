@@ -255,7 +255,8 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            VipManager.history.historyVersion.collect {
+            val historyVersionFlow = runCatching { VipManager.history.historyVersion }.getOrNull() ?: return@launch
+            historyVersionFlow.collect {
                 val uid = accountState.value.currentId
                 val historyList = runCatching { VipManager.history.get(uid) }.getOrDefault(emptyList())
                 if (accountState.value.currentId == uid) {
@@ -314,7 +315,9 @@ class LibraryViewModel(
                             // 开屏页展示期间在 IO 线程静默同步歌单与喜欢曲库
                             delay(80L)
                         }
+                        if (!isActive || !viewModelScope.isActive) return@collect
                         loadMusicLibrary()
+                        if (!isActive || !viewModelScope.isActive) return@collect
                         if (state.auth == AuthState.READY) {
                             preloadCloudDiskSummarySilently()
                         }
@@ -1008,6 +1011,7 @@ class LibraryViewModel(
             _purchasedAlbums.value = emptyList()
             return
         }
+        if (!viewModelScope.isActive) return
         musicLibraryJob?.cancel()
         musicLibraryJob = viewModelScope.launch {
             _libraryLoading.value = true; _libraryError.value = null

@@ -1,5 +1,6 @@
 package com.concept.music.data.kugou
 
+import androidx.lifecycle.viewModelScope
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
@@ -42,12 +43,13 @@ class ReviewRegressionTest {
                 else -> response("""{"status":1,"data":{"list":[]}}""")
             }
         }
+        var vmRef: LibraryViewModel? = null
         try {
             val store = MemoryStore(); val auth = AuthRepository(transport, store)
             val accounts = AccountRepository(store, auth, transport)
             val verification = VerificationCoordinator(transport)
             val vip = VipRepository(transport, accounts, verification)
-            val vm = LibraryViewModel(accounts, auth, vip, verification)
+            val vm = LibraryViewModel(accounts, auth, vip, verification).also { vmRef = it }
             vm.onForeground(true); runCurrent()
             vm.selectAccount("456"); advanceUntilIdle()
             assertEquals("user-456", accounts.state.value.profile!!.nickname)
@@ -56,7 +58,12 @@ class ReviewRegressionTest {
             assertEquals("456", accounts.state.value.currentId)
             assertEquals("冷启动与切换账号恢复本地有效会话时不得无条件调用 /v5/login_by_token", 0, tokenRefreshCalls)
             vm.onForeground(false)
-        } finally { Dispatchers.resetMain() }
+        } finally {
+            withContext(NonCancellable) {
+                vmRef?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+            }
+            Dispatchers.resetMain()
+        }
     }
 
     @Test fun malformedVipIsUnknownInsteadOfNotVip() {
