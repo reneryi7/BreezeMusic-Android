@@ -1091,4 +1091,106 @@ class SecurityHardeningTest {
             }
         }
     }
+
+    @Test
+    fun `clean uninstall rollback invariants and prerelease update isolation hold across all flavors`() {
+        val root = locateRepoRoot()
+
+        // 1. 全变体 AndroidManifest 严禁覆写保留数据或破坏卸载后回退旧版本的危险属性
+        val flavorManifests = listOf(
+            "app/src/main/AndroidManifest.xml",
+            "app/src/phone/AndroidManifest.xml",
+            "app/src/tablet/AndroidManifest.xml",
+            "app/src/car/AndroidManifest.xml"
+        )
+        for (relPath in flavorManifests) {
+            val xml = File(root, relPath).readModuleSourceText(Charsets.UTF_8)
+            assertFalse("$relPath 严禁开启 hasFragileUserData=true 导致卸载残留存根阻塞降级", xml.contains("""android:hasFragileUserData="true""""))
+            assertFalse("$relPath 严禁开启 allowBackup=true", xml.contains("""android:allowBackup="true""""))
+            assertFalse("$relPath 严禁声明 sharedUserId", xml.contains("android:sharedUserId"))
+            assertFalse("$relPath 严禁声明 persistent=true", xml.contains("""android:persistent="true""""))
+            assertFalse("$relPath 严禁声明 testOnly=true", xml.contains("""android:testOnly="true""""))
+        }
+
+        // 2. Gradle USB 直装默认限定单用户（--user 0），避免触发 INSTALL_ALL_USERS 静默扩散至系统分身/多用户
+        val gradleKts = File(root, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("app/build.gradle.kts 必须配置 installation 单用户安装隔离", gradleKts.contains("installation {"))
+        assertTrue("app/build.gradle.kts 必须默认传入 --user 避免 INSTALL_ALL_USERS 污染分身空间", gradleKts.contains("""installOptions.addAll(listOf("--user", targetInstallUser))"""))
+
+        // 3. 当新版本被降级为 Pre-release（预发布版）时，在线更新检查必须严格忽略预发布与草稿
+        val prereleaseSingleJson = """
+            {
+              "tag_name": "v1.5.7",
+              "name": "BreezeMusic v1.5.7",
+              "draft": false,
+              "prerelease": true,
+              "html_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/tag/v1.5.7",
+              "assets": [
+                {
+                  "name": "BreezeMusic-phone-v1.5.7.apk",
+                  "browser_download_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/download/v1.5.7/BreezeMusic-phone-v1.5.7.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val singlePreRes = resolveUpdateCheckFromApiOrRedirect(
+            localVersionName = "1.5.6",
+            apiHttpCode = 200,
+            apiBodyJson = prereleaseSingleJson
+        )
+        assertTrue("单个 prerelease=true 对象绝不能向正式版用户推送更新", singlePreRes is UpdateCheckResult.UpToDate)
+
+        val mixedReleasesListJson = """
+            [
+              {
+                "tag_name": "v1.5.7",
+                "name": "BreezeMusic v1.5.7 (Pre-release)",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/tag/v1.5.7",
+                "assets": [
+                  {
+                    "name": "BreezeMusic-phone-v1.5.7.apk",
+                    "browser_download_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/download/v1.5.7/BreezeMusic-phone-v1.5.7.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.5.6",
+                "name": "BreezeMusic v1.5.6",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/tag/v1.5.6",
+                "assets": [
+                  {
+                    "name": "BreezeMusic-phone-v1.5.6.apk",
+                    "browser_download_url": "https://github.com/reneryi7/BreezeMusic-Android/releases/download/v1.5.6/BreezeMusic-phone-v1.5.6.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val on156Res = resolveUpdateCheckFromApiOrRedirect(
+            localVersionName = "1.5.6",
+            apiHttpCode = 200,
+            apiBodyJson = mixedReleasesListJson
+        )
+        assertTrue("v1.5.6 用户面对 [v1.5.7(prerelease), v1.5.6(stable)] 必须判定已是最新正式版", on156Res is UpdateCheckResult.UpToDate)
+
+        val on155Res = resolveUpdateCheckFromApiOrRedirect(
+            localVersionName = "1.5.5",
+            apiHttpCode = 200,
+            apiBodyJson = mixedReleasesListJson
+        )
+        assertTrue("v1.5.5 用户面对 [v1.5.7(prerelease), v1.5.6(stable)] 应跳过预发布并命中正式版 v1.5.6", on155Res is UpdateCheckResult.HasUpdate)
+        assertEquals("v1.5.6", (on155Res as UpdateCheckResult.HasUpdate).latestVersion)
+
+        // 4. 在线检查更新源码守卫：列表兜底使用 per_page=10 且严禁通过 main/build.gradle.kts 或 jsDelivr tags 绕过预发布状态
+        val updaterCode = File(root, "app/src/main/java/com/concept/music/ui/settings/AppUpdateChecker.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue("GITHUB_RELEASES_LIST_API 应拉取多条记录（per_page=10）以便跳过顶部预发布版本", updaterCode.contains("releases?per_page=10"))
+        val checkFnBody = updaterCode.substringAfter("internal suspend fun checkGitHubLatestRelease(")
+        assertFalse("checkGitHubLatestRelease 严禁抓取 main 分支 build.gradle.kts 绕过 GitHub 预发布标记", checkFnBody.contains("GHPROXY_RAW_GRADLE_MAIN_URL") || checkFnBody.contains("GCORE_JSDELIVR_GRADLE_URL"))
+        assertFalse("checkGitHubLatestRelease 严禁抓取 jsDelivr Git Tags 绕过 GitHub 预发布标记", checkFnBody.contains("JSDELIVR_PACKAGE_API"))
+    }
 }

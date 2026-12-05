@@ -233,6 +233,15 @@ android {
             isReturnDefaultValues = true
         }
     }
+    installation {
+        // 默认限定 Gradle USB 直装仅安装到主用户（--user 0，可通过 -PinstallUser=all / current / <id> 覆盖），
+        // 防止在开启系统分身（ColorOS system_clone）/ 应用双开 / 工作资料的设备上触发 INSTALL_ALL_USERS，
+        // 导致主空间卸载后因其他子用户残留高版本而在回退旧版时被系统拒绝（INSTALL_FAILED_VERSION_DOWNGRADE）。
+        val targetInstallUser = (project.findProperty("installUser") as? String)?.trim().orEmpty().ifBlank { "0" }
+        if (!targetInstallUser.equals("all", ignoreCase = true)) {
+            installOptions.addAll(listOf("--user", targetInstallUser))
+        }
+    }
 }
 
 dependencies {

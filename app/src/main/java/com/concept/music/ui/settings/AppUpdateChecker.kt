@@ -36,10 +36,11 @@ object ProjectLinks {
     const val GITHUB_RELEASES_URL = "$GITHUB_REPO_URL/releases"
     const val GITHUB_LATEST_RELEASE_WEB_URL = "$GITHUB_REPO_URL/releases/latest"
     const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
-    const val GITHUB_RELEASES_LIST_API = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases?per_page=1"
+    const val GITHUB_RELEASES_LIST_API = "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases?per_page=10"
     const val GHPROXY_LATEST_RELEASE_API = "https://ghfast.top/$GITHUB_LATEST_RELEASE_API"
     const val GHPROXY_RELEASES_LIST_API = "https://ghfast.top/$GITHUB_RELEASES_LIST_API"
     const val GHPROXY_MIRROR_LATEST_RELEASE_API = "https://gh-proxy.com/$GITHUB_LATEST_RELEASE_API"
+    const val GHPROXY_MIRROR_RELEASES_LIST_API = "https://gh-proxy.com/$GITHUB_RELEASES_LIST_API"
     const val GHPROXY_RAW_GRADLE_MAIN_URL = "https://ghfast.top/https://raw.githubusercontent.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/main/app/build.gradle.kts"
     const val JSDELIVR_PACKAGE_API = "https://data.jsdelivr.com/v1/package/gh/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME"
     const val GCORE_JSDELIVR_GRADLE_URL = "https://gcore.jsdelivr.net/gh/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME@main/app/build.gradle.kts"
@@ -162,15 +163,24 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
     if (apiHttpCode in 200..299 && !apiBodyJson.isNullOrBlank()) {
         runCatching {
             val parsedElement = JsonParser.parseString(apiBodyJson)
+            fun isPublishedFormalRelease(obj: com.google.gson.JsonObject): Boolean {
+                val isDraft = obj.get("draft")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                val isPrerelease = obj.get("prerelease")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                return !isDraft && !isPrerelease
+            }
+            val isReleasePayload = parsedElement.isJsonObject || parsedElement.isJsonArray
             val candidateObjects = when {
-                parsedElement.isJsonObject -> listOf(parsedElement.asJsonObject)
+                parsedElement.isJsonObject -> listOf(parsedElement.asJsonObject).filter(::isPublishedFormalRelease)
                 parsedElement.isJsonArray -> parsedElement.asJsonArray.mapNotNull { el ->
-                    runCatching { el.asJsonObject }.getOrNull()?.takeIf { obj ->
-                        val isDraft = obj.get("draft")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
-                        !isDraft
-                    }
+                    runCatching { el.asJsonObject }.getOrNull()?.takeIf(::isPublishedFormalRelease)
                 }
                 else -> emptyList()
+            }
+            if (isReleasePayload && candidateObjects.isEmpty()) {
+                return UpdateCheckResult.UpToDate(
+                    versionText = localDisplay,
+                    message = "您正在使用最新正式版，暂无可用更新"
+                )
             }
 
             var bestJson: com.google.gson.JsonObject? = null
@@ -487,45 +497,19 @@ internal suspend fun checkGitHubLatestRelease(
         }
     }.getOrNull()
 
-    fun probeRemoteGradle(cdnGradleUrl: String): UpdateCheckResult? = runCatching {
-        val headers = mapOf(
-            "Cache-Control" to "no-cache",
-            "User-Agent" to "BreezeMusic-Android/${BuildConfig.VERSION_NAME}"
-        )
-        val cdnVer = SecurityGuards.executeSafeHttpsUpdateGet(
-            baseClient = fastClient,
-            initialUrl = cdnGradleUrl,
-            headers = headers,
-            requireGitHubOfficialHost = false
-        ).use { resp ->
-            if (resp.isSuccessful) {
-                extractVersionFromGradleText(
-                    SecurityGuards.readBoundedUtf8(resp.body, SecurityGuards.MAX_UPDATE_METADATA_BYTES)
-                )
-            } else null
-        }
-        if (!cdnVer.isNullOrBlank()) {
-            resolveUpdateCheckFromApiOrRedirect(
-                localVersionName = cleanLocal,
-                apiHttpCode = 200,
-                apiBodyJson = null,
-                redirectFinalUrl = "${ProjectLinks.GITHUB_REPO_URL}/releases/tag/v${extractCleanSemverString(cdnVer)}"
-            )
-        } else null
-    }.getOrNull()
-
     val collectedOutcomes = java.util.Collections.synchronizedList(mutableListOf<UpdateProbeOutcome>())
 
     val racedResult: UpdateCheckResult? = supervisorScope {
         val channel = Channel<UpdateProbeOutcome>(Channel.UNLIMITED)
+        // 仅查询真实 GitHub Releases 正式版接口（/releases/latest 原生排除 draft 与 prerelease），
+        // 绝不从 main 分支 build.gradle.kts 或 Git Tags 推断版本，防止已撤回为预发布版（Pre-release）或未发版提交误推送给用户
         val probeSpecs = listOf<Triple<String, Boolean, () -> UpdateCheckResult?>>(
             Triple("github.com", true) { probeWebRedirect(ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL, requireGitHubOfficialHost = true) },
             Triple("github.com", true) { probeReleaseApi("${ProjectLinks.GITHUB_LATEST_RELEASE_API}?_t=$cacheBuster", requireGitHubOfficialHost = true) },
             Triple("ghfast.top", false) { probeWebRedirect("https://ghfast.top/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}") },
             Triple("ghfast.top", false) { probeReleaseApi("${ProjectLinks.GHPROXY_LATEST_RELEASE_API}?_t=$cacheBuster") },
-            Triple("gh-proxy.com", false) { probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_LATEST_RELEASE_API}?_t=$cacheBuster") },
-            Triple("ghfast.top", false) { probeRemoteGradle("${ProjectLinks.GHPROXY_RAW_GRADLE_MAIN_URL}?_t=$cacheBuster") },
-            Triple("jsdelivr.net", false) { probeRemoteGradle(ProjectLinks.GCORE_JSDELIVR_GRADLE_URL) }
+            Triple("gh-proxy.com", false) { probeWebRedirect("https://gh-proxy.com/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}") },
+            Triple("gh-proxy.com", false) { probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_LATEST_RELEASE_API}?_t=$cacheBuster") }
         )
 
         val jobs = probeSpecs.map { (providerId, isAuthoritative, block) ->
@@ -578,8 +562,11 @@ internal suspend fun checkGitHubLatestRelease(
     if (racedResult is UpdateCheckResult.HasUpdate) return@withContext racedResult
     if (racedResult is UpdateCheckResult.UpToDate) return@withContext racedResult
 
-    // 兜底查询官方 Releases 列表、镜像列表与 jsDelivr Package 元数据接口（同样强制遵循权威源或跨独立镜像双共识校验）
-    val ghListRes = probeReleaseApi("${ProjectLinks.GITHUB_RELEASES_LIST_API}&_t=$cacheBuster")
+    // 兜底查询官方与双独立镜像的 Releases 列表（per_page=10，并严格过滤 draft 与 prerelease），同样遵循权威源或跨独立镜像双共识校验
+    val ghListRes = probeReleaseApi(
+        apiEndpoint = "${ProjectLinks.GITHUB_RELEASES_LIST_API}&_t=$cacheBuster",
+        requireGitHubOfficialHost = true
+    )
     if (ghListRes is UpdateCheckResult.HasUpdate || ghListRes is UpdateCheckResult.UpToDate) {
         return@withContext ghListRes
     }
@@ -595,37 +582,13 @@ internal suspend fun checkGitHubLatestRelease(
         )
     }
 
-    val jsdResult = runCatching {
-        val req = Request.Builder()
-            .url("${ProjectLinks.JSDELIVR_PACKAGE_API}?_t=$cacheBuster")
-            .header("Accept", "application/json")
-            .header("Cache-Control", "no-cache")
-            .header("User-Agent", "BreezeMusic-Android/${BuildConfig.VERSION_NAME}")
-            .get()
-            .build()
-        fastClient.newCall(req).execute().use { resp ->
-            val body = if (resp.isSuccessful) {
-                SecurityGuards.readBoundedUtf8(resp.body, SecurityGuards.MAX_UPDATE_METADATA_BYTES)
-            } else null
-            if (!body.isNullOrBlank()) {
-                val jsdTag = extractLatestVersionFromJsDelivrPackageJson(body)
-                if (!jsdTag.isNullOrBlank()) {
-                    resolveUpdateCheckFromApiOrRedirect(
-                        localVersionName = cleanLocal,
-                        apiHttpCode = 200,
-                        apiBodyJson = null,
-                        redirectFinalUrl = "${ProjectLinks.GITHUB_REPO_URL}/releases/tag/$jsdTag"
-                    )
-                } else null
-            } else null
-        }
-    }.getOrNull()
-    if (jsdResult != null) {
+    val mirror2ListRes = probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_RELEASES_LIST_API}&_t=$cacheBuster")
+    if (mirror2ListRes != null) {
         collectedOutcomes.add(
             UpdateProbeOutcome(
-                providerId = "jsdelivr.net",
+                providerId = "gh-proxy.com",
                 isAuthoritativeReleaseSource = false,
-                result = jsdResult
+                result = mirror2ListRes
             )
         )
     }
