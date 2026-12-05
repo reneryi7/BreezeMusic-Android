@@ -18,7 +18,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import java.util.concurrent.CopyOnWriteArraySet
 
 // 64-bit 纯线性双二阶母带级音频处理器已独立拆分至 ConceptMasteringAudioProcessor.kt (支持 10段 PEQ 与 hasActiveEqBands 零开销短路)
@@ -220,7 +219,7 @@ internal class CarLyricForwardingListener(
 
 @OptIn(UnstableApi::class)
 internal class CarLyricForwardingPlayer(
-    private val exoPlayer: ExoPlayer,
+    private val exoPlayer: Player,
     private val isCarBluetoothLyricActiveProvider: () -> Boolean,
     private val buildAvrcpSnapshotProvider: (MediaMetadata) -> CarAvrcpMetadataSnapshot,
     private val onEmptyPlayFallback: () -> Boolean,
@@ -232,6 +231,8 @@ internal class CarLyricForwardingPlayer(
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
     private var lastPushedAvrTitle: String = ""
     private var lastPushedAvrArtist: String = ""
+    private var lastPushedDisplayTitle: String = ""
+    private var lastPushedSubtitle: String = ""
     private var lastPushElapsedMs: Long = 0L
     private var wasCarBluetoothLyricActive: Boolean = false
 
@@ -322,14 +323,16 @@ internal class CarLyricForwardingPlayer(
     }
 
     fun pushAvrcpMetadataIfChanged(force: Boolean = false): Long {
-        val carLyricActive = isCarBluetoothLyricActiveProvider()
-        if (!carLyricActive) {
+        val liveLyricActive = isCarBluetoothLyricActiveProvider()
+        if (!liveLyricActive) {
             if (!wasCarBluetoothLyricActive) {
                 return 0L
             }
             wasCarBluetoothLyricActive = false
             lastPushedAvrTitle = ""
             lastPushedAvrArtist = ""
+            lastPushedDisplayTitle = ""
+            lastPushedSubtitle = ""
             lastPushElapsedMs = 0L
             val restoredMeta = super.getMediaMetadata()
             val events = Player.Events(
@@ -347,7 +350,12 @@ internal class CarLyricForwardingPlayer(
         val updatedMeta = mediaMetadata
         val nextTitle = updatedMeta.title?.toString().orEmpty()
         val nextArtist = updatedMeta.artist?.toString().orEmpty()
-        val contentChanged = nextTitle != lastPushedAvrTitle || nextArtist != lastPushedAvrArtist
+        val nextDisplayTitle = updatedMeta.displayTitle?.toString().orEmpty()
+        val nextSubtitle = updatedMeta.subtitle?.toString().orEmpty()
+        val contentChanged = nextTitle != lastPushedAvrTitle ||
+            nextArtist != lastPushedAvrArtist ||
+            nextDisplayTitle != lastPushedDisplayTitle ||
+            nextSubtitle != lastPushedSubtitle
         val nowElapsed = nowElapsedRealtimeProvider()
         val elapsedSinceLast = if (lastPushElapsedMs > 0L) (nowElapsed - lastPushElapsedMs).coerceAtLeast(0L) else -1L
         val throttleAction = CarAvrcpLyricFormatter.computeAvrcpThrottleActionMs(
@@ -363,6 +371,8 @@ internal class CarLyricForwardingPlayer(
         }
         lastPushedAvrTitle = nextTitle
         lastPushedAvrArtist = nextArtist
+        lastPushedDisplayTitle = nextDisplayTitle
+        lastPushedSubtitle = nextSubtitle
         lastPushElapsedMs = nowElapsed
 
         val events = Player.Events(

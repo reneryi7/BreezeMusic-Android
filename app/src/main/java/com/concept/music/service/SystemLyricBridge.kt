@@ -41,7 +41,10 @@ import kotlin.math.roundToInt
  */
 object SystemLyricBridge {
     private var appContext: Context? = null
+    @Volatile
     private var prefs: SharedPreferences? = null
+    @Volatile
+    private var isInitialized: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastLineIndex: Int = -1
     private var lastSongId: String = ""
@@ -51,6 +54,10 @@ object SystemLyricBridge {
     @Volatile
     internal var isScreenInteractiveCached: Boolean = true
         private set
+
+    internal fun onScreenInteractiveStateChanged(interactive: Boolean) {
+        isScreenInteractiveCached = interactive
+    }
 
     private fun ensureScreenStateMonitorRegistered(context: Context) {
         if (screenStateReceiverRegistered) return
@@ -122,36 +129,54 @@ object SystemLyricBridge {
     private val _state = MutableStateFlow(SystemLyricState())
     val state = _state.asStateFlow()
 
-    fun init(context: Context) {
-        val ctx = context.applicationContext
-        appContext = ctx
-        ensureScreenStateMonitorRegistered(ctx)
-        if (prefs != null) return
-        val p = ctx.getSharedPreferences("concept_system_lyric", Context.MODE_PRIVATE)
-        prefs = p
-        val (manualOffset, effectiveOffset) = computePersistedBackgroundEffectiveOffset(ctx)
-        manualLyricOffsetMsSnapshot = manualOffset
-        lyricOffsetMsSnapshot = effectiveOffset
-        val schemeName = p.getString("desktop_color_scheme", DesktopLyricColorScheme.ICE_BLUE.name)
-            ?: DesktopLyricColorScheme.ICE_BLUE.name
-        val modeName = p.getString("desktop_line_mode", DesktopLyricLineMode.DUAL_BILINGUAL.name)
-            ?: DesktopLyricLineMode.DUAL_BILINGUAL.name
+    fun initAsync(context: Context, onReady: (() -> Unit)? = null) {
+        val ctx = context.applicationContext ?: context
+        if (isInitialized && screenStateReceiverRegistered) {
+            appContext = ctx
+            onReady?.invoke()
+            return
+        }
+        coverExtractScope.launch {
+            runCatching { init(ctx) }
+            onReady?.invoke()
+        }
+    }
 
-        _state.value = SystemLyricState(
-            floatingCapsuleEnabled = p.getBoolean("floating_capsule_enabled", false),
-            floatingCapsuleLocked = p.getBoolean("floating_capsule_locked", false),
-            systemOverlayActive = false,
-            desktopColorScheme = DesktopLyricColorScheme.fromPersistedName(schemeName),
-            desktopLineMode = runCatching { DesktopLyricLineMode.valueOf(modeName) }
-                .getOrDefault(DesktopLyricLineMode.DUAL_BILINGUAL),
-            desktopFontSize = p.getFloat("desktop_font_size", 20f).coerceIn(15f, 26f),
-            desktopWidthFraction = 1.0f,
-            desktopBgAlpha = p.getFloat("desktop_bg_alpha", 0.68f).coerceIn(0f, 0.96f),
-            desktopAlignment = p.getInt("desktop_alignment", 0).coerceIn(0, 1),
-            desktopShowTranslation = p.getBoolean("desktop_show_translation", true),
-            savedOffsetX = 0f,
-            savedOffsetY = p.getFloat("desktop_offset_y", 140f)
-        )
+    fun init(context: Context) {
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        if (isInitialized && screenStateReceiverRegistered) return
+        ensureScreenStateMonitorRegistered(ctx)
+        if (isInitialized) return
+        synchronized(this) {
+            if (isInitialized) return
+            val p = ctx.getSharedPreferences("concept_system_lyric", Context.MODE_PRIVATE)
+            prefs = p
+            val (manualOffset, effectiveOffset) = computePersistedBackgroundEffectiveOffset(ctx)
+            manualLyricOffsetMsSnapshot = manualOffset
+            lyricOffsetMsSnapshot = effectiveOffset
+            val schemeName = p.getString("desktop_color_scheme", DesktopLyricColorScheme.ICE_BLUE.name)
+                ?: DesktopLyricColorScheme.ICE_BLUE.name
+            val modeName = p.getString("desktop_line_mode", DesktopLyricLineMode.DUAL_BILINGUAL.name)
+                ?: DesktopLyricLineMode.DUAL_BILINGUAL.name
+
+            _state.value = SystemLyricState(
+                floatingCapsuleEnabled = p.getBoolean("floating_capsule_enabled", false),
+                floatingCapsuleLocked = p.getBoolean("floating_capsule_locked", false),
+                systemOverlayActive = false,
+                desktopColorScheme = DesktopLyricColorScheme.fromPersistedName(schemeName),
+                desktopLineMode = runCatching { DesktopLyricLineMode.valueOf(modeName) }
+                    .getOrDefault(DesktopLyricLineMode.DUAL_BILINGUAL),
+                desktopFontSize = p.getFloat("desktop_font_size", 20f).coerceIn(15f, 26f),
+                desktopWidthFraction = 1.0f,
+                desktopBgAlpha = p.getFloat("desktop_bg_alpha", 0.68f).coerceIn(0f, 0.96f),
+                desktopAlignment = p.getInt("desktop_alignment", 0).coerceIn(0, 1),
+                desktopShowTranslation = p.getBoolean("desktop_show_translation", true),
+                savedOffsetX = 0f,
+                savedOffsetY = p.getFloat("desktop_offset_y", 140f)
+            )
+            isInitialized = true
+        }
         syncSystemOverlayWindow()
     }
 

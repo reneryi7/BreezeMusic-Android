@@ -183,21 +183,16 @@ class CarInterconnectTest {
             isHardwareCarAudioClass = true
         )
 
-        // 首次连上未分类车载蓝牙 -> 仅弹出单次询问候选，尚未强行切入车载模式
+        // 首次连上明确识别的车载蓝牙 -> 零弹窗自动切入车载模式（主驾皇帝位声场 + 智能导航闪避焦点 DUCK），且默认不触发自动续播
         CarSessionManager.onBluetoothSinksUpdated(
             context = null,
             sinks = listOf(bmwSink),
             newlyAddedBluetooth = true
         )
-        assertFalse(CarSessionManager.state.value.isCarModeActive)
-        assertNotNull(CarSessionManager.state.value.pendingPromptCandidate)
-        assertEquals("BMW iDrive", CarSessionManager.state.value.pendingPromptCandidate?.displayName)
-
-        // 用户点击「设为我的车机」-> 立即激活主驾皇帝位声场 + 智能导航闪避焦点 DUCK，且默认不触发自动续播
-        CarSessionManager.confirmPendingPromptAsCar(context = null)
         assertTrue(CarSessionManager.state.value.isCarModeActive)
-        assertNull(CarSessionManager.state.value.pendingPromptCandidate)
+        assertNull("零打扰设计下绝不弹出车机询问弹窗", CarSessionManager.state.value.pendingPromptCandidate)
         assertEquals(CarConnectionSource.CONFIRMED_BLUETOOTH, CarSessionManager.state.value.activeConnectionSource)
+        assertEquals("BMW iDrive", CarSessionManager.state.value.activeCarDeviceName)
         assertTrue(AudioEffectManager.carCabinOverlay.active)
         assertEquals(CarCabinAcousticMode.DRIVER_SWEET_SPOT, AudioEffectManager.carCabinOverlay.mode)
         assertTrue(AudioEffectManager.state.value.volumeNormalizationEnabled)
@@ -569,11 +564,13 @@ class CarInterconnectTest {
 
         val carSink = ConnectedBluetoothAudioSink(
             deviceKey = "MAC|10:20:30:40:50:60",
-            displayName = "Zeekr 001",
+            displayName = "BT-Classic-Headunit",
             macAddress = "10:20:30:40:50:60",
-            isHardwareCarAudioClass = true
+            isHardwareCarAudioClass = false
         )
         CarSessionManager.onBluetoothSinksUpdated(null, listOf(carSink), newlyAddedBluetooth = false)
+        assertFalse("未知杂牌蓝牙默认应静默按普通外设运行，不自动切入车载", CarSessionManager.state.value.isCarModeActive)
+        assertNull("未知杂牌蓝牙绝不弹出询问弹窗", CarSessionManager.state.value.pendingPromptCandidate)
 
         // 1. 设置页手动设为车机默认不突兀触发自动续播
         CarSessionManager.setDeviceClassification(

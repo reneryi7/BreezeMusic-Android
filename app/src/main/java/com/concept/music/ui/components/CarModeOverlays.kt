@@ -19,195 +19,29 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.concept.music.BuildConfig
 import com.concept.music.service.*
 import com.concept.music.ui.settings.LyricOffsetCustomInputDialog
 import com.concept.music.ui.theme.*
 import kotlin.math.roundToInt
 
 /**
- * 首次连接疑似车载蓝牙时的单次底部高定询问浮层（仅在 `phone` 构建变体挂载）：
- * 一次点击永久记住（加入我的车机白名单自动挂载声学 / 标记普通蓝牙耳机永不再扰）。
+ * 历史车载蓝牙底部询问浮层占位入口（保留公开函数签名以兼容宿主调用方）：
+ * 现已升级为蓝牙设备四分类静默自动识别（耳机 / 音箱 / 手表 / 车机 / 普通外设），
+ * 未知或非车机蓝牙默认安全走常规蓝牙外设、零弹窗打扰，用户可在「车载互联」设置页随时一键标记或改回。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun IsolatedCarBluetoothPromptHost(
     visible: Boolean = true,
     onDecisionApplied: () -> Unit = {}
 ) {
-    if (BuildConfig.IS_TABLET_FLAVOR || !visible) return
-    val context = LocalContext.current
-    val carState by CarSessionManager.state.collectAsState()
-    val candidate = carState.pendingPromptCandidate
-    var cachedCandidate by remember { mutableStateOf(candidate) }
-    if (candidate != null) {
-        cachedCandidate = candidate
-    }
-    val promptVisible = candidate != null && carState.featureEnabled && !carState.isCarModeActive
-
-    ConceptSoftFloatingVisibility(
-        visible = promptVisible,
-        slideOffsetYDp = 26.dp,
-        modifier = Modifier.fillMaxSize()
-    ) { progressProvider ->
-        val activeCandidate = cachedCandidate ?: return@ConceptSoftFloatingVisibility
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 86.dp),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .conceptSoftPopupShadow(
-                        cornerRadius = 24.dp,
-                        isDark = true,
-                        ambientAlphaMultiplier = 1.0f,
-                        progressProvider = progressProvider
-                    )
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color(0xFF101827),
-                    contentColor = Color.White,
-                    shadowElevation = 0.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
-                        }
-                ) {
-                Column(
-                    modifier = Modifier
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    ConceptCyanAccent.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                        .padding(horizontal = 18.dp, vertical = 16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ConceptCyanAccent.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DirectionsCar,
-                                contentDescription = null,
-                                tint = ConceptCyanAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "检测到车载蓝牙「${activeCandidate.displayName}」",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.5.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "是否开启主驾皇帝位声场、导航平滑闪避与中控蓝牙歌词？下车自动还原。",
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.5.sp,
-                                color = Color.White.copy(alpha = 0.74f)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color.White.copy(alpha = 0.08f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .softCardClickable(
-                                    shape = RoundedCornerShape(12.dp),
-                                    onClick = {
-                                        CarSessionManager.dismissPendingPromptAsNonCar(context)
-                                        onDecisionApplied()
-                                    }
-                                )
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "普通耳机 (不再提示)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.80f)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ConceptCyanAccent.copy(alpha = 0.24f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .softCardClickable(
-                                    shape = RoundedCornerShape(12.dp),
-                                    onClick = {
-                                        CarSessionManager.confirmPendingPromptAsCar(context)
-                                        onDecisionApplied()
-                                        Toast.makeText(
-                                            context,
-                                            "已开启车载模式 · 断开车机后自动还原日常音效",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = ConceptCyanAccent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "设为我的车机",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = ConceptCyanAccent
-                                )
-                            }
-                        }
-                    }
-                }
-                }
-            }
-        }
-    }
+    // 零弹窗打扰：不再在连接未知蓝牙或新蓝牙时自动弹出全屏/底部询问卡片
 }
 
 /**
@@ -269,7 +103,7 @@ fun CarModeQuickControlSheet(
                             color = Color.White
                         )
                         Text(
-                            text = "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "日常音效已快照保护" }}",
+                            text = "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "已自动保护日常音效" }}",
                             fontSize = 12.sp,
                             color = ConceptCyanAccent
                         )
@@ -278,7 +112,7 @@ fun CarModeQuickControlSheet(
             }
 
             Text(
-                text = "64-bit 座舱声场预设",
+                text = "座舱声场预设",
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.78f)
@@ -358,13 +192,13 @@ fun CarModeQuickControlSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                text = "中控与仪表盘蓝牙呼吸歌词",
+                                text = "车机中控与仪表盘同步歌词",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = "前奏过滤制作名单 · 间奏音符呼吸 · 手机通知栏零闪烁",
+                                text = "前奏自动跳过制作信息 · 间奏优雅显示音符",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.62f)
                             )
@@ -497,13 +331,13 @@ fun CarModeQuickControlSheet(
                         val pct = (carState.navDuckingTargetGain * 100f).roundToInt()
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                text = "智能导航语音平滑闪避 ($pct%)",
+                                text = "导航播报自动柔和降音 ($pct%)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = "350ms 防呼吸保持 + 1.85kHz 人声频段避让",
+                                text = "导航说话时自然压低音乐并让出人声，听清每句路况提示",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.62f)
                             )

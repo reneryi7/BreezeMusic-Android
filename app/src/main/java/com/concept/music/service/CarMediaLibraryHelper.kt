@@ -22,10 +22,21 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 车载蓝牙 AVRCP 高定呼吸排版输出对：
- * - `avrTitle` / `avrArtist`：映射至 `METADATA_KEY_TITLE` / `METADATA_KEY_ARTIST`，供车载蓝牙 AVRCP 提取展示在中控屏、仪表盘与 HUD；
- * - `notificationTitle` / `notificationArtist`：映射至 `METADATA_KEY_DISPLAY_TITLE` / `METADATA_KEY_DISPLAY_SUBTITLE` 及通知栏 Provider，
- *   确保手机本机系统通知栏与锁屏卡片始终稳定显示原歌名与原歌手，彻底杜绝闪烁跳动。
+ * 实时歌词元数据输出模式：
+ * - `NONE`：透传原始曲目元数据（如关闭媒体通知权限、车联投屏宿主或独立车机默认状态）；
+ * - `NOTIFICATION_CARD`：非车机通知卡片实时歌词（`displayTitle` / 通知标题 = 实时歌词，`subtitle & artist` = `歌名 - 歌手`，`title` 保留原歌名保护普通蓝牙外设）；
+ * - `CAR_BLUETOOTH_AVRCP`：车载蓝牙中控呼吸歌词（`title` = 实时歌词/呼吸间奏，`artist` = `歌名 · 歌手`）。
+ */
+internal enum class LiveLyricMetadataMode {
+    NONE,
+    NOTIFICATION_CARD,
+    CAR_BLUETOOTH_AVRCP
+}
+
+/**
+ * 车载蓝牙与通知卡片双轨元数据输出快照：
+ * - `avrTitle` / `avrArtist`：映射至 `MediaMetadata.title` / `MediaMetadata.artist`；
+ * - `notificationTitle` / `notificationArtist`：映射至 `MediaMetadata.displayTitle` / `MediaMetadata.subtitle` 及系统通知栏标题/副标题。
  */
 data class CarAvrcpMetadataSnapshot(
     val avrTitle: String,
@@ -35,11 +46,11 @@ data class CarAvrcpMetadataSnapshot(
 )
 
 /**
- * 车载蓝牙歌词高定呼吸排版器与行级低功耗唤醒计算引擎
+ * 车载蓝牙与锁屏通知卡片实时歌词排版器与行级低功耗唤醒计算引擎
  */
 object CarAvrcpLyricFormatter {
 
-    // 精准剥离歌曲前奏常见的词曲编混制作人员流水账行（仅针对歌曲前 50 秒内的制作鸣谢行生效，绝不误伤正常唱词）
+    // 精准剥离歌曲前奏常见的词曲编混制作人员流水账行（仅针对歌曲前 55 秒内的制作鸣谢行生效，绝不误伤正常唱词）
     private val CREDIT_PREFIX_REGEX = Regex(
         pattern = "^\\s*(?:" +
             "作词|作曲|编曲|词|曲|词曲|填词|谱曲|原词|原曲|改编|混音|母带|录音|制作人|制作|监制|出品人|出品|统筹|企划|宣传|发行|推广|" +
@@ -49,6 +60,16 @@ object CarAvrcpLyricFormatter {
             ")\\s*[:：/丨|\\-—]\\s*.+$",
         option = RegexOption.IGNORE_CASE
     )
+
+    // 酷狗纯音乐占位提示行（锁屏通知卡片遇到此类纯音乐占位行时平滑回显原歌名与原歌手）
+    private val INSTRUMENTAL_PLACEHOLDER_REGEX = Regex(
+        pattern = "^\\s*(?:此歌曲为没有填词的)?纯音乐[，,、\\s]*(?:请(?:您)?欣赏|敬请欣赏)?[。!！~～]*\\s*$"
+    )
+
+    fun isInstrumentalPlaceholderLine(text: String): Boolean {
+        val raw = text.trim()
+        return raw.isEmpty() || INSTRUMENTAL_PLACEHOLDER_REGEX.matches(raw)
+    }
 
     fun isCreditMetadataLine(
         line: LyricLine,
@@ -89,6 +110,19 @@ object CarAvrcpLyricFormatter {
         }
     }
 
+    /**
+     * 通知卡片实时歌词副标题格式："$歌名 - $歌手"（无有效歌手名时仅展示歌名）
+     */
+    fun formatNotificationSongArtistSubtitle(songTitle: String, songArtist: String): String {
+        val t = songTitle.trim().ifBlank { "未知歌曲" }
+        val a = songArtist.trim()
+        return if (a.isNotBlank() && !a.equals("未知歌手", ignoreCase = true)) {
+            "$t - $a"
+        } else {
+            t
+        }
+    }
+
     @Volatile
     private var cachedFirstVocalLyricRef: LyricData? = null
     @Volatile
@@ -109,12 +143,119 @@ object CarAvrcpLyricFormatter {
         ) {
             return cachedFirstVocalIndex
         }
-        val idx = lyricData.lines.indexOfFirst { !isCreditMetadataLine(it, origTitle, origArtist) }
+        val idx = lyricData.lines.indexOfFirst {
+            !isCreditMetadataLine(it, origTitle, origArtist) && !isInstrumentalPlaceholderLine(it.text)
+        }
         cachedFirstVocalLyricRef = lyricData
         cachedFirstVocalTitle = origTitle
         cachedFirstVocalArtist = origArtist
         cachedFirstVocalIndex = idx
         return idx
+    }
+
+    /**
+     * 生成非车机模式（扬声器 / 普通蓝牙耳机 / 音箱 / 手表）下的锁屏/通知栏卡片实时歌词元数据快照：
+     * - 播放且命中有效唱词时：
+     *   - `notificationTitle`（`displayTitle` / 通知主标题）= 当前实时歌词行；
+     *   - `notificationArtist` & `avrArtist`（`subtitle` & `artist` / 通知副标题）= `"$歌名 - $歌手"`；
+     *   - `avrTitle`（`MediaMetadata.title`）= 原歌名（保护普通蓝牙耳机、手表与第三方应用读取常规歌名）；
+     * - 暂停、无歌词、纯音乐、前奏制作行或超过 5 秒长间奏时，平滑回显原歌名与原歌手。
+     */
+    fun formatNotificationCardSnapshot(
+        song: Song?,
+        lyricData: LyricData,
+        adjustedPositionMs: Long,
+        isPlaying: Boolean,
+        fallbackTitle: String = "微风音乐",
+        fallbackArtist: String = "未知歌手"
+    ): CarAvrcpMetadataSnapshot {
+        val origTitle = song?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: fallbackTitle.trim().ifBlank { "微风音乐" }
+        val origArtist = song?.artist?.trim()?.takeIf { it.isNotBlank() }
+            ?: fallbackArtist.trim().ifBlank { "未知歌手" }
+
+        if (!isPlaying || song == null || lyricData.lines.isEmpty()) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        val lines = lyricData.lines
+        val firstVocalIndex = resolveFirstVocalIndexCached(lyricData, origTitle, origArtist)
+        if (firstVocalIndex < 0) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        val firstVocalStartMs = lines[firstVocalIndex].startTimeMs
+        if (adjustedPositionMs < firstVocalStartMs) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        val lineIdx = lyricData.getLineIndexAt(adjustedPositionMs)
+        if (lineIdx < 0) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        // 超过 5 秒的器乐长间奏平滑回显原歌名与原歌手
+        val interludeProgress = lyricData.getInterludeProgressAt(
+            positionMs = adjustedPositionMs,
+            currentIndex = lineIdx,
+            minGapMs = 5_000L
+        )
+        if (interludeProgress >= 0f) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        var resolvedVocalLine: LyricLine? = null
+        for (i in lineIdx downTo firstVocalIndex) {
+            val candidate = lines[i]
+            if (!isCreditMetadataLine(candidate, origTitle, origArtist) &&
+                !isInstrumentalPlaceholderLine(candidate.text)
+            ) {
+                resolvedVocalLine = candidate
+                break
+            }
+        }
+        val lyricText = resolvedVocalLine?.text?.trim().orEmpty()
+        if (lyricText.isBlank()) {
+            return CarAvrcpMetadataSnapshot(
+                avrTitle = origTitle,
+                avrArtist = origArtist,
+                notificationTitle = origTitle,
+                notificationArtist = origArtist
+            )
+        }
+
+        val songArtistSubtitle = formatNotificationSongArtistSubtitle(origTitle, origArtist)
+        return CarAvrcpMetadataSnapshot(
+            avrTitle = origTitle,
+            avrArtist = songArtistSubtitle,
+            notificationTitle = lyricText,
+            notificationArtist = songArtistSubtitle
+        )
     }
 
     /**
@@ -125,7 +266,8 @@ object CarAvrcpLyricFormatter {
         lyricData: LyricData,
         adjustedPositionMs: Long,
         enableCarLyric: Boolean,
-        interludeStyle: CarInterludeStyle = CarInterludeStyle.BREATHING_NOTES
+        interludeStyle: CarInterludeStyle = CarInterludeStyle.BREATHING_NOTES,
+        showLyricInNotification: Boolean = false
     ): CarAvrcpMetadataSnapshot {
         val origTitle = song?.title?.trim()?.ifBlank { "微风音乐" } ?: "微风音乐"
         val origArtist = song?.artist?.trim()?.ifBlank { "未知歌手" } ?: "未知歌手"
@@ -172,6 +314,7 @@ object CarAvrcpLyricFormatter {
         }
 
         val footer = formatSongArtistFooter(origTitle, origArtist)
+        val notifSubtitle = formatNotificationSongArtistSubtitle(origTitle, origArtist)
 
         // 2. 长间奏音符呼吸态（>= 5000ms 无词器乐间奏）
         val interludeProgress = lyricData.getInterludeProgressAt(
@@ -196,7 +339,9 @@ object CarAvrcpLyricFormatter {
         var resolvedVocalLine: LyricLine? = null
         for (i in lineIdx downTo firstVocalIndex) {
             val candidate = lines[i]
-            if (!isCreditMetadataLine(candidate, origTitle, origArtist)) {
+            if (!isCreditMetadataLine(candidate, origTitle, origArtist) &&
+                !isInstrumentalPlaceholderLine(candidate.text)
+            ) {
                 resolvedVocalLine = candidate
                 break
             }
@@ -214,8 +359,8 @@ object CarAvrcpLyricFormatter {
         return CarAvrcpMetadataSnapshot(
             avrTitle = lyricText,
             avrArtist = footer,
-            notificationTitle = origTitle,
-            notificationArtist = origArtist
+            notificationTitle = if (showLyricInNotification) lyricText else origTitle,
+            notificationArtist = if (showLyricInNotification) notifSubtitle else origArtist
         )
     }
 
