@@ -240,7 +240,7 @@ private fun VerticalFloatingNavInteractiveContent(
     ) {
         bottomNavScreens.forEachIndexed { index, screen ->
             val isSelected = selectedIndex == index
-            val morphProgress by animateFloatAsState(
+            val morphProgressState = animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
                 animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
                 visibilityThreshold = 0.001f,
@@ -271,20 +271,20 @@ private fun VerticalFloatingNavInteractiveContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.graphicsLayer {
-                        val s = 1f + 0.08f * morphProgress
+                        val s = 1f + 0.08f * morphProgressState.value
                         scaleX = s
                         scaleY = s
                     }
                 ) {
                     if (screen.route == Screen.Discover.route) {
                         DiscoverDualStateIcon(
-                            progress = morphProgress,
+                            progressState = morphProgressState,
                             isDark = isDark,
                             modifier = Modifier.size(24.dp)
                         )
                     } else {
                         LibraryDualStateIcon(
-                            progress = morphProgress,
+                            progressState = morphProgressState,
                             isDark = isDark,
                             modifier = Modifier.size(24.dp)
                         )
@@ -375,7 +375,7 @@ private fun BottomNavInteractiveContent(
     ) {
         bottomNavScreens.forEachIndexed { index, screen ->
             val isSelected = selectedIndex == index
-            val morphProgress by animateFloatAsState(
+            val morphProgressState = animateFloatAsState(
                 targetValue = if (isSelected) 1f else 0f,
                 animationSpec = ConceptMotion.expressiveSpring(visibilityThreshold = 0.001f),
                 visibilityThreshold = 0.001f,
@@ -407,21 +407,22 @@ private fun BottomNavInteractiveContent(
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .graphicsLayer {
-                            val s = 1f + 0.10f * morphProgress
+                            val mp = morphProgressState.value
+                            val s = 1f + 0.10f * mp
                             scaleX = s
                             scaleY = s
-                            translationY = -2.dp.toPx() * morphProgress
+                            translationY = -2.dp.toPx() * mp
                         }
                 ) {
                     if (screen.route == Screen.Discover.route) {
                         DiscoverDualStateIcon(
-                            progress = morphProgress,
+                            progressState = morphProgressState,
                             isDark = isDark,
                             modifier = Modifier.size(26.dp)
                         )
                     } else {
                         LibraryDualStateIcon(
-                            progress = morphProgress,
+                            progressState = morphProgressState,
                             isDark = isDark,
                             modifier = Modifier.size(26.dp)
                         )
@@ -448,20 +449,21 @@ private fun BottomNavInteractiveContent(
  */
 @Composable
 private fun DiscoverDualStateIcon(
-    progress: Float,
+    progressState: androidx.compose.runtime.State<Float>,
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
     val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF647896)
     val activePrimary = ConceptPrimary
     val activeSecondary = ConceptCyanAccent
+    val needlePath = remember { Path() }
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val center = Offset(w / 2f, h / 2f)
         val radius = w * 0.36f
-        val p = progress.coerceIn(0f, 1f)
+        val p = progressState.value.coerceIn(0f, 1f)
 
         // 1. 选中态外围环绕圆润椭圆星环
         if (p > 0.02f) {
@@ -506,19 +508,18 @@ private fun DiscoverDualStateIcon(
             )
         }
 
-        // 3. 中心探针/星芒：随选中态旋转 45 度并切换为饱满纯白圆润星核
+        // 3. 中心探针/星芒：随选中态旋转 45 度并切换为饱满纯白圆润星核（复用 Path 零分配）
         rotate(degrees = 45f * p, pivot = center) {
             val needleColor = if (p > 0.5f) Color.White else inactiveColor
-            val needlePath = Path().apply {
-                val len = radius * (0.58f + 0.06f * p)
-                val waist = radius * (0.24f + 0.06f * p)
-                moveTo(center.x, center.y - len)
-                quadraticBezierTo(center.x + waist, center.y - waist, center.x + len, center.y)
-                quadraticBezierTo(center.x + waist, center.y + waist, center.x, center.y + len)
-                quadraticBezierTo(center.x - waist, center.y + waist, center.x - len, center.y)
-                quadraticBezierTo(center.x - waist, center.y - waist, center.x, center.y - len)
-                close()
-            }
+            needlePath.reset()
+            val len = radius * (0.58f + 0.06f * p)
+            val waist = radius * (0.24f + 0.06f * p)
+            needlePath.moveTo(center.x, center.y - len)
+            needlePath.quadraticBezierTo(center.x + waist, center.y - waist, center.x + len, center.y)
+            needlePath.quadraticBezierTo(center.x + waist, center.y + waist, center.x, center.y + len)
+            needlePath.quadraticBezierTo(center.x - waist, center.y + waist, center.x - len, center.y)
+            needlePath.quadraticBezierTo(center.x - waist, center.y - waist, center.x, center.y - len)
+            needlePath.close()
             drawPath(path = needlePath, color = needleColor)
         }
 
@@ -540,7 +541,7 @@ private fun DiscoverDualStateIcon(
  */
 @Composable
 private fun LibraryDualStateIcon(
-    progress: Float,
+    progressState: androidx.compose.runtime.State<Float>,
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -551,7 +552,7 @@ private fun LibraryDualStateIcon(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val p = progress.coerceIn(0f, 1f)
+        val p = progressState.value.coerceIn(0f, 1f)
 
         val headCenter = Offset(w * 0.5f, h * (0.36f + 0.02f * p))
         val headRadius = w * 0.19f

@@ -109,8 +109,7 @@ fun rememberOptimizedAsyncImageModel(
     return remember(thumbUrl, sizePx, context) {
         if (thumbUrl.isNotEmpty()) {
             val managedLocalFile = com.concept.music.data.repository.PlaylistCoverOverrideRepository
-                .resolveManagedCoverFile(context, thumbUrl)
-                ?.takeIf { it.exists() && it.length() > 0L }
+                .resolveVerifiedManagedCoverFile(context, thumbUrl)
             val cacheKey = "${thumbUrl}_s$sizePx"
             ImageRequest.Builder(context)
                 .data(managedLocalFile ?: thumbUrl)
@@ -118,7 +117,7 @@ fun rememberOptimizedAsyncImageModel(
                 .precision(Precision.INEXACT)
                 .memoryCacheKey(cacheKey)
                 .diskCacheKey(thumbUrl)
-                .allowHardware(false)
+                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                 .crossfade(false)
                 .build()
         } else null
@@ -374,13 +373,14 @@ fun PlayingAudioWaveIndicator(
 ) {
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    val effectiveAnimating = isPlaying && isLifecycleStarted && !reducedMotion
-    val bar1: Float
-    val bar2: Float
-    val bar3: Float
+    val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
+    val effectiveAnimating = isPlaying && isLifecycleStarted && !reducedMotion && !isCoveredByOverlay
+    val bar1State: androidx.compose.runtime.State<Float>
+    val bar2State: androidx.compose.runtime.State<Float>
+    val bar3State: androidx.compose.runtime.State<Float>
     if (effectiveAnimating) {
         val infiniteTransition = rememberInfiniteTransition(label = "audioWave")
-        val animBar1 by infiniteTransition.animateFloat(
+        bar1State = infiniteTransition.animateFloat(
             initialValue = 0.3f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -389,7 +389,7 @@ fun PlayingAudioWaveIndicator(
             ),
             label = "bar1"
         )
-        val animBar2 by infiniteTransition.animateFloat(
+        bar2State = infiniteTransition.animateFloat(
             initialValue = 0.95f,
             targetValue = 0.25f,
             animationSpec = infiniteRepeatable(
@@ -398,7 +398,7 @@ fun PlayingAudioWaveIndicator(
             ),
             label = "bar2"
         )
-        val animBar3 by infiniteTransition.animateFloat(
+        bar3State = infiniteTransition.animateFloat(
             initialValue = 0.45f,
             targetValue = 0.9f,
             animationSpec = infiniteRepeatable(
@@ -407,19 +407,13 @@ fun PlayingAudioWaveIndicator(
             ),
             label = "bar3"
         )
-        bar1 = animBar1
-        bar2 = animBar2
-        bar3 = animBar3
     } else {
-        val settled1 by animateFloatAsState(0.28f, ConceptMotion.gentleBounceSpring(), label = "settledBar1")
-        val settled2 by animateFloatAsState(0.44f, ConceptMotion.gentleBounceSpring(), label = "settledBar2")
-        val settled3 by animateFloatAsState(0.24f, ConceptMotion.gentleBounceSpring(), label = "settledBar3")
-        bar1 = settled1
-        bar2 = settled2
-        bar3 = settled3
+        bar1State = animateFloatAsState(0.28f, ConceptMotion.gentleBounceSpring(), label = "settledBar1")
+        bar2State = animateFloatAsState(0.44f, ConceptMotion.gentleBounceSpring(), label = "settledBar2")
+        bar3State = animateFloatAsState(0.24f, ConceptMotion.gentleBounceSpring(), label = "settledBar3")
     }
 
-    // 采用 Canvas 硬件加速绘制跳动音律柱，仅在 Draw 阶段更新，完全消除每帧 Layout 重排开销
+    // 采用 Canvas 硬件加速绘制跳动音律柱，延迟至 Draw 阶段读取 State<Float>，120Hz 运行期 0 重组、0 Layout 重排、0 堆数组分配
     Canvas(
         modifier = modifier
             .width(18.dp)
@@ -429,17 +423,29 @@ fun PlayingAudioWaveIndicator(
         val gap = 2.5.dp.toPx()
         val maxH = size.height
         val radius = CornerRadius(barW / 2f, barW / 2f)
-        val fractions = floatArrayOf(bar1, bar2, bar3)
-        for (i in 0..2) {
-            val h = (maxH * fractions[i]).coerceAtLeast(barW)
-            val left = i * (barW + gap)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(left, maxH - h),
-                size = Size(barW, h),
-                cornerRadius = radius
-            )
-        }
+        val stride = barW + gap
+
+        val h0 = (maxH * bar1State.value).coerceAtLeast(barW)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(0f, maxH - h0),
+            size = Size(barW, h0),
+            cornerRadius = radius
+        )
+        val h1 = (maxH * bar2State.value).coerceAtLeast(barW)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(stride, maxH - h1),
+            size = Size(barW, h1),
+            cornerRadius = radius
+        )
+        val h2 = (maxH * bar3State.value).coerceAtLeast(barW)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(stride * 2f, maxH - h2),
+            size = Size(barW, h2),
+            cornerRadius = radius
+        )
     }
 }
 

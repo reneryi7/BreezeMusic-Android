@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -185,17 +186,17 @@ private fun FmSleeveVinylStage(
     }
 
     val swapEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
-    val vinylSlideOffsetX by animateDpAsState(
-        targetValue = if (isSwapping) 16.dp else 44.dp,
+    val vinylSlideOffsetDpState = animateFloatAsState(
+        targetValue = if (isSwapping) 16f else 44f,
         animationSpec = tween(durationMillis = 360, easing = swapEasing),
         label = "fmVinylSlideX"
     )
-    val vinylSlideScale by animateFloatAsState(
+    val vinylSlideScaleState = animateFloatAsState(
         targetValue = if (isSwapping) 0.92f else 1f,
         animationSpec = tween(durationMillis = 360, easing = swapEasing),
         label = "fmVinylSlideScale"
     )
-    val vinylSlideAlpha by animateFloatAsState(
+    val vinylSlideAlphaState = animateFloatAsState(
         targetValue = if (isSwapping) 0.38f else 1f,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "fmVinylSlideAlpha"
@@ -211,16 +212,17 @@ private fun FmSleeveVinylStage(
             .height(sleeveSize),
         contentAlignment = Alignment.CenterStart
     ) {
-        // 后景：向右半露 45% 的黑胶唱片圆盘
+        // 后景：向右半露 45% 的黑胶唱片圆盘（100% GPU graphicsLayer 位移/缩放/透明度，0 重组 0 布局重排）
         Box(
             modifier = Modifier
-                .offset(x = vinylSlideOffsetX)
                 .size(vinylSize)
                 .zIndex(1f)
                 .graphicsLayer {
-                    scaleX = vinylSlideScale
-                    scaleY = vinylSlideScale
-                    alpha = vinylSlideAlpha
+                    translationX = vinylSlideOffsetDpState.value.dp.toPx()
+                    val s = vinylSlideScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = vinylSlideAlphaState.value
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -237,58 +239,54 @@ private fun FmSleeveVinylStage(
                     .graphicsLayer { rotationZ = vinylRotationDeg },
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val r = size.minDimension / 2f
-                    val centerOffset = Offset(size.width / 2f, size.height / 2f)
-                    // 1. 深黑胶径向盘基色
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to Color(0xFF24262E),
-                            0.62f to Color(0xFF101116),
-                            1.0f to Color(0xFF07080B),
-                            center = centerOffset,
-                            radius = r
-                        ),
-                        radius = r,
-                        center = centerOffset
-                    )
-                    // 2. 同心微细压纹沟槽
-                    val grooveStart = r * 0.42f
-                    val grooveEnd = r * 0.94f
-                    val grooveSteps = 11
-                    val grooveStep = (grooveEnd - grooveStart) / grooveSteps
-                    val strokePx = 0.75.dp.toPx()
-                    for (i in 0..grooveSteps) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = if (i % 2 == 0) 0.06f else 0.03f),
-                            radius = grooveStart + i * grooveStep,
-                            center = centerOffset,
-                            style = Stroke(width = strokePx)
-                        )
-                    }
-                    // 3. 对角丝绸反光扇面（还原 conic-gradient 35° / 180° 光学高光）
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            0.00f to Color.Transparent,
-                            0.09f to Color.White.copy(alpha = 0.14f),
-                            0.22f to Color.Transparent,
-                            0.48f to Color.White.copy(alpha = 0.08f),
-                            0.64f to Color.Transparent,
-                            0.92f to Color.White.copy(alpha = 0.12f),
-                            1.00f to Color.Transparent,
-                            center = centerOffset
-                        ),
-                        radius = r * 0.96f,
-                        center = centerOffset
-                    )
-                    // 4. 外缘微高光边缘
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.08f),
-                        radius = r - 0.5.dp.toPx(),
-                        center = centerOffset,
-                        style = Stroke(width = 0.7.dp.toPx())
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val r = size.minDimension / 2f
+                            val centerOffset = Offset(size.width / 2f, size.height / 2f)
+                            val baseBrush = Brush.radialGradient(
+                                0.0f to Color(0xFF24262E),
+                                0.62f to Color(0xFF101116),
+                                1.0f to Color(0xFF07080B),
+                                center = centerOffset,
+                                radius = r.coerceAtLeast(1f)
+                            )
+                            val sheenBrush = Brush.sweepGradient(
+                                0.00f to Color.Transparent,
+                                0.09f to Color.White.copy(alpha = 0.14f),
+                                0.22f to Color.Transparent,
+                                0.48f to Color.White.copy(alpha = 0.08f),
+                                0.64f to Color.Transparent,
+                                0.92f to Color.White.copy(alpha = 0.12f),
+                                1.00f to Color.Transparent,
+                                center = centerOffset
+                            )
+                            val grooveStart = r * 0.42f
+                            val grooveEnd = r * 0.94f
+                            val grooveSteps = 11
+                            val grooveStep = (grooveEnd - grooveStart) / grooveSteps
+                            val grooveStroke = Stroke(width = 0.75.dp.toPx())
+                            val rimStroke = Stroke(width = 0.7.dp.toPx())
+                            val rimRadius = r - 0.5.dp.toPx()
+                            val evenGrooveColor = Color.White.copy(alpha = 0.06f)
+                            val oddGrooveColor = Color.White.copy(alpha = 0.03f)
+                            val rimColor = Color.White.copy(alpha = 0.08f)
+                            onDrawBehind {
+                                drawCircle(brush = baseBrush, radius = r, center = centerOffset)
+                                for (i in 0..grooveSteps) {
+                                    drawCircle(
+                                        color = if (i % 2 == 0) evenGrooveColor else oddGrooveColor,
+                                        radius = grooveStart + i * grooveStep,
+                                        center = centerOffset,
+                                        style = grooveStroke
+                                    )
+                                }
+                                drawCircle(brush = sheenBrush, radius = r * 0.96f, center = centerOffset)
+                                drawCircle(color = rimColor, radius = rimRadius, center = centerOffset, style = rimStroke)
+                            }
+                        }
+                )
 
                 // 5. 37.5% 圆形封面盘心贴纸（28.5dp）
                 Box(

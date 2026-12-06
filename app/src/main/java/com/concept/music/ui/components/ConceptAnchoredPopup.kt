@@ -476,7 +476,12 @@ fun ConceptSoftFloatingVisibility(
     content: @Composable (progressProvider: () -> Float) -> Unit
 ) {
     val reducedMotion = LocalReducedMotionEnabled.current
-    val progress = remember { Animatable(if (visible) 1f else 0f) }
+    val progress = remember {
+        Animatable(
+            initialValue = if (visible) 1f else 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
     var keepMounted by remember { mutableStateOf(visible) }
 
     LaunchedEffect(visible, reducedMotion) {
@@ -485,7 +490,12 @@ fun ConceptSoftFloatingVisibility(
             if (reducedMotion) {
                 progress.animateTo(1f, tween(110))
             } else {
-                progress.animateTo(1f, ConceptMotion.floatingPopupSpring())
+                progress.animateTo(
+                    1f,
+                    ConceptMotion.floatingPopupSpring(
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    )
+                )
             }
         } else if (keepMounted) {
             if (reducedMotion) {

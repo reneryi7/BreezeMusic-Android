@@ -133,6 +133,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             targetFile.writeBytes(jpegBytes)
             val newUri = toStandardFileUriString(targetFile)
             verifiedManagedFiles[newUri] = targetFile
+            invalidateManagedCoverCache(newUri)
             val prevFilesToDelete = LinkedHashSet<String>()
             val updated = LinkedHashMap(_overrides.value)
             val editor = prefs?.edit()
@@ -149,6 +150,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             prevFilesToDelete.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
                     verifiedManagedFiles.remove(oldPath)
+                    invalidateManagedCoverCache(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
             }
@@ -181,6 +183,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             removedUris.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
                     verifiedManagedFiles.remove(oldPath)
+                    invalidateManagedCoverCache(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
             }
@@ -218,6 +221,39 @@ class PlaylistCoverOverrideRepository(context: Context?) {
     companion object {
         private const val PREFS_NAME = "concept_playlist_cover_overrides"
         internal const val COVER_DIR_NAME = "custom_playlist_covers"
+        private val MISSING_SENTINEL = File("")
+        private val verifiedManagedFileCache = java.util.concurrent.ConcurrentHashMap<String, File>()
+
+        internal fun invalidateManagedCoverCache(uriOrPath: String? = null) {
+            if (uriOrPath.isNullOrBlank()) {
+                verifiedManagedFileCache.clear()
+            } else {
+                verifiedManagedFileCache.remove(uriOrPath.trim())
+            }
+        }
+
+        /**
+         * 120Hz 列表滑动零磁盘 syscall 快路径：
+         * - HTTP/HTTPS 远程地址 O(1) 直接返回 null；
+         * - 受管本地自定义封面首次校验 canonicalPath + exists() + length() 后写入内存缓存，后续滑动 0 次 realpath/stat 系统调用。
+         */
+        fun resolveVerifiedManagedCoverFile(context: Context?, rawPathOrUri: String?): File? {
+            val trimmed = rawPathOrUri?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            verifiedManagedFileCache[trimmed]?.let { cached ->
+                return if (cached === MISSING_SENTINEL) null else cached
+            }
+            val resolved = resolveManagedCoverFile(context, trimmed)
+                ?.takeIf { it.exists() && it.length() > 0L }
+            if (verifiedManagedFileCache.size > 256) {
+                verifiedManagedFileCache.clear()
+            }
+            verifiedManagedFileCache[trimmed] = resolved ?: MISSING_SENTINEL
+            return resolved
+        }
 
         internal fun toStandardFileUriString(file: File): String {
             val rawUri = file.toURI().toString()

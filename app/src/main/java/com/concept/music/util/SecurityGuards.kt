@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.view.View
 import android.view.Window
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -57,13 +58,15 @@ object SecurityGuards {
         initialUrl: String,
         headers: Map<String, String> = emptyMap(),
         maxRedirects: Int = 5,
-        allowEntryLoopbackForTest: Boolean = false
+        allowEntryLoopbackForTest: Boolean = false,
+        onCallCreated: ((Call) -> Unit)? = null
     ): Response = NetworkSecurityGuards.executeSafeExternalMediaGet(
         baseClient = baseClient,
         initialUrl = initialUrl,
         headers = headers,
         maxRedirects = maxRedirects,
-        allowEntryLoopbackForTest = allowEntryLoopbackForTest
+        allowEntryLoopbackForTest = allowEntryLoopbackForTest,
+        onCallCreated = onCallCreated
     )
 
     fun isSafeBrowserHttpUrl(rawUrl: String): Boolean =

@@ -1750,16 +1750,14 @@ private fun MainHomeTabsStage(
                     .fillMaxSize()
                     .zIndex(if (isDiscoverActive) 1f else 0f)
                     .graphicsLayer {
-                        val tf = computeMainTabLayerTransform(
-                            tabIndex = 0,
-                            progress = tabProgress.value,
-                            fullWidth = size.width,
-                            selectedTab = selectedTab
-                        )
-                        translationX = tf.translationX
-                        scaleX = tf.scale
-                        scaleY = tf.scale
-                        alpha = tf.alpha
+                        val dir = -tabProgress.value
+                        val dist = abs(dir).coerceIn(0f, 1f)
+                        val distSq = dist * dist
+                        val scale = 1f - 0.035f * distSq
+                        translationX = dir * size.width
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = (1f - distSq).coerceIn(0f, 1f)
                     }
             ) {
                 CompositionLocalProvider(
@@ -1779,16 +1777,14 @@ private fun MainHomeTabsStage(
                     .fillMaxSize()
                     .zIndex(if (isLibraryActive) 1f else 0f)
                     .graphicsLayer {
-                        val tf = computeMainTabLayerTransform(
-                            tabIndex = 1,
-                            progress = tabProgress.value,
-                            fullWidth = size.width,
-                            selectedTab = selectedTab
-                        )
-                        translationX = tf.translationX
-                        scaleX = tf.scale
-                        scaleY = tf.scale
-                        alpha = tf.alpha
+                        val dir = 1f - tabProgress.value
+                        val dist = abs(dir).coerceIn(0f, 1f)
+                        val distSq = dist * dist
+                        val scale = 1f - 0.035f * distSq
+                        translationX = dir * size.width
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = (1f - distSq).coerceIn(0f, 1f)
                     }
             ) {
                 CompositionLocalProvider(

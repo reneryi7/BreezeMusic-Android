@@ -103,14 +103,15 @@ object ThemeManager {
     fun syncSystemSplashAndNightMode(
         context: Context?,
         mode: AppThemeMode = _themeMode.value,
-        forcePersist: Boolean = false
+        forcePersist: Boolean = false,
+        skipSplashThemePersist: Boolean = false
     ) {
         if (context == null) return
         val activity = runCatching { context.findActivity() }.getOrNull()
         val splashThemeResId = resolveSplashThemeResId(mode)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (activity != null) {
+            if (activity != null && !skipSplashThemePersist) {
                 runCatching {
                     activity.splashScreen.setSplashScreenTheme(splashThemeResId)
                 }

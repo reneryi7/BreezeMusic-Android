@@ -120,6 +120,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var commentsJob: Job? = null
     internal var progressJob: Job? = null
     internal var prefetchJob: Job? = null
+    internal var carPrecacheJob: Job? = null
     internal var sleepTimerJob: Job? = null
     internal var climaxFadeInJob: Job? = null
     internal var playPauseFadeJob: Job? = null

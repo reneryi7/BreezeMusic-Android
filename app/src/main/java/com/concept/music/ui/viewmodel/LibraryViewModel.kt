@@ -25,6 +25,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 
 import com.concept.music.data.repository.SongIdentityIndex
 
@@ -191,6 +192,7 @@ class LibraryViewModel(
     internal var accountJob: Job? = null
     internal var musicLibraryJob: Job? = null
     internal var librarySilentPreloadJob: Job? = null
+    internal var rankArtistEnrichJob: Job? = null
     internal var purchasedAssetsJob: Job? = null
     internal var cloudDiskJob: Job? = null
     internal var cloudDiskCoverFillJob: Job? = null
@@ -244,10 +246,11 @@ class LibraryViewModel(
     }
 
     init {
+        // 使用 drop(1) 跳过 StateFlow 初始回放值，彻底消除冷启动与下方 hydrate/accountState 叠加触发的三重重复水合
         viewModelScope.launch(Dispatchers.IO) {
-            VipManager.listenStats.statsVersion.collect {
+            VipManager.listenStats.statsVersion.drop(1).collect {
                 val uid = accountState.value.currentId
-                refreshLocalListenRanksInternal(uid)
+                refreshLocalListenRanksInternal(uid, enrichAvatars = false)
                 val totalCount = runCatching { VipManager.listenStats.getTotalPlayCount(uid) }.getOrDefault(0)
                 if (accountState.value.currentId == uid) {
                     _totalListenPlayCount.value = totalCount
@@ -256,7 +259,7 @@ class LibraryViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             val historyVersionFlow = runCatching { VipManager.history.historyVersion }.getOrNull() ?: return@launch
-            historyVersionFlow.collect {
+            historyVersionFlow.drop(1).collect {
                 val uid = accountState.value.currentId
                 val historyList = runCatching { VipManager.history.get(uid) }.getOrDefault(emptyList())
                 if (accountState.value.currentId == uid) {
@@ -265,22 +268,25 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            VipManager.localPlaylists.version.collect {
+            VipManager.localPlaylists.version.drop(1).collect {
                 refreshMergedPlaylistsFromLocalStore(accountState.value.currentId)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
             val initUid = accountState.value.currentId
             hydrateLibraryFromLocalCache(initUid)
-            refreshLocalListenRanksInternal(initUid)
+            refreshLocalListenRanksInternal(initUid, enrichAvatars = false)
             refreshLocalStatsAndHistoryInternal(initUid)
+            var hydratedUidOnBoot = initUid
             accountState.collect { state ->
                 if (state.auth != AuthState.RESTORING) {
                     if (state.currentId != loadedLibraryUserId || state.auth != loadedLibraryAuth) {
-                        val userChanged = state.currentId != loadedLibraryUserId
+                        val isActualAccountSwitch = loadedLibraryUserId != "__UNINITIALIZED__" && state.currentId != loadedLibraryUserId
+                        val needsDiskHydrate = state.currentId != hydratedUidOnBoot
                         loadedLibraryUserId = state.currentId
                         loadedLibraryAuth = state.auth
-                        if (userChanged) {
+                        hydratedUidOnBoot = state.currentId
+                        if (isActualAccountSwitch || needsDiskHydrate) {
                             latestCloudPlaylists = emptyList()
                             cloudDiskJob?.cancel()
                             cloudDiskCoverFillJob?.cancel()
@@ -289,6 +295,7 @@ class LibraryViewModel(
                             cloudUploadActiveTaskId = null
                             _cloudUploadTasks.value = emptyList()
                             loginDevicesJob?.cancel()
+                            rankArtistEnrichJob?.cancel()
                             LocalBlacklistFilter.clear()
                             _cloudDiskSummary.value = CloudDiskSummary()
                             _cloudDiskLoading.value = false
@@ -307,19 +314,24 @@ class LibraryViewModel(
                             _loginDevicesLoading.value = false
                             _loginDevicesError.value = null
                         }
-                        hydrateLibraryFromLocalCache(state.currentId)
-                        refreshLocalListenRanksInternal(state.currentId)
-                        refreshLocalStatsAndHistoryInternal(state.currentId)
+                        if (needsDiskHydrate) {
+                            hydrateLibraryFromLocalCache(state.currentId)
+                            refreshLocalListenRanksInternal(state.currentId, enrichAvatars = false)
+                            refreshLocalStatsAndHistoryInternal(state.currentId)
+                        }
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
                         if (hasCached) {
-                            // 开屏页展示期间在 IO 线程静默同步歌单与喜欢曲库
-                            delay(80L)
+                            // 错峰让出冷启动前段带宽给发现页首屏与起播解析
+                            delay(320L)
                         }
                         if (!isActive || !viewModelScope.isActive) return@collect
                         loadMusicLibrary()
                         if (!isActive || !viewModelScope.isActive) return@collect
                         if (state.auth == AuthState.READY) {
-                            preloadCloudDiskSummarySilently()
+                            delay(900L)
+                            if (isActive && viewModelScope.isActive && accountState.value.currentId == state.currentId) {
+                                preloadCloudDiskSummarySilently()
+                            }
                         }
                         val curAcc = state.current
                         val bgGuardianAllowed = AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
@@ -1013,7 +1025,8 @@ class LibraryViewModel(
         }
         if (!viewModelScope.isActive) return
         musicLibraryJob?.cancel()
-        musicLibraryJob = viewModelScope.launch {
+        // 统一在 Dispatchers.IO 执行云端歌单同步与本地歌单锁合并，彻底避免主线程竞争 LocalPlaylistRepository 写盘锁
+        musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
             _libraryLoading.value = true; _libraryError.value = null
             try {
                 val targetPlaylistId: String? = if (section.startsWith("歌单:")) section.removePrefix("歌单:") else null
@@ -1167,7 +1180,7 @@ class LibraryViewModel(
     internal fun scheduleStaggeredLibrarySilentPreload(userId: String, playlists: List<Playlist>) {
         librarySilentPreloadJob?.cancel()
         librarySilentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(450L)
+            delay(1_800L)
             if (accounts.state.value.currentId != userId || accountState.value.auth != AuthState.READY) return@launch
 
             // 1. 静默同步听歌等级

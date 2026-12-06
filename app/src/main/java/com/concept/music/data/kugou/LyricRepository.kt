@@ -139,9 +139,17 @@ class LyricRepository(
             val needExtraLayers = bestData == null ||
                 (!isPredominantlyChinese(bestData) && (!bestData.hasTranslation || !bestData.hasPhonetic))
             if (needExtraLayers && candidates.size > 1) {
-                for (i in 1 until candidates.size.coerceAtMost(maxCandidatesToCheck)) {
-                    val alt = candidates[i]
-                    val altData = downloadLyric(alt.id, alt.accesskey, fmt = "krc") ?: continue
+                // 并发拉取候选 KRC，将外语/粤语双语及罗马音歌词加载耗时从最多 5x 串行 RTT 压缩为 1x RTT
+                val altCandidates = candidates.subList(1, candidates.size.coerceAtMost(maxCandidatesToCheck))
+                val altResults = kotlinx.coroutines.coroutineScope {
+                    altCandidates.map { alt ->
+                        async {
+                            downloadLyric(alt.id, alt.accesskey, fmt = "krc")
+                        }
+                    }.map { it.await() }
+                }
+                for (altData in altResults) {
+                    if (altData == null) continue
                     val altScore = scoreLyricData(altData)
                     if (altScore > bestScore) {
                         bestData = altData

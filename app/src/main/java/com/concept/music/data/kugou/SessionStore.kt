@@ -102,6 +102,8 @@ internal fun resolveCurrentBuildFlavor(): String = when {
     else -> normalizeDeviceFlavor(runCatching { BuildConfig.DEVICE_FLAVOR }.getOrNull())
 }
 
+private val DEVICE_CODE_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
+
 private fun sanitizeHardwareToken(raw: String?): String {
     val trimmed = raw?.trim().orEmpty()
     if (trimmed.isEmpty()) return ""
@@ -143,7 +145,7 @@ internal fun resolveDeviceHardwareMeta(
         else -> baseModel
     }
     val baseCode = cleanDevice.ifEmpty { baseModel }
-        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .replace(DEVICE_CODE_SANITIZE_REGEX, "_")
         .trim('_')
         .ifEmpty { "android_$flavor" }
     val deviceCode = when (flavor) {

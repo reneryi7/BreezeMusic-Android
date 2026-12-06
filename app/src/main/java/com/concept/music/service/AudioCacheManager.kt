@@ -100,9 +100,16 @@ object AudioCacheManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    // 音频流独立调度器 + 复用共享连接池：避免大音频分片回源争抢核心 API/切歌连接槽位，且切歌/Seek 可瞬间取消底层 Call
+    private val streamDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 6
+    }
+
     // 复用单例无重定向安全音频流客户端，消除每次打开/拖动进度条重复创建 OkHttpClient 与拦截器链的开销
     private val streamHttpClient: okhttp3.OkHttpClient by lazy {
         com.concept.music.data.kugou.NetworkClientProvider.baseClient.newBuilder()
+            .dispatcher(streamDispatcher)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -374,6 +381,8 @@ object AudioCacheManager {
      */
     private class SafeOkHttpAudioDataSource : androidx.media3.datasource.BaseDataSource(true) {
         private var currentUri: android.net.Uri? = null
+        @Volatile
+        private var activeCall: okhttp3.Call? = null
         private var response: okhttp3.Response? = null
         private var inputStream: java.io.InputStream? = null
         private var opened = false
@@ -407,7 +416,8 @@ object AudioCacheManager {
             val resp = com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
                 baseClient = streamHttpClient,
                 initialUrl = targetUrl,
-                headers = headers
+                headers = headers,
+                onCallCreated = { call -> activeCall = call }
             )
             if (!resp.isSuccessful) {
                 val code = resp.code
@@ -479,6 +489,9 @@ object AudioCacheManager {
         override fun getUri(): android.net.Uri? = currentUri
 
         override fun close() {
+            val callToCancel = activeCall
+            activeCall = null
+            runCatching { callToCancel?.cancel() }
             try {
                 inputStream?.close()
             } catch (_: Exception) {
@@ -499,17 +512,38 @@ object AudioCacheManager {
      * 按 URI Scheme 自动分流的数据源：
      * - `content://`、`file://`、`android.resource://` 直接路由至 Media3 `DefaultDataSource`（本地文件/SAF 直读），
      *   绕过 `SimpleCache` 与公网 HTTP 拦截器，确保纯离线模式畅播且不重复占用音频缓存空间；
-     * - `http://` / `https://` 仍走受控 `CacheDataSource` + `SafeOkHttpAudioDataSource`。
+     * - `http://` / `https://` 仅在 ExoPlayer 后台 Loader 线程首次 `open()` 时才惰性获取 `CacheDataSource`，
+     *   彻底消除 `PlaybackService.onCreate()` 主线程阻塞等待 `SimpleCache` 磁盘扫描锁（80–500ms 卡顿/ANR 风险）。
      */
     private class SchemeRoutingDataSource(
         private val localSource: DataSource,
-        private val remoteSource: DataSource
+        private val remoteSourceFactory: () -> DataSource
     ) : DataSource {
+        private var remoteSource: DataSource? = null
+        private val pendingTransferListeners = ArrayList<TransferListener>(2)
         private var activeSource: DataSource? = null
 
         override fun addTransferListener(transferListener: TransferListener) {
             localSource.addTransferListener(transferListener)
-            remoteSource.addTransferListener(transferListener)
+            val existingRemote = remoteSource
+            if (existingRemote != null) {
+                existingRemote.addTransferListener(transferListener)
+            } else {
+                pendingTransferListeners.add(transferListener)
+            }
+        }
+
+        private fun getOrCreateRemoteSource(): DataSource {
+            remoteSource?.let { return it }
+            val created = remoteSourceFactory()
+            if (pendingTransferListeners.isNotEmpty()) {
+                for (listener in pendingTransferListeners) {
+                    created.addTransferListener(listener)
+                }
+                pendingTransferListeners.clear()
+            }
+            remoteSource = created
+            return created
         }
 
         override fun open(dataSpec: DataSpec): Long {
@@ -517,7 +551,7 @@ object AudioCacheManager {
             val target = if (scheme == "content" || scheme == "file" || scheme == "android.resource" || scheme.isEmpty()) {
                 localSource
             } else {
-                remoteSource
+                getOrCreateRemoteSource()
             }
             activeSource = target
             return target.open(dataSpec)
@@ -543,7 +577,6 @@ object AudioCacheManager {
 
     fun getDataSourceFactory(context: Context): DataSource.Factory {
         val appCtx = context.applicationContext
-        val cache = getCache(appCtx)
         val guardedUpstreamFactory = DataSource.Factory { SafeOkHttpAudioDataSource() }
 
         // 优先使用 MediaItem.setCustomCacheKey 注入的业务唯一键；兜底提取 query 中的 hash/quality/IsFreePart
@@ -569,25 +602,29 @@ object AudioCacheManager {
             }
         }
 
-        // 使用 2MB 渐进分片大小（而非 32MB 单整片）：
-        // Media3 CacheDataSink 仅在写满单分片或正常 EOF close() 时才 commitFile 落盘；
-        // 缩小至 2MB 后，切歌短播数秒即已提交首段缓存，彻底避免进程退出导致 0 字节缓存回源重拉与残留大分片扫描抖动。
-        val cacheWriteDataSinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
-            .setCache(cache)
-            .setFragmentSize(2L * 1024L * 1024L)
+        // 延迟至 ExoPlayer 后台 IO 线程真正访问远端流时才创建 CacheDataSource（不阻塞 PlaybackService.onCreate 主线程）
+        val remoteCacheFactoryLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            val cache = getCache(appCtx)
+            // 使用 2MB 渐进分片大小（而非 32MB 单整片）：
+            // Media3 CacheDataSink 仅在写满单分片或正常 EOF close() 时才 commitFile 落盘；
+            // 缩小至 2MB 后，切歌短播数秒即已提交首段缓存，彻底避免进程退出导致 0 字节缓存回源重拉与残留大分片扫描抖动。
+            val cacheWriteDataSinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
+                .setCache(cache)
+                .setFragmentSize(2L * 1024L * 1024L)
 
-        val remoteCacheFactory = CacheDataSource.Factory()
-            .setCache(cache)
-            .setCacheKeyFactory(cacheKeyFactory)
-            .setCacheWriteDataSinkFactory(cacheWriteDataSinkFactory)
-            .setUpstreamDataSourceFactory(guardedUpstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setCacheKeyFactory(cacheKeyFactory)
+                .setCacheWriteDataSinkFactory(cacheWriteDataSinkFactory)
+                .setUpstreamDataSourceFactory(guardedUpstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        }
 
         val localDirectFactory = DefaultDataSource.Factory(appCtx)
         return DataSource.Factory {
             SchemeRoutingDataSource(
                 localSource = localDirectFactory.createDataSource(),
-                remoteSource = remoteCacheFactory.createDataSource()
+                remoteSourceFactory = { remoteCacheFactoryLazy.value.createDataSource() }
             )
         }
     }

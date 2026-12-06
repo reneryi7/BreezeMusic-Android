@@ -713,7 +713,10 @@ private fun LibraryViewModel.ensureCloudUploadQueueRunning(
 
 // ==================== 微风本机听歌排行（近一周 0 / 近一月 2 / 总排行 1 + 歌手榜与头像补全） ====================
 
-internal fun LibraryViewModel.refreshLocalListenRanksInternal(uid: String?) {
+internal fun LibraryViewModel.refreshLocalListenRanksInternal(
+    uid: String?,
+    enrichAvatars: Boolean = true
+) {
     val weekSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_WEEK)
     val monthSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_MONTH)
     val allSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_ALL)
@@ -724,7 +727,7 @@ internal fun LibraryViewModel.refreshLocalListenRanksInternal(uid: String?) {
     _listenRankWeekPlayedMs.value = weekSnap.totalPlayedMs
     _listenRankMonthPlayedMs.value = monthSnap.totalPlayedMs
     _listenRankAllPlayedMs.value = allSnap.totalPlayedMs
-    if (allSnap.songs.isNotEmpty()) {
+    if (enrichAvatars && allSnap.songs.isNotEmpty()) {
         enrichRankArtistAvatarsAsync(allSnap.songs, uid)
     }
 }
@@ -732,7 +735,7 @@ internal fun LibraryViewModel.refreshLocalListenRanksInternal(uid: String?) {
 internal fun LibraryViewModel.loadListenRankImpl(type: Int = 0, force: Boolean = false) {
     val uid = accountState.value.currentId
     viewModelScope.launch(Dispatchers.IO) {
-        refreshLocalListenRanksInternal(uid)
+        refreshLocalListenRanksInternal(uid, enrichAvatars = true)
     }
 }
 
@@ -740,14 +743,16 @@ internal fun LibraryViewModel.clearLocalListenStatsImpl(onDone: () -> Unit = {})
     val uid = accountState.value.currentId
     viewModelScope.launch(Dispatchers.IO) {
         VipManager.listenStats.clear(uid)
-        refreshLocalListenRanksInternal(uid)
+        refreshLocalListenRanksInternal(uid, enrichAvatars = false)
         withContext(Dispatchers.Main) { onDone() }
     }
 }
 
 internal fun LibraryViewModel.enrichRankArtistAvatarsAsync(items: List<ListenRankItem>, expectedUid: String?) {
     if (items.isEmpty()) return
-    viewModelScope.launch(Dispatchers.IO) {
+    // 单飞取消旧任务 + 有界 4 并发批量补全歌手头像，彻底根除冷启动 40~60 次串行搜索风暴
+    rankArtistEnrichJob?.cancel()
+    rankArtistEnrichJob = viewModelScope.launch(Dispatchers.IO) {
         val currentMap = _rankArtistMetaCache.value.toMutableMap()
         _followedArtists.value.forEach { fa ->
             val norm = fa.name.trim().lowercase().replace(ARTIST_NORM_CLEAN_REGEX, "")
@@ -758,24 +763,38 @@ internal fun LibraryViewModel.enrichRankArtistAvatarsAsync(items: List<ListenRan
         if (currentMap.size != _rankArtistMetaCache.value.size && accountState.value.currentId == expectedUid) {
             _rankArtistMetaCache.value = currentMap.toMap()
         }
-        val topArtists = aggregateArtistListenRank(items, ascending = false).take(20)
-        for (artistItem in topArtists) {
-            if (accountState.value.currentId != expectedUid) break
-            val norm = artistItem.artistName.trim().lowercase().replace(ARTIST_NORM_CLEAN_REGEX, "")
-            if (norm.isEmpty() || currentMap.containsKey(norm)) continue
-            val matched = suspendRunCatching {
-                VipManager.music.searchArtists(artistItem.artistName, page = 1, pageSize = 3, allowSongFallback = false)
-            }.getOrDefault(emptyList()).firstOrNull {
-                it.name.contains(artistItem.artistName, ignoreCase = true) ||
-                    artistItem.artistName.contains(it.name, ignoreCase = true)
+        val missingArtists = aggregateArtistListenRank(items, ascending = false)
+            .take(20)
+            .mapNotNull { artistItem ->
+                val norm = artistItem.artistName.trim().lowercase().replace(ARTIST_NORM_CLEAN_REGEX, "")
+                if (norm.isEmpty() || currentMap.containsKey(norm)) null else (norm to artistItem)
             }
-            if (matched != null && (matched.avatarUrl.isNotBlank() || matched.id.isNotBlank())) {
-                currentMap[norm] = matched.id.ifBlank { artistItem.artistId } to matched.avatarUrl.ifBlank { artistItem.avatarUrl }
+        if (missingArtists.isEmpty()) return@launch
+        for (batch in missingArtists.chunked(4)) {
+            if (accountState.value.currentId != expectedUid) break
+            val resolvedBatch = coroutineScope {
+                batch.map { (norm, artistItem) ->
+                    async {
+                        val matched = suspendRunCatching {
+                            VipManager.music.searchArtists(artistItem.artistName, page = 1, pageSize = 3, allowSongFallback = false)
+                        }.getOrDefault(emptyList()).firstOrNull {
+                            it.name.contains(artistItem.artistName, ignoreCase = true) ||
+                                artistItem.artistName.contains(it.name, ignoreCase = true)
+                        }
+                        if (matched != null && (matched.avatarUrl.isNotBlank() || matched.id.isNotBlank())) {
+                            norm to (matched.id.ifBlank { artistItem.artistId } to matched.avatarUrl.ifBlank { artistItem.avatarUrl })
+                        } else null
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (resolvedBatch.isNotEmpty()) {
+                for ((norm, meta) in resolvedBatch) {
+                    currentMap[norm] = meta
+                }
                 if (accountState.value.currentId == expectedUid) {
                     _rankArtistMetaCache.value = currentMap.toMap()
                 }
             }
-            delay(90L)
         }
     }
 }

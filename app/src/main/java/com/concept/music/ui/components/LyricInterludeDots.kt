@@ -25,7 +25,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.concept.music.data.model.LyricTimeline
@@ -248,6 +252,45 @@ internal fun SeamlessInterludeDots(
     val canvasWidth = dotDiameterDp * 3 + dotSpacingDp * 2 + dotDiameterDp * 2.2f
     val canvasHeight = dotDiameterDp * 2.8f
 
+    // 预构建零分配原生 Shader 池（单位空间 LinearGradient + RadialGradient + 复用 Matrix/Paint），彻底消除 120Hz 每帧 6 次 Brush/JNI Shader 堆分配
+    val shaderPool = remember(activePrimaryColor, activeSecondaryColor, inactiveColor) {
+        val primaryArgb = activePrimaryColor.toArgb()
+        val inactiveArgb = inactiveColor.toArgb()
+        val stops = floatArrayOf(0.00f, 0.44f, 1.00f)
+        val buckets = 16
+        val bodyShaders = Array(buckets + 1) { idx ->
+            val mix = (idx / buckets.toFloat()) * 0.78f
+            val crestArgb = lerp(activePrimaryColor, activeSecondaryColor, mix).toArgb()
+            android.graphics.LinearGradient(
+                0f, 0f, 1f, 0f,
+                intArrayOf(primaryArgb, crestArgb, inactiveArgb),
+                stops,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        val haloShaders = Array(5) { idx ->
+            val mix = (idx / 4f) * 0.39f
+            val haloColor = lerp(activePrimaryColor, activeSecondaryColor, mix)
+            android.graphics.RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    haloColor.copy(alpha = 0.50f).toArgb(),
+                    activePrimaryColor.copy(alpha = 0.20f).toArgb(),
+                    0
+                ),
+                floatArrayOf(0.00f, 0.48f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        object {
+            val bodies = bodyShaders
+            val halos = haloShaders
+            val bodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val haloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val matrix = android.graphics.Matrix()
+        }
+    }
+
     Canvas(
         modifier = modifier
             .width(canvasWidth)
@@ -282,58 +325,51 @@ internal fun SeamlessInterludeDots(
         val currentBreathPhase = breathPhaseRad
         val currentBreathAmp = breathAmplitude
 
-        for (i in 0 until 3) {
-            val dotState = evaluateInterludeDotState(
-                overallProgress = overallProgress,
-                dotIndex = i,
-                breathPhaseRad = currentBreathPhase,
-                breathAmplitude = currentBreathAmp
-            )
-            val r = baseRadius * dotState.scale
-            val cx = centerXBase + i * pitch
-            val cy = centerYBase + dotState.offsetYRadiusRatio * baseRadius
-            val center = Offset(cx, cy)
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            val matrix = shaderPool.matrix
+            val haloPaint = shaderPool.haloPaint
+            val bodyPaint = shaderPool.bodyPaint
 
-            // 1. 柔和外晕（C1 连续，绝无生硬开关）
-            if (dotState.glowStrength > 0.01f) {
-                val haloRadius = (r * (2.15f + 0.55f * dotState.glowStrength)).coerceAtLeast(r + 1f)
-                val haloColor = lerp(activePrimaryColor, activeSecondaryColor, dotState.crestSecondaryMix * 0.5f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to haloColor.copy(alpha = (0.50f * dotState.glowStrength).coerceIn(0f, 0.62f)),
-                            0.48f to activePrimaryColor.copy(alpha = (0.20f * dotState.glowStrength).coerceIn(0f, 0.30f)),
-                            1.00f to Color.Transparent
-                        ),
-                        center = center,
-                        radius = haloRadius
-                    ),
-                    radius = haloRadius,
-                    center = center
+            for (i in 0 until 3) {
+                val dotState = evaluateInterludeDotState(
+                    overallProgress = overallProgress,
+                    dotIndex = i,
+                    breathPhaseRad = currentBreathPhase,
+                    breathAmplitude = currentBreathAmp
                 )
+                val r = baseRadius * dotState.scale
+                val cx = centerXBase + i * pitch
+                val cy = centerYBase + dotState.offsetYRadiusRatio * baseRadius
+
+                // 1. 柔和外晕（复用预构建单位径向 Shader + Matrix 变换，0 分配）
+                if (dotState.glowStrength > 0.01f) {
+                    val haloRadius = (r * (2.15f + 0.55f * dotState.glowStrength)).coerceAtLeast(r + 1f)
+                    val haloBucket = ((dotState.crestSecondaryMix / 0.78f) * 4f).roundToInt().coerceIn(0, 4)
+                    val haloShader = shaderPool.halos[haloBucket]
+                    matrix.reset()
+                    matrix.setScale(haloRadius, haloRadius)
+                    matrix.postTranslate(cx, cy)
+                    haloShader.setLocalMatrix(matrix)
+                    haloPaint.shader = haloShader
+                    haloPaint.alpha = (dotState.glowStrength.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    nc.drawCircle(cx, cy, haloRadius, haloPaint)
+                }
+
+                // 2. 矢量圆点本体：统一外推渐变带 + TileMode.Clamp，端到端数学 C1 连续、0 跳变、0 分配
+                val xLeft = cx - r
+                val diameter = (r * 2f).coerceAtLeast(1f)
+                val gradStartX = xLeft + dotState.gradStartRatio * diameter
+                val gradSpan = ((dotState.gradEndRatio - dotState.gradStartRatio) * diameter).coerceAtLeast(0.5f)
+                val bodyBucket = ((dotState.crestSecondaryMix / 0.78f) * 16f).roundToInt().coerceIn(0, 16)
+                val bodyShader = shaderPool.bodies[bodyBucket]
+                matrix.reset()
+                matrix.setScale(gradSpan, 1f)
+                matrix.postTranslate(gradStartX, 0f)
+                bodyShader.setLocalMatrix(matrix)
+                bodyPaint.shader = bodyShader
+                nc.drawCircle(cx, cy, r, bodyPaint)
             }
-
-            // 2. 矢量圆点本体：统一外推渐变带 + TileMode.Clamp，端到端数学 C1 连续、0 跳变
-            val xLeft = cx - r
-            val diameter = (r * 2f).coerceAtLeast(1f)
-            val gradStartX = xLeft + dotState.gradStartRatio * diameter
-            val gradEndX = (xLeft + dotState.gradEndRatio * diameter).coerceAtLeast(gradStartX + 0.5f)
-            val crestColor = lerp(activePrimaryColor, activeSecondaryColor, dotState.crestSecondaryMix)
-
-            drawCircle(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to activePrimaryColor,
-                        0.44f to crestColor,
-                        1.00f to inactiveColor
-                    ),
-                    startX = gradStartX,
-                    endX = gradEndX,
-                    tileMode = TileMode.Clamp
-                ),
-                radius = r,
-                center = center
-            )
         }
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +54,7 @@ import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.applyQuantizedSymmetricalBlur
 import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.LyricAlignment
@@ -222,8 +224,10 @@ internal fun RedesignedDedicatedLyricPage(
                     }
                 }
 
+                // 仅在手动拖动歌词时计算视口居中行，自动滚动阶段 0 次外层重组
                 val scrubTimelineIndex by remember(timeline.items) {
                     derivedStateOf {
+                        if (!isUserScrubbing) return@derivedStateOf -1
                         val layoutInfo = listState.layoutInfo
                         val visibleItems = layoutInfo.visibleItemsInfo
                         if (visibleItems.isEmpty()) {
@@ -287,30 +291,35 @@ internal fun RedesignedDedicatedLyricPage(
                         .graphicsLayer {
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                         }
-                        .drawWithContent {
-                            drawContent()
+                        .drawWithCache {
                             val fadeH = (size.height * 0.12f).coerceIn(28.dp.toPx(), 72.dp.toPx())
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    1.0f to Color.Black,
-                                    startY = 0f,
-                                    endY = fadeH
-                                ),
-                                size = Size(size.width, fadeH),
-                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            val topFadeBrush = Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                1.0f to Color.Black,
+                                startY = 0f,
+                                endY = fadeH
                             )
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Black,
-                                    1.0f to Color.Transparent,
-                                    startY = (size.height - fadeH).coerceAtLeast(0f),
-                                    endY = size.height
-                                ),
-                                topLeft = Offset(0f, (size.height - fadeH).coerceAtLeast(0f)),
-                                size = Size(size.width, fadeH),
-                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            val bottomStartY = (size.height - fadeH).coerceAtLeast(0f)
+                            val bottomFadeBrush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                1.0f to Color.Transparent,
+                                startY = bottomStartY,
+                                endY = size.height
                             )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = topFadeBrush,
+                                    size = Size(size.width, fadeH),
+                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                )
+                                drawRect(
+                                    brush = bottomFadeBrush,
+                                    topLeft = Offset(0f, bottomStartY),
+                                    size = Size(size.width, fadeH),
+                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                )
+                            }
                         }
                         .pointerInput(onReturnToCover) {
                             detectTapGestures(onTap = { onReturnToCover() })
@@ -334,14 +343,18 @@ internal fun RedesignedDedicatedLyricPage(
                         val effectiveAnchorIdx = activeTimelineIndex.coerceAtLeast(0)
                         val distance = abs(index - effectiveAnchorIdx)
 
-                        // 零 Text Relayout 弹性缩放：统一基础排版字号，通过 GPU graphicsLayer 连续驱动缩放 (0.86f <-> 1.05f)
-                        val lineScale by animateFloatAsState(
+                        // 零 Text Relayout & 零重组 120Hz 弹性缩放/景深模糊/距离淡隐：
+                        // 将三路连续动画状态完全延迟至单一 graphicsLayer 绘制期读取，并以量化缓存 RenderEffect 替代每帧新建 Modifier.blur()
+                        val lineScaleState = animateFloatAsState(
                             targetValue = when {
                                 isCurrent -> 1.05f
                                 isScrubTarget -> 1.0f
                                 else -> (0.93f - (distance - 1).coerceAtLeast(0) * 0.02f).coerceAtLeast(0.86f)
                             },
-                            animationSpec = ConceptMotion.spatialPageSpring(),
+                            animationSpec = ConceptMotion.spatialPageSpring(
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                            ),
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
                             label = "lyricLineScale"
                         )
 
@@ -353,7 +366,7 @@ internal fun RedesignedDedicatedLyricPage(
                                 else -> 2.85f * lyricBlurIntensity
                             }.coerceIn(0f, 5.0f)
                         } else 0f
-                        val depthBlurVal by animateFloatAsState(
+                        val depthBlurState = animateFloatAsState(
                             targetValue = targetDepthBlurVal,
                             animationSpec = tween(
                                 durationMillis = 420,
@@ -370,7 +383,7 @@ internal fun RedesignedDedicatedLyricPage(
                             distance == 3 -> 0.24f
                             else -> 0.14f
                         }
-                        val distanceAlpha by animateFloatAsState(
+                        val distanceAlphaState = animateFloatAsState(
                             targetValue = targetDistanceAlpha,
                             animationSpec = tween(
                                 durationMillis = 420,
@@ -389,15 +402,15 @@ internal fun RedesignedDedicatedLyricPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
-                                    scaleX = lineScale
-                                    scaleY = lineScale
+                                    val s = lineScaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = if (isCurrent) 1f else distanceAlphaState.value
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(transformOriginX, 0.5f)
+                                    if (supportsHardwareBlur) {
+                                        applyQuantizedSymmetricalBlur(depthBlurState.value)
+                                    }
                                 }
-                                .then(
-                                    if (supportsHardwareBlur && depthBlurVal >= 0.05f) {
-                                        Modifier.blur(depthBlurVal.dp)
-                                    } else Modifier
-                                )
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (isScrubTarget) activePrimaryColor.copy(alpha = 0.10f) else Color.Transparent
@@ -427,7 +440,7 @@ internal fun RedesignedDedicatedLyricPage(
                                         isRenderActive = isRenderActive,
                                         lyricPositionProvider = lyricPositionProvider,
                                         lyricFontSize = effectiveLyricPageFontSize,
-                                        distanceAlpha = distanceAlpha,
+                                        distanceAlpha = if (isCurrent) 1f else 0.85f,
                                         activePrimaryColor = activePrimaryColor,
                                         activeSecondaryColor = activeSecondaryColor,
                                         horizontalAlignment = horizontalAlignment
@@ -445,7 +458,7 @@ internal fun RedesignedDedicatedLyricPage(
                                             Text(
                                                 text = phoneticText,
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f)),
+                                                    color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.72f),
                                                     fontSize = phoneticFontSize.sp,
                                                     lineHeight = (phoneticFontSize * 1.38f).sp,
                                                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
@@ -470,15 +483,15 @@ internal fun RedesignedDedicatedLyricPage(
                                                 activeSecondaryColor = activeSecondaryColor
                                             )
                                         } else {
-                                            val textColor = if (isCurrent) activePrimaryColor else Color.White.copy(alpha = distanceAlpha)
+                                            val textColor = if (isCurrent) activePrimaryColor else Color.White
                                             val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.SemiBold
                                             val lineSize = effectiveLyricPageFontSize.sp
 
-                                            val fallbackBlurShadow = if (!supportsHardwareBlur && depthBlurVal >= 0.15f) {
+                                            val fallbackBlurShadow = if (!supportsHardwareBlur && targetDepthBlurVal >= 0.15f) {
                                                 Shadow(
-                                                    color = Color.White.copy(alpha = (distanceAlpha * 0.85f).coerceIn(0f, 1f)),
+                                                    color = Color.White.copy(alpha = 0.85f),
                                                     offset = Offset.Zero,
-                                                    blurRadius = (depthBlurVal * 3.0f).coerceAtLeast(1f)
+                                                    blurRadius = (targetDepthBlurVal * 3.0f).coerceAtLeast(1f)
                                                 )
                                             } else null
 
@@ -505,8 +518,8 @@ internal fun RedesignedDedicatedLyricPage(
                                                 style = MaterialTheme.typography.bodyMedium.copy(
                                                     color = when {
                                                         isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
-                                                        isScrubTarget -> Color.White.copy(alpha = 0.78f)
-                                                        else -> Color.White.copy(alpha = (distanceAlpha * 0.82f).coerceIn(0.14f, 0.62f))
+                                                        isScrubTarget -> Color.White.copy(alpha = 0.85f)
+                                                        else -> Color.White.copy(alpha = 0.82f)
                                                     },
                                                     fontSize = transFontSize.sp,
                                                     lineHeight = (transFontSize * 1.42f).sp,

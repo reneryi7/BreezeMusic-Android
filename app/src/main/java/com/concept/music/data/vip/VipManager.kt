@@ -33,17 +33,29 @@ object VipManager {
     lateinit var music: MusicApiRepository; private set
     lateinit var lyric: LyricRepository; private set
     lateinit var history: PlaybackHistoryRepository; private set
-    var listenStats: LocalListenStatsRepository = LocalListenStatsRepository(null); private set
-    var localMusic: LocalMusicRepository = LocalMusicRepository(null); private set
-    var localPlaylists: LocalPlaylistRepository = LocalPlaylistRepository(null); private set
-    var searchHistoryRepo: SearchHistoryRepository = SearchHistoryRepository(null); private set
-    var recognizeHistoryRepo: RecognizeHistoryRepository = RecognizeHistoryRepository(null); private set
-    var discoverCache: DiscoverLocalCache = DiscoverLocalCache(null); private set
-    var playlistCoverOverrides: PlaylistCoverOverrideRepository = PlaylistCoverOverrideRepository(null); private set
-    var songTagCache: SongTagMetadataCache = SongTagMetadataCache(null); private set
-    var recommendationPrefs: RecommendationPreferenceRepository = RecommendationPreferenceRepository(null); private set
-    var tasteProfile: PersonalTasteProfileRepository = PersonalTasteProfileRepository(null); private set
-    var recommendationEngine: PersonalRecommendationEngine = PersonalRecommendationEngine(); private set
+    // 惰性按需回退空实例：类加载期 0 次 Repository / Gson 预构造，Application.onCreate 仅构造一次真实上下文实例，同时保持 JVM 单测兼容
+    @Volatile private var _listenStats: LocalListenStatsRepository? = null
+    val listenStats: LocalListenStatsRepository get() = _listenStats ?: LocalListenStatsRepository(null).also { _listenStats = it }
+    @Volatile private var _localMusic: LocalMusicRepository? = null
+    val localMusic: LocalMusicRepository get() = _localMusic ?: LocalMusicRepository(null).also { _localMusic = it }
+    @Volatile private var _localPlaylists: LocalPlaylistRepository? = null
+    val localPlaylists: LocalPlaylistRepository get() = _localPlaylists ?: LocalPlaylistRepository(null).also { _localPlaylists = it }
+    @Volatile private var _searchHistoryRepo: SearchHistoryRepository? = null
+    val searchHistoryRepo: SearchHistoryRepository get() = _searchHistoryRepo ?: SearchHistoryRepository(null).also { _searchHistoryRepo = it }
+    @Volatile private var _recognizeHistoryRepo: RecognizeHistoryRepository? = null
+    val recognizeHistoryRepo: RecognizeHistoryRepository get() = _recognizeHistoryRepo ?: RecognizeHistoryRepository(null).also { _recognizeHistoryRepo = it }
+    @Volatile private var _discoverCache: DiscoverLocalCache? = null
+    val discoverCache: DiscoverLocalCache get() = _discoverCache ?: DiscoverLocalCache(null).also { _discoverCache = it }
+    @Volatile private var _playlistCoverOverrides: PlaylistCoverOverrideRepository? = null
+    val playlistCoverOverrides: PlaylistCoverOverrideRepository get() = _playlistCoverOverrides ?: PlaylistCoverOverrideRepository(null).also { _playlistCoverOverrides = it }
+    @Volatile private var _songTagCache: SongTagMetadataCache? = null
+    val songTagCache: SongTagMetadataCache get() = _songTagCache ?: SongTagMetadataCache(null).also { _songTagCache = it }
+    @Volatile private var _recommendationPrefs: RecommendationPreferenceRepository? = null
+    val recommendationPrefs: RecommendationPreferenceRepository get() = _recommendationPrefs ?: RecommendationPreferenceRepository(null).also { _recommendationPrefs = it }
+    @Volatile private var _tasteProfile: PersonalTasteProfileRepository? = null
+    val tasteProfile: PersonalTasteProfileRepository get() = _tasteProfile ?: PersonalTasteProfileRepository(null).also { _tasteProfile = it }
+    @Volatile private var _recommendationEngine: PersonalRecommendationEngine? = null
+    val recommendationEngine: PersonalRecommendationEngine get() = _recommendationEngine ?: PersonalRecommendationEngine().also { _recommendationEngine = it }
     lateinit var device: () -> DeviceIdentity; private set
 
     @Synchronized
@@ -77,20 +89,21 @@ object VipManager {
         )
         lyric = LyricRepository(transport, store::device)
         history = PlaybackHistoryRepository(appCtx)
-        listenStats = LocalListenStatsRepository(appCtx)
-        localMusic = LocalMusicRepository(appCtx)
-        localPlaylists = LocalPlaylistRepository(appCtx)
-        searchHistoryRepo = SearchHistoryRepository(appCtx)
-        recognizeHistoryRepo = RecognizeHistoryRepository(appCtx)
-        discoverCache = DiscoverLocalCache(appCtx)
-        playlistCoverOverrides = PlaylistCoverOverrideRepository(appCtx)
-        songTagCache = SongTagMetadataCache(appCtx)
-        recommendationPrefs = RecommendationPreferenceRepository(appCtx)
-        tasteProfile = PersonalTasteProfileRepository(appCtx)
-        recommendationEngine = PersonalRecommendationEngine()
-        ListeningGradeManager.initialize(appCtx)
+        _listenStats = LocalListenStatsRepository(appCtx)
+        _localMusic = LocalMusicRepository(appCtx)
+        _localPlaylists = LocalPlaylistRepository(appCtx)
+        _searchHistoryRepo = SearchHistoryRepository(appCtx)
+        _recognizeHistoryRepo = RecognizeHistoryRepository(appCtx)
+        _discoverCache = DiscoverLocalCache(appCtx)
+        _playlistCoverOverrides = PlaylistCoverOverrideRepository(appCtx)
+        _songTagCache = SongTagMetadataCache(appCtx)
+        _recommendationPrefs = RecommendationPreferenceRepository(appCtx)
+        _tasteProfile = PersonalTasteProfileRepository(appCtx)
+        _recommendationEngine = PersonalRecommendationEngine()
 
         initScope.launch {
+            // 听歌等级磁盘偏好移出 Application.onCreate 主线程，在后台 IO 并发水合
+            launch { runCatching { ListeningGradeManager.initialize(appCtx) } }
             // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册，并水合磁盘快照与 KeyStore 会话
             val dfidJob = if (!store.isDfidRegistered() || store.device().dfid == "-") {
                 launch { runCatching { auth.registerDevice(forceRefresh = false) } }
@@ -138,12 +151,12 @@ object VipManager {
         this.music = music
         this.lyric = lyric
         this.history = history
-        this.listenStats = listenStats
-        this.localPlaylists = localPlaylists
-        this.songTagCache = songTagCache
-        this.recommendationPrefs = recommendationPrefs
-        this.tasteProfile = tasteProfile
-        this.recommendationEngine = PersonalRecommendationEngine()
+        this._listenStats = listenStats
+        this._localPlaylists = localPlaylists
+        this._songTagCache = songTagCache
+        this._recommendationPrefs = recommendationPrefs
+        this._tasteProfile = tasteProfile
+        this._recommendationEngine = PersonalRecommendationEngine()
         this.device = device
     }
 }

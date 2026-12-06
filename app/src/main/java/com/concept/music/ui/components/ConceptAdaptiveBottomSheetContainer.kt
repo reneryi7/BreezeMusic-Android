@@ -199,12 +199,22 @@ class ConceptListDragReorderState(
 
     fun resolveRowStridePx(): Float {
         val headerCount = headerItemCountProvider().coerceAtLeast(0)
-        val visible = listState.layoutInfo.visibleItemsInfo.filter { it.index >= headerCount }
-        if (visible.size >= 2) {
-            val diff = (visible[1].offset - visible[0].offset).toFloat()
-            if (diff > 24f) return diff
+        val allVisible = listState.layoutInfo.visibleItemsInfo
+        var firstOffset = Int.MIN_VALUE
+        var firstSize = 0
+        for (i in 0 until allVisible.size) {
+            val info = allVisible[i]
+            if (info.index < headerCount) continue
+            if (firstOffset == Int.MIN_VALUE) {
+                firstOffset = info.offset
+                firstSize = info.size
+            } else {
+                val diff = (info.offset - firstOffset).toFloat()
+                if (diff > 24f) return diff
+                break
+            }
         }
-        return (visible.firstOrNull()?.size?.toFloat() ?: defaultRowHeightPx).coerceAtLeast(40f)
+        return (if (firstSize > 0) firstSize.toFloat() else defaultRowHeightPx).coerceAtLeast(40f)
     }
 
     private fun updateTargetFromOffset() {
@@ -256,8 +266,16 @@ class ConceptListDragReorderState(
         }
         if (activeEdgeVelocityPx != 0f && edgeAutoScrollJob?.isActive != true) {
             edgeAutoScrollJob = scope.launch {
+                var lastFrameNanos = 0L
                 while (isActive && dragStartIndex != null && !isSettlingDrop && activeEdgeVelocityPx != 0f) {
-                    val step = activeEdgeVelocityPx
+                    val frameNanos = withFrameNanos { it }
+                    val dtMs = if (lastFrameNanos == 0L) {
+                        8.33f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000f).coerceIn(2f, 34f)
+                    }
+                    lastFrameNanos = frameNanos
+                    val step = activeEdgeVelocityPx * (dtMs / 16.6667f)
                     val consumed = listState.scrollBy(step)
                     if (consumed != 0f && dragStartIndex != null && !isSettlingDrop) {
                         val sIdx = dragStartIndex ?: break
@@ -272,7 +290,6 @@ class ConceptListDragReorderState(
                     } else {
                         break
                     }
-                    delay(16L)
                 }
             }
         }

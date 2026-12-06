@@ -109,7 +109,7 @@ class LocalPlaylistRepository(
     }
 
     private val appContext: Context? = context?.applicationContext
-    private val gson = Gson()
+    private val gson get() = com.concept.music.data.kugou.KugouSigner.gson
     private val lock = Any()
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

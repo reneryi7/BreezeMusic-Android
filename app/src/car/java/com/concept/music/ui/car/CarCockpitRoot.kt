@@ -41,7 +41,9 @@ import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
 import com.concept.music.ui.viewmodel.SearchViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 车机独立包（`com.concept.music.car`）根宿主容器：
@@ -73,10 +75,12 @@ fun CarCockpitRoot(
     var showQualityPicker by remember { mutableStateOf(false) }
     var isNightEyeCareMode by remember { mutableStateOf(false) }
 
-    // 确保常驻车机服务与性能配置完成水合
+    // 确保常驻车机服务与性能配置在后台 IO 线程完成水合，杜绝冷启动主线程 Gson/SP/Binder IPC 阻塞首帧
     LaunchedEffect(Unit) {
-        CarPerformanceManager.init(context)
-        CarSessionManager.init(context)
+        withContext(Dispatchers.IO) {
+            CarPerformanceManager.init(context)
+            CarSessionManager.init(context)
+        }
     }
 
     // 1. 仅在前后台生命周期切换时同步前后台状态（切勿绑定 playerState.isPlaying，防止每次暂停/播放触发多余账号网络刷新）

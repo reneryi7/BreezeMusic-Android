@@ -66,7 +66,6 @@ internal fun CarCompactSplitCardStage(
     onOpenDrawer: (CarDrawerType) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val context = LocalContext.current
     val curLine = playerState.currentLyric.lines.getOrNull(playerState.currentLyricIndex)?.text.orEmpty()
     val nextLine = playerState.currentLyric.lines.getOrNull(playerState.currentLyricIndex + 1)?.text.orEmpty()
 
@@ -130,12 +129,13 @@ internal fun CarCompactSplitCardStage(
             contentAlignment = Alignment.Center
         ) {
             if (song.coverUrl.isNotBlank()) {
+                val carCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                    rawUrl = song.coverUrl,
+                    sizePx = renderCaps.coverDecodeSizePx,
+                    targetCdnSize = if (renderCaps.coverDecodeSizePx <= 280) "240" else "480"
+                )
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(song.coverUrl)
-                        .size(renderCaps.coverDecodeSizePx, renderCaps.coverDecodeSizePx)
-                        .allowHardware(false)
-                        .build(),
+                    model = carCoverModel,
                     contentDescription = song.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

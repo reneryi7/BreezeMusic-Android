@@ -1,5 +1,6 @@
 package com.concept.music.util
 
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -13,6 +14,7 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 网络传输与供应链安全守卫模块：
@@ -38,16 +40,42 @@ internal object NetworkSecurityGuards {
     private val publicNoRedirectClientCache = WeakHashMap<OkHttpClient, OkHttpClient>()
     private val loopbackTestNoRedirectClientCache = WeakHashMap<OkHttpClient, OkHttpClient>()
 
+    private data class CachedPublicDnsEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtNanos: Long
+    )
+
+    // 短期公网 DNS 内存缓存（45s TTL，最大 256 项）：已通过 isDisallowedNonPublicHost + isNonPublicInetAddress 校验的公网主机直接复用结果，
+    // 消除高并发图片/API 建连时重复跨进程 netd getaddrinfo IPC 与 IP 校验开销
+    private const val PUBLIC_DNS_CACHE_TTL_NANOS = 45_000_000_000L
+    private const val MAX_PUBLIC_DNS_CACHE_ENTRIES = 256
+    private val publicDnsCache = ConcurrentHashMap<String, CachedPublicDnsEntry>()
+
     val publicOnlyDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            if (isDisallowedNonPublicHost(hostname)) {
+            val normalizedHost = hostname.trim().trimEnd('.').lowercase(Locale.ROOT)
+            if (isDisallowedNonPublicHost(normalizedHost)) {
                 throw UnknownHostException("Blocked non-public host: $hostname")
+            }
+            val now = System.nanoTime()
+            publicDnsCache[normalizedHost]?.let { cached ->
+                if (cached.expiresAtNanos > now && cached.addresses.isNotEmpty()) {
+                    return cached.addresses
+                }
+                publicDnsCache.remove(normalizedHost, cached)
             }
             val resolved = Dns.SYSTEM.lookup(hostname)
             val safeAddresses = resolved.filter { addr -> !isNonPublicInetAddress(addr) }
             if (safeAddresses.isEmpty()) {
                 throw UnknownHostException("Blocked private/loopback DNS resolution for host: $hostname")
             }
+            if (publicDnsCache.size >= MAX_PUBLIC_DNS_CACHE_ENTRIES) {
+                publicDnsCache.clear()
+            }
+            publicDnsCache[normalizedHost] = CachedPublicDnsEntry(
+                addresses = safeAddresses,
+                expiresAtNanos = now + PUBLIC_DNS_CACHE_TTL_NANOS
+            )
             return safeAddresses
         }
     }
@@ -173,6 +201,26 @@ internal object NetworkSecurityGuards {
         }
         if (cleaned.any { it.isWhitespace() || it.code < 0x20 }) return true
 
+        if (cleaned.contains(':')) {
+            val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
+            return isNonPublicInetAddress(addr)
+        }
+
+        // 零分配域名快路径：若最后一个标签（TLD，如 com / cn / net / org）包含 ASCII 字母，
+        // 则一定不是十进制/十六进制/八进制数字 IPv4（如 127.0.0.1、0x7f.1、2130706433），直接放行避免每请求 split('.') 分配 List
+        val lastDot = cleaned.lastIndexOf('.')
+        if (lastDot > 0 && lastDot < cleaned.length - 1) {
+            val tldFirst = cleaned[lastDot + 1]
+            var hasNonHexLetterOrNonNumeric = tldFirst in 'g'..'z'
+            if (!hasNonHexLetterOrNonNumeric && tldFirst in 'a'..'f') {
+                // 如 .cn / .cc / .app / .dev / .com 等，不含 0x 前缀即必为字母 TLD
+                hasNonHexLetterOrNonNumeric = true
+            }
+            if (hasNonHexLetterOrNonNumeric) {
+                return false
+            }
+        }
+
         val ipv4Parts = cleaned.split('.')
         if (ipv4Parts.size == 4 &&
             ipv4Parts.all { part ->
@@ -201,11 +249,6 @@ internal object NetworkSecurityGuards {
                 return isDisallowedNonPublicHost(canonical)
             }
             return true
-        }
-
-        if (cleaned.contains(':')) {
-            val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
-            return isNonPublicInetAddress(addr)
         }
 
         return false
@@ -251,7 +294,8 @@ internal object NetworkSecurityGuards {
         initialUrl: String,
         headers: Map<String, String> = emptyMap(),
         maxRedirects: Int = 5,
-        allowEntryLoopbackForTest: Boolean = false
+        allowEntryLoopbackForTest: Boolean = false,
+        onCallCreated: ((Call) -> Unit)? = null
     ): Response {
         val safeHopsClient = obtainSafeHopsClient(baseClient, allowEntryLoopbackForTest)
         var currentUrl = initialUrl.trim()
@@ -264,8 +308,10 @@ internal object NetworkSecurityGuards {
             for ((k, v) in headers) {
                 reqBuilder.header(k, v)
             }
-            val resp = safeHopsClient.newCall(reqBuilder.build()).execute()
-            if (resp.code in setOf(301, 302, 303, 307, 308)) {
+            val call = safeHopsClient.newCall(reqBuilder.build())
+            onCallCreated?.invoke(call)
+            val resp = call.execute()
+            if (resp.code == 301 || resp.code == 302 || resp.code == 303 || resp.code == 307 || resp.code == 308) {
                 val loc = resp.header("Location")?.trim().orEmpty()
                 if (loc.isEmpty()) {
                     return resp

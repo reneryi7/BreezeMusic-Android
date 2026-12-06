@@ -185,12 +185,13 @@ internal fun CarMinimalSettingsOverlay(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (avatarUrl.isNotBlank()) {
+                                        val avatarModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                            rawUrl = avatarUrl,
+                                            sizePx = 128,
+                                            targetCdnSize = "150"
+                                        )
                                         AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(avatarUrl)
-                                                .size(128, 128)
-                                                .allowHardware(false)
-                                                .build(),
+                                            model = avatarModel,
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

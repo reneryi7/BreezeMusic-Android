@@ -116,8 +116,7 @@ class MainActivity : ComponentActivity() {
         setTheme(if (isAppDark) R.style.Theme_ConceptMusic_Dark else R.style.Theme_ConceptMusic_Light)
 
         // 针对 ColorOS / HyperOS / OriginOS / OneUI 及原生 Android 12+：
-        // 通过 SplashScreen.setSplashScreenTheme + UiModeManager.setApplicationNightMode 双重持久化启动页主题，
-        // 确保幽邃微蓝(深色)与水彩浸润(浅色)两套启动页颜色与 App 主题 100% 统一，不受手机系统暗色模式影响
+        // 在 MainActivity 单次持久化 SplashScreen 主题并跳过 syncSystemSplashAndNightMode 的重复 IPC
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             runCatching {
                 splashScreen.setSplashScreenTheme(
@@ -133,7 +132,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        com.concept.music.ui.theme.ThemeManager.syncSystemSplashAndNightMode(this, activeThemeMode)
+        com.concept.music.ui.theme.ThemeManager.syncSystemSplashAndNightMode(
+            context = this,
+            mode = activeThemeMode,
+            skipSplashThemePersist = true
+        )
         super.onCreate(savedInstanceState)
         handleIncomingWidgetIntent(intent)
         handleIncomingVoiceSearchIntent(intent)
@@ -149,8 +152,6 @@ class MainActivity : ComponentActivity() {
         } else {
             runCatching { requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         }
-        val windowBgRes = if (isAppDark) R.drawable.bg_splash_window_dark else R.drawable.bg_splash_window_light
-        runCatching { window.setBackgroundDrawableResource(windowBgRes) }
         requestHighRefreshRateDisplayMode()
         if (isAppDark) {
             enableEdgeToEdge(

@@ -203,7 +203,7 @@ internal fun CometTailProgressBar(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
-    val trackHeightDp by animateDpAsState(
+    val trackHeightDpState = animateDpAsState(
         targetValue = if (compact) {
             if (isInteracting) 5.8.dp else 3.4.dp
         } else {
@@ -215,7 +215,7 @@ internal fun CometTailProgressBar(
         ),
         label = "cometTrackHeight"
     )
-    val thumbScale by animateFloatAsState(
+    val thumbScaleState = animateFloatAsState(
         targetValue = if (isInteracting) 1.32f else 1.0f,
         animationSpec = spring(
             dampingRatio = 0.65f,
@@ -224,11 +224,12 @@ internal fun CometTailProgressBar(
         label = "cometThumbScale"
     )
 
-    val cometPulse: Float
-    val stardustPhase: Float
+    // 120Hz 零重组优化：保持无限过渡状态为 State<Float>，仅在 Canvas Draw-Phase 内读取，并复用双 Path 零堆分配
+    val cometPulseState: State<Float>
+    val stardustPhaseState: State<Float>
     if (shouldAnimateComet) {
         val infiniteTransition = rememberInfiniteTransition(label = "cometOpticalFlow")
-        val animatedPulse by infiniteTransition.animateFloat(
+        cometPulseState = infiniteTransition.animateFloat(
             initialValue = 0.90f,
             targetValue = 1.12f,
             animationSpec = infiniteRepeatable(
@@ -237,7 +238,7 @@ internal fun CometTailProgressBar(
             ),
             label = "cometBreath"
         )
-        val animatedStardust by infiniteTransition.animateFloat(
+        stardustPhaseState = infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -246,11 +247,47 @@ internal fun CometTailProgressBar(
             ),
             label = "stardustPhase"
         )
-        cometPulse = animatedPulse
-        stardustPhase = animatedStardust
     } else {
-        cometPulse = 1.0f
-        stardustPhase = 0f
+        cometPulseState = remember { mutableFloatStateOf(1.0f) }
+        stardustPhaseState = remember { mutableFloatStateOf(0f) }
+    }
+    val outerTeardropPath = remember { Path() }
+    val innerTeardropPath = remember { Path() }
+    val progressGradientColors = remember(accentPrimary, accentSecondary) {
+        listOf(
+            accentPrimary.copy(alpha = 0.38f),
+            accentPrimary.copy(alpha = 0.85f),
+            lerp(accentPrimary, accentSecondary, 0.75f)
+        )
+    }
+    val outerTailStops = remember(accentPrimary, accentSecondary) {
+        arrayOf(
+            0.00f to Color.Transparent,
+            0.38f to accentPrimary.copy(alpha = 0.12f),
+            0.76f to accentSecondary.copy(alpha = 0.34f),
+            0.94f to Color.White.copy(alpha = 0.46f),
+            1.00f to Color.White.copy(alpha = 0.25f)
+        )
+    }
+    val innerTailStops = remember(accentPrimary, accentSecondary) {
+        arrayOf(
+            0.00f to Color.Transparent,
+            0.42f to accentPrimary.copy(alpha = 0.45f),
+            0.82f to lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f),
+            1.00f to Color.White
+        )
+    }
+    val headHaloStops = remember(accentPrimary, accentSecondary) {
+        arrayOf(
+            0.00f to Color.White,
+            0.26f to Color.White.copy(alpha = 0.92f),
+            0.52f to lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f),
+            0.78f to accentPrimary.copy(alpha = 0.24f),
+            1.00f to Color.Transparent
+        )
+    }
+    val headCoreColors = remember(accentSecondary) {
+        listOf(Color.White, Color.White, lerp(accentSecondary, Color.White, 0.65f))
     }
 
     Box(
@@ -299,7 +336,7 @@ internal fun CometTailProgressBar(
             val h = size.height
             if (w <= 2f || h <= 2f) return@Canvas
             val centerY = h / 2f
-            val barH = trackHeightDp.toPx().coerceIn(2f, h)
+            val barH = trackHeightDpState.value.toPx().coerceIn(2f, h)
             val barRadius = CornerRadius(barH / 2f, barH / 2f)
             val topY = centerY - barH / 2f
 
@@ -331,17 +368,15 @@ internal fun CometTailProgressBar(
 
             val headX = (w * fraction.coerceIn(0f, 1f)).coerceIn(0f, w)
             val headCenter = Offset(headX, centerY)
-            val thumbRadius = (if (compact) 3.8.dp else 5.0.dp).toPx() * thumbScale
-            val pulseFactor = (if (isPlaying) cometPulse else 1f).coerceIn(0.88f, 1.16f)
+            val currentThumbScale = thumbScaleState.value
+            val thumbRadius = (if (compact) 3.8.dp else 5.0.dp).toPx() * currentThumbScale
+            val pulseFactor = (if (isPlaying) cometPulseState.value else 1f).coerceIn(0.88f, 1.16f)
+            val currentStardustPhase = stardustPhaseState.value
 
             if (headX > 1f) {
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            accentPrimary.copy(alpha = 0.38f),
-                            accentPrimary.copy(alpha = 0.85f),
-                            lerp(accentPrimary, accentSecondary, 0.75f)
-                        ),
+                        colors = progressGradientColors,
                         startX = 0f,
                         endX = headX
                     ),
@@ -351,95 +386,82 @@ internal fun CometTailProgressBar(
                 )
             }
 
-            // 自然水滴包络式彗星拖尾 (Seamless Teardrop Comet Wake)
+            // 自然水滴包络式彗星拖尾 (Seamless Teardrop Comet Wake，复用 Path 零分配)
             val maxTailLen = min(headX, 118.dp.toPx())
             if (maxTailLen > 4f) {
                 val tailStartX = (headX - maxTailLen).coerceAtLeast(0f)
                 val outerCapR = (thumbRadius * 1.38f * pulseFactor).coerceAtLeast(barH * 0.9f)
                 val innerCapR = (thumbRadius * 0.82f).coerceAtLeast(barH * 0.55f)
 
-                val outerTeardropPath = Path().apply {
-                    moveTo(tailStartX, centerY)
-                    cubicTo(
-                        tailStartX + maxTailLen * 0.45f, centerY - outerCapR * 0.15f,
-                        tailStartX + maxTailLen * 0.82f, centerY - outerCapR,
-                        headX, centerY - outerCapR
-                    )
-                    arcTo(
-                        rect = androidx.compose.ui.geometry.Rect(
-                            left = headX - outerCapR,
-                            top = centerY - outerCapR,
-                            right = headX + outerCapR,
-                            bottom = centerY + outerCapR
-                        ),
-                        startAngleDegrees = -90f,
-                        sweepAngleDegrees = 180f,
-                        forceMoveTo = false
-                    )
-                    cubicTo(
-                        tailStartX + maxTailLen * 0.82f, centerY + outerCapR,
-                        tailStartX + maxTailLen * 0.45f, centerY + outerCapR * 0.15f,
-                        tailStartX, centerY
-                    )
-                    close()
-                }
+                outerTeardropPath.reset()
+                outerTeardropPath.moveTo(tailStartX, centerY)
+                outerTeardropPath.cubicTo(
+                    tailStartX + maxTailLen * 0.45f, centerY - outerCapR * 0.15f,
+                    tailStartX + maxTailLen * 0.82f, centerY - outerCapR,
+                    headX, centerY - outerCapR
+                )
+                outerTeardropPath.arcTo(
+                    rect = androidx.compose.ui.geometry.Rect(
+                        left = headX - outerCapR,
+                        top = centerY - outerCapR,
+                        right = headX + outerCapR,
+                        bottom = centerY + outerCapR
+                    ),
+                    startAngleDegrees = -90f,
+                    sweepAngleDegrees = 180f,
+                    forceMoveTo = false
+                )
+                outerTeardropPath.cubicTo(
+                    tailStartX + maxTailLen * 0.82f, centerY + outerCapR,
+                    tailStartX + maxTailLen * 0.45f, centerY + outerCapR * 0.15f,
+                    tailStartX, centerY
+                )
+                outerTeardropPath.close()
                 drawPath(
                     path = outerTeardropPath,
                     brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.38f to accentPrimary.copy(alpha = 0.12f),
-                            0.76f to accentSecondary.copy(alpha = 0.34f),
-                            0.94f to Color.White.copy(alpha = 0.46f),
-                            1.00f to Color.White.copy(alpha = 0.25f)
-                        ),
+                        colorStops = outerTailStops,
                         startX = tailStartX,
                         endX = (headX + outerCapR).coerceAtLeast(tailStartX + 2f)
                     )
                 )
 
                 val coreStart = tailStartX + maxTailLen * 0.20f
-                val innerTeardropPath = Path().apply {
-                    moveTo(coreStart, centerY)
-                    cubicTo(
-                        tailStartX + maxTailLen * 0.58f, centerY - innerCapR * 0.22f,
-                        tailStartX + maxTailLen * 0.86f, centerY - innerCapR,
-                        headX, centerY - innerCapR
-                    )
-                    arcTo(
-                        rect = androidx.compose.ui.geometry.Rect(
-                            left = headX - innerCapR,
-                            top = centerY - innerCapR,
-                            right = headX + innerCapR,
-                            bottom = centerY + innerCapR
-                        ),
-                        startAngleDegrees = -90f,
-                        sweepAngleDegrees = 180f,
-                        forceMoveTo = false
-                    )
-                    cubicTo(
-                        tailStartX + maxTailLen * 0.86f, centerY + innerCapR,
-                        tailStartX + maxTailLen * 0.58f, centerY + innerCapR * 0.22f,
-                        coreStart, centerY
-                    )
-                    close()
-                }
+                innerTeardropPath.reset()
+                innerTeardropPath.moveTo(coreStart, centerY)
+                innerTeardropPath.cubicTo(
+                    tailStartX + maxTailLen * 0.58f, centerY - innerCapR * 0.22f,
+                    tailStartX + maxTailLen * 0.86f, centerY - innerCapR,
+                    headX, centerY - innerCapR
+                )
+                innerTeardropPath.arcTo(
+                    rect = androidx.compose.ui.geometry.Rect(
+                        left = headX - innerCapR,
+                        top = centerY - innerCapR,
+                        right = headX + innerCapR,
+                        bottom = centerY + innerCapR
+                    ),
+                    startAngleDegrees = -90f,
+                    sweepAngleDegrees = 180f,
+                    forceMoveTo = false
+                )
+                innerTeardropPath.cubicTo(
+                    tailStartX + maxTailLen * 0.86f, centerY + innerCapR,
+                    tailStartX + maxTailLen * 0.58f, centerY + innerCapR * 0.22f,
+                    coreStart, centerY
+                )
+                innerTeardropPath.close()
                 drawPath(
                     path = innerTeardropPath,
                     brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.42f to accentPrimary.copy(alpha = 0.45f),
-                            0.82f to lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f),
-                            1.00f to Color.White
-                        ),
+                        colorStops = innerTailStops,
                         startX = coreStart,
                         endX = (headX + innerCapR).coerceAtLeast(coreStart + 2f)
                     )
                 )
 
                 for (i in 0 until 5) {
-                    val pNorm = (stardustPhase + i * 0.20f) % 1f
+                    val pNorm = (currentStardustPhase + i * 0.20f) % 1f
                     val distRatio = 1f - pNorm
                     val px = tailStartX + maxTailLen * (0.24f + 0.70f * distRatio)
                     val spread = distRatio * outerCapR * 0.55f
@@ -456,16 +478,10 @@ internal fun CometTailProgressBar(
             }
 
             // 彗星晶核头部：多层同心柔光晕 + 融合炽白核心
-            val haloRadius = (if (compact) 9.5.dp else 13.5.dp).toPx() * thumbScale * pulseFactor
+            val haloRadius = (if (compact) 9.5.dp else 13.5.dp).toPx() * currentThumbScale * pulseFactor
             drawCircle(
                 brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.White,
-                        0.26f to Color.White.copy(alpha = 0.92f),
-                        0.52f to lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f),
-                        0.78f to accentPrimary.copy(alpha = 0.24f),
-                        1.00f to Color.Transparent
-                    ),
+                    colorStops = headHaloStops,
                     center = headCenter,
                     radius = haloRadius
                 ),
@@ -475,11 +491,7 @@ internal fun CometTailProgressBar(
 
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White,
-                        Color.White,
-                        lerp(accentSecondary, Color.White, 0.65f)
-                    ),
+                    colors = headCoreColors,
                     center = headCenter,
                     radius = thumbRadius
                 ),
@@ -724,7 +736,7 @@ internal fun AnimatedPlayPauseCenterButton(
     isRenderActive: Boolean = true,
     onClick: () -> Unit
 ) {
-    val morphProgress by animateFloatAsState(
+    val morphProgressState = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
         animationSpec = ConceptMotion.expressiveSpring(),
         label = "playPauseMorph"
@@ -734,9 +746,10 @@ internal fun AnimatedPlayPauseCenterButton(
     val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val shouldAnimateAura = isPlaying && isRenderActive && isScreenVisible && !isReducedMotion
 
-    val auraScale: Float = if (shouldAnimateAura) {
+    // 120Hz 零重组优化：保持呼吸光环与形态插值为 State<Float>，仅在 graphicsLayer / Canvas 绘制阶段读取
+    val auraScaleState: State<Float> = if (shouldAnimateAura) {
         val infiniteTransition = rememberInfiniteTransition(label = "playButtonAura")
-        val animatedAura by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 1.0f,
             targetValue = 1.12f,
             animationSpec = infiniteRepeatable(
@@ -745,9 +758,22 @@ internal fun AnimatedPlayPauseCenterButton(
             ),
             label = "auraScale"
         )
-        animatedAura
     } else {
-        1.0f
+        remember { mutableFloatStateOf(1.0f) }
+    }
+    val auraBrush = remember(accentPrimary, accentSecondary) {
+        Brush.radialGradient(
+            listOf(accentPrimary, accentSecondary.copy(alpha = 0.5f), Color.Transparent)
+        )
+    }
+    val buttonFillBrush = remember(accentPrimary, accentSecondary) {
+        Brush.linearGradient(
+            colors = listOf(
+                lerp(accentPrimary, Color.White, 0.14f),
+                accentPrimary,
+                lerp(accentPrimary, accentSecondary, 0.72f)
+            )
+        )
     }
 
     Box(
@@ -759,16 +785,13 @@ internal fun AnimatedPlayPauseCenterButton(
             modifier = Modifier
                 .size(if (isLargeScreen) 86.dp else 74.dp)
                 .graphicsLayer {
-                    scaleX = auraScale
-                    scaleY = auraScale
+                    val s = auraScaleState.value
+                    scaleX = s
+                    scaleY = s
                     alpha = if (isPlaying) 0.38f else 0.20f
                 }
                 .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(accentPrimary, accentSecondary.copy(alpha = 0.5f), Color.Transparent)
-                    )
-                )
+                .background(auraBrush)
         )
 
         Surface(
@@ -778,26 +801,18 @@ internal fun AnimatedPlayPauseCenterButton(
             modifier = Modifier
                 .size(if (isLargeScreen) 76.dp else 66.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            lerp(accentPrimary, Color.White, 0.14f),
-                            accentPrimary,
-                            lerp(accentPrimary, accentSecondary, 0.72f)
-                        )
-                    )
-                )
+                .background(buttonFillBrush)
                 .softClickable(
                     pressScale = 0.88f,
                     onClick = onClick
                 )
         ) {
             Box(contentAlignment = Alignment.Center) {
-                val safeMorph = morphProgress.coerceIn(0f, 1f)
                 Canvas(
                     modifier = Modifier
                         .size(if (isLargeScreen) 33.dp else 28.dp)
                         .graphicsLayer {
+                            val safeMorph = morphProgressState.value.coerceIn(0f, 1f)
                             val bounce = (1f - 0.08f * sin(safeMorph * PI.toFloat())).coerceIn(0.88f, 1.10f)
                             scaleX = bounce
                             scaleY = bounce
@@ -805,7 +820,7 @@ internal fun AnimatedPlayPauseCenterButton(
                         }
                 ) {
                     drawContinuousPlayPauseMorph(
-                        morphProgress = safeMorph,
+                        morphProgress = morphProgressState.value.coerceIn(0f, 1f),
                         color = Color.White
                     )
                 }

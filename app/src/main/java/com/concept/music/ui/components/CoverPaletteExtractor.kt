@@ -251,31 +251,44 @@ internal suspend fun extractCoverMeshColors(
     coverUrl: String
 ): CoverExtractedPalette? {
     if (coverUrl.isBlank()) return null
+    val normalizedThumbUrl = normalizeKugouThumbUrl(coverUrl, "150").ifBlank { coverUrl }
     coverPaletteMemoryCache[coverUrl]?.let { return it }
+    coverPaletteMemoryCache[normalizedThumbUrl]?.let {
+        coverPaletteMemoryCache[coverUrl] = it
+        return it
+    }
     val appCtx = context.applicationContext ?: context
     val created = coverPaletteCoalesceScope.async {
         try {
-            coverPaletteMemoryCache[coverUrl]?.let { return@async it }
+            coverPaletteMemoryCache[normalizedThumbUrl]?.let {
+                coverPaletteMemoryCache[coverUrl] = it
+                return@async it
+            }
+            val managedLocal = com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                .resolveVerifiedManagedCoverFile(appCtx, normalizedThumbUrl)
             val request = ImageRequest.Builder(appCtx)
-                .data(coverUrl)
+                .data(managedLocal ?: normalizedThumbUrl)
                 .size(48, 48)
                 .precision(coil.size.Precision.EXACT)
-                .memoryCacheKey("${coverUrl}#palette_48")
+                .memoryCacheKey("${normalizedThumbUrl}#palette_48")
+                .diskCacheKey(normalizedThumbUrl)
                 .allowHardware(false)
+                .crossfade(false)
                 .build()
             val result = appCtx.imageLoader.execute(request)
             val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 ?: return@async null
             extractCoverMeshColorsFromBitmap(bitmap)?.also { palette ->
+                coverPaletteMemoryCache[normalizedThumbUrl] = palette
                 coverPaletteMemoryCache[coverUrl] = palette
             }
         } catch (_: Exception) {
             null
         } finally {
-            inFlightCoverPalettes.remove(coverUrl)
+            inFlightCoverPalettes.remove(normalizedThumbUrl)
         }
     }
-    val existing = inFlightCoverPalettes.putIfAbsent(coverUrl, created)
+    val existing = inFlightCoverPalettes.putIfAbsent(normalizedThumbUrl, created)
     val activeDeferred = if (existing != null) {
         created.cancel()
         existing

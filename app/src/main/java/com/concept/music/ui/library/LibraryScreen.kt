@@ -1450,15 +1450,15 @@ private fun DynamicDownloadQueueShortcutButton(
     }
     val containerColor = accentColor.copy(alpha = if (isDark) 0.18f else 0.12f)
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = state.overallProgress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "downloadShortcutProgress"
     )
 
-    val arrowPulseY = if (isActive && isVisible && isLifecycleStarted && !reducedMotion) {
+    val arrowPulseYState: androidx.compose.runtime.State<Float>? = if (isActive && isVisible && isLifecycleStarted && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "downloadShortcutArrowPulse")
-        val y by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = -1.6f,
             targetValue = 1.6f,
             animationSpec = infiniteRepeatable(
@@ -1467,9 +1467,8 @@ private fun DynamicDownloadQueueShortcutButton(
             ),
             label = "downloadShortcutArrowOffsetY"
         )
-        y
     } else {
-        0f
+        null
     }
 
     Surface(
@@ -1505,7 +1504,7 @@ private fun DynamicDownloadQueueShortcutButton(
                             size = arcSize,
                             style = Stroke(width = strokePx, cap = StrokeCap.Round)
                         )
-                        val sweep = (animatedProgress.coerceIn(0.08f, 1f)) * 360f
+                        val sweep = (animatedProgressState.value.coerceIn(0.08f, 1f)) * 360f
                         drawArc(
                             color = accentColor,
                             startAngle = -90f,
@@ -1523,7 +1522,7 @@ private fun DynamicDownloadQueueShortcutButton(
                         modifier = Modifier
                             .size(11.5.dp)
                             .graphicsLayer {
-                                translationY = arrowPulseY.dp.toPx()
+                                translationY = (arrowPulseYState?.value ?: 0f).dp.toPx()
                             }
                     )
                 }

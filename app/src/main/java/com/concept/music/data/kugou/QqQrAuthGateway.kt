@@ -37,12 +37,13 @@ interface QqQrAuthGateway {
  * 3. 会话 Cookie 仅在单次扫码内存态流转，绝不持久化，绝不附带酷狗内部 Header（dfid/mid/kg-*）与 Token。
  */
 class DirectQqQrAuthGateway(
-    private val client: OkHttpClient = defaultQqOAuthClient,
+    client: OkHttpClient? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val mAuthorizeBaseUrl: String = DEFAULT_M_AUTHORIZE_BASE_URL,
     private val ptLoginBaseUrl: String = DEFAULT_PT_LOGIN_BASE_URL,
     private val allowLoopbackForTest: Boolean = false
 ) : QqQrAuthGateway {
+    private val httpClient: OkHttpClient by lazy { client ?: defaultQqOAuthClient }
 
     companion object {
         const val QQ_LITE_APP_ID = "101706348"
@@ -65,17 +66,17 @@ class DirectQqQrAuthGateway(
             "connect.qq.com"
         )
 
-        private val SRC_URL_REGEX = Regex("""src\s*=\s*"([^"]+)"""")
-        private val HEX_ESCAPE_REGEX = Regex("""\\x([0-9A-Fa-f]{2})""")
-        private val PTUI_CB_REGEX = Regex("""ptuiCB\((.*)\)""", setOf(RegexOption.DOT_MATCHES_ALL))
-        private val SINGLE_QUOTED_ARG_REGEX = Regex("""'((?:\\.|[^'\\])*)'""")
-        private val URL_OPENID_REGEX = Regex("""(?:[?&#]|^)openid=([^&#\s]+)""", RegexOption.IGNORE_CASE)
-        private val URL_ACCESS_TOKEN_REGEX = Regex("""(?:[?&#]|^)access_token=([^&#\s]+)""", RegexOption.IGNORE_CASE)
-        private val BODY_OPENID_REGEX = Regex("""openid["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE)
-        private val BODY_ACCESS_TOKEN_REGEX = Regex("""access_token["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE)
-        private val CUSTOM_SCHEME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""")
+        private val SRC_URL_REGEX by lazy { Regex("""src\s*=\s*"([^"]+)"""") }
+        private val HEX_ESCAPE_REGEX by lazy { Regex("""\\x([0-9A-Fa-f]{2})""") }
+        private val PTUI_CB_REGEX by lazy { Regex("""ptuiCB\((.*)\)""", setOf(RegexOption.DOT_MATCHES_ALL)) }
+        private val SINGLE_QUOTED_ARG_REGEX by lazy { Regex("""'((?:\\.|[^'\\])*)'""") }
+        private val URL_OPENID_REGEX by lazy { Regex("""(?:[?&#]|^)openid=([^&#\s]+)""", RegexOption.IGNORE_CASE) }
+        private val URL_ACCESS_TOKEN_REGEX by lazy { Regex("""(?:[?&#]|^)access_token=([^&#\s]+)""", RegexOption.IGNORE_CASE) }
+        private val BODY_OPENID_REGEX by lazy { Regex("""openid["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE) }
+        private val BODY_ACCESS_TOKEN_REGEX by lazy { Regex("""access_token["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE) }
+        private val CUSTOM_SCHEME_REGEX by lazy { Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""") }
 
-        private val secureRandom = SecureRandom()
+        private val secureRandom by lazy { SecureRandom() }
 
         internal val defaultQqOAuthClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -479,7 +480,7 @@ class DirectQqQrAuthGateway(
         val request = reqBuilder.build()
 
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = httpClient.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {

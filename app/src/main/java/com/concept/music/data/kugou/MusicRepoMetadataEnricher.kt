@@ -79,7 +79,6 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         addProperty("need_hash_offset", 1)
                         addProperty("relate", 1)
                         add("qualities", upstreamQualitiesArr)
-                        add("qualities", upstreamQualitiesArr)
                         add("resource", resourceArr)
                         add("resources", resourceArr)
                     }

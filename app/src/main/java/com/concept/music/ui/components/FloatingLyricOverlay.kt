@@ -576,33 +576,48 @@ private fun DesktopInterludeBreathingIndicator(
     var sampledPosMs by remember(lyricData, currentLyricIndex, isPlaying) {
         mutableLongStateOf(positionProvider())
     }
+    var isVisibleInterlude by remember(lyricData, currentLyricIndex) {
+        mutableStateOf(
+            hasCandidate && lyricData.getInterludeProgressAt(positionProvider(), currentLyricIndex) >= 0f
+        )
+    }
     LaunchedEffect(lyricData, currentLyricIndex, hasCandidate, isPlaying, isLifecycleStarted) {
-        sampledPosMs = positionProvider()
+        val initPos = positionProvider()
+        sampledPosMs = initPos
+        isVisibleInterlude = hasCandidate && lyricData.getInterludeProgressAt(initPos, currentLyricIndex) >= 0f
         if (isPlaying && isLifecycleStarted && hasCandidate) {
             while (isActive) {
                 withFrameMillis {
-                    sampledPosMs = positionProvider()
+                    val pos = positionProvider()
+                    sampledPosMs = pos
+                    val visible = lyricData.getInterludeProgressAt(pos, currentLyricIndex) >= 0f
+                    if (visible != isVisibleInterlude) {
+                        isVisibleInterlude = visible
+                    }
                 }
             }
         }
     }
-    val interludeProgress = if (hasCandidate) {
-        lyricData.getInterludeProgressAt(sampledPosMs, currentLyricIndex)
-    } else -1f
-    if (interludeProgress >= 0f) {
-        Row(
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    if (isVisibleInterlude) {
+        // 100% Draw-Phase 渲染三点呼吸指示器，彻底消除每帧 Modifier.size() 触发布局重排与重组
+        androidx.compose.foundation.Canvas(
+            modifier = modifier
+                .width(34.dp)
+                .height(10.dp)
         ) {
+            val progress = lyricData.getInterludeProgressAt(sampledPosMs, currentLyricIndex)
+            if (progress < 0f) return@Canvas
+            val cy = size.height * 0.5f
+            val pitch = 11.dp.toPx()
+            val startX = size.width * 0.5f - pitch
             for (i in 0..2) {
-                val dotPhase = ((interludeProgress * 3f) - i * 0.35f).coerceIn(0f, 1f)
+                val dotPhase = ((progress * 3f) - i * 0.35f).coerceIn(0f, 1f)
                 val pulse = sin(dotPhase * PI.toFloat()).coerceIn(0.25f, 1f)
-                Box(
-                    modifier = Modifier
-                        .size((4.5f + 2.5f * pulse).dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = (0.35f + 0.60f * pulse).coerceIn(0f, 1f)))
+                val radiusPx = ((4.5f + 2.5f * pulse) * 0.5f).dp.toPx()
+                drawCircle(
+                    color = accentColor.copy(alpha = (0.35f + 0.60f * pulse).coerceIn(0f, 1f)),
+                    radius = radiusPx,
+                    center = androidx.compose.ui.geometry.Offset(startX + i * pitch, cy)
                 )
             }
         }

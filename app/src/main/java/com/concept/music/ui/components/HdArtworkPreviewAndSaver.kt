@@ -509,12 +509,15 @@ fun HdArtworkPreviewDialog(
                 ) {
                     if (hasVisualCover) {
                         val imageData: Any = managedLocalFile ?: resolvedCoverUrl.ifBlank { artworkUrl }
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
+                        val hdImageRequest = remember(imageData, context) {
+                            ImageRequest.Builder(context)
                                 .data(imageData)
                                 .size(Size.ORIGINAL)
                                 .crossfade(200)
-                                .build(),
+                                .build()
+                        }
+                        AsyncImage(
+                            model = hdImageRequest,
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

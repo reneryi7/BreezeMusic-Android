@@ -377,6 +377,7 @@ internal fun LandscapeBottomControlDock(
                     isPlaying = isPlaying,
                     accentPrimary = accentPrimary,
                     accentSecondary = accentSecondary,
+                    isRenderActive = isRenderActive,
                     onClick = onTogglePlay
                 )
 

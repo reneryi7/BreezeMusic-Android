@@ -294,7 +294,8 @@ class HomeViewModel : ViewModel() {
         if (_ranks.value.isEmpty() && cachedRanks.isNotEmpty()) {
             _ranks.value = cachedRanks
         }
-        for (rank in _ranks.value) {
+        // 冷启动仅按需预热首屏前 4 个榜单的磁盘曲目缓存，其余榜单在进入榜单页时惰性秒开读取，避免冷启动反序列化 30+ 个大 JSON 文件
+        for (rank in _ranks.value.take(4)) {
             val cachedSongs = cache.getRankSongs(rank.rankId)
             if (cachedSongs.isNotEmpty() && rankSongsCache[rank.rankId].isNullOrEmpty()) {
                 rankSongsCache[rank.rankId] = cachedSongs
@@ -305,7 +306,7 @@ class HomeViewModel : ViewModel() {
         if (_fmChannels.value.isEmpty() && cachedChannels.isNotEmpty()) {
             _fmChannels.value = cachedChannels
         }
-        for (ch in _fmChannels.value) {
+        for (ch in _fmChannels.value.take(4)) {
             val cachedChSongs = cache.getFmChannelSongs(ch.id)
             if (cachedChSongs.isNotEmpty() && fmChannelSongsCache[ch.id].isNullOrEmpty()) {
                 fmChannelSongsCache[ch.id] = cachedChSongs
@@ -644,7 +645,8 @@ class HomeViewModel : ViewModel() {
     private fun scheduleStaggeredSilentPreload(expectedUserId: String?) {
         silentPreloadJob?.cancel()
         silentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(480L)
+            // 错峰避开冷启动首屏渲染与起播解析窗口，按需预热首屏高频板块并批量落盘，消除 30+ 次反复全表重组与 SP 覆写
+            delay(1_200L)
             if (accountState.value.currentId != expectedUserId) return@launch
 
             val initialPeriod = _selectedNewSongPeriod.value
@@ -659,10 +661,11 @@ class HomeViewModel : ViewModel() {
                         _currentNewSongs.value = songs
                     }
                 }
-                delay(180L)
+                delay(220L)
             }
 
-            val currentRanks = _ranks.value
+            val currentRanks = _ranks.value.take(6)
+            val rankUpdates = HashMap<Int, Pair<List<String>, String>>()
             for (rank in currentRanks) {
                 if (accountState.value.currentId != expectedUserId) return@launch
                 val rankSongs = runCatching {
@@ -674,23 +677,27 @@ class HomeViewModel : ViewModel() {
                     VipManager.discoverCache.saveRankSongs(rank.rankId, rankSongs)
                     val previewLines = rankSongs.take(3).mapIndexed { i, s -> "${i + 1}. ${s.title} - ${s.artist}" }
                     val liveCover = rankSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
-                    val updatedList = _ranks.value.map { item ->
-                        if (item.rankId == rank.rankId) {
-                            item.copy(
-                                topSongsPreview = if (previewLines.isNotEmpty()) previewLines else item.topSongsPreview,
-                                coverUrl = if (liveCover.isNotBlank() && (item.coverUrl.isBlank() || item.coverUrl.contains("20210729"))) liveCover else item.coverUrl
-                            )
-                        } else item
-                    }
-                    if (_ranks.value != updatedList) {
-                        _ranks.value = updatedList
-                        VipManager.discoverCache.saveRanks(updatedList)
-                    }
+                    rankUpdates[rank.rankId] = previewLines to liveCover
                 }
-                delay(180L)
+                delay(220L)
+            }
+            if (rankUpdates.isNotEmpty() && accountState.value.currentId == expectedUserId) {
+                val updatedList = _ranks.value.map { item ->
+                    val upd = rankUpdates[item.rankId] ?: return@map item
+                    val (previewLines, liveCover) = upd
+                    item.copy(
+                        topSongsPreview = if (previewLines.isNotEmpty()) previewLines else item.topSongsPreview,
+                        coverUrl = if (liveCover.isNotBlank() && (item.coverUrl.isBlank() || item.coverUrl.contains("20210729"))) liveCover else item.coverUrl
+                    )
+                }
+                if (_ranks.value != updatedList) {
+                    _ranks.value = updatedList
+                    VipManager.discoverCache.saveRanks(updatedList)
+                }
             }
 
-            val currentChannels = _fmChannels.value
+            val currentChannels = _fmChannels.value.take(6)
+            val channelCoverUpdates = HashMap<String, String>()
             for (channel in currentChannels) {
                 if (accountState.value.currentId != expectedUserId) return@launch
                 val chSongs = runCatching {
@@ -702,16 +709,20 @@ class HomeViewModel : ViewModel() {
                     VipManager.discoverCache.saveFmChannelSongs(channel.id, chSongs)
                     val liveCover = chSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
                     if (liveCover.isNotBlank() && (channel.coverUrl.isBlank() || channel.coverUrl.contains("20210519"))) {
-                        val updatedChannels = _fmChannels.value.map { item ->
-                            if (item.id == channel.id) item.copy(coverUrl = liveCover) else item
-                        }
-                        if (_fmChannels.value != updatedChannels) {
-                            _fmChannels.value = updatedChannels
-                            VipManager.discoverCache.saveFmChannels(updatedChannels)
-                        }
+                        channelCoverUpdates[channel.id] = liveCover
                     }
                 }
-                delay(180L)
+                delay(220L)
+            }
+            if (channelCoverUpdates.isNotEmpty() && accountState.value.currentId == expectedUserId) {
+                val updatedChannels = _fmChannels.value.map { item ->
+                    val liveCover = channelCoverUpdates[item.id]
+                    if (liveCover != null) item.copy(coverUrl = liveCover) else item
+                }
+                if (_fmChannels.value != updatedChannels) {
+                    _fmChannels.value = updatedChannels
+                    VipManager.discoverCache.saveFmChannels(updatedChannels)
+                }
             }
         }
     }

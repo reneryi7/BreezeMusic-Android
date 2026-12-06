@@ -1,0 +1,68 @@
+# BreezeMusic Android ART Baseline Profile (Human-Readable Format for AGP profgen + androidx.profileinstaller)
+# Pre-compiles cold start, main navigation, 120Hz scrolling, animation, image loading, networking, and audio playback hot paths.
+
+# --- Cold Start & App Shell ---
+Lcom/concept/music/ConceptMusicApp;
+HSPLcom/concept/music/ConceptMusicApp;->**(**)**
+Lcom/concept/music/MainActivity;
+HSPLcom/concept/music/MainActivity;->**(**)**
+Lcom/concept/music/MainActivityKt;
+HSPLcom/concept/music/MainActivityKt;->**(**)**
+Lcom/concept/music/AppRootEntryKt;
+HSPLcom/concept/music/AppRootEntryKt;->**(**)**
+
+# --- Navigation, Home, Library & Car Cockpit ---
+HSPLcom/concept/music/ui/navigation/**;->**(**)**
+HSPLcom/concept/music/ui/home/**;->**(**)**
+HSPLcom/concept/music/ui/library/LibraryScreen**;->**(**)**
+HSPLcom/concept/music/ui/car/**;->**(**)**
+
+# --- Core Theme, 120Hz Motion & Interactive Modifiers ---
+HSPLcom/concept/music/ui/theme/**;->**(**)**
+
+# --- High-Frequency List Items, MiniPlayer, NowPlaying, Ambient Background & Lyrics ---
+HSPLcom/concept/music/ui/components/SongItemRow**;->**(**)**
+HSPLcom/concept/music/ui/components/MiniPlayerBar**;->**(**)**
+HSPLcom/concept/music/ui/components/NowPlaying**;->**(**)**
+HSPLcom/concept/music/ui/components/LandscapePlayer**;->**(**)**
+HSPLcom/concept/music/ui/components/DedicatedLyric**;->**(**)**
+HSPLcom/concept/music/ui/components/LyricInterludeDots**;->**(**)**
+HSPLcom/concept/music/ui/components/CoverPaletteExtractor**;->**(**)**
+HSPLcom/concept/music/ui/components/ConceptAnchoredPopup**;->**(**)**
+HSPLcom/concept/music/ui/components/ConceptAdaptiveBottomSheetContainer**;->**(**)**
+HSPLcom/concept/music/ui/components/PlaylistGridItem**;->**(**)**
+HSPLcom/concept/music/ui/components/PlaylistListItem**;->**(**)**
+
+# --- ViewModels, Data Layer, Protocol & Playback Service ---
+HSPLcom/concept/music/ui/viewmodel/**;->**(**)**
+HSPLcom/concept/music/data/vip/**;->**(**)**
+HSPLcom/concept/music/data/kugou/KugouTransport**;->**(**)**
+HSPLcom/concept/music/data/kugou/DirectKugouTransport**;->**(**)**
+HSPLcom/concept/music/data/kugou/NetworkClientProvider**;->**(**)**
+HSPLcom/concept/music/data/kugou/KugouSigner**;->**(**)**
+HSPLcom/concept/music/data/kugou/KrcDecoder**;->**(**)**
+HSPLcom/concept/music/data/kugou/SessionStore**;->**(**)**
+HSPLcom/concept/music/data/kugou/EncryptedSessionStore**;->**(**)**
+HSPLcom/concept/music/data/kugou/MusicRepoPlaybackResolver**;->**(**)**
+HSPLcom/concept/music/data/kugou/LyricRepository**;->**(**)**
+HSPLcom/concept/music/data/model/**;->**(**)**
+HSPLcom/concept/music/data/repository/**;->**(**)**
+HSPLcom/concept/music/util/**;->**(**)**
+HSPLcom/concept/music/service/PlaybackService**;->**(**)**
+HSPLcom/concept/music/service/AudioCacheManager**;->**(**)**
+HSPLcom/concept/music/service/AudioEffectManager**;->**(**)**
+HSPLcom/concept/music/service/ConceptMasteringAudioProcessor**;->**(**)**
+HSPLcom/concept/music/service/BiquadStereoFilter**;->**(**)**
+HSPLcom/concept/music/service/PlaybackCoordinator**;->**(**)**
+HSPLcom/concept/music/service/AppPermissionManager**;->**(**)**
+
+# --- Key Runtime Frameworks (Coil / OkHttp / Media3) ---
+HSPLcoil/RealImageLoader**;->**(**)**
+HSPLcoil/intercept/**;->**(**)**
+HSPLcoil/compose/**;->**(**)**
+HSPLokhttp3/internal/connection/**;->**(**)**
+HSPLokhttp3/internal/http/**;->**(**)**
+HSPLokhttp3/internal/http2/**;->**(**)**
+HSPLandroidx/media3/exoplayer/ExoPlayerImpl**;->**(**)**
+HSPLandroidx/media3/exoplayer/audio/**;->**(**)**
+HSPLandroidx/media3/datasource/cache/**;->**(**)**

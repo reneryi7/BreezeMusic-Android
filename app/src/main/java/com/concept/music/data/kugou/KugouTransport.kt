@@ -22,9 +22,10 @@ import kotlin.coroutines.resumeWithException
  * 全局共享的 OkHttp 客户端连接池与调度器提供者（避免多实例连接池分裂与 SSL 握手重复开销）
  */
 object NetworkClientProvider {
-    val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    val sharedConnectionPool = ConnectionPool(20, 5, TimeUnit.MINUTES)
     val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 48
+        // 多主机总并发提升至 64；单主机上限严格维持 8 防止酷狗网关瞬时 429/20028 限流
+        maxRequests = 64
         maxRequestsPerHost = 8
     }
 
@@ -195,9 +196,11 @@ interface KugouTransport {
 
 class DirectKugouTransport(
     private val identity: () -> DeviceIdentity,
-    private val client: OkHttpClient = NetworkClientProvider.baseClient,
+    client: OkHttpClient? = null,
     private val clock: Clock = Clock.systemUTC()
 ) : KugouTransport {
+    // 延迟获取共享 OkHttpClient，彻底避免 Application.onCreate 主线程构造 DirectKugouTransport 时触发 SSLContext / 线程池同步初始化
+    private val httpClient: OkHttpClient by lazy { client ?: NetworkClientProvider.baseClient }
 
     companion object {
         // 仅允许无敏感凭证的纯公开多级音频/资源 CDN 保留明文回退，严禁包含任何登录、账号或用户信息子域
@@ -556,7 +559,7 @@ class DirectKugouTransport(
             .method(method, if (isBodylessMethod) null else payload.toRequestBody(
                 (effectiveHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "application/json; charset=utf-8").toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = httpClient.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -645,7 +648,7 @@ class DirectKugouTransport(
                 .build()
             try {
                 return@withContext suspendCancellableCoroutine { continuation ->
-                    val call = client.newCall(request)
+                    val call = httpClient.newCall(request)
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
@@ -709,10 +712,10 @@ class DirectKugouTransport(
         val isBodylessMethod = method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
         var lastException: IOException? = null
 
-        val effectiveClient = if (path.contains("/multipart/", ignoreCase = true) && client === NetworkClientProvider.baseClient) {
+        val effectiveClient = if (path.contains("/multipart/", ignoreCase = true) && httpClient === NetworkClientProvider.baseClient) {
             NetworkClientProvider.cloudUploadClient
         } else {
-            client
+            httpClient
         }
 
         for ((candidateHost, candidateHeaders) in candidates) {

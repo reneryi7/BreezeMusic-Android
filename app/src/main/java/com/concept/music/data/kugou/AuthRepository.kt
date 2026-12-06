@@ -11,8 +11,10 @@ class AuthRepository(
     private val transport: KugouTransport,
     private val store: SessionStore,
     private val clock: Clock = Clock.systemUTC(),
-    private val qqQrGateway: QqQrAuthGateway = DirectQqQrAuthGateway()
+    qqQrGateway: QqQrAuthGateway? = null
 ) {
+    // 惰性初始化 QQ 扫码 OAuth 网关，冷启动未进入 QQ 扫码登录时零 OkHttpClient / 正则 / SecureRandom 分配
+    private val resolvedQqQrGateway: QqQrAuthGateway by lazy { qqQrGateway ?: DirectQqQrAuthGateway() }
     private val registerDeviceMutex = Mutex()
 
     internal fun buildRegisterDevicePayload(current: DeviceIdentity, activeUserId: String): JsonObject {
@@ -350,12 +352,12 @@ class AuthRepository(
     /**
      * 生成 QQ 扫码登录二维码（对齐 MakcRe/KuGouMusicApi module/login_qq_qr_create.js）
      */
-    suspend fun createQqQr(): QqQrSession = qqQrGateway.createQqQr()
+    suspend fun createQqQr(): QqQrSession = resolvedQqQrGateway.createQqQr()
 
     /**
      * 轮询 QQ 扫码登录状态（对齐 MakcRe/KuGouMusicApi module/login_qq_qr_check.js）
      */
-    suspend fun pollQqQr(session: QqQrSession): QqQrPollResult = qqQrGateway.pollQqQr(session)
+    suspend fun pollQqQr(session: QqQrSession): QqQrPollResult = resolvedQqQrGateway.pollQqQr(session)
 
     /**
      * 使用 QQ OAuth 返回的 openid 与 access_token 换取酷狗概念版登录态（对齐 module/login_qq.js -> /v6/login_by_openplat）

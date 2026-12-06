@@ -133,7 +133,6 @@ internal fun CoverPlayerPageContent(
             }
         }
     }
-    val favScale = favBurstAnim.value
     val coverSwipeScope = rememberCoroutineScope()
     val coverDragX = remember { Animatable(0f) }
     var scrubPreviewPositionMs by remember { mutableStateOf<Long?>(null) }
@@ -313,6 +312,7 @@ internal fun CoverPlayerPageContent(
                         .size(sideBtnBoxSize)
                         .clip(CircleShape)
                         .graphicsLayer {
+                            val favScale = favBurstAnim.value
                             scaleX = favScale
                             scaleY = favScale
                         }
@@ -548,26 +548,8 @@ private fun FullWidthLyricPreviewSection(
     val activeVocalItem = activeTimelineItem as? LyricTimelineItem.Vocal
 
     val currentLineObj = activeVocalItem?.line ?: lyricData.lines.getOrNull(currentLyricIndex)
-    val currentLineHasWordTiming = activeInterlude == null && currentLineObj?.hasWordTiming == true
-
-    var sampledPositionMs by remember { mutableLongStateOf(positionProvider()) }
-    LaunchedEffect(currentPositionMs, currentLyricIndex, activeTimelineIndex) {
-        sampledPositionMs = positionProvider()
-    }
     val isScreenVisible = rememberIsScreenActiveAndVisible()
     val effectiveRenderActive = isRenderActive && isScreenVisible
-    LaunchedEffect(isPlaying, effectiveRenderActive, activeTimelineIndex, lyricWordByWord, currentLineHasWordTiming, positionProvider) {
-        if (isPlaying && effectiveRenderActive && lyricWordByWord && currentLineHasWordTiming) {
-            while (isActive) {
-                withFrameMillis {
-                    sampledPositionMs = positionProvider()
-                }
-            }
-        } else {
-            sampledPositionMs = positionProvider()
-        }
-    }
-    val livePositionMs = sampledPositionMs
     val density = LocalDensity.current
     val activePrimaryColor = if (lyricHighlightTheme == LyricHighlightTheme.DYNAMIC_COVER) {
         accentPrimary.readableOnDarkSurface(minLuminance = 0.46f)
@@ -686,12 +668,11 @@ private fun FullWidthLyricPreviewSection(
             val isSuperLongLyric = actualLineCount >= 3
 
             val maxScrollPx = (measuredMainHeightPx.toFloat() - threeLineViewportPx).coerceAtLeast(0f)
+            var activeWordIdxForScroll by remember(activeVocalIdx, mainText) { mutableIntStateOf(0) }
             val targetScrollPx = if (!isSuperLongLyric || maxScrollPx <= 1f || currentLineObj == null) {
                 0f
             } else if (currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-                val activeWordIdx = currentLineObj.words.indexOfLast { livePositionMs >= it.startTimeMs }
-                    .coerceAtLeast(0)
-                val activeWordY = wordTopYMap[activeWordIdx] ?: 0f
+                val activeWordY = wordTopYMap[activeWordIdxForScroll] ?: 0f
                 if (activeWordY <= singleLinePx * 0.85f) {
                     0f
                 } else {
@@ -702,13 +683,13 @@ private fun FullWidthLyricPreviewSection(
                     ?: (currentLineObj.startTimeMs + 5000L)
                 val lineDurationMs = (currentLineObj.durationMs.takeIf { it > 0L }
                     ?: (nextStartMs - currentLineObj.startTimeMs)).coerceAtLeast(2500L)
-                val lineProgress = ((livePositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
+                val lineProgress = ((currentPositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
                     .coerceIn(0f, 1f)
                 val scrollFraction = ((lineProgress - 0.20f) / 0.68f).coerceIn(0f, 1f)
                 (scrollFraction * maxScrollPx).coerceIn(0f, maxScrollPx)
             }
 
-            val animatedScrollY by animateFloatAsState(
+            val animatedScrollYState = animateFloatAsState(
                 targetValue = if (isSuperLongLyric) targetScrollPx else 0f,
                 animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                 label = "superLongLyricScrollY"
@@ -747,7 +728,7 @@ private fun FullWidthLyricPreviewSection(
                         val viewportHeight = placeable.height.coerceAtMost(maxViewportHeightPx)
                         layout(placeable.width, viewportHeight) {
                             val yOffset = if (placeable.height > maxViewportHeightPx) {
-                                -animatedScrollY.roundToInt()
+                                -animatedScrollYState.value.roundToInt()
                             } else {
                                 0
                             }
@@ -756,78 +737,24 @@ private fun FullWidthLyricPreviewSection(
                     }
             ) {
                 if (currentLineObj != null && currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.Start,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        currentLineObj.words.forEachIndexed { wordIndex, word ->
-                            val wordProgress = when {
-                                word.durationMs > 0L -> ((livePositionMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                                livePositionMs >= word.startTimeMs -> 1f
-                                else -> 0f
+                    IsolatedPreviewKaraokeFlowRow(
+                        line = currentLineObj,
+                        currentPositionMs = currentPositionMs,
+                        isPlaying = isPlaying,
+                        effectiveRenderActive = effectiveRenderActive,
+                        positionProvider = positionProvider,
+                        activePrimaryColor = activePrimaryColor,
+                        activeSecondaryColor = activeSecondaryColor,
+                        mainFontSp = mainFontSp,
+                        mainLineHeightSp = mainLineHeightSp,
+                        isSuperLongLyric = isSuperLongLyric,
+                        wordTopYMap = wordTopYMap,
+                        onActiveWordIndexChanged = { idx ->
+                            if (activeWordIdxForScroll != idx) {
+                                activeWordIdxForScroll = idx
                             }
-                            val isSinging = wordProgress in 0.01f..0.99f
-                            val dimColor = Color.White.copy(alpha = 0.44f)
-
-                            val annotatedWord = buildAnnotatedString {
-                                if (wordProgress <= 0f) {
-                                    withStyle(SpanStyle(color = dimColor)) {
-                                        append(word.text)
-                                    }
-                                } else if (wordProgress >= 1f) {
-                                    withStyle(SpanStyle(color = activePrimaryColor)) {
-                                        append(word.text)
-                                    }
-                                } else {
-                                    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
-                                    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
-                                    withStyle(
-                                        SpanStyle(
-                                            brush = Brush.horizontalGradient(
-                                                0.0f to activePrimaryColor,
-                                                leftStop to activeSecondaryColor,
-                                                rightStop to dimColor,
-                                                1.0f to dimColor
-                                            )
-                                        )
-                                    ) {
-                                        append(word.text)
-                                    }
-                                }
-                            }
-
-                            val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-                            val isLongNote = word.durationMs >= 700L && isSinging
-                            val shimmer = if (isLongNote) 0.86f + 0.14f * sin(wordProgress * PI.toFloat() * 3f) else 1f
-
-                            Text(
-                                text = annotatedWord,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = mainFontSp,
-                                    lineHeight = mainLineHeightSp,
-                                    shadow = if (isLongNote) {
-                                        Shadow(
-                                            color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
-                                            offset = Offset.Zero,
-                                            blurRadius = (18f * wave * shimmer + 5f).coerceAtLeast(1f)
-                                        )
-                                    } else null
-                                ),
-                                modifier = Modifier
-                                    .onGloballyPositioned { coords ->
-                                        wordTopYMap[wordIndex] = coords.positionInParent().y
-                                    }
-                                    .graphicsLayer {
-                                        translationY = -2.8f * wave * shimmer
-                                        val s = 1f + 0.034f * wave * shimmer
-                                        scaleX = s
-                                        scaleY = s
-                                    }
-                            )
                         }
-                    }
+                    )
                 } else {
                     Text(
                         text = mainText,
@@ -1061,4 +988,154 @@ private fun PlayerControlsSection(
             )
         }
     }
+}
+
+/**
+ * 局部隔离的 120Hz 逐字流光预览行：
+ * - 将 `withFrameMillis` 高频位置采样圈定在本组件内部，避免外层 3 行预览容器（音译/翻译/副行/容器动效）每帧重组；
+ * - 逐字拆分至独立 `PreviewKaraokeWordCell`：已唱完 (`progress == 1f`) 与未唱到 (`progress == 0f`) 的字块参数恒定，
+ *   Compose 自动跳过重组，每帧仅重绘当前正在演唱的 1 个字块。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IsolatedPreviewKaraokeFlowRow(
+    line: com.concept.music.data.model.LyricLine,
+    currentPositionMs: Long,
+    isPlaying: Boolean,
+    effectiveRenderActive: Boolean,
+    positionProvider: () -> Long,
+    activePrimaryColor: Color,
+    activeSecondaryColor: Color,
+    mainFontSp: androidx.compose.ui.unit.TextUnit,
+    mainLineHeightSp: androidx.compose.ui.unit.TextUnit,
+    isSuperLongLyric: Boolean,
+    wordTopYMap: MutableMap<Int, Float>,
+    onActiveWordIndexChanged: (Int) -> Unit
+) {
+    var sampledPositionMs by remember(line) { mutableLongStateOf(positionProvider()) }
+    LaunchedEffect(currentPositionMs, line) {
+        sampledPositionMs = positionProvider()
+    }
+    LaunchedEffect(isPlaying, effectiveRenderActive, line, positionProvider) {
+        if (isPlaying && effectiveRenderActive) {
+            while (isActive) {
+                withFrameMillis {
+                    sampledPositionMs = positionProvider()
+                }
+            }
+        } else {
+            sampledPositionMs = positionProvider()
+        }
+    }
+    val livePositionMs = sampledPositionMs
+    if (isSuperLongLyric) {
+        val activeIdx = line.words.indexOfLast { livePositionMs >= it.startTimeMs }.coerceAtLeast(0)
+        SideEffect {
+            onActiveWordIndexChanged(activeIdx)
+        }
+    }
+
+    val dimColor = remember { Color.White.copy(alpha = 0.44f) }
+    val baseStyle = MaterialTheme.typography.headlineSmall.copy(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = mainFontSp,
+        lineHeight = mainLineHeightSp
+    )
+
+    FlowRow(
+        horizontalArrangement = Arrangement.Start,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        line.words.forEachIndexed { wordIndex, word ->
+            val wordProgress = when {
+                word.durationMs > 0L -> ((livePositionMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
+                livePositionMs >= word.startTimeMs -> 1f
+                else -> 0f
+            }
+            PreviewKaraokeWordCell(
+                wordIndex = wordIndex,
+                text = word.text,
+                wordDurationMs = word.durationMs,
+                wordProgress = wordProgress,
+                activePrimaryColor = activePrimaryColor,
+                activeSecondaryColor = activeSecondaryColor,
+                dimColor = dimColor,
+                baseStyle = baseStyle,
+                wordTopYMap = wordTopYMap
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewKaraokeWordCell(
+    wordIndex: Int,
+    text: String,
+    wordDurationMs: Long,
+    wordProgress: Float,
+    activePrimaryColor: Color,
+    activeSecondaryColor: Color,
+    dimColor: Color,
+    baseStyle: androidx.compose.ui.text.TextStyle,
+    wordTopYMap: MutableMap<Int, Float>
+) {
+    val isSinging = wordProgress in 0.01f..0.99f
+    if (!isSinging) {
+        val solidColor = if (wordProgress >= 1f) activePrimaryColor else dimColor
+        Text(
+            text = text,
+            style = baseStyle.copy(color = solidColor),
+            modifier = Modifier.onGloballyPositioned { coords ->
+                wordTopYMap[wordIndex] = coords.positionInParent().y
+            }
+        )
+        return
+    }
+
+    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
+    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
+    val annotatedWord = buildAnnotatedString {
+        withStyle(
+            SpanStyle(
+                brush = Brush.horizontalGradient(
+                    0.0f to activePrimaryColor,
+                    leftStop to activeSecondaryColor,
+                    rightStop to dimColor,
+                    1.0f to dimColor
+                )
+            )
+        ) {
+            append(text)
+        }
+    }
+
+    val wave = sin(wordProgress * PI.toFloat())
+    val isLongNote = wordDurationMs >= 700L
+    val shimmer = if (isLongNote) 0.86f + 0.14f * sin(wordProgress * PI.toFloat() * 3f) else 1f
+
+    Text(
+        text = annotatedWord,
+        style = if (isLongNote) {
+            baseStyle.copy(
+                shadow = Shadow(
+                    color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
+                    offset = Offset.Zero,
+                    blurRadius = (18f * wave * shimmer + 5f).coerceAtLeast(1f)
+                )
+            )
+        } else {
+            baseStyle
+        },
+        modifier = Modifier
+            .onGloballyPositioned { coords ->
+                wordTopYMap[wordIndex] = coords.positionInParent().y
+            }
+            .graphicsLayer {
+                translationY = -2.8f * wave * shimmer
+                val s = 1f + 0.034f * wave * shimmer
+                scaleX = s
+                scaleY = s
+            }
+    )
 }

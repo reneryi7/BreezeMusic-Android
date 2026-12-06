@@ -32,6 +32,21 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 class ConceptMusicApp : Application(), ImageLoaderFactory {
+    companion object {
+        private const val IMAGE_REFERER = "https://www.kugou.com/"
+        private const val IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        private const val MAX_IMAGE_REDIRECT_HOPS = 5
+        private val NON_PUBLIC_IMAGE_HOSTS = setOf(
+            "gateway.kugou.com",
+            "gatewayretry.kugou.com",
+            "login.user.kugou.com",
+            "login-user.kugou.com",
+            "userservice.kugou.com",
+            "vip.kugou.com",
+            "tracker.kugou.com"
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.IS_CAR_FLAVOR) {
@@ -51,9 +66,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
             // 统一在后台 IO 预热 Coil ImageLoader（不受 autoPlayOnStartup 开关限制），消除首帧主线程构建 OkHttp+DiskCache 卡顿
             launch { runCatching { imageLoader } }
-            if (autoPlayOnStartup) {
-                runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs) }
-            } else {
+            // 全端非车机冷启动后台预热迷你播放条 132px 封面至 Coil MemoryCache，同时按需预解析自动续播曲目
+            launch { runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs, autoPlayOnStartup = autoPlayOnStartup) } }
+            if (!autoPlayOnStartup) {
                 com.concept.music.service.AudioCacheManager.scheduleDeferredCacheSizeRefresh(appCtx, delayMs = 3_500L)
             }
             // 非首声次级服务与磁盘配置错峰初始化，避免在冷启动头 350ms 内与音频解码/缓存索引争抢 I/O 带宽
@@ -79,7 +94,8 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
 
     private suspend fun prewarmStartupResumeTrack(
         appCtx: android.content.Context,
-        prefs: android.content.SharedPreferences
+        prefs: android.content.SharedPreferences,
+        autoPlayOnStartup: Boolean = true
     ) {
         if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
                 com.concept.music.service.AppPermissionType.NETWORK_ACCESS
@@ -115,8 +131,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 val thumb150 = com.concept.music.ui.components.normalizeKugouThumbUrl(song.coverUrl, "150")
                 if (thumb150.isNotEmpty()) {
                     val managedLocal = com.concept.music.data.repository.PlaylistCoverOverrideRepository
-                        .resolveManagedCoverFile(appCtx, thumb150)
-                        ?.takeIf { it.exists() && it.length() > 0L }
+                        .resolveVerifiedManagedCoverFile(appCtx, thumb150)
                     imageLoader.enqueue(
                         coil.request.ImageRequest.Builder(appCtx)
                             .data(managedLocal ?: thumb150)
@@ -124,7 +139,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                             .precision(coil.size.Precision.INEXACT)
                             .memoryCacheKey("${thumb150}_s132")
                             .diskCacheKey(thumb150)
-                            .allowHardware(false)
+                            .allowHardware(Build.VERSION.SDK_INT < 34)
                             .crossfade(false)
                             .build()
                     )
@@ -132,7 +147,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
         }
 
-        if (song.isLocalSong) return
+        if (!autoPlayOnStartup || song.isLocalSong) return
 
         // 若同一曲目已完整落盘，或短期有效 URL 对应的流头与断点窗口已在 SimpleCache 命中，冷启动可直接零网络快播
         val cachedSongId = prefs.getString("saved_last_resolved_song_id_$userScopeKey", null)
@@ -212,19 +227,23 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val isCar = BuildConfig.IS_CAR_FLAVOR
         val carCaps = if (isCar) CarPerformanceManager.capabilities.value else null
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = if (isCar) 12 else 32
-            maxRequestsPerHost = if (isCar) 4 else 10
+            maxRequests = if (isCar) 16 else 40
+            maxRequestsPerHost = if (isCar) 6 else 14
         }
 
-        // 预构建绑定专属 imageDispatcher 的无重定向安全图片传输客户端：
-        // 既避免瀑布流图片加载争抢核心 API/切歌连接槽位，又消除每次图片请求克隆构建 OkHttpClient 的对象开销
-        val safeImageTransportClient = NetworkClientProvider.baseClient.newBuilder()
-            .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
+        // 单层直通安全图片 OkHttpClient（复用全局共享连接池 + 专属 imageDispatcher）：
+        // 1. 直接基于 chain.proceed() 执行，100% 保留 OkHttp / Coil 原生取消传播——LazyColumn 高速滑动时离屏请求瞬时中止，
+        //    彻底消除旧版内层同步 newCall().execute() 导致的取消失效与带宽雪崩；
+        // 2. 逐跳在连接前校验公网 URL 与 publicOnlyDns 防重绑定，并对酷狗静态图片 CDN 提供 HTTPS -> HTTP 降级容错。
+        val okHttpClient = okhttp3.OkHttpClient.Builder()
+            .connectionPool(NetworkClientProvider.sharedConnectionPool)
             .dispatcher(imageDispatcher)
+            .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
             .followRedirects(false)
             .followSslRedirects(false)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .addNetworkInterceptor { chain ->
                 val hopUrl = chain.request().url.toString()
                 if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(hopUrl)) {
@@ -232,11 +251,6 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 }
                 chain.proceed(chain.request())
             }
-            .build()
-
-        // 复用全局共享连接池，减少 TLS 握手与 Socket 创建开销；
-        // 对酷狗静态图片 CDN (如 webimg.bssdl.kugou.com 等无多级通配符证书的子域) 提供 HTTPS -> HTTP 降级容错
-        val okHttpClient = safeImageTransportClient.newBuilder()
             .addInterceptor { chain ->
                 if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
                         com.concept.music.service.AppPermissionType.NETWORK_ACCESS
@@ -244,53 +258,68 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 ) {
                     throw java.io.IOException("已关闭「网络访问与网络状态检测」权限，离线隔离模式已拦截在线图片加载")
                 }
-                val initialUrl = chain.request().url.toString()
-                if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(initialUrl)) {
-                    throw java.io.IOException("已拦截指向非公网或不安全地址的图片请求")
-                }
-                val headers = mapOf(
-                    "Referer" to "https://www.kugou.com/",
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                )
-                try {
-                    com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                        baseClient = safeImageTransportClient,
-                        initialUrl = initialUrl,
-                        headers = headers
-                    )
-                } catch (sslEx: SSLException) {
-                    val url = chain.request().url
-                    val host = url.host.lowercase()
-                    val isPublicImageCdn = (host.endsWith(".kugou.com") || host.endsWith(".kgimg.com")) &&
-                        !host.endsWith(".user.kugou.com") &&
-                        host !in setOf(
-                            "gateway.kugou.com",
-                            "gatewayretry.kugou.com",
-                            "login.user.kugou.com",
-                            "login-user.kugou.com",
-                            "userservice.kugou.com",
-                            "vip.kugou.com",
-                            "tracker.kugou.com"
-                        )
-                    if (url.isHttps && isPublicImageCdn) {
-                        val fallbackUrl = url.newBuilder().scheme("http").build().toString()
-                        com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                            baseClient = safeImageTransportClient,
-                            initialUrl = fallbackUrl,
-                            headers = headers
-                        )
-                    } else {
+                var currentReq = chain.request().newBuilder()
+                    .header("Referer", IMAGE_REFERER)
+                    .header("User-Agent", IMAGE_USER_AGENT)
+                    .build()
+                var sslFallbackUsed = false
+
+                var hop = 0
+                while (hop <= MAX_IMAGE_REDIRECT_HOPS) {
+                    if (chain.call().isCanceled()) {
+                        throw java.io.IOException("Canceled")
+                    }
+                    val reqUrlStr = currentReq.url.toString()
+                    if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(reqUrlStr)) {
+                        throw java.io.IOException("已拦截指向非公网或不安全地址的图片请求")
+                    }
+                    val resp = try {
+                        chain.proceed(currentReq)
+                    } catch (sslEx: SSLException) {
+                        val url = currentReq.url
+                        val host = url.host.lowercase()
+                        val isPublicImageCdn = !sslFallbackUsed &&
+                            url.isHttps &&
+                            (host.endsWith(".kugou.com") || host.endsWith(".kgimg.com")) &&
+                            !host.endsWith(".user.kugou.com") &&
+                            host !in NON_PUBLIC_IMAGE_HOSTS
+                        if (isPublicImageCdn) {
+                            sslFallbackUsed = true
+                            currentReq = currentReq.newBuilder()
+                                .url(url.newBuilder().scheme("http").build())
+                                .build()
+                            continue
+                        }
                         throw sslEx
                     }
+
+                    val code = resp.code
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.isEmpty()) {
+                            return@addInterceptor resp
+                        }
+                        val nextUrl = resp.request.url.resolve(loc)
+                        resp.close()
+                        if (nextUrl == null || !com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(nextUrl.toString())) {
+                            throw java.io.IOException("已拦截指向非公网或不安全地址的图片重定向跳转")
+                        }
+                        currentReq = currentReq.newBuilder().url(nextUrl).build()
+                        hop++
+                        continue
+                    }
+                    return@addInterceptor resp
                 }
+                throw java.io.IOException("图片重定向跳数超过安全上限 ($MAX_IMAGE_REDIRECT_HOPS)")
             }
             .build()
 
-        // 必须保持 allowHardware(false) + ARGB_8888 并剥离 Gainmap：
-        // 酷狗封面图含有非标 AGTM Gainmap 元数据，若使用 HARDWARE 位图在 Android 14+ 旋转/缩放绘制会触发 libhwui 原生闪退
+        // Android 14+ (API 34+) 保持 allowHardware(false) + ARGB_8888 并剥离非标 AGTM Gainmap（防 libhwui 原生闪退）；
+        // Android 8~13 (API 26~33) 启用硬件位图直传 GPU 纹理，减少约 50% 内存拷贝与上传开销
+        val allowHardwareBitmaps = Build.VERSION.SDK_INT < 34
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
-            .allowHardware(false)
+            .allowHardware(allowHardwareBitmaps)
             .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
             .components {
                 // 车机独立包无评论区表情包，跳过 GIF 动图解码器降低内存与初始化开销

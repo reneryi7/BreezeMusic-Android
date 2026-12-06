@@ -20,6 +20,8 @@ import com.concept.music.service.PlaybackService
 import com.concept.music.service.SystemLyricBridge
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -1506,6 +1508,7 @@ internal fun MusicPlayerViewModel.clearPrefetchedPlayerItemsImpl() {
 
 internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentIndex: Int) {
     prefetchJob?.cancel()
+    carPrecacheJob?.cancel()
     if (queue.isEmpty()) return
     if (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) return
     val nextIndex = getNextIndex(queue, currentIndex)
@@ -1518,12 +1521,19 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                 val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
                     prefQuality
                 } else nextSong.highestQuality
-                val nextResult = VipManager.music.resolvePlayback(
-                    nextSong,
-                    nextQuality,
-                    useAccompaniment = useAccompany
-                )
-                VipManager.lyric.getLyric(nextSong)
+                // 并发预解析下一首音源 URL 与 KRC 歌词，切歌首响延迟减半
+                val nextResult = coroutineScope {
+                    val lyricDef = async {
+                        runCatching { VipManager.lyric.getLyric(nextSong) }
+                    }
+                    val playRes = VipManager.music.resolvePlayback(
+                        nextSong,
+                        nextQuality,
+                        useAccompaniment = useAccompany
+                    )
+                    lyricDef.await()
+                    playRes
+                }
 
                 withContext(Dispatchers.Main) {
                     val player = activePlayer ?: return@withContext
@@ -1587,7 +1597,8 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                             val precacheUrl = nextResult.url
                             val precacheKey = nextCacheKey
                             val precacheLimit = if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
-                            viewModelScope.launch(Dispatchers.IO) {
+                            carPrecacheJob?.cancel()
+                            carPrecacheJob = viewModelScope.launch(Dispatchers.IO) {
                                 delay(12_000L)
                                 if (mutableState.value.isPlaying) {
                                     AudioCacheManager.precacheAudioStream(

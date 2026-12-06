@@ -136,7 +136,7 @@ class LocalMusicRepository(private val context: Context?) {
         }
     }
 
-    private val gson = Gson()
+    private val gson get() = com.concept.music.data.kugou.KugouSigner.gson
     private val scanMutex = Mutex()
     private val indexLoadLock = Any()
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -660,8 +660,17 @@ class LocalMusicRepository(private val context: Context?) {
                 .filter { it.folderId == folder.id }
                 .associateBy { it.uri }
 
-            val folderTracks = mutableListOf<LocalAudioTrack>()
-            audioDocs.forEachIndexed { idx, doc ->
+            val totalDocs = audioDocs.size
+            val results = arrayOfNulls<LocalAudioTrack>(totalDocs)
+            // 预先分配确定性 addedOrder，保证多核并发解析后曲目顺序与串行完全一致
+            val assignedOrders = LongArray(totalDocs) { idx ->
+                val existing = existingByUri[audioDocs[idx].uri.toString()]
+                existing?.addedOrder ?: nextAddedOrder++
+            }
+            val parsedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+            fun parseDocAt(idx: Int): LocalAudioTrack {
+                val doc = audioDocs[idx]
                 val uriStr = doc.uri.toString()
                 val baseLower = doc.displayName.substringBeforeLast('.').lowercase(Locale.ROOT)
                 val sidecarUri = sidecarLyrics["${doc.parentDocId}|$baseLower"].orEmpty()
@@ -687,7 +696,6 @@ class LocalMusicRepository(private val context: Context?) {
                     val coverPath = parsed.coverBytes?.let { bytes ->
                         saveScaledCoverToFilesDir(ctx, trackId, bytes)
                     }.orEmpty()
-                    val order = existing?.addedOrder ?: nextAddedOrder++
                     LocalAudioTrack(
                         id = trackId,
                         uri = uriStr,
@@ -707,22 +715,55 @@ class LocalMusicRepository(private val context: Context?) {
                         durationMs = parsed.durationMs,
                         fileSizeBytes = doc.sizeBytes,
                         lastModifiedMs = doc.lastModifiedMs,
-                        addedOrder = order,
+                        addedOrder = assignedOrders[idx],
                         coverFilePath = coverPath,
                         embeddedLyric = parsed.embeddedLyric,
                         sidecarLyricUri = sidecarUri,
                         manualLyricUri = existing?.manualLyricUri.orEmpty()
                     )
                 }
-                folderTracks.add(track)
-                if ((idx + 1) % 5 == 0 || idx + 1 == audioDocs.size) {
+                val done = parsedCount.incrementAndGet()
+                if (done % 5 == 0 || done == totalDocs) {
                     _scanProgress.value = LocalScanProgress(
                         isScanning = true,
                         currentFolderName = folder.displayName,
-                        scannedFiles = audioDocs.size,
-                        importedTracks = idx + 1,
-                        message = "正在解析音质与标签 (${idx + 1}/${audioDocs.size})…"
+                        scannedFiles = totalDocs,
+                        importedTracks = done,
+                        message = "正在解析音质与标签 ($done/$totalDocs)…"
                     )
+                }
+                return track
+            }
+
+            // 文件数 >= 6 时启用有界 4 路多核并发流式解析，大幅缩短大曲库（FLAC/MP3/M4A）导入与封面缩略落盘耗时
+            val workerCount = if (totalDocs >= 6) {
+                Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            } else 1
+            if (workerCount > 1) {
+                val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(workerCount)
+                try {
+                    val futures = (0 until workerCount).map {
+                        pool.submit {
+                            while (true) {
+                                val idx = nextIndex.getAndIncrement()
+                                if (idx >= totalDocs) break
+                                results[idx] = parseDocAt(idx)
+                            }
+                        }
+                    }
+                    futures.forEach { it.get() }
+                } finally {
+                    pool.shutdownNow()
+                }
+            } else {
+                for (idx in 0 until totalDocs) {
+                    results[idx] = parseDocAt(idx)
+                }
+            }
+            val folderTracks = ArrayList<LocalAudioTrack>(totalDocs).apply {
+                for (t in results) {
+                    if (t != null) add(t)
                 }
             }
 

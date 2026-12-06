@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,7 @@ import kotlinx.coroutines.delay
 import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.Song
 import com.concept.music.ui.viewmodel.PersonalFmDislikeUndoToken
+import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
@@ -904,6 +906,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val coverUrl = fmPool.getOrNull(personalFmIndex)?.coverUrl ?: fmPool.firstOrNull()?.coverUrl.orEmpty()
+                        val fmHeaderModel = rememberOptimizedAsyncImageModel(rawUrl = coverUrl, sizePx = 144, targetCdnSize = "150")
                         Box(
                             modifier = Modifier
                                 .size(56.dp)
@@ -911,11 +914,12 @@ fun HomeScreen(
                                 .background(Brush.linearGradient(listOf(ConceptMintAccent, ConceptPrimaryDark))),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (coverUrl.isNotBlank()) {
+                            if (fmHeaderModel != null) {
                                 AsyncImage(
-                                    model = coverUrl,
+                                    model = fmHeaderModel,
                                     contentDescription = "猜你喜欢·随心听",
                                     contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.Low,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -1129,6 +1133,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val coverUrl = station.coverUrl.ifBlank { quickFmSongs.firstOrNull()?.coverUrl.orEmpty() }
+                    val quickFmCoverModel = rememberOptimizedAsyncImageModel(rawUrl = coverUrl, sizePx = 160, targetCdnSize = "240")
                     Box(
                         modifier = Modifier
                             .size(62.dp)
@@ -1136,11 +1141,12 @@ fun HomeScreen(
                             .background(Brush.linearGradient(listOf(ConceptPrimaryDark, Color(0xFF162844)))),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (coverUrl.isNotBlank()) {
+                        if (quickFmCoverModel != null) {
                             AsyncImage(
-                                model = coverUrl,
+                                model = quickFmCoverModel,
                                 contentDescription = station.name,
                                 contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.Low,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {

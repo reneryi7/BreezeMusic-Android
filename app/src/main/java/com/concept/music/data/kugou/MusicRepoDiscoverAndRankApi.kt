@@ -472,49 +472,53 @@ internal suspend fun MusicApiRepository.enrichSongsPublishDateByAlbums(songs: Li
 
     if (stillMissingAudioIds.isNotEmpty()) {
         val session = accounts.context()?.session
-        for (chunk in stillMissingAudioIds.chunked(40)) {
-            runCatching {
-                val dataArr = JsonArray().apply {
-                    chunk.forEach { aaid ->
-                        add(JsonObject().apply { addProperty("entity_id", aaid) })
+        coroutineScope {
+            stillMissingAudioIds.chunked(40).map { chunk ->
+                async {
+                    runCatching {
+                        val dataArr = JsonArray().apply {
+                            chunk.forEach { aaid ->
+                                add(JsonObject().apply { addProperty("entity_id", aaid) })
+                            }
+                        }
+                        val body = JsonObject().apply {
+                            add("data", dataArr)
+                            addProperty("fields", "base,album_info")
+                        }
+                        val resp = transport.callAdvanced(
+                            path = "/kmr/v2/audio",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf(
+                                "x-router" to "openapi.kugou.com",
+                                "kg-tid" to "36"
+                            ),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
+                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { item ->
+                            val baseObj = item.obj("base") ?: item
+                            val albObj = item.obj("album_info")
+                            val aaid = baseObj.number("album_audio_id")?.toLong()
+                                ?: item.number("album_audio_id")?.toLong()
+                                ?: item.number("entity_id")?.toLong() ?: 0L
+                            val pub = normalizePublishDate(
+                                baseObj.text("publish_date") ?: baseObj.text("publish_time")
+                                    ?: albObj?.text("publish_date") ?: item.text("publish_date")
+                            )
+                            val lang = (baseObj.text("language") ?: albObj?.text("language") ?: item.text("language") ?: "").trim()
+                            if (aaid > 0L && pub.isNotBlank()) {
+                                albumPublishDateCache["aaid_$aaid"] = pub
+                            }
+                            if (aaid > 0L && lang.isNotBlank()) {
+                                albumLanguageCache["aaid_$aaid"] = lang
+                            }
+                        }
                     }
                 }
-                val body = JsonObject().apply {
-                    add("data", dataArr)
-                    addProperty("fields", "base,album_info")
-                }
-                val resp = transport.callAdvanced(
-                    path = "/kmr/v2/audio",
-                    method = "POST",
-                    session = session,
-                    body = body,
-                    headers = mapOf(
-                        "x-router" to "openapi.kugou.com",
-                        "kg-tid" to "36"
-                    ),
-                    sign = true,
-                    includeDefaultParams = true
-                )
-                val arr = resp.data.arr("data") ?: resp.body.arr("data")
-                arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { item ->
-                    val baseObj = item.obj("base") ?: item
-                    val albObj = item.obj("album_info")
-                    val aaid = baseObj.number("album_audio_id")?.toLong()
-                        ?: item.number("album_audio_id")?.toLong()
-                        ?: item.number("entity_id")?.toLong() ?: 0L
-                    val pub = normalizePublishDate(
-                        baseObj.text("publish_date") ?: baseObj.text("publish_time")
-                            ?: albObj?.text("publish_date") ?: item.text("publish_date")
-                    )
-                    val lang = (baseObj.text("language") ?: albObj?.text("language") ?: item.text("language") ?: "").trim()
-                    if (aaid > 0L && pub.isNotBlank()) {
-                        albumPublishDateCache["aaid_$aaid"] = pub
-                    }
-                    if (aaid > 0L && lang.isNotBlank()) {
-                        albumLanguageCache["aaid_$aaid"] = lang
-                    }
-                }
-            }
+            }.forEach { it.await() }
         }
     }
 

@@ -1055,19 +1055,23 @@ private fun CarOpticalDepthLyricStage(
                     }
                     val blurDp = if (enableDepthBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isActiveLine) {
                         when (distance) {
-                            1 -> 1.6.dp
-                            2 -> 3.4.dp
-                            else -> 5.2.dp
+                            1 -> 1.6f
+                            2 -> 3.4f
+                            else -> 5.2f
                         }
                     } else {
-                        0.dp
+                        0f
                     }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
+                            .graphicsLayer {
+                                if (blurDp > 0.05f) {
+                                    applyQuantizedSymmetricalBlur(blurDp)
+                                }
+                            }
                             .softCardClickable(
                                 shape = RoundedCornerShape(14.dp),
                                 pressScale = 0.985f,

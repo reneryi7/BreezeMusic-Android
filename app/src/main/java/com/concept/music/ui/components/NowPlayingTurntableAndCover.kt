@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -72,7 +73,8 @@ internal fun MasterVinylTurntableView(
     // - 24f 为播放态：唱臂顺时针平稳旋入黑胶黄金声轨区；
     val HydraulicTonearmPlayEasing = remember { CubicBezierEasing(0.22f, 0.88f, 0.24f, 1.0f) }
     val HydraulicTonearmPauseEasing = remember { CubicBezierEasing(0.42f, 0.04f, 0.22f, 1.0f) }
-    val armAngle by animateFloatAsState(
+    // 将唱臂旋转与抬臂高度保持为 State<Float>，仅在 drawWithCache 的 onDrawBehind 阶段读取，实现 1260ms 启停过渡 0 重组、0 Path/Brush 分配
+    val armAngleState = animateFloatAsState(
         targetValue = if (isPlaying) 24f else 0f,
         animationSpec = if (isPlaying) {
             tween(durationMillis = 640, easing = HydraulicTonearmPlayEasing)
@@ -82,7 +84,7 @@ internal fun MasterVinylTurntableView(
         label = "masterTonearmAngle"
     )
     // 抬臂高度状态：暂停移开时先柔顺抬起唱臂（投影拉远柔化），落针时贴合盘面
-    val stylusLift by animateFloatAsState(
+    val stylusLiftState = animateFloatAsState(
         targetValue = if (isPlaying) 0f else 1f,
         animationSpec = if (isPlaying) {
             tween(durationMillis = 480, easing = FastOutSlowInEasing)
@@ -91,6 +93,14 @@ internal fun MasterVinylTurntableView(
         },
         label = "masterStylusLift"
     )
+    val outerGlowBrush = remember {
+        Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF222836).copy(alpha = 0.45f),
+                Color(0xFF0E121B).copy(alpha = 0.75f)
+            )
+        )
+    }
 
     Box(
         modifier = Modifier.size(width = (312f * s).dp, height = (296f * s).dp),
@@ -107,14 +117,7 @@ internal fun MasterVinylTurntableView(
                     spotColor = accentColor.copy(alpha = 0.55f)
                 )
                 .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF222836).copy(alpha = 0.45f),
-                            Color(0xFF0E121B).copy(alpha = 0.75f)
-                        )
-                    )
-                )
+                .background(outerGlowBrush)
         )
 
         Box(
@@ -125,71 +128,67 @@ internal fun MasterVinylTurntableView(
                 .graphicsLayer { rotationZ = rotationProvider() },
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (size.minDimension <= 2f) return@Canvas
-                val radius = (size.minDimension / 2f).coerceAtLeast(1f)
-                val center = Offset(size.width / 2f, size.height / 2f)
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF1E222B),
-                            Color(0xFF101217),
-                            Color(0xFF08090C)
-                        ),
-                        center = center,
-                        radius = radius
-                    ),
-                    radius = radius,
-                    center = center
-                )
-
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        0.00f to Color.White.copy(alpha = 0.01f),
-                        0.08f to Color.White.copy(alpha = 0.11f),
-                        0.16f to Color.White.copy(alpha = 0.01f),
-                        0.50f to Color.White.copy(alpha = 0.01f),
-                        0.58f to Color.White.copy(alpha = 0.11f),
-                        0.66f to Color.White.copy(alpha = 0.01f),
-                        1.00f to Color.White.copy(alpha = 0.01f),
-                        center = center
-                    ),
-                    radius = radius * 0.98f,
-                    center = center
-                )
-
-                val innerR = radius * 0.64f
-                val outerR = radius * 0.95f
-                val step = (outerR - innerR) / 14f
-                for (i in 0..13) {
-                    val r = innerR + i * step
-                    val alpha = when {
-                        i == 0 || i == 13 -> 0.12f
-                        i % 4 == 0 -> 0.09f
-                        else -> 0.035f
-                    }
-                    drawCircle(
-                        color = Color.White.copy(alpha = alpha),
-                        radius = r,
-                        center = center,
-                        style = Stroke(width = (if (i % 4 == 0) 1.1f * s else 0.6f * s).dp.toPx())
-                    )
-                }
-
-                drawCircle(
-                    brush = Brush.linearGradient(
-                        listOf(
-                            VipGold.copy(alpha = 0.65f),
-                            ConceptPrimary.copy(alpha = 0.45f),
-                            VipGold.copy(alpha = 0.65f)
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val radius = (size.minDimension / 2f).coerceAtLeast(1f)
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val vinylBaseBrush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF1E222B), Color(0xFF101217), Color(0xFF08090C)),
+                            center = center,
+                            radius = radius
                         )
-                    ),
-                    radius = radius * 0.625f,
-                    center = center,
-                    style = Stroke(width = (2f * s).dp.toPx())
-                )
-            }
+                        val vinylSheenBrush = Brush.sweepGradient(
+                            0.00f to Color.White.copy(alpha = 0.01f),
+                            0.08f to Color.White.copy(alpha = 0.11f),
+                            0.16f to Color.White.copy(alpha = 0.01f),
+                            0.50f to Color.White.copy(alpha = 0.01f),
+                            0.58f to Color.White.copy(alpha = 0.11f),
+                            0.66f to Color.White.copy(alpha = 0.01f),
+                            1.00f to Color.White.copy(alpha = 0.01f),
+                            center = center
+                        )
+                        val labelRimBrush = Brush.linearGradient(
+                            listOf(
+                                VipGold.copy(alpha = 0.65f),
+                                ConceptPrimary.copy(alpha = 0.45f),
+                                VipGold.copy(alpha = 0.65f)
+                            )
+                        )
+                        val thickGrooveStroke = Stroke(width = (1.1f * s).dp.toPx())
+                        val thinGrooveStroke = Stroke(width = (0.6f * s).dp.toPx())
+                        val rimStroke = Stroke(width = (2f * s).dp.toPx())
+                        onDrawBehind {
+                            if (size.minDimension <= 2f) return@onDrawBehind
+                            drawCircle(brush = vinylBaseBrush, radius = radius, center = center)
+                            drawCircle(brush = vinylSheenBrush, radius = radius * 0.98f, center = center)
+                            val innerR = radius * 0.64f
+                            val outerR = radius * 0.95f
+                            val step = (outerR - innerR) / 14f
+                            for (i in 0..13) {
+                                val r = innerR + i * step
+                                val alpha = when {
+                                    i == 0 || i == 13 -> 0.12f
+                                    i % 4 == 0 -> 0.09f
+                                    else -> 0.035f
+                                }
+                                drawCircle(
+                                    color = Color.White.copy(alpha = alpha),
+                                    radius = r,
+                                    center = center,
+                                    style = if (i % 4 == 0) thickGrooveStroke else thinGrooveStroke
+                                )
+                            }
+                            drawCircle(
+                                brush = labelRimBrush,
+                                radius = radius * 0.625f,
+                                center = center,
+                                style = rimStroke
+                            )
+                        }
+                    }
+            )
 
             Box(
                 modifier = Modifier
@@ -203,13 +202,18 @@ internal fun MasterVinylTurntableView(
                     animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
                     label = "vinylCoverArtworkCrossfade"
                 ) { activeCoverUrl ->
+                    val turntableCoverModel = rememberOptimizedAsyncImageModel(
+                        rawUrl = activeCoverUrl,
+                        sizePx = 512,
+                        targetCdnSize = "480"
+                    )
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (activeCoverUrl.isNotBlank()) {
+                        if (turntableCoverModel != null) {
                             AsyncImage(
-                                model = activeCoverUrl,
+                                model = turntableCoverModel,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -242,144 +246,122 @@ internal fun MasterVinylTurntableView(
             }
         }
 
-        // 右上精密液压平衡唱臂组件（按比例 s 同步缩放全套机械几何坐标）
-        Canvas(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            if (size.minDimension <= 2f) return@Canvas
-            fun Float.sdp(): Float = (this * s).dp.toPx()
-
-            val pivot = Offset(size.width - 24f.sdp(), 34f.sdp())
-
-            // 1. 右侧唱臂驻停托架 (Tonearm Rest Cradle)：暂停时唱臂正好稳稳落在此托架中
-            val cradleCenter = Offset(pivot.x - 2f.sdp(), pivot.y + 72f.sdp())
-            drawCircle(
-                color = Color(0xFF121722).copy(alpha = 0.85f),
-                radius = 7.5f.sdp(),
-                center = cradleCenter
-            )
-            drawArc(
-                color = Color(0xFF94A3B8).copy(alpha = 0.65f),
-                startAngle = 15f,
-                sweepAngle = 150f,
-                useCenter = false,
-                topLeft = Offset(cradleCenter.x - 5.5f.sdp(), cradleCenter.y - 5.5f.sdp()),
-                size = Size(11f.sdp(), 11f.sdp()),
-                style = Stroke(width = 1.8f.sdp(), cap = StrokeCap.Round)
-            )
-
-            // 2. 唱臂金属轴承底座 (Gimbal Pivot Base)
-            drawCircle(
-                color = Color(0xFF080B12).copy(alpha = 0.72f),
-                radius = 21f.sdp(),
-                center = pivot
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF3E4759), Color(0xFF1A202C)),
-                    center = pivot,
-                    radius = 18f.sdp()
-                ),
-                radius = 17f.sdp(),
-                center = pivot
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.24f),
-                radius = 17f.sdp(),
-                center = pivot,
-                style = Stroke(width = 1f.sdp())
-            )
-
-            // 3. 液压旋转唱臂主体（0° 为垂直停靠在右侧托架，+24° 为旋入唱片声轨）
-            rotate(degrees = armAngle, pivot = pivot) {
-                val weightEnd = Offset(pivot.x + 2f.sdp(), pivot.y - 23f.sdp())
-                drawLine(
-                    color = Color(0xFF78849B),
-                    start = pivot,
-                    end = weightEnd,
-                    strokeWidth = 5.5f.sdp(),
-                    cap = StrokeCap.Round
-                )
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
+        // 右上精密液压平衡唱臂组件（drawWithCache 预缓存几何/路径/渐变，动画期 0 重组、0 对象分配）
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    fun Float.sdp(): Float = (this * s).dp.toPx()
+                    val pivot = Offset(size.width - 24f.sdp(), 34f.sdp())
+                    val cradleCenter = Offset(pivot.x - 2f.sdp(), pivot.y + 72f.sdp())
+                    val cradleArcTopLeft = Offset(cradleCenter.x - 5.5f.sdp(), cradleCenter.y - 5.5f.sdp())
+                    val cradleArcSize = Size(11f.sdp(), 11f.sdp())
+                    val cradleStroke = Stroke(width = 1.8f.sdp(), cap = StrokeCap.Round)
+                    val pivotBaseBrush = Brush.radialGradient(
+                        colors = listOf(Color(0xFF3E4759), Color(0xFF1A202C)),
+                        center = pivot,
+                        radius = 18f.sdp().coerceAtLeast(1f)
+                    )
+                    val pivotRimStroke = Stroke(width = 1f.sdp())
+                    val weightEnd = Offset(pivot.x + 2f.sdp(), pivot.y - 23f.sdp())
+                    val weightBrush = Brush.horizontalGradient(
                         listOf(Color(0xFF222836), Color(0xFF475569), Color(0xFF1E2430))
-                    ),
-                    topLeft = Offset(pivot.x - 6f.sdp(), weightEnd.y),
-                    size = Size(14f.sdp(), 11f.sdp()),
-                    cornerRadius = CornerRadius(3f.sdp(), 3f.sdp())
-                )
-
-                val armEnd = Offset(pivot.x - 4f.sdp(), pivot.y + 104f.sdp())
-                val sCurvePath = Path().apply {
-                    moveTo(pivot.x, pivot.y)
-                    cubicTo(
-                        pivot.x + 5f.sdp(), pivot.y + 34f.sdp(),
-                        pivot.x - 8f.sdp(), pivot.y + 68f.sdp(),
-                        armEnd.x, armEnd.y
                     )
-                }
-
-                val shadowDx = (-2f - 2.5f * stylusLift).sdp()
-                val shadowDy = (4f + 3.5f * stylusLift).sdp()
-                val shadowPath = Path().apply {
-                    moveTo(pivot.x + shadowDx * 0.3f, pivot.y + shadowDy * 0.3f)
-                    cubicTo(
-                        pivot.x + 5f.sdp() + shadowDx, pivot.y + 34f.sdp() + shadowDy,
-                        pivot.x - 8f.sdp() + shadowDx, pivot.y + 68f.sdp() + shadowDy,
-                        armEnd.x + shadowDx, armEnd.y + shadowDy
-                    )
-                }
-                drawPath(
-                    path = shadowPath,
-                    color = Color.Black.copy(alpha = 0.42f - 0.14f * stylusLift),
-                    style = Stroke(width = (5.8f + 1.5f * stylusLift).sdp(), cap = StrokeCap.Round)
-                )
-
-                drawPath(
-                    path = sCurvePath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFFF1F5F9),
-                            Color(0xFF94A3B8),
-                            Color(0xFFE2E8F0)
-                        ),
+                    val weightTopLeft = Offset(pivot.x - 6f.sdp(), weightEnd.y)
+                    val weightSize = Size(14f.sdp(), 11f.sdp())
+                    val weightCorner = CornerRadius(3f.sdp(), 3f.sdp())
+                    val armEnd = Offset(pivot.x - 4f.sdp(), pivot.y + 104f.sdp())
+                    val sCurvePath = Path().apply {
+                        moveTo(pivot.x, pivot.y)
+                        cubicTo(
+                            pivot.x + 5f.sdp(), pivot.y + 34f.sdp(),
+                            pivot.x - 8f.sdp(), pivot.y + 68f.sdp(),
+                            armEnd.x, armEnd.y
+                        )
+                    }
+                    val shadowPath = Path()
+                    val armMetalBrush = Brush.linearGradient(
+                        colors = listOf(Color(0xFFF1F5F9), Color(0xFF94A3B8), Color(0xFFE2E8F0)),
                         start = pivot,
                         end = armEnd
-                    ),
-                    style = Stroke(width = 3.8f.sdp(), cap = StrokeCap.Round)
-                )
+                    )
+                    val armStroke = Stroke(width = 3.8f.sdp(), cap = StrokeCap.Round)
+                    val headTip = Offset(armEnd.x - 8f.sdp(), armEnd.y + 16f.sdp())
+                    val goldLineStart = Offset(armEnd.x - 1.5f.sdp(), armEnd.y + 3f.sdp())
+                    val goldLineEnd = Offset(headTip.x + 1.5f.sdp(), headTip.y - 2.5f.sdp())
+                    val pivotCapBrush = Brush.linearGradient(
+                        listOf(Color(0xFFF1F5F9), Color(0xFF64748B))
+                    )
+                    val unitPx = s.dp.toPx()
 
-                val headTip = Offset(armEnd.x - 8f.sdp(), armEnd.y + 16f.sdp())
-                drawLine(
-                    color = Color(0xFF1E293B),
-                    start = armEnd,
-                    end = headTip,
-                    strokeWidth = 7.8f.sdp(),
-                    cap = StrokeCap.Round
-                )
-                drawLine(
-                    color = VipGold,
-                    start = Offset(armEnd.x - 1.5f.sdp(), armEnd.y + 3f.sdp()),
-                    end = Offset(headTip.x + 1.5f.sdp(), headTip.y - 2.5f.sdp()),
-                    strokeWidth = 2.2f.sdp(),
-                    cap = StrokeCap.Round
-                )
-                drawCircle(
-                    color = lerp(ConceptCyanAccent, Color.White.copy(alpha = 0.45f), stylusLift),
-                    radius = (2.6f - 0.4f * stylusLift).sdp(),
-                    center = headTip
-                )
-            }
+                    onDrawBehind {
+                        if (size.minDimension <= 2f) return@onDrawBehind
+                        val armAngle = armAngleState.value
+                        val stylusLift = stylusLiftState.value
 
-            // 4. 轴承中心高光顶盖
-            drawCircle(
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFF1F5F9), Color(0xFF64748B))
-                ),
-                radius = 7.2f.sdp(),
-                center = pivot
-            )
-        }
+                        // 1. 右侧唱臂驻停托架
+                        drawCircle(color = Color(0xFF121722).copy(alpha = 0.85f), radius = 7.5f * unitPx, center = cradleCenter)
+                        drawArc(
+                            color = Color(0xFF94A3B8).copy(alpha = 0.65f),
+                            startAngle = 15f,
+                            sweepAngle = 150f,
+                            useCenter = false,
+                            topLeft = cradleArcTopLeft,
+                            size = cradleArcSize,
+                            style = cradleStroke
+                        )
+
+                        // 2. 唱臂金属轴承底座
+                        drawCircle(color = Color(0xFF080B12).copy(alpha = 0.72f), radius = 21f * unitPx, center = pivot)
+                        drawCircle(brush = pivotBaseBrush, radius = 17f * unitPx, center = pivot)
+                        drawCircle(color = Color.White.copy(alpha = 0.24f), radius = 17f * unitPx, center = pivot, style = pivotRimStroke)
+
+                        // 3. 液压旋转唱臂主体
+                        rotate(degrees = armAngle, pivot = pivot) {
+                            drawLine(
+                                color = Color(0xFF78849B),
+                                start = pivot,
+                                end = weightEnd,
+                                strokeWidth = 5.5f * unitPx,
+                                cap = StrokeCap.Round
+                            )
+                            drawRoundRect(
+                                brush = weightBrush,
+                                topLeft = weightTopLeft,
+                                size = weightSize,
+                                cornerRadius = weightCorner
+                            )
+
+                            val shadowDx = (-2f - 2.5f * stylusLift) * unitPx
+                            val shadowDy = (4f + 3.5f * stylusLift) * unitPx
+                            shadowPath.reset()
+                            shadowPath.moveTo(pivot.x + shadowDx * 0.3f, pivot.y + shadowDy * 0.3f)
+                            shadowPath.cubicTo(
+                                pivot.x + 5f * unitPx + shadowDx, pivot.y + 34f * unitPx + shadowDy,
+                                pivot.x - 8f * unitPx + shadowDx, pivot.y + 68f * unitPx + shadowDy,
+                                armEnd.x + shadowDx, armEnd.y + shadowDy
+                            )
+                            drawPath(
+                                path = shadowPath,
+                                color = Color.Black.copy(alpha = 0.42f - 0.14f * stylusLift),
+                                style = Stroke(width = (5.8f + 1.5f * stylusLift) * unitPx, cap = StrokeCap.Round)
+                            )
+
+                            drawPath(path = sCurvePath, brush = armMetalBrush, style = armStroke)
+                            drawLine(color = Color(0xFF1E293B), start = armEnd, end = headTip, strokeWidth = 7.8f * unitPx, cap = StrokeCap.Round)
+                            drawLine(color = VipGold, start = goldLineStart, end = goldLineEnd, strokeWidth = 2.2f * unitPx, cap = StrokeCap.Round)
+                            drawCircle(
+                                color = lerp(ConceptCyanAccent, Color.White.copy(alpha = 0.45f), stylusLift),
+                                radius = (2.6f - 0.4f * stylusLift) * unitPx,
+                                center = headTip
+                            )
+                        }
+
+                        // 4. 轴承中心高光顶盖
+                        drawCircle(brush = pivotCapBrush, radius = 7.2f * unitPx, center = pivot)
+                    }
+                }
+        )
     }
 }
 
@@ -392,18 +374,65 @@ internal const val ROUNDED_COVER_SPIN_UP_DURATION_SEC = 0.68f
 private const val ROUNDED_COVER_DECEL_EXPONENT = 2.2f
 
 /**
- * 圆角方形封面流光动效连续状态容器：
+ * 圆角方形封面流光动效 Draw-Phase 零重组状态容器：
  * - [dispersionPhase]：连续相位角（弧度），暂停/播放切换时严格保持 C1 连续，绝不重置回 0°；
  * - [haloPulse]：光晕呼吸缩放因子，随播放/暂停平滑收放；
- * - [playTransition]：0f（静止暂停态）到 1f（饱满播放态）的连续插值因子。
+ * - [playTransition]：0f（静止暂停态）到 1f（饱满播放态）的连续插值因子；
+ * - 通过持有 State 仅在 `graphicsLayer` / `drawBehind` / `drawWithContent` 中延迟读取，彻底消除 120Hz 全树重组！
  */
-@Immutable
-internal data class RoundedCoverMotionState(
-    val dispersionPhase: Float,
-    val haloPulse: Float,
-    val playTransition: Float,
-    val coverScale: Float = 1.0f
-)
+@Stable
+internal class RoundedCoverMotionState private constructor(
+    private val phaseState: FloatState?,
+    private val breathPhaseState: FloatState?,
+    private val playTransitionState: State<Float>?,
+    private val coverScaleState: State<Float>?,
+    private val staticPhase: Float = 0f,
+    private val staticHaloPulse: Float = 1f,
+    private val staticPlayTransition: Float = 0f,
+    private val staticCoverScale: Float = 1.0f
+) {
+    constructor(
+        dispersionPhase: Float,
+        haloPulse: Float,
+        playTransition: Float,
+        coverScale: Float = 1.0f
+    ) : this(
+        phaseState = null,
+        breathPhaseState = null,
+        playTransitionState = null,
+        coverScaleState = null,
+        staticPhase = dispersionPhase,
+        staticHaloPulse = haloPulse,
+        staticPlayTransition = playTransition,
+        staticCoverScale = coverScale
+    )
+
+    internal constructor(
+        phaseState: FloatState,
+        breathPhaseState: FloatState,
+        playTransitionState: State<Float>,
+        coverScaleState: State<Float>
+    ) : this(
+        phaseState = phaseState,
+        breathPhaseState = breathPhaseState,
+        playTransitionState = playTransitionState,
+        coverScaleState = coverScaleState,
+        staticPhase = 0f,
+        staticHaloPulse = 1f,
+        staticPlayTransition = 0f,
+        staticCoverScale = 1.0f
+    )
+
+    val dispersionPhase: Float get() = phaseState?.floatValue ?: staticPhase
+    val playTransition: Float get() = playTransitionState?.value ?: staticPlayTransition
+    val coverScale: Float get() = coverScaleState?.value ?: staticCoverScale
+    val haloPulse: Float
+        get() {
+            val pt = playTransitionState?.value ?: return staticHaloPulse
+            val bp = breathPhaseState?.floatValue ?: 0f
+            return 0.94f + pt * (0.065f + 0.055f * sin(bp))
+        }
+}
 
 /**
  * 方案 A：计算「播放 -> 暂停」时顺势向前滑行归位的最近 45° (mod 90°) 对角交错对称目标角（弧度）。
@@ -491,17 +520,17 @@ internal fun rememberRoundedCoverMotionState(
     songKey: Any? = null,
     activeAndVisible: Boolean = true
 ): RoundedCoverMotionState {
-    var phaseRad by remember(songKey) { mutableFloatStateOf(ROUNDED_COVER_INITIAL_REST_PHASE_RAD) }
-    var velocityRadPerSec by remember(songKey) { mutableFloatStateOf(0f) }
-    var breathPhaseRad by remember(songKey) { mutableFloatStateOf(0f) }
-    var hasEverPlayed by remember(songKey) { mutableStateOf(isPlaying) }
+    val phaseState = remember(songKey) { mutableFloatStateOf(ROUNDED_COVER_INITIAL_REST_PHASE_RAD) }
+    val velocityRef = remember(songKey) { FloatArray(1) }
+    val breathPhaseState = remember(songKey) { mutableFloatStateOf(0f) }
+    val hasEverPlayedRef = remember(songKey) { BooleanArray(1) { isPlaying } }
 
-    val playTransition by animateFloatAsState(
+    val playTransitionState = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
         animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
         label = "roundedCoverPlayTransition"
     )
-    val coverScale by animateFloatAsState(
+    val coverScaleState = animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.92f,
         animationSpec = ConceptMotion.gentleBounceSpring(),
         label = "squareCoverScale"
@@ -512,8 +541,8 @@ internal fun rememberRoundedCoverMotionState(
         if (!activeAndVisible || coverReducedMotion) return@LaunchedEffect
         val twoPi = ROUNDED_COVER_TWO_PI_RAD
         if (isPlaying) {
-            hasEverPlayed = true
-            val startOmega = velocityRadPerSec.coerceAtLeast(0f)
+            hasEverPlayedRef[0] = true
+            val startOmega = velocityRef[0].coerceAtLeast(0f)
             var elapsedSec = 0f
             var lastFrameNanos = -1L
             while (isActive) {
@@ -529,14 +558,14 @@ internal fun rememberRoundedCoverMotionState(
                         startOmegaRadPerSec = startOmega,
                         elapsedSec = elapsedSec
                     )
-                    velocityRadPerSec = currentOmega
-                    phaseRad = (phaseRad + currentOmega * dt) % twoPi
-                    breathPhaseRad = (breathPhaseRad + dt * (twoPi / 6.0f)) % twoPi
+                    velocityRef[0] = currentOmega
+                    phaseState.floatValue = (phaseState.floatValue + currentOmega * dt) % twoPi
+                    breathPhaseState.floatValue = (breathPhaseState.floatValue + dt * (twoPi / 6.0f)) % twoPi
                 }
             }
-        } else if (hasEverPlayed || velocityRadPerSec > 0.005f) {
-            val startPhase = phaseRad
-            val startVelocity = velocityRadPerSec.coerceAtLeast(0.15f)
+        } else if (hasEverPlayedRef[0] || velocityRef[0] > 0.005f) {
+            val startPhase = phaseState.floatValue
+            val startVelocity = velocityRef[0].coerceAtLeast(0.15f)
             val targetPhase = computeRoundedCoverSymmetryStopTargetRad(
                 currentPhaseRad = startPhase,
                 currentVelocityRadPerSec = startVelocity
@@ -564,24 +593,25 @@ internal fun rememberRoundedCoverMotionState(
                             durationSec = durationSec,
                             elapsedSec = elapsedSec
                         )
-                        phaseRad = nextPhase
-                        velocityRadPerSec = nextVel
-                        breathPhaseRad = (breathPhaseRad + dt * (twoPi / 6.0f) * (1f - elapsedSec / durationSec)) % twoPi
+                        phaseState.floatValue = nextPhase
+                        velocityRef[0] = nextVel
+                        breathPhaseState.floatValue = (breathPhaseState.floatValue + dt * (twoPi / 6.0f) * (1f - elapsedSec / durationSec)) % twoPi
                     }
                 }
             }
-            phaseRad = ((targetPhase % twoPi) + twoPi) % twoPi
-            velocityRadPerSec = 0f
+            phaseState.floatValue = ((targetPhase % twoPi) + twoPi) % twoPi
+            velocityRef[0] = 0f
         }
     }
 
-    val haloPulse = 0.94f + playTransition * (0.065f + 0.055f * sin(breathPhaseRad))
-    return RoundedCoverMotionState(
-        dispersionPhase = phaseRad,
-        haloPulse = haloPulse,
-        playTransition = playTransition,
-        coverScale = coverScale
-    )
+    return remember(phaseState, breathPhaseState, playTransitionState, coverScaleState) {
+        RoundedCoverMotionState(
+            phaseState = phaseState,
+            breathPhaseState = breathPhaseState,
+            playTransitionState = playTransitionState,
+            coverScaleState = coverScaleState
+        )
+    }
 }
 
 /**
@@ -636,18 +666,17 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
     val violetShift = Offset(cos(dispersionPhase + 4.188f) * dispAmp, sin(dispersionPhase + 4.188f) * dispAmp)
 
     val maxSpreadPx = 28.dp.toPx() * haloPulse
-    val shellCount = 7
+    // 精简为 3 阶高光能量守恒色散壳（9 层替代原 21 层大面积圆角 Overdraw，GPU 填充率直降 57%+ 且光学羽化更通透）
+    val shellCount = 3
     val activityBoost = 0.66f + 0.34f * p
 
     for (i in shellCount downTo 1) {
         val t = i.toFloat() / shellCount.toFloat()
         val outset = maxSpreadPx * t
-        // 越靠近封面边缘色散能量越凝聚，向外呈二次方柔和衰减；采用 BlendMode.SrcOver 消除离屏层切换闪烁
-        val shellAlpha = ((1f - t * 0.76f) * (1f - t * 0.76f) * 0.155f * activityBoost).coerceIn(0.010f, 0.20f)
+        val shellAlpha = ((1f - t * 0.68f) * (1f - t * 0.68f) * 0.28f * activityBoost).coerceIn(0.018f, 0.30f)
         val shellSize = Size(w + outset * 2f, h + outset * 2f)
         val shellCorner = CornerRadius(cornerPx + outset, cornerPx + outset)
 
-        // 短波青蓝色散壳
         drawRoundRect(
             color = prismCyan.copy(alpha = shellAlpha),
             topLeft = Offset(-outset + cyanShift.x * t, -outset + cyanShift.y * t),
@@ -655,7 +684,6 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
             cornerRadius = shellCorner,
             blendMode = BlendMode.SrcOver
         )
-        // 长波品红色散壳
         drawRoundRect(
             color = prismMagenta.copy(alpha = shellAlpha * 0.95f),
             topLeft = Offset(-outset + magentaShift.x * t, -outset + magentaShift.y * t),
@@ -663,7 +691,6 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
             cornerRadius = shellCorner,
             blendMode = BlendMode.SrcOver
         )
-        // 中波电光紫色散壳
         drawRoundRect(
             color = prismViolet.copy(alpha = shellAlpha * 0.92f),
             topLeft = Offset(-outset + violetShift.x * t, -outset + violetShift.y * t),
@@ -673,7 +700,7 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
         )
     }
 
-    // 3. 贴合圆角边缘的旋转棱镜光谱色散流光环 (Prismatic Spectral Dispersion Edge Rings)
+    // 3. 贴合圆角边缘的旋转棱镜光谱色散流光环（精简为 2 环高能流光描边）
     val center = Offset(w * 0.5f, h * 0.5f)
     val deg = ((dispersionPhase * 180f / PI.toFloat()) % 360f + 360f) % 360f
     rotate(degrees = deg, pivot = center) {
@@ -688,10 +715,10 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
             1.00f to prismCyan,
             center = center
         )
-        for (ring in 1..4) {
-            val ringOutset = (1.2f + ring * 2.1f).dp.toPx() * haloPulse
-            val ringAlpha = ((0.44f / ring) * activityBoost).coerceIn(0.05f, 0.48f)
-            val strokeW = ((5.2f - ring * 0.9f).coerceAtLeast(1.2f)).dp.toPx()
+        for (ring in 1..2) {
+            val ringOutset = (1.6f + ring * 3.0f).dp.toPx() * haloPulse
+            val ringAlpha = ((0.52f / ring) * activityBoost).coerceIn(0.08f, 0.52f)
+            val strokeW = ((4.8f - ring * 1.4f).coerceAtLeast(1.4f)).dp.toPx()
             drawRoundRect(
                 brush = sweepBrush,
                 topLeft = Offset(-ringOutset, -ringOutset),
@@ -802,17 +829,15 @@ internal fun StaticRoundedSquareCoverView(
         isPlaying = isPlaying,
         songKey = coverUrl
     )
-    val coverScale = resolvedMotionState.coverScale
-    val haloPulse = resolvedMotionState.haloPulse
-    val dispersionPhase = resolvedMotionState.dispersionPhase
-    val playTransition = resolvedMotionState.playTransition
 
+    // 100% 延迟至 graphicsLayer / drawBehind / drawWithContent 绘制阶段读取相位与缩放，120Hz 播放全程 0 次重组
     Box(
         modifier = Modifier
             .size(coverSize)
             .graphicsLayer {
-                scaleX = coverScale
-                scaleY = coverScale
+                val s = resolvedMotionState.coverScale
+                scaleX = s
+                scaleY = s
                 clip = false
             }
             .drawBehind {
@@ -820,10 +845,10 @@ internal fun StaticRoundedSquareCoverView(
                     cornerPx = cornerRadius.toPx(),
                     accentPrimary = accentColor,
                     accentSecondary = secondaryAccentColor,
-                    dispersionPhase = dispersionPhase,
-                    haloPulse = haloPulse,
+                    dispersionPhase = resolvedMotionState.dispersionPhase,
+                    haloPulse = resolvedMotionState.haloPulse,
                     isPlaying = isPlaying,
-                    playTransition = playTransition
+                    playTransition = resolvedMotionState.playTransition
                 )
             }
             .clip(RoundedCornerShape(cornerRadius))
@@ -834,9 +859,9 @@ internal fun StaticRoundedSquareCoverView(
                     cornerPx = cornerRadius.toPx(),
                     accentPrimary = accentColor,
                     accentSecondary = secondaryAccentColor,
-                    dispersionPhase = dispersionPhase,
+                    dispersionPhase = resolvedMotionState.dispersionPhase,
                     isPlaying = isPlaying,
-                    playTransition = playTransition
+                    playTransition = resolvedMotionState.playTransition
                 )
             },
         contentAlignment = Alignment.Center
@@ -846,13 +871,18 @@ internal fun StaticRoundedSquareCoverView(
             animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
             label = "squareCoverArtworkCrossfade"
         ) { activeCoverUrl ->
+            val squareCoverModel = rememberOptimizedAsyncImageModel(
+                rawUrl = activeCoverUrl,
+                sizePx = 640,
+                targetCdnSize = "480"
+            )
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (activeCoverUrl.isNotBlank()) {
+                if (squareCoverModel != null) {
                     AsyncImage(
-                        model = activeCoverUrl,
+                        model = squareCoverModel,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

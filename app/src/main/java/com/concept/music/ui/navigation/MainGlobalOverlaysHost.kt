@@ -101,6 +101,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
     var isGlobalSheetDismissing by overlayState.isGlobalSheetDismissingState
 
+        // 独立轻量预热当前正在播放曲目的高清封面与主色调色板，保证点击迷你条展开全屏播放页零闪烁、零异步取色延迟
+        ActiveSongCoverAndPalettePrewarmEffect(currentSong = currentSong)
+
         // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉（局部隔离 uiState 订阅，避免歌词换句重组整个全局浮层宿主）
         if (showGlobalQueueSheet && !showNowPlaying) {
             GlobalQueueSheetHost(
@@ -283,36 +286,12 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
             }
         ) {
-            val playerUiState by musicPlayerViewModel.uiState.collectAsState()
-            val accountSnapshot by VipManager.accounts.state.collectAsState()
-            val userAvatar = accountSnapshot.profile?.avatarUrl ?: ""
-            CommentsScreen(
-                song = playerUiState.commentTargetSong ?: playerUiState.currentSong,
-                comments = playerUiState.comments,
-                totalCount = playerUiState.commentCount,
-                loading = playerUiState.commentsLoading,
-                currentType = playerUiState.commentType,
-                hasMore = playerUiState.commentsHasMore,
-                currentUserAvatar = userAvatar,
-                currentUserId = accountSnapshot.currentId.orEmpty(),
+            IsolatedCommentsScreenHost(
+                musicPlayerViewModel = musicPlayerViewModel,
                 isBackHandlerEnabled = showCommentsScreen,
                 onBack = {
                     showCommentsScreen = false
                     musicPlayerViewModel.closeCommentsForTargetSong()
-                },
-                onTabSelected = { musicPlayerViewModel.setCommentType(it) },
-                onLoadMore = { musicPlayerViewModel.loadComments(isRefresh = false) },
-                onRefresh = { musicPlayerViewModel.loadComments(isRefresh = true) },
-                onLoadReplies = { musicPlayerViewModel.loadCommentReplies(it) },
-                onSyncReplyCount = { cid, cnt, replies ->
-                    musicPlayerViewModel.syncCommentReplyCount(cid, cnt, replies)
-                },
-                onPostComment = { content, replyId, replyUser, onResult ->
-                    musicPlayerViewModel.postComment(content, replyId, replyUser, onResult)
-                },
-                onLikeComment = { musicPlayerViewModel.likeComment(it) },
-                onDeleteComment = { commentId, tid, onResult ->
-                    musicPlayerViewModel.deleteSongComment(commentId, tid, onResult)
                 }
             )
         }
@@ -732,12 +711,46 @@ internal fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
                                 .precision(coil.size.Precision.INEXACT)
                                 .memoryCacheKey("${thumb150}_s144")
                                 .diskCacheKey(thumb150)
-                                .allowHardware(false)
+                                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                                 .crossfade(false)
                                 .build()
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSongCoverAndPalettePrewarmEffect(currentSong: Song?) {
+    val context = LocalContext.current
+    val coverUrl = currentSong?.coverUrl.orEmpty()
+    LaunchedEffect(coverUrl) {
+        if (coverUrl.isBlank()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val imageLoader = coil.Coil.imageLoader(context)
+            val thumb480 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "480")
+            if (thumb480.isNotEmpty()) {
+                val managedLocal = com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                    .resolveVerifiedManagedCoverFile(context, thumb480)
+                runCatching {
+                    imageLoader.enqueue(
+                        coil.request.ImageRequest.Builder(context)
+                            .data(managedLocal ?: thumb480)
+                            .size(640, 640)
+                            .precision(coil.size.Precision.INEXACT)
+                            .memoryCacheKey("${thumb480}_s640")
+                            .diskCacheKey(thumb480)
+                            .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                            .crossfade(false)
+                            .build()
+                    )
+                }
+            }
+            // 同步将封面动态色板预热至 coverPaletteMemoryCache，确保展开 NowPlayingSheet 首帧零色偏
+            runCatching {
+                com.concept.music.ui.components.extractCoverMeshColors(context, coverUrl)
             }
         }
     }
@@ -912,12 +925,125 @@ private fun IsolatedDesktopLyricHost(
     )
 }
 
+private data class CommentsSheetSlice(
+    val song: Song?,
+    val comments: List<com.concept.music.data.model.SongComment>,
+    val totalCount: Int,
+    val loading: Boolean,
+    val currentType: String,
+    val hasMore: Boolean
+)
+
+@Composable
+private fun IsolatedCommentsScreenHost(
+    musicPlayerViewModel: MusicPlayerViewModel,
+    isBackHandlerEnabled: Boolean,
+    onBack: () -> Unit
+) {
+    // 精准切片评论状态，避免后台歌词/播放进度变化导致整个评论页重组
+    val sliceFlow = remember(musicPlayerViewModel) {
+        musicPlayerViewModel.uiState
+            .map { st ->
+                CommentsSheetSlice(
+                    song = st.commentTargetSong ?: st.currentSong,
+                    comments = st.comments,
+                    totalCount = st.commentCount,
+                    loading = st.commentsLoading,
+                    currentType = st.commentType,
+                    hasMore = st.commentsHasMore
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialSlice = remember(musicPlayerViewModel) {
+        val st = musicPlayerViewModel.uiState.value
+        CommentsSheetSlice(
+            song = st.commentTargetSong ?: st.currentSong,
+            comments = st.comments,
+            totalCount = st.commentCount,
+            loading = st.commentsLoading,
+            currentType = st.commentType,
+            hasMore = st.commentsHasMore
+        )
+    }
+    val slice by sliceFlow.collectAsState(initial = initialSlice)
+    val accountSnapshot by VipManager.accounts.state.collectAsState()
+    val userAvatar = accountSnapshot.profile?.avatarUrl ?: ""
+    CommentsScreen(
+        song = slice.song,
+        comments = slice.comments,
+        totalCount = slice.totalCount,
+        loading = slice.loading,
+        currentType = slice.currentType,
+        hasMore = slice.hasMore,
+        currentUserAvatar = userAvatar,
+        currentUserId = accountSnapshot.currentId.orEmpty(),
+        isBackHandlerEnabled = isBackHandlerEnabled,
+        onBack = onBack,
+        onTabSelected = { musicPlayerViewModel.setCommentType(it) },
+        onLoadMore = { musicPlayerViewModel.loadComments(isRefresh = false) },
+        onRefresh = { musicPlayerViewModel.loadComments(isRefresh = true) },
+        onLoadReplies = { musicPlayerViewModel.loadCommentReplies(it) },
+        onSyncReplyCount = { cid, cnt, replies ->
+            musicPlayerViewModel.syncCommentReplyCount(cid, cnt, replies)
+        },
+        onPostComment = { content, replyId, replyUser, onResult ->
+            musicPlayerViewModel.postComment(content, replyId, replyUser, onResult)
+        },
+        onLikeComment = { musicPlayerViewModel.likeComment(it) },
+        onDeleteComment = { commentId, tid, onResult ->
+            musicPlayerViewModel.deleteSongComment(commentId, tid, onResult)
+        }
+    )
+}
+
+private data class QueueSheetSlice(
+    val playlistQueue: List<Song>,
+    val currentIndex: Int,
+    val recentQueues: List<com.concept.music.ui.viewmodel.SavedPlayQueue>,
+    val activeQueueId: String,
+    val playMode: com.concept.music.ui.viewmodel.PlayMode,
+    val climaxModeEnabled: Boolean,
+    val isPersonalFmQueue: Boolean,
+    val activeQueueSourceKey: String
+)
+
 @Composable
 private fun GlobalQueueSheetHost(
     musicPlayerViewModel: MusicPlayerViewModel,
     onDismiss: () -> Unit
 ) {
-    val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+    // 精准切片队列相关字段，彻底隔绝歌词换行与进度刷新对播放队列抽屉的无效重组
+    val queueSliceFlow = remember(musicPlayerViewModel) {
+        musicPlayerViewModel.uiState
+            .map { st ->
+                QueueSheetSlice(
+                    playlistQueue = st.playlistQueue,
+                    currentIndex = st.currentIndex,
+                    recentQueues = st.recentQueues,
+                    activeQueueId = st.activeQueueId,
+                    playMode = st.playMode,
+                    climaxModeEnabled = st.climaxModeEnabled,
+                    isPersonalFmQueue = st.isPersonalFmQueue,
+                    activeQueueSourceKey = st.activeQueueSourceKey
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialQueueSlice = remember(musicPlayerViewModel) {
+        val st = musicPlayerViewModel.uiState.value
+        QueueSheetSlice(
+            playlistQueue = st.playlistQueue,
+            currentIndex = st.currentIndex,
+            recentQueues = st.recentQueues,
+            activeQueueId = st.activeQueueId,
+            playMode = st.playMode,
+            climaxModeEnabled = st.climaxModeEnabled,
+            isPersonalFmQueue = st.isPersonalFmQueue,
+            activeQueueSourceKey = st.activeQueueSourceKey
+        )
+    }
+    val playerUiState by queueSliceFlow.collectAsState(initial = initialQueueSlice)
     QueueBottomSheet(
         queue = playerUiState.playlistQueue,
         currentIndex = playerUiState.currentIndex,

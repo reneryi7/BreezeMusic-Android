@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -159,6 +160,8 @@ private class SoftBouncePressNode(
     private var pressAnim: Animatable<Float, *>? = null
     private var animJob: Job? = null
     private var cachedLayerPaint: Paint? = null
+    private var cachedRectSize: Size = Size.Unspecified
+    private var cachedLayerRect: Rect = Rect.Zero
 
     override val shouldAutoInvalidate: Boolean get() = false
 
@@ -266,8 +269,12 @@ private class SoftBouncePressNode(
             if (applyAlphaLayer) {
                 val paint = cachedLayerPaint ?: Paint().also { cachedLayerPaint = it }
                 paint.alpha = targetAlpha
+                if (cachedRectSize != size) {
+                    cachedRectSize = size
+                    cachedLayerRect = Rect(Offset.Zero, size)
+                }
                 drawIntoCanvas { canvas ->
-                    canvas.saveLayer(Rect(Offset.Zero, size), paint)
+                    canvas.saveLayer(cachedLayerRect, paint)
                     this@draw.drawContent()
                     canvas.restore()
                 }
@@ -839,33 +846,43 @@ fun ConceptSlidingCategoryTabs(
     val fadeEdgeModifier = if (scrollable) {
         Modifier
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val fadeWidthPx = 20.dp.toPx().coerceAtMost(size.width * 0.25f)
-                if (fadeWidthPx > 1f) {
-                    if (scrollState.canScrollBackward) {
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, Color.Black),
-                                startX = 0f,
-                                endX = fadeWidthPx
-                            ),
-                            topLeft = Offset.Zero,
-                            size = Size(fadeWidthPx, size.height),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                    if (scrollState.canScrollForward) {
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(Color.Black, Color.Transparent),
-                                startX = size.width - fadeWidthPx,
-                                endX = size.width
-                            ),
-                            topLeft = Offset(size.width - fadeWidthPx, 0f),
-                            size = Size(fadeWidthPx, size.height),
-                            blendMode = BlendMode.DstIn
-                        )
+                val leftFadeBrush = if (fadeWidthPx > 1f) {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startX = 0f,
+                        endX = fadeWidthPx
+                    )
+                } else null
+                val rightFadeBrush = if (fadeWidthPx > 1f) {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startX = size.width - fadeWidthPx,
+                        endX = size.width
+                    )
+                } else null
+                val fadeSize = Size(fadeWidthPx, size.height)
+                val rightTopLeft = Offset(size.width - fadeWidthPx, 0f)
+                onDrawWithContent {
+                    drawContent()
+                    if (fadeWidthPx > 1f) {
+                        if (leftFadeBrush != null && scrollState.canScrollBackward) {
+                            drawRect(
+                                brush = leftFadeBrush,
+                                topLeft = Offset.Zero,
+                                size = fadeSize,
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                        if (rightFadeBrush != null && scrollState.canScrollForward) {
+                            drawRect(
+                                brush = rightFadeBrush,
+                                topLeft = rightTopLeft,
+                                size = fadeSize,
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
                     }
                 }
             }
@@ -1070,14 +1087,15 @@ fun ConceptFluidRefreshIcon(
     spinTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
+    val isLifecycleStarted = rememberIsLifecycleStarted()
     var spinTurns by remember { mutableIntStateOf(0) }
     LaunchedEffect(spinTrigger) {
         if (spinTrigger > 0) {
             spinTurns += 1
         }
     }
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) {
+    LaunchedEffect(isRefreshing, isLifecycleStarted) {
+        if (isRefreshing && isLifecycleStarted) {
             while (true) {
                 spinTurns += 1
                 kotlinx.coroutines.delay(650L)
@@ -1090,57 +1108,58 @@ fun ConceptFluidRefreshIcon(
         label = "conceptFluidRefreshSpin"
     )
 
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokeW = (w * 0.115f).coerceAtLeast(2.2f)
-        val pad = strokeW * 1.35f
-        val arcSize = Size(w - pad * 2f, h - pad * 2f)
-        val topLeft = Offset(pad, pad)
-        val radius = arcSize.width / 2f
-        val center = Offset(w / 2f, h / 2f)
-
-        rotate(degrees = animatedSpinState.value, pivot = center) {
-            // 上半圆润流线弧 (22° -> 158°)
-            drawArc(
-                color = tint,
-                startAngle = 22f,
-                sweepAngle = 136f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeW, cap = StrokeCap.Round)
-            )
-            // 下半圆润流线弧 (202° -> 338°)
-            drawArc(
-                color = tint,
-                startAngle = 202f,
-                sweepAngle = 136f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeW, cap = StrokeCap.Round)
-            )
-
-            // 绘制两个对称的圆润箭头翼
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val strokeW = (w * 0.115f).coerceAtLeast(2.2f)
+            val pad = strokeW * 1.35f
+            val arcSize = Size(w - pad * 2f, h - pad * 2f)
+            val topLeft = Offset(pad, pad)
+            val radius = arcSize.width / 2f
+            val center = Offset(w / 2f, h / 2f)
+            val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
+            val arrowStroke = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             val arrowLen = strokeW * 1.55f
-            listOf(158f, 338f).forEach { endAngleDeg ->
-                val rad = endAngleDeg * (PI.toFloat() / 180f)
-                val tipX = center.x + radius * cos(rad)
-                val tipY = center.y + radius * sin(rad)
-                val wing1Rad = (endAngleDeg - 142f) * (PI.toFloat() / 180f)
-                val wing2Rad = (endAngleDeg - 42f) * (PI.toFloat() / 180f)
-                val path = Path().apply {
+            val arrowPath = Path().apply {
+                for (endAngleDeg in floatArrayOf(158f, 338f)) {
+                    val rad = endAngleDeg * (PI.toFloat() / 180f)
+                    val tipX = center.x + radius * cos(rad)
+                    val tipY = center.y + radius * sin(rad)
+                    val wing1Rad = (endAngleDeg - 142f) * (PI.toFloat() / 180f)
+                    val wing2Rad = (endAngleDeg - 42f) * (PI.toFloat() / 180f)
                     moveTo(tipX + arrowLen * cos(wing1Rad), tipY + arrowLen * sin(wing1Rad))
                     lineTo(tipX, tipY)
                     lineTo(tipX + arrowLen * cos(wing2Rad), tipY + arrowLen * sin(wing2Rad))
                 }
-                drawPath(
-                    path = path,
-                    color = tint,
-                    style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
+            }
+            onDrawBehind {
+                rotate(degrees = animatedSpinState.value, pivot = center) {
+                    drawArc(
+                        color = tint,
+                        startAngle = 22f,
+                        sweepAngle = 136f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = arcStroke
+                    )
+                    drawArc(
+                        color = tint,
+                        startAngle = 202f,
+                        sweepAngle = 136f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = arcStroke
+                    )
+                    drawPath(
+                        path = arrowPath,
+                        color = tint,
+                        style = arrowStroke
+                    )
+                }
             }
         }
-    }
+    )
 }

@@ -615,10 +615,15 @@ fun NowPlayingSheet(
         activeAndVisible = isPlayerRenderActive && !showLyricView && !effectiveLandscape && coverStyle == CoverStyle.SQUARE
     )
 
-    // 封面智能动态流光取色（支持主色、副色、第三极光点缀色三色提取）
+    // 封面智能动态流光取色（支持主色、副色、第三极光点缀色三色提取）：
+    // 优先 0ms 同步命中内存取色缓存，消除打开播放页或回放已听曲目时的 850ms 全树色彩渐变风暴
     var extractedPalette by remember {
+        val prewarmed = song.coverUrl.takeIf { it.isNotBlank() }?.let { url ->
+            coverPaletteMemoryCache[url]
+                ?: coverPaletteMemoryCache[normalizeKugouThumbUrl(url, "150")]
+        }
         mutableStateOf(
-            CoverExtractedPalette(
+            prewarmed ?: CoverExtractedPalette(
                 meshPrimary = Color(0xFF0E1A2F),
                 meshSecondary = Color(0xFF13233F),
                 meshTertiary = Color(0xFF191B38),
@@ -630,11 +635,17 @@ fun NowPlayingSheet(
     }
     LaunchedEffect(song.id, song.coverUrl) {
         if (song.coverUrl.isNotBlank()) {
-            val palette = withContext(Dispatchers.IO) {
-                extractCoverMeshColors(context, song.coverUrl)
-            }
-            if (palette != null) {
-                extractedPalette = palette
+            val cached = coverPaletteMemoryCache[song.coverUrl]
+                ?: coverPaletteMemoryCache[normalizeKugouThumbUrl(song.coverUrl, "150")]
+            if (cached != null) {
+                extractedPalette = cached
+            } else {
+                val palette = withContext(Dispatchers.IO) {
+                    extractCoverMeshColors(context, song.coverUrl)
+                }
+                if (palette != null) {
+                    extractedPalette = palette
+                }
             }
         } else {
             extractedPalette = CoverExtractedPalette(
@@ -649,46 +660,44 @@ fun NowPlayingSheet(
     }
     val meshColorPrimary by animateColorAsState(
         targetValue = extractedPalette.meshPrimary,
-        animationSpec = tween(durationMillis = 850),
+        animationSpec = tween(durationMillis = 520),
         label = "meshPrimary"
     )
     val meshColorSecondary by animateColorAsState(
         targetValue = extractedPalette.meshSecondary,
-        animationSpec = tween(durationMillis = 850),
+        animationSpec = tween(durationMillis = 520),
         label = "meshSecondary"
     )
     val meshColorTertiary by animateColorAsState(
         targetValue = extractedPalette.meshTertiary,
-        animationSpec = tween(durationMillis = 850),
+        animationSpec = tween(durationMillis = 520),
         label = "meshTertiary"
     )
     val activeAccentColor by animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "activeAccentColor"
     )
     val activeSecondaryAccent by animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "activeSecondaryAccent"
     )
     val activeTertiaryAccent by animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "activeTertiaryAccent"
     )
 
-    // 将播放页当前实时计算的封面随动可读高亮色（受 dynamicCoverAccentEnabled 统一约束）同步至桌面歌词
-    val syncedDesktopPrimary = remember(activeAccentColor) {
-        activeAccentColor.readableOnDarkSurface(minLuminance = 0.46f)
-    }
-    val syncedDesktopSecondary = remember(activeSecondaryAccent) {
-        activeSecondaryAccent.readableOnDarkSurface(minLuminance = 0.50f)
-    }
-    LaunchedEffect(syncedDesktopPrimary, syncedDesktopSecondary, song.coverUrl, dynamicCoverAccentEnabled) {
+    // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 animateColorAsState 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
+    LaunchedEffect(extractedPalette, song.coverUrl, dynamicCoverAccentEnabled) {
+        val targetPrimary = (if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary)
+            .readableOnDarkSurface(minLuminance = 0.46f)
+        val targetSecondary = (if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent)
+            .readableOnDarkSurface(minLuminance = 0.50f)
         SystemLyricBridge.updateDynamicCoverColors(
-            primaryHex = syncedDesktopPrimary.toArgb().toLong() and 0xFFFFFFFFL,
-            secondaryHex = syncedDesktopSecondary.toArgb().toLong() and 0xFFFFFFFFL,
+            primaryHex = targetPrimary.toArgb().toLong() and 0xFFFFFFFFL,
+            secondaryHex = targetSecondary.toArgb().toLong() and 0xFFFFFFFFL,
             coverUrl = song.coverUrl
         )
     }

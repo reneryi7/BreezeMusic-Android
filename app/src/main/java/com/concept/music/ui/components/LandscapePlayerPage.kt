@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -63,6 +64,7 @@ import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.applyQuantizedSymmetricalBlur
 import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -211,18 +213,15 @@ internal fun LandscapePlayerPage(
         Color(lyricHighlightTheme.secondaryHex)
     }
 
-    // 横屏圆角封面边缘色散光晕与流光框连续相位动画（严格受 isRenderActive 门控，黑胶模式或离页/遮挡/熄屏零开销）
+    // 横屏圆角封面边缘色散光晕与流光框连续相位动画（100% 延迟至 graphicsLayer/drawBehind 读取，消除 120Hz 整屏重组）
     val isUsingRoundedLandscapeCover = !(isTabletLandscape && coverStyle == CoverStyle.VINYL)
     val coverMotionState = rememberRoundedCoverMotionState(
         isPlaying = isPlaying,
         songKey = song.id.ifBlank { song.coverUrl },
         activeAndVisible = isRenderActive && isUsingRoundedLandscapeCover
     )
-    val haloBreath = coverMotionState.haloPulse
-    val dispersionPhase = coverMotionState.dispersionPhase
-    val playTransition = coverMotionState.playTransition
 
-    val coverPlayScale by animateFloatAsState(
+    val coverPlayScaleState = animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.92f,
         animationSpec = ConceptMotion.gentleBounceSpring(),
         label = "landscapeCoverPlayScale"
@@ -245,7 +244,7 @@ internal fun LandscapePlayerPage(
             // =========================================================================
             // 左区 (weight 0.46f)：大尺寸主角封面 + 底部沉降式统一控播舞台
             // =========================================================================
-            val favBurstScale by animateFloatAsState(
+            val favBurstScaleState = animateFloatAsState(
                 targetValue = if (isFavorite) 1.14f else 1.0f,
                 animationSpec = ConceptMotion.expressiveSpring(),
                 label = "landCoverFavScale"
@@ -393,11 +392,14 @@ internal fun LandscapePlayerPage(
                                 modifier = Modifier
                                     .size(coverSide)
                                     .graphicsLayer {
-                                        val tilt = sin(dispersionPhase) * (0.55f + 1.05f * playTransition)
+                                        val phase = coverMotionState.dispersionPhase
+                                        val pt = coverMotionState.playTransition
+                                        val tilt = sin(phase) * (0.55f + 1.05f * pt)
+                                        val cScale = coverPlayScaleState.value
                                         rotationY = tilt
                                         rotationX = -tilt * 0.50f
-                                        scaleX = coverPlayScale
-                                        scaleY = coverPlayScale
+                                        scaleX = cScale
+                                        scaleY = cScale
                                         cameraDistance = 14f * density
                                         clip = false
                                     }
@@ -406,10 +408,10 @@ internal fun LandscapePlayerPage(
                                             cornerPx = cornerRadiusDp.toPx(),
                                             accentPrimary = accentPrimary,
                                             accentSecondary = accentSecondary,
-                                            dispersionPhase = dispersionPhase,
-                                            haloPulse = haloBreath,
+                                            dispersionPhase = coverMotionState.dispersionPhase,
+                                            haloPulse = coverMotionState.haloPulse,
                                             isPlaying = isPlaying,
-                                            playTransition = playTransition
+                                            playTransition = coverMotionState.playTransition
                                         )
                                     }
                                     .clip(RoundedCornerShape(cornerRadiusDp))
@@ -420,9 +422,9 @@ internal fun LandscapePlayerPage(
                                             cornerPx = cornerRadiusDp.toPx(),
                                             accentPrimary = accentPrimary,
                                             accentSecondary = accentSecondary,
-                                            dispersionPhase = dispersionPhase,
+                                            dispersionPhase = coverMotionState.dispersionPhase,
                                             isPlaying = isPlaying,
-                                            playTransition = playTransition
+                                            playTransition = coverMotionState.playTransition
                                         )
                                     },
                                 contentAlignment = Alignment.Center
@@ -432,13 +434,18 @@ internal fun LandscapePlayerPage(
                                     animationSpec = tween(durationMillis = 320, easing = ConceptMotion.EmphasizedDecelerate),
                                     label = "landscapeCoverCrossfade"
                                 ) { activeCoverUrl ->
+                                    val landCoverModel = rememberOptimizedAsyncImageModel(
+                                        rawUrl = activeCoverUrl,
+                                        sizePx = 640,
+                                        targetCdnSize = "480"
+                                    )
                                     Box(
                                         modifier = Modifier.fillMaxSize(),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (activeCoverUrl.isNotBlank()) {
+                                        if (landCoverModel != null) {
                                             AsyncImage(
-                                                model = activeCoverUrl,
+                                                model = landCoverModel,
                                                 contentDescription = song.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -470,8 +477,9 @@ internal fun LandscapePlayerPage(
                                         .size(42.dp)
                                         .clip(CircleShape)
                                         .graphicsLayer {
-                                            scaleX = favBurstScale
-                                            scaleY = favBurstScale
+                                            val fbs = favBurstScaleState.value
+                                            scaleX = fbs
+                                            scaleY = fbs
                                         }
                                         .softClickable(pressScale = 0.82f, onClick = onToggleFavorite),
                                     contentAlignment = Alignment.Center
@@ -679,6 +687,7 @@ internal fun LandscapePlayerPage(
 
                     val scrubTimelineIndex by remember(timeline.items) {
                         derivedStateOf {
+                            if (!isUserScrubbing) return@derivedStateOf -1
                             val layoutInfo = listState.layoutInfo
                             val visibleItems = layoutInfo.visibleItemsInfo
                             if (visibleItems.isEmpty()) {
@@ -714,30 +723,35 @@ internal fun LandscapePlayerPage(
                             .graphicsLayer {
                                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                             }
-                            .drawWithContent {
-                                drawContent()
+                            .drawWithCache {
                                 val fadeH = (size.height * 0.14f).coerceIn(24.dp.toPx(), 64.dp.toPx())
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        1.0f to Color.Black,
-                                        startY = 0f,
-                                        endY = fadeH
-                                    ),
-                                    size = Size(size.width, fadeH),
-                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                val topFadeBrush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    1.0f to Color.Black,
+                                    startY = 0f,
+                                    endY = fadeH
                                 )
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0.0f to Color.Black,
-                                        1.0f to Color.Transparent,
-                                        startY = (size.height - fadeH).coerceAtLeast(0f),
-                                        endY = size.height
-                                    ),
-                                    topLeft = Offset(0f, (size.height - fadeH).coerceAtLeast(0f)),
-                                    size = Size(size.width, fadeH),
-                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                val bottomStartY = (size.height - fadeH).coerceAtLeast(0f)
+                                val bottomFadeBrush = Brush.verticalGradient(
+                                    0.0f to Color.Black,
+                                    1.0f to Color.Transparent,
+                                    startY = bottomStartY,
+                                    endY = size.height
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = topFadeBrush,
+                                        size = Size(size.width, fadeH),
+                                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                    )
+                                    drawRect(
+                                        brush = bottomFadeBrush,
+                                        topLeft = Offset(0f, bottomStartY),
+                                        size = Size(size.width, fadeH),
+                                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                    )
+                                }
                             },
                         contentPadding = PaddingValues(vertical = dynamicVerticalPadDp),
                         horizontalAlignment = alignLayout.columnAlignment
@@ -763,7 +777,10 @@ internal fun LandscapePlayerPage(
                                     isScrubTarget -> 1.0f
                                     else -> (0.93f - distance * 0.022f).coerceAtLeast(0.86f)
                                 },
-                                animationSpec = ConceptMotion.spatialPageSpring(),
+                                animationSpec = ConceptMotion.spatialPageSpring(
+                                    visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                ),
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
                                 label = "landLyricScale"
                             )
                             val targetDepthBlurVal = if (lyricBlurEnabled && !isUserScrubbing && !isCurrent) {
@@ -773,7 +790,7 @@ internal fun LandscapePlayerPage(
                                     else -> 2.40f * lyricBlurIntensity
                                 }.coerceIn(0f, 5f)
                             } else 0f
-                            val depthBlurVal by animateFloatAsState(
+                            val depthBlurState = animateFloatAsState(
                                 targetValue = targetDepthBlurVal,
                                 animationSpec = tween(durationMillis = 360, easing = ConceptMotion.LyricSmoothScrollEasing),
                                 label = "landLyricDepthBlur"
@@ -785,16 +802,16 @@ internal fun LandscapePlayerPage(
                                 distance == 2 -> 0.34f
                                 else -> 0.16f
                             }
-                            val distanceAlpha by animateFloatAsState(
+                            val distanceAlphaState = animateFloatAsState(
                                 targetValue = targetDistanceAlpha,
                                 animationSpec = tween(durationMillis = 360, easing = ConceptMotion.LyricSmoothScrollEasing),
                                 label = "landLyricDistanceAlpha"
                             )
-                            val fallbackBlurShadow = if (!supportsHardwareBlur && depthBlurVal >= 0.05f) {
+                            val fallbackBlurShadow = if (!supportsHardwareBlur && targetDepthBlurVal >= 0.05f) {
                                 Shadow(
-                                    color = Color.White.copy(alpha = (distanceAlpha * 0.65f).coerceIn(0.08f, 0.45f)),
+                                    color = Color.White.copy(alpha = 0.65f),
                                     offset = Offset.Zero,
-                                    blurRadius = (depthBlurVal * 4.2f).coerceIn(2f, 18f)
+                                    blurRadius = (targetDepthBlurVal * 4.2f).coerceIn(2f, 18f)
                                 )
                             } else null
 
@@ -805,13 +822,12 @@ internal fun LandscapePlayerPage(
                                         val s = lineScaleState.value
                                         scaleX = s
                                         scaleY = s
+                                        alpha = if (isCurrent) 1f else distanceAlphaState.value
                                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(alignLayout.transformOriginX, 0.5f)
+                                        if (supportsHardwareBlur) {
+                                            applyQuantizedSymmetricalBlur(depthBlurState.value)
+                                        }
                                     }
-                                    .then(
-                                        if (supportsHardwareBlur && depthBlurVal >= 0.05f) {
-                                            Modifier.blur(depthBlurVal.dp)
-                                        } else Modifier
-                                    )
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         if (isScrubTarget) activePrimaryColor.copy(alpha = 0.10f) else Color.Transparent
@@ -841,7 +857,7 @@ internal fun LandscapePlayerPage(
                                             isRenderActive = isRenderActive,
                                             lyricPositionProvider = lyricPositionProvider,
                                             lyricFontSize = effectiveLyricFontSize,
-                                            distanceAlpha = distanceAlpha,
+                                            distanceAlpha = if (isCurrent) 1f else 0.85f,
                                             activePrimaryColor = activePrimaryColor,
                                             activeSecondaryColor = activeSecondaryColor,
                                             horizontalAlignment = alignLayout.columnAlignment
@@ -863,7 +879,7 @@ internal fun LandscapePlayerPage(
                                                         color = when {
                                                             isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
                                                             fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White.copy(alpha = (distanceAlpha * 0.68f).coerceIn(0.12f, 0.55f))
+                                                            else -> Color.White.copy(alpha = 0.72f)
                                                         },
                                                         fontSize = phoneticFontSize.sp,
                                                         lineHeight = (phoneticFontSize * 1.38f).sp,
@@ -895,7 +911,7 @@ internal fun LandscapePlayerPage(
                                                         color = when {
                                                             isCurrent -> activePrimaryColor
                                                             fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White.copy(alpha = distanceAlpha)
+                                                            else -> Color.White
                                                         },
                                                         fontSize = effectiveLyricFontSize.sp,
                                                         lineHeight = (effectiveLyricFontSize + 8f).sp,
@@ -916,7 +932,7 @@ internal fun LandscapePlayerPage(
                                                         color = when {
                                                             isCurrent -> activePrimaryColor.copy(alpha = 0.88f)
                                                             fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White.copy(alpha = (distanceAlpha * 0.78f).coerceIn(0.14f, 0.58f))
+                                                            else -> Color.White.copy(alpha = 0.82f)
                                                         },
                                                         fontSize = transFontSize.sp,
                                                         lineHeight = (transFontSize * 1.42f).sp,

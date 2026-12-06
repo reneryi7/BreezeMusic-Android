@@ -208,6 +208,31 @@ private val directionalBlurEffectCache = object : LinkedHashMap<Int, RenderEffec
 }
 
 /**
+ * 120Hz RenderNode 硬件加速各向同性量化模糊（专供独立/横屏歌词页景深虚化）：
+ * - 以 0.5px 量化粒度复用全局 64 项 LRU `RenderEffect` 缓存，彻底消灭 120Hz 换句期间
+ *   8–14 行歌词每帧重建 `Modifier.blur()` JNI 对象的 GPU/CPU 抖动；
+ * - 半径 <= 0.45px 时立即归零 `renderEffect = null`，保障激活行 100% 锐利且零离屏模糊开销。
+ */
+internal fun GraphicsLayerScope.applyQuantizedSymmetricalBlur(blurDp: Float) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val radiusPx = (blurDp * density).coerceIn(0f, 24f)
+        if (radiusPx > 0.45f) {
+            val q = kotlin.math.round(radiusPx.coerceAtLeast(0.5f) * 2f).toInt()
+            val key = (q shl 8) or q
+            renderEffect = synchronized(directionalBlurEffectLock) {
+                directionalBlurEffectCache[key] ?: AndroidRenderEffect.createBlurEffect(
+                    q * 0.5f,
+                    q * 0.5f,
+                    Shader.TileMode.CLAMP
+                ).asComposeRenderEffect().also { directionalBlurEffectCache[key] = it }
+            }
+        } else {
+            renderEffect = null
+        }
+    }
+}
+
+/**
  * 120Hz RenderNode 硬件加速方向性动态虚化 (Directional Motion Blur)：
  * - 仅在运动过渡途中 (`blurX > 0.45f || blurY > 0.45f`) 挂载 GPU RenderEffect；
  * - 动画静止后立即恢复 `renderEffect = null`，确保常规浏览时 0 离屏模糊开销。
@@ -311,7 +336,8 @@ fun ConceptAnimatedOverlaySheet(
             visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
         )
     }
-    var panelHeightPx by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    // 使用非 Snapshot 普通数组槽位保存测量高度，严禁在 graphicsLayer 绘制阶段写 Snapshot State 触发二次失效
+    val panelHeightPxRef = remember { FloatArray(1) }
     var isDismissing by remember { mutableStateOf(false) }
 
     val triggerAnimatedDismiss: () -> Unit = remember(scope, onDismiss, onDismissStart, isLandscape, reducedMotion) {
@@ -402,7 +428,7 @@ fun ConceptAnimatedOverlaySheet(
                         onDismissStart()
                         scope.launch {
                             // 将当前拖拽位移折算回单一路 progress，平滑衔接离屏（彻底消除双倍位移冲出与遮罩脱节）
-                            val effectiveH = panelHeightPx.takeIf { it > 80f } ?: 1200f
+                            val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
                             val remainingProgress = (progress.value.coerceIn(0f, 1f) - (dragOffsetY.value / effectiveH))
                                 .coerceIn(0.02f, 1f)
                             progress.snapTo(remainingProgress)
@@ -461,7 +487,7 @@ fun ConceptAnimatedOverlaySheet(
                 .fillMaxSize()
                 .graphicsLayer {
                     val p = progress.value.coerceIn(0f, 1f)
-                    val effectiveH = panelHeightPx.takeIf { it > 80f } ?: 1200f
+                    val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
                     val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f)
                     alpha = (p * (1f - dragDecay)).coerceIn(0f, 1f)
                 }
@@ -480,7 +506,7 @@ fun ConceptAnimatedOverlaySheet(
                 val clampedP = progress.value.coerceIn(0f, 1f)
                 val positiveDragY = dragOffsetY.value.coerceAtLeast(0f)
                 if (size.height > 80f) {
-                    panelHeightPx = size.height
+                    panelHeightPxRef[0] = size.height
                 }
                 if (isLandscape) {
                     val s = if (reducedMotion) 1f else (0.94f + 0.06f * clampedP)
