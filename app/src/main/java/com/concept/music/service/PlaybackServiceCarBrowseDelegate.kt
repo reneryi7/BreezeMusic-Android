@@ -5,8 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Rating
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
@@ -45,8 +47,11 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
             isSelfOrSystem -> {
                 val availableSessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                     .buildUpon()
+                    .add(PlaybackService.SESSION_COMMAND_TOGGLE_FAVORITE)
+                    .add(PlaybackService.SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK)
                     .add(PlaybackService.SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC)
                     .add(PlaybackService.SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC_LOCK)
+                    .add(SessionCommand(SessionCommand.COMMAND_CODE_SESSION_SET_RATING))
                     .build()
                 MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
@@ -337,6 +342,41 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         return future
     }
 
+    override fun onSetRating(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        rating: Rating
+    ): ListenableFuture<SessionResult> {
+        return handleExternalHeartRating(controller, rating)
+    }
+
+    override fun onSetRating(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        mediaId: String,
+        rating: Rating
+    ): ListenableFuture<SessionResult> {
+        return handleExternalHeartRating(controller, rating)
+    }
+
+    private fun handleExternalHeartRating(
+        controller: MediaSession.ControllerInfo,
+        rating: Rating
+    ): ListenableFuture<SessionResult> {
+        if (!isVerifiedSystemOrSelfController(controller) && !isVerifiedCarHostController(controller)) {
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+        }
+        if (rating is HeartRating) {
+            val desired = if (rating.isRated) rating.isHeart else null
+            PlaybackCoordinator.handleToggleFavoriteFromMediaControl(
+                context = applicationContext,
+                desiredFavorite = desired
+            )
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+    }
+
     override fun onCustomCommand(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
@@ -347,6 +387,18 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
         }
         when (customCommand.customAction) {
+            PlaybackService.ACTION_CUSTOM_TOGGLE_FAVORITE -> {
+                PlaybackCoordinator.handleToggleFavoriteFromMediaControl(applicationContext)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            PlaybackService.ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK -> {
+                SystemLyricBridge.handleNotificationDesktopLyricOrUnlock(applicationContext)
+                refreshMediaSessionCustomLayoutInternal()
+                if (SystemLyricBridge.state.value.floatingCapsuleEnabled && exoPlayer.isPlaying) {
+                    onStartDesktopLyricTicker()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
             PlaybackService.ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC -> {
                 SystemLyricBridge.handleNotificationToggleDesktopLyric(applicationContext)
                 refreshMediaSessionCustomLayoutInternal()

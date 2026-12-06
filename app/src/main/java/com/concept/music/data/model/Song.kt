@@ -109,7 +109,8 @@ data class Song(
     val isOriginal: Boolean = false,
     val isLegacyCopyright: Boolean = false,
     val heatLevel: Int = 0,
-    val ownerCount: Int = 0
+    val ownerCount: Int = 0,
+    val language: String = ""
 ) {
     val hasCopyright: Boolean
         get() = !copyrightUnavailable
@@ -247,6 +248,7 @@ data class Song(
             (localFolderName as String?) != null &&
             (localFormat as String?) != null &&
             (localLyricUri as String?) != null &&
+            (language as String?) != null &&
             heatLevel >= 0 &&
             ownerCount >= 0
         ) {
@@ -316,7 +318,8 @@ data class Song(
             isOriginal = isOriginal,
             isLegacyCopyright = isLegacyCopyright,
             heatLevel = heatLevel.coerceAtLeast(0),
-            ownerCount = ownerCount.coerceAtLeast(0)
+            ownerCount = ownerCount.coerceAtLeast(0),
+            language = (language as String?) ?: ""
         )
         }
 }

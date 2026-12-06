@@ -55,6 +55,9 @@ object ConceptMusicWidgetUpdater {
         durationMs: Long? = null,
         clearLyrics: Boolean = false
     ) {
+        if (isFavorite != null) {
+            PlaybackCoordinator.updateCurrentSongFavoriteState(isFavorite)
+        }
         BreezeWidgetManager.updateFromSong(
             context = context,
             song = song,
@@ -80,6 +83,9 @@ object ConceptMusicWidgetUpdater {
         isFavorite: Boolean? = null,
         playMode: PlayMode? = null
     ) {
+        if (isFavorite != null) {
+            PlaybackCoordinator.updateCurrentSongFavoriteState(isFavorite)
+        }
         BreezeWidgetManager.updatePartialState(
             context = context,
             songTitle = songTitle,

@@ -340,6 +340,35 @@ object PlaybackCoordinator {
     var onSkipToNextDelegate: (() -> Boolean)? = null
 
     @Volatile
+    var currentSongFavoriteSnapshot: Boolean = false
+
+    @Volatile
+    var onToggleFavoriteDelegate: ((desiredFavorite: Boolean?) -> Unit)? = null
+
+    fun updateCurrentSongFavoriteState(isFavorite: Boolean) {
+        if (currentSongFavoriteSnapshot == isFavorite) return
+        currentSongFavoriteSnapshot = isFavorite
+        PlaybackService.refreshMediaNotificationCustomLayout()
+        PlaybackService.notifyFavoriteMetadataUpdated()
+    }
+
+    /**
+     * 供系统媒体通知栏、锁屏卡片、控制中心、ColorOS 流体云/各家灵动岛及桌面小组件统一调用的收藏切换入口：
+     * - App 前台存活时委托至 `LibraryViewModel.toggleFavorite`，实现播放页红心/歌单/小组件/通知栏全端零延迟联动；
+     * - App 纯后台（Activity 已销毁）时自动回退至后台直连云端「我喜欢」歌单同步通道。
+     */
+    fun handleToggleFavoriteFromMediaControl(context: Context, desiredFavorite: Boolean? = null) {
+        val delegate = onToggleFavoriteDelegate
+        if (delegate != null) {
+            mainScope.launch(Dispatchers.Main.immediate) {
+                runCatching { delegate(desiredFavorite) }
+            }
+            return
+        }
+        handleToggleFavoriteFromWidget(context, desiredFavorite)
+    }
+
+    @Volatile
     var onExternalCarSongSelectedDelegate: ((resolvedSong: Song, queue: List<Song>, index: Int, isPersonalFm: Boolean) -> Unit)? = null
 
     fun adoptCarSelectedSongInBackground(
@@ -828,9 +857,9 @@ object PlaybackCoordinator {
     }
 
     /**
-     * 后台桌面小组件红心喜欢/取消喜欢兜底通道（当 App UI 未在前台时直接与云端「我喜欢」歌单同步）
+     * 后台桌面小组件 / 系统媒体通知栏红心喜欢/取消喜欢兜底通道（当 App UI 未在前台时直接与云端「我喜欢」歌单同步）
      */
-    fun handleToggleFavoriteFromWidget(context: Context) {
+    fun handleToggleFavoriteFromWidget(context: Context, desiredFavorite: Boolean? = null) {
         val appCtx = context.applicationContext
         mainScope.launch(Dispatchers.IO) {
             runCatching {
@@ -838,14 +867,22 @@ object PlaybackCoordinator {
                 val targetSong = SystemLyricBridge.currentSongSnapshot
                     ?: cachedQueue.getOrNull(cachedIndex)
                     ?: return@launch
-                val uid = VipManager.accounts.state.value.currentId ?: return@launch
-                if (VipManager.accounts.state.value.auth != com.concept.music.data.kugou.AuthState.READY) {
+                val uid = VipManager.accounts.state.value.currentId
+                if (uid.isNullOrBlank() || VipManager.accounts.state.value.auth != com.concept.music.data.kugou.AuthState.READY) {
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(appCtx, "请先登录酷狗账号", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                     return@launch
                 }
                 val likedPl = VipManager.music.userPlaylists().firstOrNull { it.isLiked } ?: return@launch
                 if (likedPl.listId <= 0L) return@launch
                 val cachedLiked = VipManager.discoverCache.getLikedSongs(uid)
                 val currentlyLiked = cachedLiked.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) }
+                if (desiredFavorite != null && currentlyLiked == desiredFavorite) {
+                    updateCurrentSongFavoriteState(currentlyLiked)
+                    ConceptMusicWidgetUpdater.updateState(appCtx, isFavorite = currentlyLiked)
+                    return@launch
+                }
                 if (currentlyLiked) {
                     val matched = cachedLiked.firstOrNull { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } ?: targetSong
                     val ok = runCatching { VipManager.music.removeSongFromPlaylist(likedPl.listId, matched) }.getOrDefault(false)
@@ -853,6 +890,10 @@ object PlaybackCoordinator {
                         val updated = cachedLiked.filterNot { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) }
                         VipManager.discoverCache.saveLikedSongs(uid, updated)
                         ConceptMusicWidgetUpdater.updateState(appCtx, isFavorite = false)
+                        updateCurrentSongFavoriteState(false)
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(appCtx, "已从「我喜欢的音乐」中移除", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 } else {
                     val ok = runCatching { VipManager.music.addSongToPlaylist(likedPl.listId, targetSong) }.getOrDefault(false)
@@ -860,6 +901,10 @@ object PlaybackCoordinator {
                         val added = targetSong.copy(isFavorite = true)
                         VipManager.discoverCache.saveLikedSongs(uid, listOf(added) + cachedLiked)
                         ConceptMusicWidgetUpdater.updateState(appCtx, isFavorite = true)
+                        updateCurrentSongFavoriteState(true)
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(appCtx, "已添加到「我喜欢的音乐」", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }

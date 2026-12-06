@@ -122,13 +122,25 @@ fun RadioScreen(
     }
 
     var selectedCategory by remember { mutableStateOf("全部") }
+    var showAllInAllTab by remember { mutableStateOf(false) }
     val categories = remember(fmChannels) {
-        (listOf("全部") + fmChannels.map { it.category.ifBlank { "推荐电台" } }.distinct()).take(5)
+        val rawCats = fmChannels.map { it.category.ifBlank { "热门推荐" } }.distinct()
+        val ordered = com.concept.music.data.kugou.FM_CATEGORY_DISPLAY_ORDER.filter { it in rawCats } +
+            rawCats.filterNot { it in com.concept.music.data.kugou.FM_CATEGORY_DISPLAY_ORDER }
+        listOf("全部") + ordered
     }
     val filteredStations = remember(fmChannels, selectedCategory) {
         if (selectedCategory == "全部") fmChannels
-        else fmChannels.filter { (it.category.ifBlank { "推荐电台" }) == selectedCategory }
+        else fmChannels.filter { (it.category.ifBlank { "热门推荐" }) == selectedCategory }
     }
+    val visiblePlazaStations = remember(filteredStations, selectedCategory, showAllInAllTab) {
+        if (selectedCategory == "全部" && !showAllInAllTab && filteredStations.size > 16) {
+            filteredStations.take(16)
+        } else {
+            filteredStations
+        }
+    }
+    val hiddenInAllTabCount = (filteredStations.size - visiblePlazaStations.size).coerceAtLeast(0)
 
     var showAllStationsGrid by remember(initialChannelId) {
         mutableStateOf(initialChannelId == "all")
@@ -344,7 +356,7 @@ fun RadioScreen(
             val stationRowL2Mod = radioL2SwipeController
                 .l2ContentVisualModifier(radioReducedMotion)
                 .then(radioCategorySwitchMod)
-            val stationRows = remember(filteredStations) { filteredStations.chunked(2) }
+            val stationRows = remember(visiblePlazaStations) { visiblePlazaStations.chunked(2) }
             val displayedRadioSongs by rememberProgressiveSongList(
                 sourceSongs = stationSongs,
                 listState = radioListState,
@@ -729,6 +741,40 @@ fun RadioScreen(
                                         }
                                     }
                                 }
+                                if (hiddenInAllTabCount > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.05f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp)
+                                            .softCardClickable(shape = RoundedCornerShape(16.dp)) {
+                                                showAllInAllTab = true
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "展开其余 $hiddenInAllTabCount 个精选电台（共 ${filteredStations.size} 台）",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.ExpandMore,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -951,10 +997,14 @@ private fun RadioSmoothCollapsibleContainer(
 
 private fun radioCategoryAccentColor(category: String): Color {
     return when {
-        category.contains("年代") || category.contains("语种") -> ConceptCoralAccent
+        category.contains("推荐") || category.contains("热门") -> ConceptCyanAccent
+        category.contains("语种") -> ConceptCoralAccent
         category.contains("曲风") || category.contains("流派") -> ConceptVioletAccent
-        category.contains("心情") || category.contains("场景") -> ConceptMintAccent
-        category.contains("推荐") -> ConceptCyanAccent
+        category.contains("国风") || category.contains("二次元") -> Color(0xFFFF6B9D)
+        category.contains("电音") || category.contains("律动") -> Color(0xFF38BDF8)
+        category.contains("心情") || category.contains("氛围") -> ConceptMintAccent
+        category.contains("场景") || category.contains("生活") -> Color(0xFFF59E0B)
+        category.contains("年代") || category.contains("器乐") -> ConceptPrimary
         else -> ConceptPrimary
     }
 }

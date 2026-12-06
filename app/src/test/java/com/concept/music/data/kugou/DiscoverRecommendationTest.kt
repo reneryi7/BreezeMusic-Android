@@ -1187,4 +1187,252 @@ class DiscoverRecommendationTest {
             )
         )
     }
+
+    @Test
+    fun curatedFmCatalogCovers8Categories70StationsAndParsesClassFmAndTimeFm() = runTest {
+        // 1. 校验 8 大类 70 台精选矩阵结构完整、无重复 ID、每类均为偶数且完整保留全部历史旧 ID
+        assertEquals("精选电台总数应为 70 台", 70, CURATED_FM_STATION_SPECS.size)
+        assertEquals("精选电台 ID 必须全局唯一", 70, CURATED_FM_STATION_SPECS.map { it.id }.toSet().size)
+        val byCat = CURATED_FM_STATION_SPECS.groupBy { it.category }
+        assertEquals("应覆盖全部 8 大精选分类", FM_CATEGORY_DISPLAY_ORDER.toSet(), byCat.keys)
+        for ((cat, list) in byCat) {
+            assertTrue("分类「$cat」应为偶数双列对齐 (actual=${list.size})", list.size % 2 == 0 && list.size >= 6)
+        }
+        val legacyIds = listOf("hot", "classics", "canton", "english", "acg", "rock", "folk", "rnb", "jazz_lofi", "sleep")
+        for (legacyId in legacyIds) {
+            assertNotNull("必须向后兼容旧版电台 ID=$legacyId", resolveCuratedFmStationSpec(legacyId))
+        }
+
+        // 2. 验证 /v1/class_fm_song (class_list[].fmlist[]) 与 /v1/time_fm_info (fm_id / fm_name) 真实解析及 480px 封面回填
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v1/class_fm_song") {
+                    val json = """
+                        {
+                          "status": 1,
+                          "data": {
+                            "class_list": [
+                              {
+                                "classid": 3,
+                                "classname": "语言",
+                                "fmlist": [
+                                  {
+                                    "fmid": 20,
+                                    "fmname": "粤语",
+                                    "fmtype": 2,
+                                    "imgurl": "http://imge.kugou.com/fmlogov2/{size}/20241009_canton.jpg"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                    """.trimIndent()
+                    return ApiResponse(JsonParser.parseString(json).asJsonObject)
+                }
+                if (path == "/v1/time_fm_info") {
+                    val json = """
+                        {
+                          "status": 1,
+                          "data": [
+                            {
+                              "time_fm_cn": "凌晨",
+                              "fm_list": [
+                                {
+                                  "fm_id": 301,
+                                  "fm_name": "睡前",
+                                  "fmtype": 2,
+                                  "imgUrl480": "http://imge.kugou.com/fmlogo/480/20241009_sleep.jpg"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                    return ApiResponse(JsonParser.parseString(json).asJsonObject)
+                }
+                return ApiResponse(JsonParser.parseString("""{"status":1,"data":[]}""").asJsonObject)
+            }
+        }
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        val channels = repo.fmChannels()
+        assertEquals(70, channels.size)
+        val canton = channels.first { it.id == "canton" }
+        assertTrue("粤语台应成功回填 /v1/class_fm_song 的 400px 官方封面: actual=${canton.coverUrl}", canton.coverUrl.contains("/400/20241009_canton.jpg"))
+        val sleep = channels.first { it.id == "sleep" }
+        assertTrue("助眠台应成功回填 /v1/time_fm_info (fm_id/fm_name) 的官方封面: actual=${sleep.coverUrl}", sleep.coverUrl.contains("20241009_sleep.jpg"))
+    }
+
+    @Test
+    fun fmStationPurityGuardStrictlyFiltersCrossLanguageDjAndNoCopyrightTracks() {
+        val englishSpec = resolveCuratedFmStationSpec("english")!!
+        val cantonSpec = resolveCuratedFmStationSpec("canton")!!
+        val sleepSpec = resolveCuratedFmStationSpec("sleep")!!
+        val acgSpec = resolveCuratedFmStationSpec("acg")!!
+        val djCarSpec = resolveCuratedFmStationSpec("dj_car")!!
+
+        // 欧美台：放行正宗英文歌，拦截中文鬼畜 Remix / 国语歌 / 无版权
+        assertTrue(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "e1", title = "Blank Space", artist = "Taylor Swift", language = "英语"),
+            englishSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "e2", title = "坚决铲除黑恶势力", artist = "千咒Remix", language = "国语"),
+            englishSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "e3", title = "Shape of You", artist = "Ed Sheeran", language = "英语", copyrightUnavailable = true),
+            englishSpec
+        ))
+
+        // 粤语台：放行正宗粤语歌，拦截国语 DJ 魔改与英文歌
+        assertTrue(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "c1", title = "富士山下", artist = "陈奕迅", language = "粤语"),
+            cantonSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "c2", title = "忘川彼岸 (DJ名龙版)", artist = "零一九零贰", language = "国语"),
+            cantonSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "c3", title = "In The End", artist = "Linkin Park", language = "英语"),
+            cantonSpec
+        ))
+
+        // 助眠轻音台：放行纯音乐钢琴，拦截 DJ 舞曲与带人声流行歌
+        assertTrue(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "s1", title = "My Heart's Secret", artist = "Bernward Koch", language = "纯音乐"),
+            sleepSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "s2", title = "每当我 (DJ版)", artist = "DJ BruceLee", language = "纯音乐"),
+            sleepSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "s3", title = "普通情歌", artist = "某歌手", language = "国语"),
+            sleepSpec
+        ))
+
+        // 二次元台：放行正宗日漫/游戏原声，拦截无关中文口水歌
+        assertTrue(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "a1", title = "aLIEz", artist = "SawanoHiroyuki[nZk]", language = "日语"),
+            acgSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "a2", title = "济宁好孩子", artist = "张卫", language = "国语"),
+            acgSpec
+        ))
+
+        // 车载 DJ 专属台：显式放行 DJ Remix，但仍拦截伴奏
+        assertTrue(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "d1", title = "海阔天空 (DJ舞曲版)", artist = "DJ小光", language = "粤语"),
+            djCarSpec
+        ))
+        assertFalse(passesFmStationPurityGuard(
+            com.concept.music.data.model.Song(id = "d2", title = "海阔天空 (原版伴奏)", artist = "Beyond", language = "粤语"),
+            djCarSpec
+        ))
+    }
+
+    @Test
+    fun fmSongsRefreshEliminatesVersionVariantsAndPersistsRotationAcrossRestart() = runTest {
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?,
+                sign: Boolean,
+                includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v1/app_song_list_offset") {
+                    val req = body?.arr("data")?.firstOrNull()?.asJsonObject
+                    val fmid = req?.text("fmid").orEmpty()
+                    val offset = req?.number("offset") ?: 0
+                    val base = if (offset < 0) 500 else offset + fmid.toIntOrNull().orZero() * 100
+                    val songsJson = (0 until 15).joinToString(",") { i ->
+                        val n = base + i
+                        // 刻意混入与第 0 批同曲不同版本的 Live 变体，测试规范化去重键
+                        val title = if (offset > 0 && i == 0) "粤语名曲0 (Live)" else "粤语名曲$n"
+                        val singer = if (offset > 0 && i == 0) "港乐歌手0" else "港乐歌手$n"
+                        val h = "ab${n.toString().padStart(30, '0')}"
+                        """{"name":"$singer - $title","hash":"$h","audio_id":${70000 + n},"trans_param":{"language":"粤语"}}"""
+                    }
+                    return ApiResponse(JsonParser.parseString("""{"status":1,"data":[{"fmid":"$fmid","songs":[$songsJson]}]}""").asJsonObject)
+                }
+                return ApiResponse(JsonParser.parseString("""{"status":1,"data":[]}""").asJsonObject)
+            }
+
+            private fun Int?.orZero(): Int = this ?: 0
+        }
+
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo1 = MusicApiRepository(transport, accounts)
+
+        val b1 = repo1.fmSongs(channelId = "canton", size = 10, forceNextBatch = false)
+        val b2 = repo1.fmSongs(channelId = "canton", size = 10, forceNextBatch = true, excludeSongs = b1)
+        assertEquals(10, b1.size)
+        assertEquals(10, b2.size)
+        assertFalse("刷新后不应给出上一批同曲的 Live 马甲版本", b2.any { it.title.contains("粤语名曲0") })
+        assertTrue("前两批应 100% 零交集", (b1.map { it.id }.toSet() intersect b2.map { it.id }.toSet()).isEmpty())
+
+        // 模拟冷重启：新建 repo2，仅通过导出的持久化游标和紧凑指纹水合
+        val (savedCursor, savedKeys) = repo1.exportFmChannelRotationState("canton")
+        val repo2 = MusicApiRepository(transport, accounts)
+        repo2.seedFmChannelRotationState("canton", savedCursor, savedKeys)
+        val b3 = repo2.fmSongs(channelId = "canton", size = 10, forceNextBatch = true)
+        assertEquals(10, b3.size)
+        val previousIds = (b1 + b2).map { it.id }.toSet()
+        assertTrue(
+            "模拟冷重启水合后首次刷新仍必须 100% 给出全新曲目",
+            b3.none { it.id in previousIds }
+        )
+    }
 }

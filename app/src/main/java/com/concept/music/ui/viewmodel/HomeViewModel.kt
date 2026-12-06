@@ -307,11 +307,15 @@ class HomeViewModel : ViewModel() {
         if (_fmChannels.value.isEmpty() && cachedChannels.isNotEmpty()) {
             _fmChannels.value = cachedChannels
         }
-        for (ch in _fmChannels.value.take(4)) {
+        for (ch in _fmChannels.value.take(6)) {
             val cachedChSongs = cache.getFmChannelSongs(ch.id)
             if (cachedChSongs.isNotEmpty() && fmChannelSongsCache[ch.id].isNullOrEmpty()) {
                 fmChannelSongsCache[ch.id] = cachedChSongs
                 VipManager.music.seedSeenFmChannelSongs(ch.id, cachedChSongs)
+            }
+            val (savedCursor, savedSeenKeys) = cache.getFmChannelRotationState(ch.id)
+            if (savedCursor > 0 || savedSeenKeys.isNotEmpty()) {
+                VipManager.music.seedFmChannelRotationState(ch.id, savedCursor, savedSeenKeys)
             }
         }
     }
@@ -403,7 +407,7 @@ class HomeViewModel : ViewModel() {
                     if (isCarFlavor) delay(1_200L) else delay(if (isBackgroundRevalidate) 2_600L else 800L)
                     val radios = runCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && radios.isNotEmpty()) {
-                        if (_fmChannels.value.map { it.id } != radios.map { it.id }) {
+                        if (_fmChannels.value != radios) {
                             _fmChannels.value = radios
                         }
                         VipManager.discoverCache.saveFmChannels(radios)
@@ -688,6 +692,10 @@ class HomeViewModel : ViewModel() {
     }
 
     fun getCachedFmChannelSongs(channelId: String): List<Song> {
+        val (savedCursor, savedSeenKeys) = VipManager.discoverCache.getFmChannelRotationState(channelId)
+        if (savedCursor > 0 || savedSeenKeys.isNotEmpty()) {
+            VipManager.music.seedFmChannelRotationState(channelId, savedCursor, savedSeenKeys)
+        }
         return fmChannelSongsCache[channelId]?.takeIf { it.isNotEmpty() }
             ?: VipManager.discoverCache.getFmChannelSongs(channelId).also { diskSongs ->
                 if (diskSongs.isNotEmpty()) {
@@ -703,6 +711,10 @@ class HomeViewModel : ViewModel() {
         forceNextBatch: Boolean = true,
         excludeSongs: List<Song> = emptyList()
     ): List<Song> = withContext(Dispatchers.IO) {
+        val (savedCursor, savedSeenKeys) = VipManager.discoverCache.getFmChannelRotationState(channelId)
+        if (savedCursor > 0 || savedSeenKeys.isNotEmpty()) {
+            VipManager.music.seedFmChannelRotationState(channelId, savedCursor, savedSeenKeys)
+        }
         if (!forceNextBatch && excludeSongs.isEmpty() && refreshedFmChannelsInSession.contains(channelId)) {
             val cached = getCachedFmChannelSongs(channelId)
             if (cached.isNotEmpty()) return@withContext cached
@@ -717,6 +729,8 @@ class HomeViewModel : ViewModel() {
             fmChannelSongsCache[channelId] = fresh
             refreshedFmChannelsInSession.add(channelId)
             VipManager.discoverCache.saveFmChannelSongs(channelId, fresh)
+            val (nextCursor, nextSeenKeys) = VipManager.music.exportFmChannelRotationState(channelId)
+            VipManager.discoverCache.saveFmChannelRotationState(channelId, nextCursor, nextSeenKeys)
         }
         fresh
     }

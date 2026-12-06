@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 圆润饱满已收藏实心爱心（标准 24dp 纯白透明底，适配系统通知/控制中心/锁屏/灵动岛动态着色） -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,20.65C11.48,20.65 10.97,20.46 10.56,20.09C5.86,15.86 2.9,13.15 2.9,9.32C2.9,6.12 5.38,3.75 8.48,3.75C10.09,3.75 11.35,4.45 12,5.56C12.65,4.45 13.91,3.75 15.52,3.75C18.62,3.75 21.1,6.12 21.1,9.32C21.1,13.15 18.14,15.86 13.44,20.09C13.03,20.46 12.52,20.65 12,20.65Z" />
+</vector>

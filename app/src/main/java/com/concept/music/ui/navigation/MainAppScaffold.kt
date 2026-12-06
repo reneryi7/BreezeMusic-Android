@@ -2,6 +2,8 @@ package com.concept.music.ui.navigation
 
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContentScope
@@ -569,26 +571,57 @@ internal fun MainAppScaffold(
         }
     }
 
-    // 绑定桌面小组件红心喜欢回调，确保前台与「我喜欢」歌单双向实时同步
+    // 绑定桌面小组件与系统媒体通知栏/锁屏/控制中心/流体云红心喜欢回调，确保前台与「我喜欢」歌单双向实时同步
     DisposableEffect(musicPlayerViewModel, libraryViewModel, context) {
-        com.concept.music.service.ConceptMusicWidgetUpdater.onToggleFavorite = {
+        val toggleCurrentFavorite: (Boolean?) -> Unit = { desiredFavorite ->
             val target = musicPlayerViewModel.uiState.value.currentSong
             if (target != null) {
-                mainScope.launch {
-                    libraryViewModel.toggleFavorite(target) { _, isLikedNow, msg ->
-                        com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
-                            context = context.applicationContext,
-                            isFavorite = isLikedNow
-                        )
-                        if (msg.isNotBlank()) {
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                val currentlyLiked = libraryViewModel.isSongLiked(target)
+                if (desiredFavorite != null && currentlyLiked == desiredFavorite) {
+                    com.concept.music.service.PlaybackCoordinator.updateCurrentSongFavoriteState(currentlyLiked)
+                    com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
+                        context = context.applicationContext,
+                        isFavorite = currentlyLiked
+                    )
+                } else {
+                    mainScope.launch {
+                        libraryViewModel.toggleFavorite(target) { _, isLikedNow, msg ->
+                            com.concept.music.service.PlaybackCoordinator.updateCurrentSongFavoriteState(isLikedNow)
+                            com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
+                                context = context.applicationContext,
+                                isFavorite = isLikedNow
+                            )
+                            if (msg.isNotBlank()) {
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
             }
         }
+        com.concept.music.service.ConceptMusicWidgetUpdater.onToggleFavorite = {
+            toggleCurrentFavorite(null)
+        }
+        com.concept.music.service.PlaybackCoordinator.onToggleFavoriteDelegate = toggleCurrentFavorite
         onDispose {
             com.concept.music.service.ConceptMusicWidgetUpdater.onToggleFavorite = null
+            com.concept.music.service.PlaybackCoordinator.onToggleFavoriteDelegate = null
+        }
+    }
+
+    // 协程 Flow 零重组监听当前曲目与「我喜欢」列表变更，实时刷新系统媒体通知/锁屏/控制中心/流体云红心与桌面小组件
+    LaunchedEffect(musicPlayerViewModel, libraryViewModel, context) {
+        kotlinx.coroutines.flow.combine(
+            musicPlayerViewModel.uiState.map { it.currentSong }.distinctUntilChanged(),
+            libraryViewModel.likedSongs
+        ) { activeSong, likedList ->
+            activeSong != null && libraryViewModel.isSongLiked(activeSong, likedList)
+        }.distinctUntilChanged().collect { isLikedNow ->
+            com.concept.music.service.PlaybackCoordinator.updateCurrentSongFavoriteState(isLikedNow)
+            com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
+                context = context.applicationContext,
+                isFavorite = isLikedNow
+            )
         }
     }
 

@@ -179,6 +179,8 @@ class PlaybackService : MediaLibraryService() {
         fun consumePendingTrackEndStop(markViewModelAck: Boolean = false): Boolean =
             ServiceSleepTimerController.consumePendingTrackEndStop(markViewModelAck)
 
+        const val ACTION_CUSTOM_TOGGLE_FAVORITE = "com.concept.music.action.TOGGLE_FAVORITE"
+        const val ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK = "com.concept.music.action.DESKTOP_LYRIC_OR_UNLOCK"
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC"
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC_LOCK"
         const val ACTION_CAR_BOOT_AUTO_RESUME = "com.concept.music.action.CAR_BOOT_AUTO_RESUME"
@@ -204,17 +206,25 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        val SESSION_COMMAND_TOGGLE_FAVORITE: SessionCommand
+            get() = SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, Bundle())
+        val SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK: SessionCommand
+            get() = SessionCommand(ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK, Bundle())
         val SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC: SessionCommand
             get() = SessionCommand(ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC, Bundle())
         val SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC_LOCK: SessionCommand
             get() = SessionCommand(ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK, Bundle())
 
         /**
-         * 构建适配 Android 13~16 系统媒体通知栏与 OPPO ColorOS 流体云（Fluid Cloud）/ 灵动岛的自定义控制按钮布局：
-         * - 车机独立包（IS_CAR_FLAVOR）已剥离跨应用悬浮窗桌面歌词，返回空列表以保持车机系统媒体通知干净纯粹；
-         * - 手机/平板保留桌面歌词开关与锁定双按钮。
+         * 构建统一适配全版本 Android (8~16) 媒体通知栏、锁屏卡片、控制中心媒体面板及各厂商“灵动岛”
+         * （OPPO ColorOS 流体云、小米 HyperOS 超级岛、vivo OriginOS 原子岛、荣耀 MagicOS 灵动胶囊、三星 OneUI Now Bar 等）的自定义控制按钮布局：
+         * - 左下角（Slot 0）：收藏红心按钮（实时同步已收藏/未收藏图标状态）；
+         * - 右下角（Slot 1）：桌面歌词与解锁合并按钮——未锁定态始终显示桌面歌词开关图标（开启/关闭），
+         *   仅在桌面歌词已开启且处于锁定时切换为解锁按钮，杜绝未锁定却提前露出解锁图标的不合理交互；
+         * - 车机独立包（IS_CAR_FLAVOR）已剥离跨应用悬浮窗桌面歌词，保持车机媒体通知纯净（收藏由标准 HeartRating 承载）。
          */
         fun buildNotificationCustomLayout(
+            isFavorite: Boolean = PlaybackCoordinator.currentSongFavoriteSnapshot,
             lyricEnabled: Boolean = SystemLyricBridge.state.value.floatingCapsuleEnabled,
             lyricLocked: Boolean = SystemLyricBridge.state.value.floatingCapsuleLocked
         ): List<CommandButton> {
@@ -224,21 +234,77 @@ class PlaybackService : MediaLibraryService() {
             if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)) {
                 return emptyList()
             }
-            val toggleLyricBtn = CommandButton.Builder()
-                .setDisplayName(if (lyricEnabled) "关闭桌面歌词" else "开启桌面歌词")
-                .setSessionCommand(SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC)
-                .setIconResId(if (lyricEnabled) R.drawable.ic_notif_lyric_on else R.drawable.ic_notif_lyric_off)
+            val favoriteBtn = CommandButton.Builder()
+                .setDisplayName(if (isFavorite) "取消收藏" else "收藏歌曲")
+                .setSessionCommand(SESSION_COMMAND_TOGGLE_FAVORITE)
+                .setIconResId(if (isFavorite) R.drawable.ic_notif_favorite_on else R.drawable.ic_notif_favorite_off)
                 .setEnabled(true)
                 .build()
 
-            val toggleLockBtn = CommandButton.Builder()
-                .setDisplayName(if (lyricLocked) "解锁桌面歌词" else "锁定桌面歌词")
-                .setSessionCommand(SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC_LOCK)
-                .setIconResId(if (lyricLocked) R.drawable.ic_notif_lyric_locked else R.drawable.ic_notif_lyric_unlocked)
+            val showUnlock = lyricEnabled && lyricLocked
+            val lyricOrUnlockBtn = CommandButton.Builder()
+                .setDisplayName(
+                    when {
+                        showUnlock -> "解锁桌面歌词"
+                        lyricEnabled -> "关闭桌面歌词"
+                        else -> "开启桌面歌词"
+                    }
+                )
+                .setSessionCommand(SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK)
+                .setIconResId(
+                    when {
+                        showUnlock -> R.drawable.ic_notif_lyric_locked
+                        lyricEnabled -> R.drawable.ic_notif_lyric_on
+                        else -> R.drawable.ic_notif_lyric_off
+                    }
+                )
                 .setEnabled(true)
                 .build()
 
-            return listOf(toggleLyricBtn, toggleLockBtn)
+            return listOf(favoriteBtn, lyricOrUnlockBtn)
+        }
+
+        /**
+         * 为 Android 8~12 低版本及沿用传统 Notification.Action 的 ROM 通知栏/锁屏卡片重排五键顺序：
+         * 将 Media3 默认生成的 `[上一曲, 播放/暂停, 下一曲, 收藏, 桌面歌词/解锁]` 重排为与 Android 13+ / 控制中心完全一致的
+         * 对称五键布局 `[收藏, 上一曲, 播放/暂停, 下一曲, 桌面歌词/解锁]`，同时保留中间三键的 Compact View 折叠索引不变。
+         */
+        internal fun reorderLegacyNotificationMediaButtons(
+            defaultButtons: List<CommandButton>,
+            customLayout: List<CommandButton>
+        ): com.google.common.collect.ImmutableList<CommandButton> {
+            if (customLayout.isEmpty()) {
+                return com.google.common.collect.ImmutableList.copyOf(defaultButtons)
+            }
+            val transportButtons = defaultButtons.filter { it.sessionCommand == null }
+            val resolvedCustom = defaultButtons.filter { it.sessionCommand != null }
+                .ifEmpty { customLayout.filter { it.isEnabled } }
+            if (transportButtons.isEmpty() || resolvedCustom.isEmpty()) {
+                return com.google.common.collect.ImmutableList.copyOf(defaultButtons)
+            }
+            val builder = com.google.common.collect.ImmutableList.builder<CommandButton>()
+            builder.add(resolvedCustom.first())
+            builder.addAll(transportButtons)
+            if (resolvedCustom.size > 1) {
+                for (i in 1 until resolvedCustom.size) {
+                    builder.add(resolvedCustom[i])
+                }
+            }
+            return builder.build()
+        }
+
+        fun notifyFavoriteMetadataUpdated() {
+            val svc = activeServiceInstance ?: return
+            runCatching {
+                val mainLooper = Looper.getMainLooper()
+                if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                    svc.carForwardingPlayer?.pushFavoriteMetadataUpdate()
+                } else {
+                    mainHandler?.post {
+                        svc.carForwardingPlayer?.pushFavoriteMetadataUpdate()
+                    }
+                }
+            }
         }
 
         fun refreshMediaNotificationCustomLayout() {
@@ -1200,12 +1266,14 @@ class PlaybackService : MediaLibraryService() {
             onEmptyPlayFallback = { PlaybackCoordinator.handleTogglePlay(appCtx, exoPlayer) },
             onSkipPrevious = { PlaybackCoordinator.handleSkipToPrevious(appCtx, exoPlayer) },
             onSkipNext = { PlaybackCoordinator.handleSkipToNext(appCtx, exoPlayer) },
-            nowElapsedRealtimeProvider = { safeServiceElapsedRealtime() }
+            nowElapsedRealtimeProvider = { safeServiceElapsedRealtime() },
+            isFavoriteProvider = { PlaybackCoordinator.currentSongFavoriteSnapshot }
         ).also {
             carForwardingPlayer = it
         }
 
-        // 解除旧版把通知标题硬覆写回原歌名的拦截：优先采用 displayTitle / subtitle，无缝支持锁屏通知卡片实时歌词与车载双轨
+        // 解除旧版把通知标题硬覆写回原歌名的拦截：优先采用 displayTitle / subtitle，无缝支持锁屏通知卡片实时歌词与车载双轨；
+        // 同时覆写 getMediaButtons 统一低版本与传统样式通知卡片为对称五键：[收藏, 上一曲, 播放/暂停, 下一曲, 桌面歌词/解锁]。
         runCatching {
             @Suppress("DEPRECATION")
             val liveNotificationProvider = object : DefaultMediaNotificationProvider(
@@ -1214,6 +1282,16 @@ class PlaybackService : MediaLibraryService() {
                 MEDIA_NOTIFICATION_CHANNEL_ID,
                 R.string.media_notification_channel_name
             ) {
+                override fun getMediaButtons(
+                    session: MediaSession,
+                    playerCommands: Player.Commands,
+                    customLayout: com.google.common.collect.ImmutableList<CommandButton>,
+                    showPauseButton: Boolean
+                ): com.google.common.collect.ImmutableList<CommandButton> {
+                    val baseButtons = super.getMediaButtons(session, playerCommands, customLayout, showPauseButton)
+                    return reorderLegacyNotificationMediaButtons(baseButtons, customLayout)
+                }
+
                 override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? {
                     return metadata.displayTitle?.takeIf { it.isNotBlank() }
                         ?: metadata.title?.takeIf { it.isNotBlank() }
@@ -1743,6 +1821,8 @@ class PlaybackService : MediaLibraryService() {
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_PREV,
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_FAVORITE,
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_CYCLE_PLAY_MODE,
+                ACTION_CUSTOM_TOGGLE_FAVORITE,
+                ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK,
                 ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC,
                 ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK,
                 ACTION_CAR_BOOT_AUTO_RESUME
@@ -1762,11 +1842,16 @@ class PlaybackService : MediaLibraryService() {
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_PREV -> {
                     PlaybackCoordinator.handleSkipToPrevious(applicationContext, player)
                 }
-                ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_FAVORITE -> {
-                    PlaybackCoordinator.handleToggleFavoriteFromWidget(applicationContext)
+                ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_FAVORITE,
+                ACTION_CUSTOM_TOGGLE_FAVORITE -> {
+                    PlaybackCoordinator.handleToggleFavoriteFromMediaControl(applicationContext)
                 }
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_CYCLE_PLAY_MODE -> {
                     PlaybackCoordinator.handleCyclePlayModeFromWidget(applicationContext, player)
+                }
+                ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK -> {
+                    SystemLyricBridge.handleNotificationDesktopLyricOrUnlock(applicationContext)
+                    refreshMediaSessionCustomLayoutInternal()
                 }
                 ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC -> {
                     SystemLyricBridge.handleNotificationToggleDesktopLyric(applicationContext)

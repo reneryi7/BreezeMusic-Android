@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 圆润未收藏空心爱心（标准 24dp 纯白透明底，适配各厂商深浅色与系统动态着色） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,20.2C11.55,20.2 11.12,20.03 10.78,19.72C6.24,15.63 3.4,13.03 3.4,9.38C3.4,6.42 5.69,4.2 8.55,4.2C10.12,4.2 11.35,4.93 12,6.05C12.65,4.93 13.88,4.2 15.45,4.2C18.31,4.2 20.6,6.42 20.6,9.38C20.6,13.03 17.76,15.63 13.22,19.72C12.88,20.03 12.45,20.2 12,20.2Z"
+        android:strokeWidth="2.1"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

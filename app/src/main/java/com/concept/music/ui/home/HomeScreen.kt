@@ -714,7 +714,8 @@ fun HomeScreen(
                                                 onPlayFmChannel = {
                                                     coroutineScope.launch {
                                                         Toast.makeText(context, "正在调频至【${channel.name}】精选 20 首曲目...", Toast.LENGTH_SHORT).show()
-                                                        val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true)
+                                                        val prev = viewModel.getCachedFmChannelSongs(channel.id)
+                                                        val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true, excludeSongs = prev)
                                                         if (songs.isNotEmpty()) {
                                                             playFromSource(songs.first(), songs, "radio:${channel.id}")
                                                         }
@@ -740,7 +741,8 @@ fun HomeScreen(
                                         onPlayFmChannel = {
                                             coroutineScope.launch {
                                                 Toast.makeText(context, "正在调频至【${channel.name}】精选 20 首曲目...", Toast.LENGTH_SHORT).show()
-                                                val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true)
+                                                val prev = viewModel.getCachedFmChannelSongs(channel.id)
+                                                val songs = viewModel.getFmChannelSongs(channel.id, forceNextBatch = true, excludeSongs = prev)
                                                 if (songs.isNotEmpty()) {
                                                     playFromSource(songs.first(), songs, "radio:${channel.id}")
                                                 }

@@ -601,6 +601,17 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         )
     )
 
+    val parsedLanguage = (transParam?.text("language")
+        ?: o.text("language")
+        ?: audioInfo?.text("language")
+        ?: base?.text("language")
+        ?: o.objects("tags").firstOrNull { tagObj ->
+            val tn = tagObj.text("tag_name").orEmpty()
+            tn == "国语" || tn == "粤语" || tn == "英语" || tn == "日语" || tn == "韩语" ||
+                tn == "纯音乐" || tn == "闽南语" || tn == "法语" || tn == "小语种"
+        }?.text("tag_name")
+        ?: "").trim()
+
     return Song(
         id = resolvedSongId,
         hash = primaryHash,
@@ -640,7 +651,8 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         isOriginal = isOriginal,
         isLegacyCopyright = isLegacyCopyright,
         heatLevel = heatLevel,
-        ownerCount = ownerCount
+        ownerCount = ownerCount,
+        language = parsedLanguage
     )
 }
 

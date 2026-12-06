@@ -749,9 +749,15 @@ private fun CarRadioDrawerContent(
                             onClick = {
                                 loadingChannelId = channel.id
                                 scope.launch {
+                                    val prevSongs = homeViewModel.getCachedFmChannelSongs(channel.id)
                                     val songs = runCatching {
-                                        homeViewModel.getFmChannelSongs(channel.id, size = 24, forceNextBatch = true)
-                                    }.getOrDefault(homeViewModel.getCachedFmChannelSongs(channel.id))
+                                        homeViewModel.getFmChannelSongs(
+                                            channelId = channel.id,
+                                            size = 24,
+                                            forceNextBatch = true,
+                                            excludeSongs = prevSongs
+                                        )
+                                    }.getOrDefault(prevSongs)
                                     loadingChannelId = null
                                     if (songs.isNotEmpty()) {
                                         onPlayStation(songs)

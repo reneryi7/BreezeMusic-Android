@@ -263,6 +263,7 @@ class DiscoverLocalCache(context: Context? = null) {
     )
     private val memoryRankList = ConcurrentHashMap<String, List<RankItem>>()
     private val memoryFmChannelList = ConcurrentHashMap<String, List<FmChannel>>()
+    private val memoryFmRotationState = ConcurrentHashMap<String, Pair<Int, List<String>>>()
     private val memoryPlaylistList = ConcurrentHashMap<String, List<Playlist>>()
     private val memoryPurchasedAlbumList = ConcurrentHashMap<String, List<PurchasedAlbumItem>>()
     private val memoryPurchasedSongList = ConcurrentHashMap<String, List<PurchasedSongItem>>()
@@ -527,6 +528,41 @@ class DiscoverLocalCache(context: Context? = null) {
 
     fun saveFmChannelSongs(channelId: String, songs: List<Song>) =
         saveSongList("fm_channel_songs_$channelId", songs, useDedicatedFile = true)
+
+    fun getFmChannelRotationState(channelId: String): Pair<Int, List<String>> {
+        if (channelId.isBlank()) return 0 to emptyList()
+        memoryFmRotationState[channelId]?.let { return it }
+        return runCatching {
+            val sp = prefs ?: return 0 to emptyList()
+            val cursor = sp.getInt("fm_rot_cursor_$channelId", 0).coerceAtLeast(0)
+            val rawKeys = sp.getString("fm_rot_keys_$channelId", null).orEmpty()
+            val keys = if (rawKeys.isBlank()) {
+                emptyList()
+            } else {
+                rawKeys.split('\n').filter { it.isNotBlank() }
+            }
+            (cursor to keys).also {
+                if (cursor > 0 || keys.isNotEmpty()) {
+                    memoryFmRotationState[channelId] = it
+                }
+            }
+        }.getOrDefault(0 to emptyList())
+    }
+
+    fun saveFmChannelRotationState(channelId: String, cursor: Int, seenKeys: List<String>) {
+        if (channelId.isBlank()) return
+        val safeCursor = cursor.coerceAtLeast(0)
+        val boundedKeys = seenKeys.takeLast(360)
+        memoryFmRotationState[channelId] = safeCursor to boundedKeys
+        cacheIoScope.launch {
+            runCatching {
+                prefs?.edit()
+                    ?.putInt("fm_rot_cursor_$channelId", safeCursor)
+                    ?.putString("fm_rot_keys_$channelId", boundedKeys.joinToString("\n"))
+                    ?.apply()
+            }
+        }
+    }
 
     fun getPlaylistSongs(playlistId: String): List<Song> =
         getSongList("playlist_songs_$playlistId", useDedicatedFile = true)

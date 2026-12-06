@@ -5,6 +5,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
@@ -225,7 +226,8 @@ internal class CarLyricForwardingPlayer(
     private val onEmptyPlayFallback: () -> Boolean,
     private val onSkipPrevious: () -> Boolean,
     private val onSkipNext: () -> Boolean,
-    private val nowElapsedRealtimeProvider: () -> Long
+    private val nowElapsedRealtimeProvider: () -> Long,
+    private val isFavoriteProvider: () -> Boolean = { false }
 ) : ForwardingPlayer(exoPlayer) {
 
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
@@ -310,8 +312,13 @@ internal class CarLyricForwardingPlayer(
 
     override fun getMediaMetadata(): MediaMetadata {
         val base = super.getMediaMetadata()
+        val rating = HeartRating(isFavoriteProvider())
         if (!isCarBluetoothLyricActiveProvider()) {
-            return base
+            return if (base.userRating == rating) {
+                base
+            } else {
+                base.buildUpon().setUserRating(rating).build()
+            }
         }
         val snap = buildAvrcpSnapshotProvider(base)
         return base.buildUpon()
@@ -319,7 +326,24 @@ internal class CarLyricForwardingPlayer(
             .setArtist(snap.avrArtist)
             .setDisplayTitle(snap.notificationTitle)
             .setSubtitle(snap.notificationArtist)
+            .setUserRating(rating)
             .build()
+    }
+
+    /**
+     * 收藏状态变更时向已连接系统媒体控制器/流体云/车机推送最新 `HeartRating` 元数据。
+     */
+    fun pushFavoriteMetadataUpdate() {
+        val updatedMeta = mediaMetadata
+        val events = Player.Events(
+            FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
+        )
+        for (listener in sessionListeners) {
+            runCatching {
+                listener.onMediaMetadataChanged(updatedMeta)
+                listener.onEvents(this, events)
+            }
+        }
     }
 
     fun pushAvrcpMetadataIfChanged(force: Boolean = false): Long {

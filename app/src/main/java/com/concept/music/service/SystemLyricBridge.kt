@@ -249,6 +249,23 @@ object SystemLyricBridge {
     }
 
     /**
+     * 供系统媒体通知栏、锁屏卡片、控制中心与 OPPO ColorOS 流体云（Fluid Cloud）/ 灵动岛统一调用的
+     * 「桌面歌词 / 解锁」合并动作（右下角槽位）：
+     * - 当桌面歌词已开启且已锁定：仅执行解锁（按钮图标自动恢复为桌面歌词样式）；
+     * - 其余未锁定状态（未开启或已开启未锁定）：执行桌面歌词常规开关切换。
+     */
+    fun handleNotificationDesktopLyricOrUnlock(context: Context) {
+        init(context)
+        val cur = _state.value
+        if (cur.floatingCapsuleEnabled && cur.floatingCapsuleLocked) {
+            setFloatingCapsuleLocked(false)
+            Toast.makeText(context, "桌面歌词已解锁", Toast.LENGTH_SHORT).show()
+            return
+        }
+        handleNotificationToggleDesktopLyric(context)
+    }
+
+    /**
      * 供系统媒体通知栏与 OPPO ColorOS 流体云（Fluid Cloud）/ 灵动岛直接调用的「桌面歌词开关」动作：
      * 支持 App 置于后台时一键快捷开启或关闭桌面歌词。
      */

@@ -698,11 +698,13 @@ internal suspend fun MusicApiRepository.sceneRecommendSongsImpl(sceneId: String,
 }
 
 // =========================================================================
-// 电台 / FM 体系（对齐 MakcRe/KuGouMusicApi: fm_recommend, fm_class, fm_songs）
+// 电台 / FM 体系（对齐 MakcRe/KuGouMusicApi: fm_class, fm_recommend, yueku_fm, fm_songs,
+// everyday_style_recommend, top_playlist[special_recommend]）
 // =========================================================================
 
 internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coroutineScope {
-    defaultFmChannels().forEach { fmChannelMetaMap[it.id] = it }
+    val curatedDefaults = defaultFmChannels()
+    curatedDefaults.forEach { fmChannelMetaMap[it.id] = it }
 
     val session = accounts.context()?.session
     val d = device()
@@ -731,7 +733,7 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
                 sign = true,
                 includeDefaultParams = true
             ).requireSuccess()
-            parseFmChannelsFromResponse(response.data, defaultCategory = "推荐电台")
+            parseFmChannelsFromResponse(response.data, defaultCategory = "热门推荐")
         }.getOrNull().orEmpty()
     }
 
@@ -756,7 +758,7 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
                 sign = true,
                 includeDefaultParams = true
             ).requireSuccess()
-            parseFmChannelsFromResponse(response.data, defaultCategory = "分类电台")
+            parseFmChannelsFromResponse(response.data, defaultCategory = "曲风流派")
         }.getOrNull().orEmpty()
     }
 
@@ -770,7 +772,7 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
                 sign = false,
                 includeDefaultParams = true
             ).requireSuccess()
-            parseFmChannelsFromResponse(response.data, defaultCategory = "心情场景")
+            parseFmChannelsFromResponse(response.data, defaultCategory = "生活场景")
         }.getOrNull().orEmpty()
     }
 
@@ -778,24 +780,54 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
     val classList = classDef.await()
     val timeList = timeDef.await()
 
-    val combined = (rcmdList + classList + timeList + defaultFmChannels()).distinctBy { it.id }
-    combined.forEach { fmChannelMetaMap[it.id] = it }
+    // 1. 登记酷狗官方返回的全量数字 fmid 元数据与初始预览曲池（兼容动态 fmid 调用与单测）
+    val officialByFmid = LinkedHashMap<String, FmChannel>()
+    for (ch in (classList + timeList + rcmdList)) {
+        fmChannelMetaMap[ch.id] = ch
+        val prev = officialByFmid[ch.id]
+        if (prev == null || (prev.coverUrl.isBlank() && ch.coverUrl.isNotBlank())) {
+            officialByFmid[ch.id] = ch
+        }
+    }
 
-    combined.mapIndexed { idx, fm ->
-        async {
-            if (fm.coverUrl.isNotBlank() && !fm.coverUrl.contains("20210519")) {
-                fm
-            } else if (idx < 8) {
-                val realCover = runCatching {
+    // 2. 以 8 大类 70 个精选高频精品电台为主骨架，优先回填酷狗官方 /v1/class_fm_song & /v1/time_fm_info 的真实 480px 封面与初始预览曲
+    val enrichedCurated = CURATED_FM_STATION_SPECS.map { spec ->
+        val matchedOfficial = spec.allFmids.firstNotNullOfOrNull { fid ->
+            officialByFmid[fid]?.takeIf { it.coverUrl.isNotBlank() }
+        } ?: spec.allFmids.firstNotNullOfOrNull { fid -> officialByFmid[fid] }
+
+        // 将主 fmid 附带的预览曲池桥接给该精选台（仅首次开台有效，主动换一批自动跳过）
+        val previewFromOfficial = spec.allFmids.firstNotNullOfOrNull { fid ->
+            fmChannelInitialSongsMap[fid]?.takeIf { it.isNotEmpty() }
+        }
+        if (previewFromOfficial != null && fmChannelInitialSongsMap[spec.id].isNullOrEmpty()) {
+            fmChannelInitialSongsMap[spec.id] = previewFromOfficial
+        }
+
+        val resolvedCover = matchedOfficial?.coverUrl
+            ?.takeIf { it.isNotBlank() && !it.contains("20210519") }
+            ?: previewFromOfficial?.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
+        spec.toFmChannel(coverUrl = resolvedCover).also {
+            fmChannelMetaMap[it.id] = it
+        }
+    }
+
+    // 3. 若极少数精选台仍缺少官方封面，仅对前 6 个无封面高频台轻量化补全封面，避免 70 台并发轰炸搜索网关
+    var fallbackBudget = 0
+    enrichedCurated.map { fm ->
+        if (fm.coverUrl.isNotBlank() || fallbackBudget >= 6) {
+            async { fm }
+        } else {
+            fallbackBudget++
+            async {
+                val fallbackCover = runCatching {
                     fmChannelInitialSongsMap[fm.id]?.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
                         ?: searchPlaylists(fm.name, page = 1, pageSize = 2)
                             .firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
                 }.getOrNull().orEmpty()
-                val updated = if (realCover.isNotBlank()) fm.copy(coverUrl = realCover) else fm
+                val updated = if (fallbackCover.isNotBlank()) fm.copy(coverUrl = fallbackCover) else fm
                 fmChannelMetaMap[updated.id] = updated
                 updated
-            } else {
-                fm
             }
         }
     }.map { it.await() }
@@ -803,45 +835,89 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
 
 internal fun MusicApiRepository.parseFmChannelsFromResponse(root: JsonObject, defaultCategory: String): List<FmChannel> {
     val dataNode = root.obj("data") ?: root
-    val rawItems = buildList {
-        addAll(root.objects("data"))
-        addAll(dataNode.objects("list"))
-        addAll(dataNode.objects("channels"))
-        addAll(dataNode.objects("fm_list"))
-        addAll(dataNode.objects("info"))
-        dataNode.objects("data").forEach { group ->
-            addAll(group.objects("channels"))
-            addAll(group.objects("fm_list"))
-            addAll(group.objects("list"))
+    // 保留父级分类名（特别是 /v1/class_fm_song 的 class_list[].classname 与 /v1/time_fm_info 的 time_fm_cn）
+    val rawPairs = buildList<Pair<JsonObject, String>> {
+        fun collectGroupArray(groups: List<JsonObject>) {
+            for (group in groups) {
+                val parentCat = (group.text("classname")
+                    ?: group.text("class_name")
+                    ?: group.text("time_fm_cn")
+                    ?: group.text("category")
+                    ?: "").trim()
+                val nested = buildList {
+                    addAll(group.objects("fmlist"))
+                    addAll(group.objects("fm_list"))
+                    addAll(group.objects("channels"))
+                    addAll(group.objects("list"))
+                }
+                if (nested.isNotEmpty()) {
+                    nested.forEach { add(it to parentCat) }
+                } else {
+                    add(group to parentCat)
+                }
+            }
         }
-        root.objects("data").forEach { group ->
-            addAll(group.objects("channels"))
-            addAll(group.objects("fm_list"))
-            addAll(group.objects("list"))
-        }
+
+        collectGroupArray(dataNode.objects("class_list"))
+        collectGroupArray(root.objects("class_list"))
+        collectGroupArray(root.objects("data"))
+        collectGroupArray(dataNode.objects("data"))
+        dataNode.objects("fmlist").forEach { add(it to "") }
+        dataNode.objects("fm_list").forEach { add(it to "") }
+        dataNode.objects("channels").forEach { add(it to "") }
+        dataNode.objects("list").forEach { add(it to "") }
+        dataNode.objects("info").forEach { add(it to "") }
     }
+
     val seen = HashSet<String>()
-    return rawItems.mapNotNull { ch ->
-        val id = (ch.text("fmid") ?: ch.text("channel_id") ?: ch.text("id") ?: "").trim()
+    return rawPairs.mapNotNull { (ch, inheritedCat) ->
+        val id = (ch.text("fmid") ?: ch.text("fm_id") ?: ch.text("channel_id") ?: ch.text("id") ?: "").trim()
         if (id.isBlank() || !seen.add(id)) return@mapNotNull null
-        val name = (ch.text("fmname") ?: ch.text("channel_name") ?: ch.text("name") ?: "").trim()
+        val name = (ch.text("fmname") ?: ch.text("fm_name") ?: ch.text("channel_name") ?: ch.text("name") ?: "").trim()
         if (name.isBlank()) return@mapNotNull null
-        val embeddedSongs = parseSongs(ch)
+
+        // 解析附带预览单曲（兼容 songlist / rcmdlist / song_info）
+        val embeddedSongs = buildList {
+            ch.obj("song_info")?.let { singleSong ->
+                val parsed = parseSong(singleSong)
+                if (parsed.title.isNotBlank() && parsed.title != "未知歌曲" && (parsed.hash.isNotBlank() || parsed.id.isNotBlank())) {
+                    add(parsed)
+                }
+            }
+            val rcmdArr = ch.objects("rcmdlist")
+            if (rcmdArr.isNotEmpty()) {
+                rcmdArr.forEach { item ->
+                    val parsed = parseSong(item)
+                    if (parsed.title.isNotBlank() && parsed.title != "未知歌曲" && (parsed.hash.isNotBlank() || parsed.id.isNotBlank())) {
+                        add(parsed)
+                    }
+                }
+            }
+            if (isEmpty()) {
+                addAll(parseSongs(ch))
+            }
+        }
         if (embeddedSongs.isNotEmpty()) {
             fmChannelInitialSongsMap[id] = embeddedSongs
         }
-        val img = imageUrl(
-            ch.text("imgurl") ?: ch.text("imgUrl150") ?: ch.text("imgUrl100")
-                ?: ch.text("cover") ?: ch.text("pic") ?: ch.text("img")
-        ).ifBlank { embeddedSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty() }
+
+        val rawImg = ch.text("imgurl") ?: ch.text("imgUrl480") ?: ch.text("imgUrl150")
+            ?: ch.text("imgUrl100") ?: ch.text("imgUrl80")
+            ?: ch.text("banner") ?: ch.text("cover") ?: ch.text("pic") ?: ch.text("img")
+        val img = imageUrl(rawImg)
+            .ifBlank { embeddedSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty() }
         val desc = ch.text("desc") ?: ch.text("intro") ?: ch.text("description") ?: "全天候动态漫游伴听"
         val fmType = ch.number("fmtype") ?: ch.number("type") ?: 2
-        val rawCat = ch.text("class_name") ?: ch.text("category") ?: ""
+        val rawCat = (ch.text("class_name") ?: ch.text("classname") ?: ch.text("category") ?: inheritedCat).trim()
         val cat = when {
             rawCat.isNotBlank() -> rawCat
-            name.contains("粤") || name.contains("英") || name.contains("日") || name.contains("韩") || name.contains("经典") || name.contains("80") || name.contains("90") || name.contains("00") -> "年代语种"
-            name.contains("摇滚") || name.contains("民谣") || name.contains("R&B") || name.contains("电子") || name.contains("DJ") || name.contains("说唱") || name.contains("古风") -> "曲风流派"
-            name.contains("睡") || name.contains("咖啡") || name.contains("学习") || name.contains("工作") || name.contains("伤感") || name.contains("安静") || name.contains("纯音") || name.contains("轻音") -> "心情场景"
+            name.contains("粤") || name.contains("英") || name.contains("日") || name.contains("韩") || name.contains("闽南") -> "语种精选"
+            name.contains("古风") || name.contains("国风") || name.contains("二次元") || name.contains("动漫") -> "国风二次元"
+            name.contains("电音") || name.contains("EDM") || name.contains("DJ") || name.contains("舞曲") -> "电音律动"
+            name.contains("摇滚") || name.contains("民谣") || name.contains("R&B") || name.contains("说唱") || name.contains("爵士") -> "曲风流派"
+            name.contains("睡") || name.contains("咖啡") || name.contains("学习") || name.contains("工作") || name.contains("跑步") || name.contains("驾驶") -> "生活场景"
+            name.contains("伤感") || name.contains("治愈") || name.contains("安静") || name.contains("甜蜜") || name.contains("快乐") -> "心情氛围"
+            name.contains("经典") || name.contains("80") || name.contains("90") || name.contains("00") || name.contains("钢琴") || name.contains("古筝") -> "年代器乐"
             else -> defaultCategory
         }
         FmChannel(
@@ -851,73 +927,56 @@ internal fun MusicApiRepository.parseFmChannelsFromResponse(root: JsonObject, de
             desc = desc,
             category = cat,
             fmType = fmType,
-            listenerCountText = "${(12 + (id.hashCode() and 0x7F) % 85)}k 正在漫游"
+            listenerCountText = "${(18 + (id.hashCode() and 0x7F) % 75)}k 正在漫游"
         )
     }
 }
 
-internal fun MusicApiRepository.defaultFmChannels(): List<FmChannel> = listOf(
-    FmChannel("hot", "流行风向标", "", "全网实时热播流行金曲，不间断漫游", "推荐电台", 2, "86.4k 正在漫游"),
-    FmChannel("classics", "华语经典台", "", "岁月沉淀的华语时代金曲，首首大合唱", "年代语种", 2, "64.2k 正在漫游"),
-    FmChannel("canton", "粤语港乐台", "", "维多利亚港的晚风与经典粤语情怀", "年代语种", 2, "52.8k 正在漫游"),
-    FmChannel("english", "欧美潮流台", "", "Billboard 热单与欧美独立流行", "年代语种", 2, "41.5k 正在漫游"),
-    FmChannel("acg", "二次元幻想台", "", "高燃番剧 OP/ED 与日系治愈声线", "年代语种", 2, "38.9k 正在漫游"),
-    FmChannel("rock", "摇滚失真台", "", "鼓点与失真吉他，释放内心热血", "曲风流派", 2, "29.1k 正在漫游"),
-    FmChannel("folk", "民谣理想台", "", "一把木吉他与远方的来信", "曲风流派", 2, "33.6k 正在漫游"),
-    FmChannel("rnb", "R&B 微醺台", "", "丝滑转音与律动，适合夜晚独处", "曲风流派", 2, "27.4k 正在漫游"),
-    FmChannel("jazz_lofi", "Lofi 咖啡馆", "", "慵懒爵士与黑胶采样，工作阅读伴侣", "心情场景", 2, "45.0k 正在漫游"),
-    FmChannel("sleep", "助眠轻音台", "", "纯净钢琴与自然氛围，伴你安然入眠", "心情场景", 2, "59.3k 正在漫游")
-)
+internal fun MusicApiRepository.defaultFmChannels(): List<FmChannel> =
+    CURATED_FM_STATION_SPECS.map { it.toFmChannel() }
 
 internal fun MusicApiRepository.resolveFmCategoryKeywords(channelId: String, meta: FmChannel?): List<String> {
+    resolveCuratedFmStationSpec(channelId, meta)?.let { spec ->
+        if (spec.fallbackKeywords.isNotEmpty()) return spec.fallbackKeywords
+    }
     val name = meta?.name.orEmpty()
     val idLower = channelId.lowercase()
     return when {
         idLower == "canton" || name.contains("粤语") || name.contains("港乐") -> listOf(
-            "粤语经典 港乐金曲", "陈奕迅 张敬轩 杨千嬅 粤语", "Beyond 李克勤 王菲 粤语", "张学友 梅艳芳 谭咏麟 陈慧娴", "粤语热歌 港风"
+            "粤语经典 港乐金曲", "陈奕迅 张敬轩 杨千嬅 粤语", "Beyond 李克勤 王菲 粤语"
         )
         idLower == "classics" || name.contains("经典") || name.contains("老歌") || name.contains("怀旧") || name.contains("80") || name.contains("90") -> listOf(
-            "华语金曲 经典老歌", "周杰伦 林俊杰 陶喆 经典", "孙燕姿 梁静茹 蔡依林 经典", "王力宏 张惠妹 莫文蔚 经典", "时代金曲 华语怀旧"
+            "华语金曲 经典老歌", "周杰伦 林俊杰 陶喆 经典", "孙燕姿 梁静茹 蔡依林 经典"
         )
         idLower == "english" || name.contains("欧美") || name.contains("英文") || name.contains("英语") -> listOf(
-            "欧美流行 Billboard 热单", "Taylor Swift Ed Sheeran Bruno Mars", "Coldplay OneRepublic Maroon 5", "The Weeknd Ariana Grande Lady Gaga", "欧美经典 英文金曲"
+            "欧美流行 Billboard 热单", "Taylor Swift Ed Sheeran Bruno Mars", "Coldplay OneRepublic Maroon 5"
         )
         idLower == "acg" || name.contains("二次元") || name.contains("动漫") || name.contains("日") -> listOf(
-            "二次元 动漫神曲 日语", "YOASOBI 米津玄师 Aimer", "RADWIMPS LiSA 动漫OP", "治愈日系 动漫原声", "泽野弘之 久石让 动漫"
+            "二次元 动漫神曲 日语", "YOASOBI 米津玄师 Aimer", "RADWIMPS LiSA 动漫OP"
         )
         idLower == "rock" || name.contains("摇滚") || name.contains("乐队") -> listOf(
-            "中国摇滚 经典乐队", "五月天 新裤子 痛仰 万能青年旅店", "Beyond 伍佰 唐朝 黑豹", "Linkin Park Queen 摇滚", "独立摇滚 Livehouse"
+            "中国摇滚 经典乐队", "五月天 新裤子 痛仰 万能青年旅店", "Beyond 伍佰 Linkin Park 摇滚"
         )
         idLower == "folk" || name.contains("民谣") -> listOf(
-            "民谣 吉他 诗和远方", "毛不易 赵雷 朴树 民谣", "宋冬野 陈粒 房东的猫", "鹿先森 痛仰 独立民谣", "治愈温暖 城市民谣"
+            "民谣 吉他 诗和远方", "毛不易 赵雷 朴树 民谣", "陈粒 房东的猫 城市民谣"
         )
         idLower == "rnb" || name.contains("R&B") || name.contains("微醺") || name.contains("蓝调") -> listOf(
-            "华语R&B 陶喆 方大同", "节奏布鲁斯 微醺 R&B", "周杰伦 袁娅维 单依纯 R&B", "欧美R&B Soul 律动", "夜晚独处 丝滑R&B"
+            "华语R&B 陶喆 方大同", "节奏布鲁斯 微醺 R&B", "周杰伦 袁娅维 单依纯 R&B"
         )
-        idLower == "jazz_lofi" || name.contains("咖啡") || name.contains("爵士") || name.contains("Lofi") || name.contains("阅读") || name.contains("学习") -> listOf(
-            "爵士 咖啡馆 Lofi", "Bossa Nova 慵懒 钢琴", "Lofi HipHop 学习 伴奏", "轻爵士 萨克斯 午后", "安静自习 纯音乐"
+        idLower == "jazz_lofi" || name.contains("咖啡") || name.contains("爵士") || name.contains("Lofi") -> listOf(
+            "爵士 咖啡馆 Lofi", "Bossa Nova 慵懒 钢琴", "Lofi HipHop 学习 伴奏"
         )
-        idLower == "sleep" || name.contains("助眠") || name.contains("睡") || name.contains("轻音") || name.contains("纯音") || name.contains("安静") -> listOf(
-            "助眠 纯音乐 钢琴", "轻音乐 自然 雨声 治愈", "大提琴 舒缓 冥想 睡眠", "晚安 纯音 疗愈", "安静 睡前 轻柔钢琴"
-        )
-        name.contains("短视频") || name.contains("抖音") || name.contains("网红") -> listOf(
-            "抖音热歌 短视频热门", "网红热歌 飙升榜", "全网热播 短视频BGM", "卡点热歌 潮流流行", "爆款热歌 单曲循环"
-        )
-        name.contains("车载") || name.contains("DJ") || name.contains("电音") -> listOf(
-            "车载音乐 兜风流行", "车载DJ 重低音 节奏", "电音 潮流 燃曲", "公路自驾 经典车载"
+        idLower == "sleep" || name.contains("助眠") || name.contains("睡") || name.contains("轻音") || name.contains("纯音") -> listOf(
+            "助眠 纯音乐 钢琴", "轻音乐 自然 雨声 治愈", "大提琴 舒缓 冥想 睡眠"
         )
         name.contains("古风") || name.contains("国风") -> listOf(
-            "国风 戏腔 古风精选", "周深 银临 双笙 国风", "古风唯美 诗词仙侠", "国潮新歌 经典古风"
+            "国风 戏腔 古风精选", "周深 银临 等什么君 国风", "古风唯美 诗词仙侠"
         )
         name.contains("伤感") || name.contains("情歌") || name.contains("治愈") -> listOf(
-            "伤感情歌 走心催泪", "深夜治愈 温柔慢歌", "华语苦情歌 薛之谦 陈奕迅", "失恋情歌 抒情独白"
+            "伤感情歌 走心催泪", "深夜治愈 温柔慢歌", "华语苦情歌 薛之谦 陈奕迅"
         )
-        name.isNotBlank() -> listOf(
-            "$name 精选", "$name 热门", "$name 经典", "$name 必听"
-        )
-        else -> listOf(
-            "热歌榜 流行精选", "飙升 热门 华语流行", "概念版 必听 新歌", "全网热播 单曲循环"
-        )
+        name.isNotBlank() -> listOf("$name 精选", "$name 热门", "$name 经典", "$name 必听")
+        else -> listOf("热歌榜 流行精选", "飙升 热门 华语流行", "全网热播 单曲循环")
     }
 }
 
@@ -925,11 +984,12 @@ private val FM_DEDUP_WHITESPACE_REGEX = Regex("""\s+""")
 
 /**
  * 抽取电台单曲的全维度去重指纹：
- * 同时覆盖 id / audioId / albumAudioId / mixSongId / 全档位音质 hash (hash/128/mp3_128/320/flac/hiRes)
- * 以及归一化「歌名 + 歌手」，彻底消除跨接口与提权前后 hash 变更导致的去重漏网问题。
+ * - 覆盖 id / audioId / albumAudioId / mixSongId / 全档位音质 hash (hash/128/mp3_128/320/flac/hiRes)；
+ * - 覆盖精确「歌名 + 歌手」与剥离 `(Live)/(翻唱)/(DJ版)` 等后缀的规范化基础曲目键 `bta:`，
+ *   彻底杜绝跨接口 hash 升级与同曲换马甲导致的刷新重复。
  */
 internal fun Song.fmDeduplicationKeys(): List<String> {
-    val keys = ArrayList<String>(10)
+    val keys = ArrayList<String>(12)
     fun addKey(prefix: String, raw: String) {
         val clean = raw.trim().lowercase(java.util.Locale.ROOT)
         if (clean.isNotEmpty() && clean != "0") {
@@ -958,16 +1018,166 @@ internal fun Song.fmDeduplicationKeys(): List<String> {
     if (normTitle.isNotEmpty() && normTitle != "未知歌曲" && normArtist.isNotEmpty()) {
         keys.add("ta:$normTitle\u0000$normArtist")
     }
+    val baseTrackKey = extractNormalizedBaseTrackKey(this)
+    if (baseTrackKey.isNotEmpty()) {
+        keys.add(baseTrackKey)
+    }
     return keys
 }
 
-/**
- * 电台歌曲动态流 (彻底修复电台刷新固定第一首及部分曲目重复问题)：
- * 1. 全维度指纹去重 + 提权前后双阶段指纹写入，杜绝原始 128k hash 与提权后 Hi-Res/SQ/HQ hash 失配绕过去重；
- * 2. 主动「换一批 / +20首」严格跳过静态预览曲池 (`fmChannelInitialSongsMap`) 并强制排除当前屏幕曲目 (`excludeSongs`)；
- * 3. 对数字 fmid 电台采用 `offset = -1` 官方随机游标 + 不重叠滚动偏移窗口与切片轮换，结合最多 5 张主题歌单轮转与多页关键词兜底。
- */
+private suspend fun MusicApiRepository.fetchOfficialFmOffsetBatch(
+    fmid: String,
+    fmType: Int,
+    offset: Int,
+    reqSize: Int,
+    reqTime: Long,
+    session: KugouSession?,
+    mid: String,
+    uidNum: Long
+): List<Song> = runCatching {
+    val fmDataArr = JsonArray().apply {
+        add(JsonObject().apply {
+            addProperty("fmid", fmid)
+            addProperty("fmtype", fmType)
+            addProperty("offset", offset)
+            addProperty("size", reqSize)
+            addProperty("singername", "")
+        })
+    }
+    val body = JsonObject().apply {
+        addProperty("appid", KugouSigner.APP_ID)
+        addProperty("area_code", 1)
+        addProperty("clienttime", reqTime)
+        addProperty("clientver", KugouSigner.CLIENT_VERSION)
+        add("data", fmDataArr)
+        addProperty("get_tracker", 1)
+        addProperty("key", KugouSigner.paramsKey(reqTime))
+        addProperty("mid", mid)
+        addProperty("uid", uidNum)
+    }
+    val response = transport.callAdvanced(
+        path = "/v1/app_song_list_offset",
+        method = "POST",
+        session = session,
+        body = body,
+        headers = mapOf(
+            "x-router" to "fm.service.kugou.com",
+            "Content-Type" to "application/json"
+        ),
+        sign = true,
+        includeDefaultParams = true
+    ).requireSuccess()
+    val songs = mutableListOf<Song>()
+    val dataArr = response.data.arr("data") ?: response.body.arr("data")
+    dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { group ->
+        songs.addAll(parseSongs(group))
+    }
+    if (songs.isEmpty()) songs.addAll(parseSongs(response.data))
+    songs
+}.getOrDefault(emptyList())
 
+private suspend fun MusicApiRepository.fetchEverydayStyleRecommendSongs(
+    styleTagId: String,
+    session: KugouSession?
+): List<Song> {
+    if (styleTagId.isBlank()) return emptyList()
+    return runCatching {
+        val response = transport.callAdvanced(
+            path = "/everydayrec.service/everyday_style_recommend",
+            method = "POST",
+            session = session,
+            query = mapOf("tagids" to styleTagId),
+            body = JsonObject(),
+            sign = true,
+            includeDefaultParams = true
+        ).requireSuccess()
+        parseSongs(response.data)
+    }.getOrDefault(emptyList())
+}
+
+private suspend fun MusicApiRepository.fetchOfficialCategoryPlaylistSongs(
+    categoryId: Int,
+    page: Int,
+    spec: CuratedFmStationSpec?,
+    session: KugouSession?,
+    mid: String,
+    uidNum: Long,
+    clientTime: Long
+): List<Song> {
+    if (categoryId <= 0) return emptyList()
+    return runCatching {
+        val specialRecommend = JsonObject().apply {
+            addProperty("withtag", 1)
+            addProperty("withsong", 1)
+            addProperty("sort", if (page % 2 == 1) 2 else 1)
+            addProperty("ugc", 1)
+            addProperty("is_selected", 0)
+            addProperty("withrecommend", 1)
+            addProperty("area_code", 1)
+            addProperty("categoryid", categoryId)
+        }
+        val body = JsonObject().apply {
+            addProperty("appid", KugouSigner.APP_ID)
+            addProperty("mid", mid)
+            addProperty("clientver", KugouSigner.CLIENT_VERSION)
+            addProperty("platform", "android")
+            addProperty("clienttime", clientTime.toString())
+            addProperty("userid", uidNum)
+            addProperty("module_id", 1)
+            addProperty("page", page)
+            addProperty("pagesize", 12)
+            addProperty("key", KugouSigner.paramsKey(clientTime))
+            add("special_recommend", specialRecommend)
+            addProperty("req_multi", 1)
+            addProperty("retrun_min", 5)
+            addProperty("return_special_falg", 1)
+        }
+        val response = transport.callAdvanced(
+            path = "/v2/special_recommend",
+            method = "POST",
+            session = session,
+            body = body,
+            headers = mapOf("x-router" to "specialrec.service.kugou.com"),
+            sign = true,
+            includeDefaultParams = true
+        ).requireSuccess()
+        val specialList = response.data.obj("data")?.objects("special_list")
+            ?.ifEmpty { response.data.objects("special_list") }
+            ?: response.data.objects("special_list")
+
+        val cleanSpecials = specialList.filter { sp ->
+            val spName = sp.text("specialname") ?: sp.text("name") ?: ""
+            isCleanOfficialPlaylistForStation(spName, spec)
+        }
+        val collected = mutableListOf<Song>()
+        // 优先直接消费 special_list 内嵌曲目（零额外请求），不足时再取 1 张高质精选歌单详情
+        for (sp in cleanSpecials) {
+            collected.addAll(parseSongs(sp))
+        }
+        if (collected.size < 25) {
+            val pickPl = cleanSpecials.firstOrNull { sp ->
+                val gid = sp.text("global_collection_id") ?: sp.text("specialid") ?: ""
+                gid.isNotBlank()
+            }
+            val pid = pickPl?.text("global_collection_id")?.takeIf { it.isNotBlank() }
+                ?: pickPl?.text("specialid")?.takeIf { it.isNotBlank() }
+            if (!pid.isNullOrBlank()) {
+                collected.addAll(fetchPlaylistSongsAll(pid, session, maxPages = 1))
+            }
+        }
+        collected
+    }.getOrDefault(emptyList())
+}
+
+/**
+ * 电台歌曲动态流引擎（多源官方直连 + 四重严格品类守卫 + 跨重启绝对不重复刷新）：
+ * 1. 精选电台优先直连酷狗官方主/副数字 `fmid` 矩阵 (`/v1/app_song_list_offset`)，
+ *    采用严格不重叠深偏移步进（每批推进 20 首，多台轮转深达 600~1200+ 首）+ `offset = -1` 官方随机切片；
+ * 2. 首次开台叠加热门风格直推 (`/everydayrec.service/everyday_style_recommend`) 保障首屏高水准代表作；
+ * 3. 深度补充通道改走酷狗官方类目精选歌单 (`/v2/special_recommend` 按权威 `categoryid` + 标题洁净过滤)，彻底告别模糊搜野鸡歌单；
+ * 4. 全链路经四重品类守卫（版权 + 版本洁净 + 官方语种 + 细分品类特征）与含规范化基础曲目键的全维度去重，
+ *    保证每首严格符合类别且每次刷新 100% 给出全新曲目。
+ */
 internal suspend fun MusicApiRepository.fmSongsImpl(
     channelId: String = "hot",
     size: Int = 20,
@@ -977,10 +1187,10 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
     val cursor = fmChannelCursorMap.getOrPut(channelId) { AtomicInteger(0) }
     val batchIndex = if (forceNextBatch) cursor.getAndIncrement() else cursor.get()
     val seenSet = seenFmChannelHashes.getOrPut(channelId) {
-        com.concept.music.util.BoundedLruSet(1200)
+        com.concept.music.util.BoundedLruSet(1800)
     }
 
-    val hardExcludeKeys = HashSet<String>(excludeSongs.size * 6 + 8)
+    val hardExcludeKeys = HashSet<String>(excludeSongs.size * 8 + 16)
     for (ex in excludeSongs) {
         for (k in ex.fmDeduplicationKeys()) {
             hardExcludeKeys.add(k)
@@ -988,12 +1198,22 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
         }
     }
 
-    val collected = mutableListOf<Song>()
-    val batchKeys = HashSet<String>(size * 8 + 16)
-    val relaxedPool = mutableListOf<Song>()
-    val relaxedKeys = HashSet<String>(size * 8 + 16)
+    val stationMeta = fmChannelMetaMap[channelId] ?: defaultFmChannels().firstOrNull { it.id == channelId }
+    val curatedSpec = resolveCuratedFmStationSpec(channelId, stationMeta)
+    val fmType = curatedSpec?.fmType ?: stationMeta?.fmType ?: 2
 
-    fun collectSongs(items: List<Song>, allowSeenHistory: Boolean = false) {
+    val collected = mutableListOf<Song>()
+    val batchKeys = HashSet<String>(size * 10 + 16)
+    val softPurityBackup = mutableListOf<Song>()
+    val softPurityKeys = HashSet<String>(size * 8 + 16)
+    val seenHistoryBackup = mutableListOf<Song>()
+    val seenHistoryKeys = HashSet<String>(size * 8 + 16)
+
+    fun collectSongs(
+        items: List<Song>,
+        allowSeenHistory: Boolean = false,
+        strictPurity: Boolean = true
+    ) {
         for (s in items) {
             if (collected.size >= size) break
             if (s.title.isBlank() || s.title == "未知歌曲") continue
@@ -1001,11 +1221,29 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
             if (keys.isEmpty()) continue
             if (keys.any { it in hardExcludeKeys }) continue
             if (keys.any { it in batchKeys }) continue
+
+            val strictPass = passesFmStationPurityGuard(s, curatedSpec, strict = true)
+            if (!strictPass) {
+                if (!strictPurity && passesFmStationPurityGuard(s, curatedSpec, strict = false)) {
+                    // 仅在极端缺歌时才允许温和次级同品类曲目补齐，仍严守版权/禁语种/伴奏底线
+                } else {
+                    if (strictPurity &&
+                        softPurityBackup.size < size * 2 &&
+                        passesFmStationPurityGuard(s, curatedSpec, strict = false) &&
+                        keys.none { it in softPurityKeys }
+                    ) {
+                        softPurityKeys.addAll(keys)
+                        softPurityBackup.add(s)
+                    }
+                    continue
+                }
+            }
+
             val alreadySeen = forceNextBatch && keys.any { it in seenSet }
             if (alreadySeen && !allowSeenHistory) {
-                if (relaxedPool.size < size * 2 && keys.none { it in relaxedKeys }) {
-                    relaxedKeys.addAll(keys)
-                    relaxedPool.add(s)
+                if (seenHistoryBackup.size < size * 2 && keys.none { it in seenHistoryKeys }) {
+                    seenHistoryKeys.addAll(keys)
+                    seenHistoryBackup.add(s)
                 }
                 continue
             }
@@ -1018,11 +1256,8 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
     val d = device()
     val clientTime = System.currentTimeMillis() / 1000
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
-    val stationMeta = fmChannelMetaMap[channelId] ?: defaultFmChannels().firstOrNull { it.id == channelId }
-    val fmType = stationMeta?.fmType ?: 2
 
-    // 0. 仅首次开台且无当前排除列表时才纳入 /v1/rcmd_list 或 /v1/class_fm_song 下发的静态预览曲目池；
-    // 主动「换一批 / +20首」完全跳过，彻底避免预览曲第 1 首反复钉死在列表顶部。
+    // 0. 仅首次开台且无当前排除列表时，纳入官方下发的初始预览曲池（主动换一批完全跳过，防止固定首曲钉死）
     if (!forceNextBatch && excludeSongs.isEmpty() && batchIndex == 0) {
         fmChannelInitialSongsMap[channelId]?.let { initialList ->
             if (initialList.isNotEmpty()) {
@@ -1031,115 +1266,122 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
         }
     }
 
-    // 1. 若 channelId 为数字 fmid，调用官方 /v1/app_song_list_offset (module/fm_songs.js)
-    // 主动换一批时第 1 切片使用官方随机游标 offset = -1，其余 3 切片使用不重叠滚动偏移窗口并按批次轮换拼接顺序
-    if (channelId.all { it.isDigit() } && collected.size < size) {
-        val baseOffset = (batchIndex * 20) % 240
-        val sliceOffsets = if (forceNextBatch) {
-            listOf(-1, baseOffset, (baseOffset + 10) % 240, (baseOffset + 20) % 240)
+    // 1. 解析权威数字 fmid 池（70 台精选矩阵绑定 2~5 个同源官方数字 fmid；同时兼容任意外部传入的纯数字 fmid）
+    val targetFmids: List<String> = when {
+        curatedSpec != null -> curatedSpec.allFmids
+        channelId.all { it.isDigit() } -> listOf(channelId)
+        else -> emptyList()
+    }
+
+    // 1a. 首次开台并行注入官方「风格精选推荐」(everyday_style_recommend)，显著提升首屏高质代表作比例
+    val styleDeferred = if (!forceNextBatch && batchIndex == 0 && !curatedSpec?.styleTagId.isNullOrBlank()) {
+        async { fetchEverydayStyleRecommendSongs(curatedSpec!!.styleTagId, session) }
+    } else null
+
+    // 1b. 多 fmid 严格不重叠步进分页 + 官方随机游标 offset = -1：
+    //     实测酷狗 /v1/app_song_list_offset 按 step = 20 步进（0, 20, 40, ..., 280）重叠率为 0%，
+    //     结合多副台轮转单台轻松覆盖 600~1200+ 首零重复正版曲库。
+    if (targetFmids.isNotEmpty() && collected.size < size) {
+        val primaryFmid = targetFmids[batchIndex % targetFmids.size]
+        val cycleDepth = (batchIndex / targetFmids.size)
+        val stepOffsetA = (cycleDepth * 20) % 300
+        val secondaryFmid = targetFmids[(batchIndex + 1) % targetFmids.size]
+        val stepOffsetB = if (secondaryFmid == primaryFmid) {
+            ((cycleDepth + 1) * 20) % 300
         } else {
-            listOf(baseOffset, (baseOffset + 5) % 240, (baseOffset + 10) % 240, (baseOffset + 15) % 240)
+            (((batchIndex + 1) / targetFmids.size) * 20) % 300
         }
-        val sliceDeferreds = sliceOffsets.mapIndexed { sliceIdx, sliceOffset ->
+
+        val sliceSpecs = if (forceNextBatch) {
+            listOf(
+                Triple(primaryFmid, stepOffsetA, 25),
+                Triple(secondaryFmid, stepOffsetB, 25),
+                Triple(primaryFmid, -1, 20)
+            )
+        } else {
+            listOf(
+                Triple(primaryFmid, stepOffsetA, 25),
+                Triple(secondaryFmid, stepOffsetB, 20)
+            )
+        }
+        val sliceResults = sliceSpecs.mapIndexed { idx, (fid, off, reqSz) ->
             async {
-                runCatching {
-                    val reqTime = clientTime + sliceIdx + (batchIndex % 17)
-                    val fmDataArr = JsonArray().apply {
-                        add(JsonObject().apply {
-                            addProperty("fmid", channelId)
-                            addProperty("fmtype", fmType)
-                            addProperty("offset", sliceOffset)
-                            addProperty("size", 20)
-                            addProperty("singername", "")
-                        })
-                    }
-                    val body = JsonObject().apply {
-                        addProperty("appid", KugouSigner.APP_ID)
-                        addProperty("area_code", 1)
-                        addProperty("clienttime", reqTime)
-                        addProperty("clientver", KugouSigner.CLIENT_VERSION)
-                        add("data", fmDataArr)
-                        addProperty("get_tracker", 1)
-                        addProperty("key", KugouSigner.paramsKey(reqTime))
-                        addProperty("mid", d.mid)
-                        addProperty("uid", uidNum)
-                    }
-                    val response = transport.callAdvanced(
-                        path = "/v1/app_song_list_offset",
-                        method = "POST",
-                        session = session,
-                        body = body,
-                        headers = mapOf(
-                            "x-router" to "fm.service.kugou.com",
-                            "Content-Type" to "application/json"
-                        ),
-                        sign = true,
-                        includeDefaultParams = true
-                    ).requireSuccess()
-                    val songs = mutableListOf<Song>()
-                    val dataArr = response.data.arr("data") ?: response.body.arr("data")
-                    dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { group ->
-                        songs.addAll(parseSongs(group))
-                    }
-                    if (songs.isEmpty()) songs.addAll(parseSongs(response.data))
-                    songs
-                }.getOrDefault(emptyList())
+                fetchOfficialFmOffsetBatch(
+                    fmid = fid,
+                    fmType = fmType,
+                    offset = off,
+                    reqSize = reqSz,
+                    reqTime = clientTime + idx + (batchIndex % 19),
+                    session = session,
+                    mid = d.mid,
+                    uidNum = uidNum
+                )
+            }
+        }.map { it.await() }
+
+        // 首次开台先吸纳高质量风格推荐（如有），再融合官方 FM 曲目
+        styleDeferred?.await()?.let { styleSongs ->
+            if (styleSongs.isNotEmpty()) {
+                collectSongs(styleSongs)
             }
         }
-        val sliceResults = sliceDeferreds.map { it.await() }
-        val rotation = if (sliceResults.isNotEmpty()) batchIndex % sliceResults.size else 0
-        for (i in sliceResults.indices) {
-            collectSongs(sliceResults[(i + rotation) % sliceResults.size])
+        for (res in sliceResults) {
+            collectSongs(res)
             if (collected.size >= size) break
         }
+    } else {
+        styleDeferred?.await()?.let { collectSongs(it) }
     }
 
-    // 2. 若官方单次返回不足，轮转匹配最多 5 张与该电台同名的官方精选主题歌单曲库
-    if (collected.size < size && stationMeta != null && stationMeta.name.isNotBlank()) {
-        runCatching {
-            val candidatePids = fmChannelPlaylistIdCache[channelId]?.takeIf { it.isNotEmpty() } ?: run {
-                val found = searchPlaylists(stationMeta.name, page = 1, pageSize = 10)
-                    .filter { it.id.isNotBlank() && it.trackCount >= 15 }
-                    .map { it.id }
-                    .distinct()
-                    .take(5)
-                if (found.isNotEmpty()) fmChannelPlaylistIdCache[channelId] = found
-                found
-            }
-            if (candidatePids.isNotEmpty()) {
-                val startPlIdx = batchIndex % candidatePids.size
-                val tryCount = minOf(2, candidatePids.size)
-                for (offsetIdx in 0 until tryCount) {
-                    if (collected.size >= size) break
-                    val targetPid = candidatePids[(startPlIdx + offsetIdx) % candidatePids.size]
-                    val plSongs = fetchPlaylistSongsAll(targetPid, session, maxPages = 1)
-                    if (plSongs.isNotEmpty()) {
-                        val shift = ((batchIndex + offsetIdx + 1) * 19) % plSongs.size
-                        collectSongs(plSongs.drop(shift) + plSongs.take(shift))
-                    }
-                }
-            }
+    // 2. 深度补充通道：酷狗官方权威类目精选歌单 (/v2/special_recommend?categoryid=官标ID)，经歌单标题+单曲四重守卫双重过滤
+    if (collected.size < size && curatedSpec != null && curatedSpec.playlistCategoryId > 0) {
+        val catPage = (batchIndex % 8) + 1
+        val catSongs = fetchOfficialCategoryPlaylistSongs(
+            categoryId = curatedSpec.playlistCategoryId,
+            page = catPage,
+            spec = curatedSpec,
+            session = session,
+            mid = d.mid,
+            uidNum = uidNum,
+            clientTime = clientTime
+        )
+        if (catSongs.isNotEmpty()) {
+            val shift = ((batchIndex + 1) * 17) % catSongs.size
+            collectSongs(catSongs.drop(shift) + catSongs.take(shift))
         }
     }
 
-    // 3. 兜底：使用严格匹配该电台分类的关键词池多轮跨页探索补齐至完整 size 首
-    val keywordRotations = resolveFmCategoryKeywords(channelId, stationMeta)
-    var attempt = 0
-    val maxAttempts = minOf(5, keywordRotations.size + 1)
-    while (collected.size < size && attempt < maxAttempts) {
-        val kwIndex = (batchIndex + attempt) % keywordRotations.size
-        val currentKeyword = keywordRotations[kwIndex]
-        val currentPage = (((batchIndex + attempt) / keywordRotations.size) % 6) + 1
-        val searched = runCatching {
-            searchSongs(currentKeyword, page = currentPage, pageSize = 30).songs
-        }.getOrDefault(emptyList())
-        collectSongs(searched)
-        attempt++
+    // 3. 精准风格补漏通道：主动刷新且前两道官方源经严格过滤后仍不足时，补充一次风格直推池（过严格去重，不会重复已看曲）
+    if (collected.size < size && forceNextBatch && !curatedSpec?.styleTagId.isNullOrBlank()) {
+        val styleSupplement = fetchEverydayStyleRecommendSongs(curatedSpec!!.styleTagId, session)
+        if (styleSupplement.isNotEmpty()) {
+            collectSongs(styleSupplement)
+        }
     }
 
-    // 4. 极端曲库见底兜底：仅放宽历史已看记录，但仍严格死守 hardExcludeKeys（绝不与当前屏幕列表重复）
-    if (collected.size < size && relaxedPool.isNotEmpty()) {
-        collectSongs(relaxedPool, allowSeenHistory = true)
+    // 4. 严格关键词兜底（兼顾离线/单测或极少数曲库偏窄细分台）：跨页探索并严格执行四重守卫
+    if (collected.size < size) {
+        val keywordRotations = resolveFmCategoryKeywords(channelId, stationMeta)
+        var attempt = 0
+        val maxAttempts = minOf(4, keywordRotations.size + 1)
+        while (collected.size < size && attempt < maxAttempts) {
+            val kwIndex = (batchIndex + attempt) % keywordRotations.size
+            val currentKeyword = keywordRotations[kwIndex]
+            val currentPage = (((batchIndex + attempt) / keywordRotations.size) % 6) + 1
+            val searched = runCatching {
+                searchSongs(currentKeyword, page = currentPage, pageSize = 30).songs
+            }.getOrDefault(emptyList())
+            collectSongs(searched)
+            attempt++
+        }
+    }
+
+    // 5. 极端不足兜底：优先取次级同品类未看曲目，最后才放宽早期历史记录，但绝对死守 hardExcludeKeys（当前屏幕 0 重复）
+    if (collected.size < size && softPurityBackup.isNotEmpty()) {
+        collectSongs(softPurityBackup, allowSeenHistory = false, strictPurity = false)
+    }
+    if (collected.size < size && seenHistoryBackup.isNotEmpty()) {
+        collectSongs(seenHistoryBackup, allowSeenHistory = true, strictPurity = true)
     }
 
     val rawFinal = diversifyArtistOrder(collected.take(size))

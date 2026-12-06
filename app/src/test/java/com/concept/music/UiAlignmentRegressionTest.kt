@@ -1378,47 +1378,88 @@ class UiAlignmentRegressionTest {
             notifRefreshCount++
         }
         try {
-            // 1. 默认未开启、未锁定态：通知栏/流体云按钮应显示「开启桌面歌词」与「锁定桌面歌词」
-            val layoutOffUnlocked = com.concept.music.service.PlaybackService.buildNotificationCustomLayout(
+            // 1. 默认未收藏、未开启、未锁定态：左下角为「收藏歌曲」，右下角为「开启桌面歌词」（绝不提前暴露解锁按钮）
+            val layoutDefault = com.concept.music.service.PlaybackService.buildNotificationCustomLayout(
+                isFavorite = false,
                 lyricEnabled = false,
                 lyricLocked = false
             )
             if (BuildConfig.IS_CAR_FLAVOR) {
-                assertTrue("车机独立包已裁切手机桌面悬浮歌词按钮，通知栏不应注入该自定义操作", layoutOffUnlocked.isEmpty())
+                assertTrue("车机独立包已裁切手机桌面悬浮歌词按钮，通知栏不应注入该自定义操作", layoutDefault.isEmpty())
                 return
             }
-            assertEquals(2, layoutOffUnlocked.size)
-            assertEquals("开启桌面歌词", layoutOffUnlocked[0].displayName.toString())
+            assertEquals(2, layoutDefault.size)
+            assertEquals("收藏歌曲", layoutDefault[0].displayName.toString())
             assertEquals(
-                com.concept.music.service.PlaybackService.ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC,
-                layoutOffUnlocked[0].sessionCommand?.customAction
+                com.concept.music.service.PlaybackService.ACTION_CUSTOM_TOGGLE_FAVORITE,
+                layoutDefault[0].sessionCommand?.customAction
             )
-            assertEquals(R.drawable.ic_notif_lyric_off, layoutOffUnlocked[0].iconResId)
+            assertEquals(R.drawable.ic_notif_favorite_off, layoutDefault[0].iconResId)
 
-            assertEquals("锁定桌面歌词", layoutOffUnlocked[1].displayName.toString())
+            assertEquals("开启桌面歌词", layoutDefault[1].displayName.toString())
             assertEquals(
-                com.concept.music.service.PlaybackService.ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK,
-                layoutOffUnlocked[1].sessionCommand?.customAction
+                com.concept.music.service.PlaybackService.ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK,
+                layoutDefault[1].sessionCommand?.customAction
             )
-            assertEquals(R.drawable.ic_notif_lyric_unlocked, layoutOffUnlocked[1].iconResId)
+            assertEquals(R.drawable.ic_notif_lyric_off, layoutDefault[1].iconResId)
 
-            // 2. 开启并锁定桌面歌词：触发通知栏刷新，且按钮切换为「关闭桌面歌词」与「解锁桌面歌词」
+            // 2. 已收藏 + 开启桌面歌词但未锁定：右下角保持桌面歌词激活态图标（不显示解锁图标）
             com.concept.music.service.SystemLyricBridge.setFloatingCapsuleEnabled(true)
+            val layoutLikedOnUnlocked = com.concept.music.service.PlaybackService.buildNotificationCustomLayout(
+                isFavorite = true,
+                lyricEnabled = com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleEnabled,
+                lyricLocked = com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleLocked
+            )
+            assertEquals("取消收藏", layoutLikedOnUnlocked[0].displayName.toString())
+            assertEquals(R.drawable.ic_notif_favorite_on, layoutLikedOnUnlocked[0].iconResId)
+            assertEquals("关闭桌面歌词", layoutLikedOnUnlocked[1].displayName.toString())
+            assertEquals(R.drawable.ic_notif_lyric_on, layoutLikedOnUnlocked[1].iconResId)
+
+            // 3. 开启并锁定桌面歌词：触发通知栏刷新，且右下角切换为「解锁桌面歌词」图标
             com.concept.music.service.SystemLyricBridge.setFloatingCapsuleLocked(true)
             assertTrue(com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleEnabled)
             assertTrue(com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleLocked)
             assertTrue("切换桌面歌词开关与锁定态应通知刷新系统媒体通知与流体云", notifRefreshCount >= 2)
 
             val layoutOnLocked = com.concept.music.service.PlaybackService.buildNotificationCustomLayout(
+                isFavorite = true,
                 lyricEnabled = com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleEnabled,
                 lyricLocked = com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleLocked
             )
-            assertEquals("关闭桌面歌词", layoutOnLocked[0].displayName.toString())
-            assertEquals(R.drawable.ic_notif_lyric_on, layoutOnLocked[0].iconResId)
+            assertEquals("取消收藏", layoutOnLocked[0].displayName.toString())
+            assertEquals(R.drawable.ic_notif_favorite_on, layoutOnLocked[0].iconResId)
             assertEquals("解锁桌面歌词", layoutOnLocked[1].displayName.toString())
             assertEquals(R.drawable.ic_notif_lyric_locked, layoutOnLocked[1].iconResId)
 
-            // 3. 关闭桌面歌词时自动重置锁定状态为未锁定
+            // 4. 低版本 Android 8-12 通知卡片五键对称重排校验：[收藏, 上一曲, 播放/暂停, 下一曲, 桌面歌词/解锁]
+            val prevBtn = androidx.media3.session.CommandButton.Builder()
+                .setPlayerCommand(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS)
+                .setDisplayName("上一曲")
+                .setIconResId(R.drawable.ic_notif_breeze_small)
+                .build()
+            val playPauseBtn = androidx.media3.session.CommandButton.Builder()
+                .setPlayerCommand(androidx.media3.common.Player.COMMAND_PLAY_PAUSE)
+                .setDisplayName("暂停")
+                .setIconResId(R.drawable.ic_notif_breeze_small)
+                .build()
+            val nextBtn = androidx.media3.session.CommandButton.Builder()
+                .setPlayerCommand(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT)
+                .setDisplayName("下一曲")
+                .setIconResId(R.drawable.ic_notif_breeze_small)
+                .build()
+            val defaultOrder = listOf(prevBtn, playPauseBtn, nextBtn, layoutDefault[0], layoutDefault[1])
+            val reordered = com.concept.music.service.PlaybackService.reorderLegacyNotificationMediaButtons(
+                defaultButtons = defaultOrder,
+                customLayout = layoutDefault
+            )
+            assertEquals(5, reordered.size)
+            assertEquals(com.concept.music.service.PlaybackService.ACTION_CUSTOM_TOGGLE_FAVORITE, reordered[0].sessionCommand?.customAction)
+            assertEquals(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS, reordered[1].playerCommand)
+            assertEquals(androidx.media3.common.Player.COMMAND_PLAY_PAUSE, reordered[2].playerCommand)
+            assertEquals(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT, reordered[3].playerCommand)
+            assertEquals(com.concept.music.service.PlaybackService.ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK, reordered[4].sessionCommand?.customAction)
+
+            // 5. 关闭桌面歌词时自动重置锁定状态为未锁定
             com.concept.music.service.SystemLyricBridge.setFloatingCapsuleEnabled(false)
             assertFalse(com.concept.music.service.SystemLyricBridge.state.value.floatingCapsuleEnabled)
             assertFalse(

@@ -419,11 +419,43 @@ class MusicApiRepository(
     fun seedSeenFmChannelSongs(channelId: String, songs: Collection<Song>) {
         if (channelId.isBlank() || songs.isEmpty()) return
         val seenSet = seenFmChannelHashes.getOrPut(channelId) {
-            com.concept.music.util.BoundedLruSet(1200)
+            com.concept.music.util.BoundedLruSet(1800)
         }
         for (song in songs) {
             song.fmDeduplicationKeys().forEach { seenSet.add(it) }
         }
+    }
+
+    /**
+     * 从磁盘缓存水合单台电台的滚动游标与历史已看指纹，确保跨重启刷新依旧给出完全不同的新歌。
+     */
+    fun seedFmChannelRotationState(channelId: String, cursor: Int, seenKeys: Collection<String>) {
+        if (channelId.isBlank()) return
+        if (cursor > 0) {
+            val atomic = fmChannelCursorMap.getOrPut(channelId) { AtomicInteger(0) }
+            if (atomic.get() < cursor) {
+                atomic.compareAndSet(0, cursor)
+            }
+        }
+        if (seenKeys.isNotEmpty()) {
+            val seenSet = seenFmChannelHashes.getOrPut(channelId) {
+                com.concept.music.util.BoundedLruSet(1800)
+            }
+            seenSet.addAll(seenKeys)
+        }
+    }
+
+    /**
+     * 导出单台电台当前游标与紧凑指纹快照（仅保存高辨识度曲目指纹，避免持久化膨胀）。
+     */
+    fun exportFmChannelRotationState(channelId: String, maxKeys: Int = 360): Pair<Int, List<String>> {
+        if (channelId.isBlank()) return 0 to emptyList()
+        val cursor = fmChannelCursorMap[channelId]?.get() ?: 0
+        val allKeys = seenFmChannelHashes[channelId]?.toList().orEmpty()
+        val compactKeys = allKeys
+            .filter { it.startsWith("bta:") || it.startsWith("ta:") || it.startsWith("id:") || it.startsWith("aid:") }
+            .takeLast(maxKeys)
+        return cursor to compactKeys
     }
 
     fun cachedMetadataCount(): Int {

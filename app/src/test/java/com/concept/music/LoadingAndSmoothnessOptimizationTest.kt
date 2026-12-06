@@ -175,5 +175,19 @@ class LoadingAndSmoothnessOptimizationTest {
         // 5. Android 14+ 保留 allowHardware(false) 防止 Gainmap 硬件纹理崩溃，Android 8-13 开启硬件位图加速
         val appCode = File(root, "app/src/main/java/com/concept/music/ConceptMusicApp.kt").readText(Charsets.UTF_8)
         assertTrue("图片管线应按 API < 34 分级启用硬件位图", appCode.contains("Build.VERSION.SDK_INT < 34"))
+
+        // 6. 圆角封面 v1.5.6 原设计还原与零 SW Path Mask / 零每帧分配性能契约
+        val coverCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingTurntableAndCover.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "圆角封面应通过离线单次烘焙纹理还原 7 层柔光色散与 4 层旋转圆角方框",
+            coverCode.contains("bakeSoftDispersionHaloMask(") &&
+                coverCode.contains("bakeRotatingPrismaticFrame(") &&
+                coverCode.contains("nc.rotate(deg)")
+        )
+        assertTrue(
+            "圆角封面应保留 45° 对称停靠与 Draw-Phase 零重组状态契约",
+            coverCode.contains("computeRoundedCoverSymmetryStopTargetRad") &&
+                coverCode.contains("ROUNDED_COVER_INITIAL_REST_PHASE_RAD")
+        )
     }
 }
