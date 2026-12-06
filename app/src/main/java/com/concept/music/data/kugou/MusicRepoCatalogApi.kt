@@ -23,7 +23,7 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     var page = 1
     val pageSize = 50
     var expectedTotal = 0
-    while (page <= 10) {
+    while (page <= 50) {
         val response = suspendRunCatching {
             transport.callAdvanced(
                 path = "/v1/album_audio/lite",
@@ -62,7 +62,7 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
         }
         if (added == 0) break
         if (expectedTotal > 0 && allSongs.size >= expectedTotal) break
-        if (expectedTotal <= 0 && batch.size < 15) break
+        if (expectedTotal <= 0 && batch.size < 10) break
         page++
     }
 
@@ -71,7 +71,7 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     val cdnSongs = mutableListOf<Song>()
     if (allSongs.isEmpty()) {
         val cdnSeen = mutableSetOf<String>()
-        for (p in 1..10) {
+        for (p in 1..50) {
             val batch = runCatching {
                 val response = transport.callAdvanced(
                     path = "/api/v3/album/song",
@@ -99,7 +99,7 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
                     added++
                 }
             }
-            if (added == 0 || batch.size < 15) break
+            if (added == 0 || batch.size < 10) break
         }
     }
 
@@ -565,29 +565,45 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
     val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
     val pEncrypted = runCatching { KugouSigner.rsa(pJson).uppercase() }.getOrDefault("")
 
-    val fromV4 = runCatching {
-        val response = transport.callAdvanced(
-            path = "/v4/follow_list",
-            method = "POST",
-            session = session,
-            query = mapOf("plat" to "1"),
-            body = json(
-                "merge" to 2,
-                "need_iden_type" to 1,
-                "ext_params" to "k_pic,jumptype,singerid,score",
-                "userid" to (session.userId.toLongOrNull() ?: session.userId),
-                "type" to 0,
-                "id_type" to 0,
-                "page" to page.coerceAtLeast(1),
-                "pagesize" to pageSize.coerceAtLeast(20),
-                "p" to pEncrypted
-            ),
-            headers = mapOf("x-router" to "relationuser.kugou.com"),
-            sign = true,
-            includeDefaultParams = true
-        )
-        parseFollowedArtistsFromJson(response.body)
-    }.getOrNull().orEmpty()
+    val safePageSize = pageSize.coerceAtLeast(20)
+    val pagesToFetch = if (page <= 1) (1..50) else (page..page)
+    val fromV4 = mutableListOf<FollowedArtist>()
+    val seenFollowKeys = HashSet<String>()
+    for (curPage in pagesToFetch) {
+        val pageBatch = runCatching {
+            val response = transport.callAdvanced(
+                path = "/v4/follow_list",
+                method = "POST",
+                session = session,
+                query = mapOf("plat" to "1"),
+                body = json(
+                    "merge" to 2,
+                    "need_iden_type" to 1,
+                    "ext_params" to "k_pic,jumptype,singerid,score",
+                    "userid" to (session.userId.toLongOrNull() ?: session.userId),
+                    "type" to 0,
+                    "id_type" to 0,
+                    "page" to curPage,
+                    "pagesize" to safePageSize,
+                    "p" to pEncrypted
+                ),
+                headers = mapOf("x-router" to "relationuser.kugou.com"),
+                sign = true,
+                includeDefaultParams = true
+            )
+            parseFollowedArtistsFromJson(response.body)
+        }.getOrNull().orEmpty()
+        if (pageBatch.isEmpty()) break
+        var addedInPage = 0
+        for (artistItem in pageBatch) {
+            val dedupKey = artistItem.id.ifBlank { artistItem.name }
+            if (seenFollowKeys.add(dedupKey)) {
+                fromV4.add(artistItem)
+                addedInPage++
+            }
+        }
+        if (addedInPage == 0 || pageBatch.size < safePageSize) break
+    }
 
     // 备用通道：若 /v4/follow_list 仍未返回，尝试从关注歌手新歌流 (/feed/v1/follownewsong_album_list, module/artist_follow_newsongs.js) 提取已关注歌手
     val baseList = if (fromV4.isNotEmpty()) {

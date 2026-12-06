@@ -12,114 +12,154 @@ import kotlinx.coroutines.sync.withPermit
 
 internal suspend fun MusicApiRepository.userPlaylistsImpl(): List<Playlist> = auth { ctx ->
     val reqQuery = mapOf("plat" to "1")
-    val reqBody = json("total_ver" to 979, "type" to 2, "page" to 1, "pagesize" to 100)
-    val primaryAttempt = suspendRunCatching {
-        transport.call(
-            "/v7/get_all_list",
-            ctx.session,
-            method = "POST",
-            query = reqQuery,
-            body = reqBody,
-            headers = mapOf("x-router" to "cloudlist.service.kugou.com")
-        )
-    }
-    primaryAttempt.exceptionOrNull()?.let { ex ->
-        if (ex is ApiFailure && ex.invalidSession) throw ex
-    }
-    val primaryResp = primaryAttempt.getOrNull()
-    if (primaryResp != null && (primaryResp.code == 20010 || primaryResp.code == 20018)) {
-        primaryResp.requireSuccess()
-    }
-    val response = if (primaryResp != null && primaryResp.success) {
-        primaryResp
-    } else {
-        val fallbackResp = suspendRunCatching {
-            transport.call(
-                "/cloudlist.service/v7/get_all_list",
-                ctx.session,
-                method = "POST",
-                query = reqQuery,
-                body = reqBody
-            )
-        }.getOrNull()
-        when {
-            fallbackResp != null && fallbackResp.success -> fallbackResp
-            primaryResp != null -> primaryResp.requireSuccess()
-            fallbackResp != null -> fallbackResp.requireSuccess()
-            else -> throw (primaryAttempt.exceptionOrNull() ?: java.io.IOException("歌单列表请求失败，请检查网络后重试"))
-        }
-    }
+    val pageSize = 100
+    val maxPages = 50 // 安全护栏：支持高达 5,000 个自建与收藏歌单
+    var useFallbackPath = false
+    val allPlaylists = mutableListOf<Playlist>()
+    val seenPlaylistKeys = HashSet<String>()
 
-    val topTotalVer = response.data.text("total_ver")?.toLongOrNull()
-        ?: response.body.text("total_ver")?.toLongOrNull()
-        ?: 0L
-    response.data.objects("info").filterNot { item -> item.number("is_def") == 1 || (item.text("name") ?: item.text("listname")).orEmpty().trim() == "默认收藏" }.map { item ->
-        val name = item.text("name") ?: item.text("listname") ?: "未命名歌单"
-        val listId = item.text("listid")?.toLongOrNull() ?: 0L
-        val listCreateUserid = item.text("list_create_userid") ?: ""
-        val listCreateListid = item.text("list_create_listid") ?: ""
-        val rawListCreateGid = item.text("list_create_gid") ?: ""
-        val listCreateGid = if (rawListCreateGid.startsWith("gcid_", ignoreCase = true)) {
-            com.concept.music.data.share.KugouShareLinkParser.decodeKugouGcidToCollectionId(rawListCreateGid)
-                .ifBlank { rawListCreateGid }
-        } else {
-            rawListCreateGid
-        }
-        val isDefault = item.number("is_def") == 2 || name == "我喜欢"
-        val isFav = item.text("type") == "1"
-        val global = if (isFav && listCreateGid.startsWith("collection_", ignoreCase = true)) {
-            listCreateGid
-        } else {
-            (item.text("global_collection_id") ?: "").ifBlank { listCreateGid }
-        }
-        val rawPic = item.text("pic") ?: item.text("cover")
-        val resolvedCoverUrl = imageUrl(rawPic)
-        val isExplicitCustomCover = !rawPic.isNullOrBlank() && (
-            item.number("is_custom_pic") == 1 ||
-                item.number("custom_pic") == 1 ||
-                Playlist.isCustomPlaylistCoverUrl(rawPic) ||
-                Playlist.isCustomPlaylistCoverUrl(resolvedCoverUrl)
-            )
-        val basePl = Playlist(
-            id = global.ifBlank { listCreateListid.ifBlank { listId.toString() } },
-            title = name,
-            coverUrl = resolvedCoverUrl,
-            trackCount = item.number("count") ?: 0,
-            isCreatedByMe = !isFav,
-            isFavorite = isFav,
-            isLiked = isDefault,
-            listId = listId,
-            globalCollectionId = global,
-            totalVersion = item.text("total_ver")?.toLongOrNull()?.takeIf { it > 0L } ?: topTotalVer,
-            listCreateUserid = listCreateUserid,
-            listCreateListid = listCreateListid,
-            listCreateGid = listCreateGid,
-            hasCustomCover = isExplicitCustomCover
-        )
-        if (!isFav) {
-            basePl
-        } else {
-            val cachedMeta = peekCollectedPlaylistMeta(basePl)
-            val merged = if (cachedMeta != null) {
-                basePl.copy(
-                    coverUrl = basePl.coverUrl.ifBlank { cachedMeta.coverUrl },
-                    trackCount = if (basePl.trackCount > 0) basePl.trackCount else cachedMeta.trackCount,
-                    playCount = basePl.playCount.ifBlank { cachedMeta.playCount },
-                    description = basePl.description.ifBlank { cachedMeta.description },
-                    creatorName = basePl.creatorName.ifBlank { cachedMeta.creatorName },
-                    globalCollectionId = basePl.globalCollectionId.ifBlank { cachedMeta.globalCollectionId },
-                    listCreateGid = basePl.listCreateGid.ifBlank { cachedMeta.listCreateGid },
-                    listCreateListid = basePl.listCreateListid.ifBlank { cachedMeta.listCreateListid },
-                    listCreateUserid = basePl.listCreateUserid.ifBlank { cachedMeta.listCreateUserid },
-                    specialId = basePl.specialId.ifBlank { cachedMeta.specialId }
+    for (page in 1..maxPages) {
+        val reqBody = json("total_ver" to 979, "type" to 2, "page" to page, "pagesize" to pageSize)
+        val response = if (!useFallbackPath) {
+            val primaryAttempt = suspendRunCatching {
+                transport.call(
+                    "/v7/get_all_list",
+                    ctx.session,
+                    method = "POST",
+                    query = reqQuery,
+                    body = reqBody,
+                    headers = mapOf("x-router" to "cloudlist.service.kugou.com")
                 )
-            } else {
-                basePl
             }
-            cacheCollectedPlaylistMeta(merged)
-            merged
+            primaryAttempt.exceptionOrNull()?.let { ex ->
+                if (ex is ApiFailure && ex.invalidSession) throw ex
+            }
+            val primaryResp = primaryAttempt.getOrNull()
+            if (primaryResp != null && (primaryResp.code == 20010 || primaryResp.code == 20018)) {
+                primaryResp.requireSuccess()
+            }
+            if (primaryResp != null && primaryResp.success) {
+                primaryResp
+            } else {
+                val fallbackResp = suspendRunCatching {
+                    transport.call(
+                        "/cloudlist.service/v7/get_all_list",
+                        ctx.session,
+                        method = "POST",
+                        query = reqQuery,
+                        body = reqBody
+                    )
+                }.getOrNull()
+                when {
+                    fallbackResp != null && fallbackResp.success -> {
+                        useFallbackPath = true
+                        fallbackResp
+                    }
+                    page > 1 -> break
+                    primaryResp != null -> primaryResp.requireSuccess()
+                    fallbackResp != null -> fallbackResp.requireSuccess()
+                    else -> throw (primaryAttempt.exceptionOrNull() ?: java.io.IOException("歌单列表请求失败，请检查网络后重试"))
+                }
+            }
+        } else {
+            val fallbackResp = suspendRunCatching {
+                transport.call(
+                    "/cloudlist.service/v7/get_all_list",
+                    ctx.session,
+                    method = "POST",
+                    query = reqQuery,
+                    body = reqBody
+                )
+            }.getOrNull()
+            if (fallbackResp != null && fallbackResp.success) {
+                fallbackResp
+            } else {
+                break
+            }
         }
+
+        val topTotalVer = response.data.text("total_ver")?.toLongOrNull()
+            ?: response.body.text("total_ver")?.toLongOrNull()
+            ?: 0L
+        val rawInfoObjects = response.data.objects("info")
+        if (rawInfoObjects.isEmpty()) break
+
+        var addedInPage = 0
+        rawInfoObjects.filterNot { item -> item.number("is_def") == 1 || (item.text("name") ?: item.text("listname")).orEmpty().trim() == "默认收藏" }.forEach { item ->
+            val name = item.text("name") ?: item.text("listname") ?: "未命名歌单"
+            val listId = item.text("listid")?.toLongOrNull() ?: 0L
+            val listCreateUserid = item.text("list_create_userid") ?: ""
+            val listCreateListid = item.text("list_create_listid") ?: ""
+            val rawListCreateGid = item.text("list_create_gid") ?: ""
+            val listCreateGid = if (rawListCreateGid.startsWith("gcid_", ignoreCase = true)) {
+                com.concept.music.data.share.KugouShareLinkParser.decodeKugouGcidToCollectionId(rawListCreateGid)
+                    .ifBlank { rawListCreateGid }
+            } else {
+                rawListCreateGid
+            }
+            val isDefault = item.number("is_def") == 2 || name == "我喜欢"
+            val isFav = item.text("type") == "1"
+            val global = if (isFav && listCreateGid.startsWith("collection_", ignoreCase = true)) {
+                listCreateGid
+            } else {
+                (item.text("global_collection_id") ?: "").ifBlank { listCreateGid }
+            }
+            val rawPic = item.text("pic") ?: item.text("cover")
+            val resolvedCoverUrl = imageUrl(rawPic)
+            val isExplicitCustomCover = !rawPic.isNullOrBlank() && (
+                item.number("is_custom_pic") == 1 ||
+                    item.number("custom_pic") == 1 ||
+                    Playlist.isCustomPlaylistCoverUrl(rawPic) ||
+                    Playlist.isCustomPlaylistCoverUrl(resolvedCoverUrl)
+                )
+            val basePl = Playlist(
+                id = global.ifBlank { listCreateListid.ifBlank { listId.toString() } },
+                title = name,
+                coverUrl = resolvedCoverUrl,
+                trackCount = item.number("count") ?: 0,
+                isCreatedByMe = !isFav,
+                isFavorite = isFav,
+                isLiked = isDefault,
+                listId = listId,
+                globalCollectionId = global,
+                totalVersion = item.text("total_ver")?.toLongOrNull()?.takeIf { it > 0L } ?: topTotalVer,
+                listCreateUserid = listCreateUserid,
+                listCreateListid = listCreateListid,
+                listCreateGid = listCreateGid,
+                hasCustomCover = isExplicitCustomCover
+            )
+            val resolvedPl = if (!isFav) {
+                basePl
+            } else {
+                val cachedMeta = peekCollectedPlaylistMeta(basePl)
+                val merged = if (cachedMeta != null) {
+                    basePl.copy(
+                        coverUrl = basePl.coverUrl.ifBlank { cachedMeta.coverUrl },
+                        trackCount = if (basePl.trackCount > 0) basePl.trackCount else cachedMeta.trackCount,
+                        playCount = basePl.playCount.ifBlank { cachedMeta.playCount },
+                        description = basePl.description.ifBlank { cachedMeta.description },
+                        creatorName = basePl.creatorName.ifBlank { cachedMeta.creatorName },
+                        globalCollectionId = basePl.globalCollectionId.ifBlank { cachedMeta.globalCollectionId },
+                        listCreateGid = basePl.listCreateGid.ifBlank { cachedMeta.listCreateGid },
+                        listCreateListid = basePl.listCreateListid.ifBlank { cachedMeta.listCreateListid },
+                        listCreateUserid = basePl.listCreateUserid.ifBlank { cachedMeta.listCreateUserid },
+                        specialId = basePl.specialId.ifBlank { cachedMeta.specialId }
+                    )
+                } else {
+                    basePl
+                }
+                cacheCollectedPlaylistMeta(merged)
+                merged
+            }
+            val dedupKey = if (resolvedPl.listId > 0L) "lid_${resolvedPl.listId}" else "id_${resolvedPl.id}"
+            if (seenPlaylistKeys.add(dedupKey)) {
+                allPlaylists.add(resolvedPl)
+                addedInPage++
+            }
+        }
+        if (rawInfoObjects.size < pageSize || addedInPage == 0) break
     }
+    allPlaylists
 }
 
 // 新建歌单 (对齐 MakcRe/KuGouMusicApi module/playlist_add.js，支持双路由网关云同步)

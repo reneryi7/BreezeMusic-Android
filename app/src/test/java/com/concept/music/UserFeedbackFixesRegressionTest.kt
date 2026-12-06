@@ -722,4 +722,199 @@ class UserFeedbackFixesRegressionTest {
                 scaffoldCode.contains("spatialSheetExitOffsetSpring()")
         )
     }
+
+    @Test
+    fun testArtistPaginationHasMoreAndZeroSelfCancelContract() {
+        // 1. 满页返回即便详情接口 songCount 低报为 100 仍应继续翻页（避免卡死 100 首）
+        assertTrue(
+            com.concept.music.ui.library.computeArtistHasMore(
+                fetchedCount = 100,
+                totalLoadedCount = 100,
+                reportedTotalCount = 100,
+                fullBatchThreshold = 50,
+                minBatchWhenTotalUnknown = 15
+            )
+        )
+        // 2. 详情总数 300、本页因过滤仅返回 42 首时仍应继续翻页
+        assertTrue(
+            com.concept.music.ui.library.computeArtistHasMore(
+                fetchedCount = 42,
+                totalLoadedCount = 42,
+                reportedTotalCount = 300,
+                fullBatchThreshold = 50,
+                minBatchWhenTotalUnknown = 15
+            )
+        )
+        // 3. 小众歌手仅 12 首且总数 12 时直接完结，不发多余第 2 页请求
+        assertFalse(
+            com.concept.music.ui.library.computeArtistHasMore(
+                fetchedCount = 12,
+                totalLoadedCount = 12,
+                reportedTotalCount = 12,
+                fullBatchThreshold = 50,
+                minBatchWhenTotalUnknown = 15
+            )
+        )
+        // 4. 空页终止
+        assertFalse(
+            com.concept.music.ui.library.computeArtistHasMore(
+                fetchedCount = 0,
+                totalLoadedCount = 100,
+                reportedTotalCount = 500,
+                fullBatchThreshold = 50,
+                minBatchWhenTotalUnknown = 15
+            )
+        )
+
+        // 5. ArtistDetailScreen 源码契约：严禁自取消分页与人为低上限
+        val root = resolveProjectRoot()
+        val artistCode = File(root, "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "歌手页单曲与专辑触底分页应通过独立异步函数 triggerLoadMoreSongs/triggerLoadMoreAlbums 驱动",
+            artistCode.contains("fun triggerLoadMoreSongs()") &&
+                artistCode.contains("fun triggerLoadMoreAlbums()") &&
+                artistCode.contains("val isNearSongsBottom by remember(selectedTab)") &&
+                artistCode.contains("val isNearAlbumsBottom by remember(selectedTab)")
+        )
+        assertFalse(
+            "严禁恢复把 shouldLoadMoreSongs/shouldLoadMoreAlbums（内含 loadingMore*）直接塞进 LaunchedEffect 引发协程自取消",
+            artistCode.contains("LaunchedEffect(artistId, sortMethod, shouldLoadMoreSongs)") ||
+                artistCode.contains("LaunchedEffect(artistId, shouldLoadMoreAlbums)")
+        )
+        assertFalse(
+            "严禁保留 songPage >= 30 / albumPage >= 20 / songPage < 5 等人为低上限",
+            artistCode.contains("songPage >= 30") ||
+                artistCode.contains("albumPage >= 20") ||
+                artistCode.contains("songPage < 5")
+        )
+    }
+
+    @Test
+    fun testUserPlaylistsFollowedArtistsAndLatestListenMultiPagePagination() = runTest {
+        val playlistPagesRequested = mutableListOf<Int>()
+        val followPagesRequested = mutableListOf<Int>()
+        val historyBpRequested = mutableListOf<String>()
+
+        val (repo, _) = loggedInRepo { path, _, body, _, _ ->
+            when (path) {
+                "/v7/get_all_list" -> {
+                    val page = body?.get("page")?.asInt ?: 1
+                    playlistPagesRequested.add(page)
+                    val arr = com.google.gson.JsonArray()
+                    val count = if (page == 1) 100 else if (page == 2) 15 else 0
+                    val offset = (page - 1) * 100
+                    for (i in 1..count) {
+                        val id = offset + i
+                        arr.add(
+                            JsonParser.parseString(
+                                """{"listid":$id,"name":"歌单 $id","type":"0","count":10,"global_collection_id":"collection_3_10086_${id}_0"}"""
+                            ).asJsonObject
+                        )
+                    }
+                    ApiResponse(JsonObject().apply {
+                        addProperty("status", 1)
+                        add("data", JsonObject().apply { add("info", arr) })
+                    })
+                }
+                "/v4/follow_list" -> {
+                    val page = body?.get("page")?.asInt ?: 1
+                    followPagesRequested.add(page)
+                    val arr = com.google.gson.JsonArray()
+                    val count = if (page == 1) 50 else if (page == 2) 12 else 0
+                    val offset = (page - 1) * 50
+                    for (i in 1..count) {
+                        val id = offset + i
+                        arr.add(
+                            JsonParser.parseString(
+                                """{"singerid":"$id","singername":"歌手 $id","k_pic":"https://imge.kugou.com/stdmusic/400/a$id.jpg","songcount":80}"""
+                            ).asJsonObject
+                        )
+                    }
+                    ApiResponse(JsonObject().apply {
+                        addProperty("status", 1)
+                        add("data", JsonObject().apply { add("lists", arr) })
+                    })
+                }
+                "/playhistory/v1/get_songs" -> {
+                    val bp = body?.get("bp")?.asString.orEmpty()
+                    historyBpRequested.add(bp)
+                    val (startIdx, count, nextBp) = when (bp) {
+                        "" -> Triple(1, 60, "bp_cursor_page_2")
+                        "bp_cursor_page_2" -> Triple(61, 50, "")
+                        else -> Triple(0, 0, "")
+                    }
+                    val arr = com.google.gson.JsonArray()
+                    for (i in startIdx until (startIdx + count)) {
+                        val hash = i.toString().padStart(32, 'a')
+                        arr.add(
+                            JsonParser.parseString(
+                                """{"hash":"$hash","filename":"歌手$i - 历史歌$i","duration":210,"audio_id":$i}"""
+                            ).asJsonObject
+                        )
+                    }
+                    ApiResponse(JsonObject().apply {
+                        addProperty("status", 1)
+                        add("data", JsonObject().apply {
+                            add("songs", arr)
+                            if (nextBp.isNotBlank()) addProperty("bp", nextBp)
+                        })
+                    })
+                }
+                else -> ApiResponse(JsonObject().apply { addProperty("status", 1) })
+            }
+        }
+
+        val playlists = repo.userPlaylists()
+        assertEquals(115, playlists.size)
+        assertEquals(listOf(1, 2), playlistPagesRequested)
+
+        val artists = repo.followedArtists()
+        assertEquals(62, artists.size)
+        assertEquals(listOf(1, 2), followPagesRequested)
+
+        val latest = repo.latestListenSongs(pageSize = 200)
+        assertEquals(110, latest.size)
+        assertEquals(listOf("", "bp_cursor_page_2"), historyBpRequested)
+    }
+
+    @Test
+    fun testSearchNonSongPaginationAndReleaseApkSizeGuardrails() {
+        val root = resolveProjectRoot()
+
+        val searchVmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/SearchViewModel.kt").readText(Charsets.UTF_8)
+        assertFalse(
+            "搜索歌手/专辑/歌单 Tab 不应再使用过严的 res.size >= pageSize (40) 导致锁死首页",
+            searchVmCode.contains("_hasMore.value = res.size >= pageSize") ||
+                searchVmCode.contains("newItems.isNotEmpty() && res.size >= pageSize")
+        )
+        assertTrue(
+            "搜索非单曲 Tab 应放宽 hasMore 阈值至 pageSize / 2 并同步维护 tabHasMore",
+            searchVmCode.contains("res.size >= (pageSize / 2)") &&
+                searchVmCode.contains("tabHasMore[SearchTab.ALBUM] = more")
+        )
+
+        val searchScreenCode = File(root, "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "SearchScreen 触底加载 key 应监听当前 Tab 实际条目数 activeResultCount",
+            searchScreenCode.contains("val activeResultCount = when (selectedTab)") &&
+                searchScreenCode.contains("LaunchedEffect(shouldLoadMore, hasMore, loadingMore, loading, selectedTab, activeResultCount)")
+        )
+
+        val gradleCode = File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        assertTrue(
+            "app/build.gradle.kts 应启用 useLegacyPackaging = true 压缩 libffmpegJNI.so 缩减 APK 体积",
+            gradleCode.contains("useLegacyPackaging = true")
+        )
+        assertTrue(
+            "app/build.gradle.kts 应在 Release 变体剔除 x86/x86_64，phone/tablet 保留纯 arm64-v8a，car 保留双 ARM",
+            gradleCode.contains("jniExcludes.add(\"lib/x86/**\")") &&
+                gradleCode.contains("jniExcludes.add(\"lib/x86_64/**\")") &&
+                gradleCode.contains("if (!isCarFlavor)") &&
+                gradleCode.contains("jniExcludes.add(\"lib/armeabi-v7a/**\")")
+        )
+        assertTrue(
+            "app/build.gradle.kts 应关闭非 Play 侧载冗余 dependenciesInfo 块",
+            gradleCode.contains("includeInApk = false")
+        )
+    }
 }

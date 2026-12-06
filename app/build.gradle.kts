@@ -198,6 +198,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // org.jellyfin.media3:media3-ffmpeg-decoder AAR 元数据要求启用；minSdk 26 下 R8 实测将其裁剪至 0 字节
         isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions {
@@ -216,14 +217,26 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    dependenciesInfo {
+        // GitHub 侧载发行无需 Google Play 专有加密依赖签名块，保持开源构建纯净
+        includeInApk = false
+        includeInBundle = false
+    }
     packaging {
+        jniLibs {
+            // 压缩打包 libffmpegJNI.so（~50% 压缩率，安装阶段一次性解压本机单架构，冷启/播放运行时零解压损耗，
+            // 同时规避 media3-ffmpeg-decoder 1.3.1+2 的 4KB 对齐 .so 在部分 Android 15+ 16KB 页设备直映失败风险）
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/*.version",
                 "/META-INF/*.kotlin_module",
                 "/META-INF/version/kotlin-tooling-metadata.json",
+                "/META-INF/com/android/build/gradle/app-metadata.properties",
                 "kotlin-tooling-metadata.json",
+                "kotlin/**/*.kotlin_metadata",
                 "DebugProbesKt.bin",
                 "okhttp3/internal/publicsuffix/NOTICE"
             )
@@ -241,6 +254,23 @@ android {
         val targetInstallUser = (project.findProperty("installUser") as? String)?.trim().orEmpty().ifBlank { "0" }
         if (!targetInstallUser.equals("all", ignoreCase = true)) {
             installOptions.addAll(listOf("--user", targetInstallUser))
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val isCarFlavor = variant.productFlavors.any { it.second == "car" }
+        val jniExcludes = variant.packaging.jniLibs.excludes
+        // Release 产物统一剔除桌面模拟器 x86 / x86_64 原生库（保留 Debug 全架构供本地模拟器调试）；
+        // phone / tablet Release 精简为纯 64 位 arm64-v8a，car Release 保留双 ARM (arm64-v8a + armeabi-v7a) 兼顾老旧 32 位车机。
+        jniExcludes.add("lib/x86/**")
+        jniExcludes.add("**/x86/*.so")
+        jniExcludes.add("lib/x86_64/**")
+        jniExcludes.add("**/x86_64/*.so")
+        if (!isCarFlavor) {
+            jniExcludes.add("lib/armeabi-v7a/**")
+            jniExcludes.add("**/armeabi-v7a/*.so")
         }
     }
 }

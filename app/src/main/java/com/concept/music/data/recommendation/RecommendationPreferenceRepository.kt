@@ -185,10 +185,33 @@ open class RecommendationPreferenceRepository(
             _uiState.value = _uiState.value.copy(isSyncing = true, isLoggedIn = true)
         }
         return try {
+            suspend fun fetchAllBlacklist(label: String): List<BlacklistEntry>? {
+                val pageSize = 500
+                val collected = mutableListOf<BlacklistEntry>()
+                val seenKeys = HashSet<String>()
+                var anyPageSucceeded = false
+                for (page in 1..20) {
+                    val batch = suspendRunCatching {
+                        musicRepo.fetchContentBlacklist(label, page = page, pageSize = pageSize)
+                    }.getOrNull() ?: break
+                    anyPageSucceeded = true
+                    if (batch.isEmpty()) break
+                    var added = 0
+                    for (entry in batch) {
+                        if (seenKeys.add(entry.key)) {
+                            collected.add(entry)
+                            added++
+                        }
+                    }
+                    if (added == 0 || batch.size < pageSize) break
+                }
+                return if (anyPageSucceeded) collected else null
+            }
+
             val (cloudPref, cloudSongs, cloudSingers) = coroutineScope {
                 val pDef = async { suspendRunCatching { musicRepo.fetchUserListeningPreference() }.getOrNull() }
-                val sDef = async { suspendRunCatching { musicRepo.fetchContentBlacklist("song", page = 1, pageSize = 200) }.getOrNull() }
-                val aDef = async { suspendRunCatching { musicRepo.fetchContentBlacklist("singer", page = 1, pageSize = 200) }.getOrNull() }
+                val sDef = async { fetchAllBlacklist("song") }
+                val aDef = async { fetchAllBlacklist("singer") }
                 Triple(pDef.await(), sDef.await(), aDef.await())
             }
             if (cloudPref == null && cloudSongs == null && cloudSingers == null) {

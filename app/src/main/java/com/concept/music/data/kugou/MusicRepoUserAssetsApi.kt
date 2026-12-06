@@ -418,24 +418,49 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
 internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50): List<Song> {
     val session = accounts.context()?.session ?: return emptyList()
+    val targetCount = pageSize.coerceAtLeast(1)
+    val maxCursorPages = if (targetCount > 50) 5 else 1
 
-    val historyList = runCatching {
-        val response = transport.call(
-            path = "/playhistory/v1/get_songs",
-            session = session,
-            method = "POST",
-            body = json(
-                "userid" to (session.userId.toLongOrNull() ?: 0L),
-                "token" to session.token,
-                "source_classify" to "app",
-                "to_subdivide_sr" to 1
+    val historyCollected = mutableListOf<Song>()
+    val seenKeys = HashSet<String>()
+    var cursorBp: String? = null
+    for (round in 1..maxCursorPages) {
+        val bodyObj = json(
+            "userid" to (session.userId.toLongOrNull() ?: 0L),
+            "token" to session.token,
+            "source_classify" to "app",
+            "to_subdivide_sr" to 1
+        ).apply {
+            cursorBp?.takeIf { it.isNotBlank() }?.let { addProperty("bp", it) }
+        }
+        val response = runCatching {
+            transport.call(
+                path = "/playhistory/v1/get_songs",
+                session = session,
+                method = "POST",
+                body = bodyObj
             )
-        )
-        parseSongs(response.data)
-    }.getOrNull()
+        }.getOrNull() ?: break
+        val pageSongs = parseSongs(response.data)
+        if (pageSongs.isEmpty()) break
+        var added = 0
+        for (song in pageSongs) {
+            val key = song.hash.ifBlank { song.id }.lowercase()
+            if (seenKeys.add(key)) {
+                historyCollected.add(song)
+                added++
+            }
+        }
+        if (added == 0 || historyCollected.size >= targetCount) break
+        val dataObj = response.data.obj("data") ?: response.data
+        val nextBp = (dataObj.text("bp") ?: response.data.text("bp") ?: response.body.text("bp"))?.trim()
+        if (nextBp.isNullOrBlank() || nextBp == cursorBp) break
+        cursorBp = nextBp
+    }
 
-    if (!historyList.isNullOrEmpty()) {
-        val enrichedHistory = runCatching { enrichSongsPrivilegeLite(historyList) }.getOrDefault(historyList)
+    if (historyCollected.isNotEmpty()) {
+        val trimmed = if (historyCollected.size > targetCount) historyCollected.take(targetCount) else historyCollected
+        val enrichedHistory = runCatching { enrichSongsPrivilegeLite(trimmed) }.getOrDefault(trimmed)
         recordUserTasteSeeds(enrichedHistory)
         return enrichedHistory
     }
@@ -451,7 +476,7 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
                 "userid" to (session.userId.toLongOrNull() ?: 0L),
                 "ret_info" to 1,
                 "token" to session.token,
-                "pagesize" to pageSize.coerceIn(1, 100)
+                "pagesize" to targetCount.coerceIn(1, 100)
             )
         )
         parseSongs(response.data)
@@ -549,7 +574,8 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
     val safePageSize = pageSize.coerceIn(1, 50)
     return runCatching {
         val allRawObjects = mutableListOf<JsonObject>()
-        val pagesToFetch = if (page <= 1) (1..6) else (page..page)
+        val seenRawSongKeys = HashSet<String>()
+        val pagesToFetch = if (page <= 1) (1..100) else (page..page)
         for (curPage in pagesToFetch) {
             val response = transport.callAdvanced(
                 path = "/openapi/copyright/v1/audio/get_goods",
@@ -572,8 +598,17 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
             val list = extractPurchasedJsonArray(response.data) ?: break
             val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
             if (pageObjs.isEmpty()) break
-            allRawObjects.addAll(pageObjs)
-            if (pageObjs.size < safePageSize) break
+            var addedInPage = 0
+            for (rawObj in pageObjs) {
+                val inner = rawObj.obj("audio_info") ?: rawObj.obj("song_info") ?: rawObj
+                val key = (inner.text("audio_id") ?: inner.text("songid") ?: inner.text("hash")
+                    ?: rawObj.text("audio_id") ?: rawObj.text("goods_id") ?: rawObj.toString()).trim()
+                if (seenRawSongKeys.add(key)) {
+                    allRawObjects.add(rawObj)
+                    addedInPage++
+                }
+            }
+            if (addedInPage == 0 || pageObjs.size < safePageSize) break
         }
         if (allRawObjects.isEmpty()) return emptyList()
 
@@ -623,7 +658,8 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
     val safePageSize = pageSize.coerceIn(1, 20)
     return runCatching {
         val allRawObjects = mutableListOf<JsonObject>()
-        val pagesToFetch = if (page <= 1) (1..10) else (page..page)
+        val seenRawAlbumIds = HashSet<String>()
+        val pagesToFetch = if (page <= 1) (1..100) else (page..page)
         for (curPage in pagesToFetch) {
             val response = transport.callAdvanced(
                 path = "/openapi/v1/copyright/get_album_goods",
@@ -644,8 +680,17 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
             val list = extractPurchasedJsonArray(response.data) ?: break
             val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
             if (pageObjs.isEmpty()) break
-            allRawObjects.addAll(pageObjs)
-            if (pageObjs.size < safePageSize) break
+            var addedInPage = 0
+            for (rawObj in pageObjs) {
+                val inner = rawObj.obj("album_info") ?: rawObj.obj("goods_info") ?: rawObj
+                val key = (inner.text("album_id") ?: inner.text("albumid") ?: inner.text("AlbumID")
+                    ?: rawObj.text("album_id") ?: rawObj.text("goods_id") ?: rawObj.text("id") ?: rawObj.toString()).trim()
+                if (seenRawAlbumIds.add(key)) {
+                    allRawObjects.add(rawObj)
+                    addedInPage++
+                }
+            }
+            if (addedInPage == 0 || pageObjs.size < safePageSize) break
         }
         if (allRawObjects.isEmpty()) return emptyList()
 

@@ -457,17 +457,26 @@ class SearchViewModel(
                             addAll(_artistResults.value)
                         }.distinctBy { it.id }
                         _artistResults.value = mergeEnrichedArtists(seedArtists, res)
-                        _hasMore.value = res.size >= pageSize
+                        val more = res.size >= (pageSize / 2)
+                        tabCurrentPages[SearchTab.ARTIST] = 1
+                        tabHasMore[SearchTab.ARTIST] = more
+                        _hasMore.value = more
                     }
                     SearchTab.ALBUM -> {
                         val res = VipManager.music.searchAlbums(keyword, page = 1, pageSize = pageSize)
                         _albumResults.value = res
-                        _hasMore.value = res.size >= pageSize
+                        val more = res.size >= (pageSize / 2)
+                        tabCurrentPages[SearchTab.ALBUM] = 1
+                        tabHasMore[SearchTab.ALBUM] = more
+                        _hasMore.value = more
                     }
                     SearchTab.PLAYLIST -> {
                         val res = VipManager.music.searchPlaylists(keyword, page = 1, pageSize = pageSize)
                         _playlistResults.value = res
-                        _hasMore.value = res.size >= pageSize
+                        val more = res.size >= (pageSize / 2)
+                        tabCurrentPages[SearchTab.PLAYLIST] = 1
+                        tabHasMore[SearchTab.PLAYLIST] = more
+                        _hasMore.value = more
                     }
                 }
             } catch (_: Exception) {
@@ -553,7 +562,7 @@ class SearchViewModel(
                             currentPage = nextPage
                             tabCurrentPages[SearchTab.ARTIST] = nextPage
                             _artistResults.value = _artistResults.value + newItems
-                            val more = newItems.isNotEmpty() && res.size >= pageSize
+                            val more = newItems.isNotEmpty() && res.size >= (pageSize / 2)
                             tabHasMore[SearchTab.ARTIST] = more
                             _hasMore.value = more
                         } else {
@@ -569,7 +578,7 @@ class SearchViewModel(
                             currentPage = nextPage
                             tabCurrentPages[SearchTab.ALBUM] = nextPage
                             _albumResults.value = _albumResults.value + newItems
-                            val more = newItems.isNotEmpty() && res.size >= pageSize
+                            val more = newItems.isNotEmpty() && res.size >= (pageSize / 2)
                             tabHasMore[SearchTab.ALBUM] = more
                             _hasMore.value = more
                         } else {
@@ -585,7 +594,7 @@ class SearchViewModel(
                             currentPage = nextPage
                             tabCurrentPages[SearchTab.PLAYLIST] = nextPage
                             _playlistResults.value = _playlistResults.value + newItems
-                            val more = newItems.isNotEmpty() && res.size >= pageSize
+                            val more = newItems.isNotEmpty() && res.size >= (pageSize / 2)
                             tabHasMore[SearchTab.PLAYLIST] = more
                             _hasMore.value = more
                         } else {

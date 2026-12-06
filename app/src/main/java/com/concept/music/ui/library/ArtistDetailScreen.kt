@@ -59,11 +59,37 @@ import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal const val MAX_ARTIST_SONG_PAGES = 200
+internal const val MAX_ARTIST_ALBUM_PAGES = 100
+
+/**
+ * 歌手页分页续拉判据：
+ * 1. 若本页返回量达到大页阈值（单曲 >= 50 / 专辑 >= 25），即便详情接口 songCount/albumCount 低报也继续允许翻页；
+ * 2. 若详情接口明确上报总数且已加载数 < 总数，即便本页因版权过滤略少于阈值也继续翻页，绝不误杀；
+ * 3. 当且仅当本页为空、去重后无新增或达到安全页护栏时终止。
+ */
+internal fun computeArtistHasMore(
+    fetchedCount: Int,
+    totalLoadedCount: Int,
+    reportedTotalCount: Int,
+    fullBatchThreshold: Int,
+    minBatchWhenTotalUnknown: Int
+): Boolean {
+    if (fetchedCount <= 0) return false
+    if (fetchedCount >= fullBatchThreshold) return true
+    return if (reportedTotalCount > 0) {
+        totalLoadedCount < reportedTotalCount
+    } else {
+        fetchedCount >= minBatchWhenTotalUnknown
+    }
+}
 
 /**
  * 歌手主页会话内存缓存：
@@ -125,6 +151,20 @@ fun ArtistDetailScreen(
     var hasMoreAlbums by remember(artistId) { mutableStateOf(cachedSnapshot?.hasMoreAlbums ?: true) }
     var loadingMoreAlbums by remember(artistId) { mutableStateOf(false) }
 
+    val songPaginationJobRef = remember(artistId) { arrayOfNulls<Job>(1) }
+    val albumPaginationJobRef = remember(artistId) { arrayOfNulls<Job>(1) }
+    val songLoadGenerationRef = remember(artistId) { intArrayOf(0) }
+    val albumLoadGenerationRef = remember(artistId) { intArrayOf(0) }
+
+    DisposableEffect(artistId) {
+        onDispose {
+            songPaginationJobRef[0]?.cancel()
+            songPaginationJobRef[0] = null
+            albumPaginationJobRef[0]?.cancel()
+            albumPaginationJobRef[0] = null
+        }
+    }
+
     LaunchedEffect(artistId, artist, songs, albums, selectedTab, sortMethod, songPage, hasMoreSongs, albumPage, hasMoreAlbums) {
         if (artist != null || songs.isNotEmpty() || albums.isNotEmpty()) {
             artistPageSessionCache[artistId] = ArtistPageSessionSnapshot(
@@ -142,6 +182,15 @@ fun ArtistDetailScreen(
     }
 
     fun loadAllData() {
+        songPaginationJobRef[0]?.cancel()
+        songPaginationJobRef[0] = null
+        albumPaginationJobRef[0]?.cancel()
+        albumPaginationJobRef[0] = null
+        loadingMoreSongs = false
+        loadingMoreAlbums = false
+        val songGen = ++songLoadGenerationRef[0]
+        val albumGen = ++albumLoadGenerationRef[0]
+        val targetSort = sortMethod
         coroutineScope.launch {
             loading = true
             error = null
@@ -150,10 +199,11 @@ fun ArtistDetailScreen(
             try {
                 val (detail, songList, albumList) = coroutineScope {
                     val detailDef = async { runCatching { VipManager.music.artistDetail(artistId) }.getOrNull() }
-                    val songsDef = async { runCatching { VipManager.music.artistSongs(artistId, sort = sortMethod, page = 1, pageSize = 100) }.getOrDefault(emptyList()) }
+                    val songsDef = async { runCatching { VipManager.music.artistSongs(artistId, sort = targetSort, page = 1, pageSize = 100) }.getOrDefault(emptyList()) }
                     val albumsDef = async { runCatching { VipManager.music.artistAlbums(artistId, page = 1, pageSize = 50) }.getOrDefault(emptyList()) }
                     Triple(detailDef.await(), songsDef.await(), albumsDef.await())
                 }
+                if (songGen != songLoadGenerationRef[0] || albumGen != albumLoadGenerationRef[0]) return@launch
                 val fallbackName = songList.firstOrNull()?.artist?.split("、", "/", "&", ",")?.firstOrNull()?.trim()
                     ?: albumList.firstOrNull()?.artist?.takeIf { it != "未知歌手" && it != "群星" }
                     ?: "歌手"
@@ -183,8 +233,20 @@ fun ArtistDetailScreen(
                         alb.copy(artist = resolvedArtist.name)
                     } else alb
                 }
-                hasMoreSongs = songList.size >= 50 && (resolvedArtist.songCount == 0 || songList.size < resolvedArtist.songCount)
-                hasMoreAlbums = albumList.size >= 25 && (resolvedArtist.albumCount == 0 || albumList.size < resolvedArtist.albumCount)
+                hasMoreSongs = computeArtistHasMore(
+                    fetchedCount = songList.size,
+                    totalLoadedCount = songList.size,
+                    reportedTotalCount = resolvedArtist.songCount,
+                    fullBatchThreshold = 50,
+                    minBatchWhenTotalUnknown = 15
+                )
+                hasMoreAlbums = computeArtistHasMore(
+                    fetchedCount = albumList.size,
+                    totalLoadedCount = albumList.size,
+                    reportedTotalCount = resolvedArtist.albumCount,
+                    fullBatchThreshold = 25,
+                    minBatchWhenTotalUnknown = 10
+                )
                 loading = false
             } catch (e: Exception) {
                 error = e.message ?: "加载歌手信息失败"
@@ -195,6 +257,10 @@ fun ArtistDetailScreen(
 
     fun reloadSongsBySort(newSort: String) {
         if (sortMethod == newSort && songs.isNotEmpty()) return
+        songPaginationJobRef[0]?.cancel()
+        songPaginationJobRef[0] = null
+        loadingMoreSongs = false
+        val songGen = ++songLoadGenerationRef[0]
         sortMethod = newSort
         songPage = 1
         coroutineScope.launch {
@@ -202,13 +268,115 @@ fun ArtistDetailScreen(
             val list = runCatching {
                 VipManager.music.artistSongs(artistId, sort = newSort, page = 1, pageSize = 100)
             }.getOrDefault(emptyList())
+            if (songGen != songLoadGenerationRef[0]) return@launch
             if (list.isNotEmpty()) {
                 songs = list
                 val targetTotal = artist?.songCount ?: 0
-                hasMoreSongs = list.size >= 50 && (targetTotal == 0 || list.size < targetTotal)
+                hasMoreSongs = computeArtistHasMore(
+                    fetchedCount = list.size,
+                    totalLoadedCount = list.size,
+                    reportedTotalCount = targetTotal,
+                    fullBatchThreshold = 50,
+                    minBatchWhenTotalUnknown = 15
+                )
+            } else {
+                hasMoreSongs = false
             }
             songsLoading = false
         }
+    }
+
+    fun triggerLoadMoreSongs(): Job? {
+        if (loading || songsLoading || loadingMoreSongs || !hasMoreSongs || songPage >= MAX_ARTIST_SONG_PAGES) {
+            return null
+        }
+        val activeGen = songLoadGenerationRef[0]
+        val activeSort = sortMethod
+        val nextPage = songPage + 1
+        val snapshotSongs = songs
+        loadingMoreSongs = true
+        val job = coroutineScope.launch {
+            try {
+                val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
+                    val existingKeys = snapshotSongs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
+                    val fetched = runCatching {
+                        VipManager.music.artistSongs(artistId, sort = activeSort, page = nextPage, pageSize = 100)
+                    }.getOrDefault(emptyList())
+                    fetched to fetched.filter { existingKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
+                }
+                if (activeGen != songLoadGenerationRef[0] || activeSort != sortMethod) return@launch
+                if (uniqueNew.isEmpty()) {
+                    hasMoreSongs = false
+                } else {
+                    val merged = songs + uniqueNew
+                    songs = merged
+                    songPage = nextPage
+                    val targetTotal = artist?.songCount ?: 0
+                    hasMoreSongs = nextPage < MAX_ARTIST_SONG_PAGES && computeArtistHasMore(
+                        fetchedCount = nextBatch.size,
+                        totalLoadedCount = merged.size,
+                        reportedTotalCount = targetTotal,
+                        fullBatchThreshold = 50,
+                        minBatchWhenTotalUnknown = 15
+                    )
+                }
+            } finally {
+                if (activeGen == songLoadGenerationRef[0]) {
+                    loadingMoreSongs = false
+                }
+            }
+        }
+        songPaginationJobRef[0] = job
+        return job
+    }
+
+    fun triggerLoadMoreAlbums(): Job? {
+        if (loading || loadingMoreAlbums || !hasMoreAlbums || albumPage >= MAX_ARTIST_ALBUM_PAGES) {
+            return null
+        }
+        val activeGen = albumLoadGenerationRef[0]
+        val nextPage = albumPage + 1
+        val snapshotAlbums = albums
+        val artistName = artist?.name.orEmpty()
+        loadingMoreAlbums = true
+        val job = coroutineScope.launch {
+            try {
+                val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
+                    val currentIds = snapshotAlbums.map { it.id }.toHashSet()
+                    val fetched = runCatching {
+                        VipManager.music.artistAlbums(artistId, page = nextPage, pageSize = 50)
+                    }.getOrDefault(emptyList())
+                    val deduped = fetched.filter { currentIds.add(it.id) }.map { alb ->
+                        if (alb.artist.isBlank() || alb.artist == "未知歌手" || alb.artist == "群星") {
+                            alb.copy(artist = artistName.ifBlank { alb.artist })
+                        } else alb
+                    }
+                    fetched to deduped
+                }
+                if (activeGen != albumLoadGenerationRef[0]) return@launch
+                if (uniqueNew.isEmpty()) {
+                    hasMoreAlbums = false
+                } else {
+                    val merged = albums + uniqueNew
+                    albums = merged
+                    albumPage = nextPage
+                    val targetTotal = artist?.albumCount ?: 0
+                    hasMoreAlbums = nextPage < MAX_ARTIST_ALBUM_PAGES && computeArtistHasMore(
+                        fetchedCount = nextBatch.size,
+                        totalLoadedCount = merged.size,
+                        reportedTotalCount = targetTotal,
+                        fullBatchThreshold = 25,
+                        minBatchWhenTotalUnknown = 10
+                    )
+                }
+            } finally {
+                if (activeGen == albumLoadGenerationRef[0]) {
+                    loadingMoreAlbums = false
+                }
+            }
+        }
+        albumPaginationJobRef[0] = job
+        return job
     }
 
     LaunchedEffect(artistId) {
@@ -220,89 +388,57 @@ fun ArtistDetailScreen(
         }
     }
 
-    // 按需触底分页（替代原先无脑 160ms/200ms 连拉 30 页单曲 + 20 页专辑引发的 50 次整页重组与网络洪峰）；
-    // 当用户滑动接近列表底部或主动在歌手页内搜索时，才平滑按需追加下一页
-    val shouldLoadMoreSongs by remember(selectedTab, hasMoreSongs, loading, songsLoading, loadingMoreSongs, songSearchQuery, songs.size) {
+    // 滚动触底状态与异步分页协程完全解耦（严禁将 loadingMore* 耦合进触发 key 引发 LaunchedEffect 协程自取消）：
+    // 单曲提前 16 首、专辑提前 8 项丝滑按需续拉，彻底消除卡死在首页 100 首 / 50 张专辑问题。
+    val isNearSongsBottom by remember(selectedTab) {
         derivedStateOf {
-            if (loading || songsLoading || loadingMoreSongs || !hasMoreSongs || songPage >= 30) {
-                false
-            } else if (selectedTab != 0) {
-                false
-            } else if (songSearchQuery.isNotBlank() && songPage < 5) {
-                true
-            } else {
-                val layoutInfo = listState.layoutInfo
-                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val totalItems = layoutInfo.totalItemsCount
-                totalItems > 0 && lastVisible >= (totalItems - 10).coerceAtLeast(0)
-            }
+            if (selectedTab != 0) return@derivedStateOf false
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            if (totalItems <= 0) return@derivedStateOf false
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (totalItems - 16).coerceAtLeast(0)
         }
     }
-    LaunchedEffect(artistId, sortMethod, shouldLoadMoreSongs) {
-        if (!shouldLoadMoreSongs) return@LaunchedEffect
-        loadingMoreSongs = true
-        try {
-            val nextPage = songPage + 1
-            val currentKeys = songs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
-            val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
-                val fetched = runCatching {
-                    VipManager.music.artistSongs(artistId, sort = sortMethod, page = nextPage, pageSize = 100)
-                }.getOrDefault(emptyList())
-                fetched to fetched.filter { currentKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
-            }
-            if (uniqueNew.isEmpty()) {
-                hasMoreSongs = false
-            } else {
-                songs = songs + uniqueNew
-                songPage = nextPage
-                val targetTotal = artist?.songCount ?: 0
-                hasMoreSongs = nextBatch.size >= 30 && (targetTotal == 0 || songs.size < targetTotal)
-            }
-        } finally {
-            loadingMoreSongs = false
+    LaunchedEffect(artistId, sortMethod, selectedTab, isNearSongsBottom, hasMoreSongs, loading, songsLoading, loadingMoreSongs, songs.size) {
+        if (isNearSongsBottom && hasMoreSongs && !loading && !songsLoading && !loadingMoreSongs) {
+            triggerLoadMoreSongs()
         }
     }
 
-    val shouldLoadMoreAlbums by remember(selectedTab, hasMoreAlbums, loading, loadingMoreAlbums, albums.size) {
-        derivedStateOf {
-            if (loading || loadingMoreAlbums || !hasMoreAlbums || albumPage >= 20 || selectedTab != 1) {
-                false
-            } else {
-                val layoutInfo = listState.layoutInfo
-                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val totalItems = layoutInfo.totalItemsCount
-                totalItems > 0 && lastVisible >= (totalItems - 6).coerceAtLeast(0)
+    // 页内搜索时按节流自动续拉剩余曲目，避免歌手 100 名之后的曲目无法被页内搜索命中
+    LaunchedEffect(artistId, sortMethod, selectedTab, songSearchQuery) {
+        if (selectedTab != 0 || songSearchQuery.isBlank()) return@LaunchedEffect
+        delay(220L)
+        while (selectedTab == 0 && songSearchQuery.isNotBlank() && hasMoreSongs && songPage < MAX_ARTIST_SONG_PAGES) {
+            if (loading || songsLoading) {
+                delay(120L)
+                continue
             }
+            val job = triggerLoadMoreSongs() ?: songPaginationJobRef[0]
+            if (job != null) {
+                job.join()
+            } else {
+                break
+            }
+            if (!hasMoreSongs) break
+            delay(120L)
         }
     }
-    LaunchedEffect(artistId, shouldLoadMoreAlbums) {
-        if (!shouldLoadMoreAlbums) return@LaunchedEffect
-        loadingMoreAlbums = true
-        try {
-            val nextPage = albumPage + 1
-            val currentIds = albums.map { it.id }.toHashSet()
-            val artistName = artist?.name.orEmpty()
-            val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
-                val fetched = runCatching {
-                    VipManager.music.artistAlbums(artistId, page = nextPage, pageSize = 50)
-                }.getOrDefault(emptyList())
-                val deduped = fetched.filter { currentIds.add(it.id) }.map { alb ->
-                    if (alb.artist.isBlank() || alb.artist == "未知歌手" || alb.artist == "群星") {
-                        alb.copy(artist = artistName.ifBlank { alb.artist })
-                    } else alb
-                }
-                fetched to deduped
-            }
-            if (uniqueNew.isEmpty()) {
-                hasMoreAlbums = false
-            } else {
-                albums = albums + uniqueNew
-                albumPage = nextPage
-                val targetTotal = artist?.albumCount ?: 0
-                hasMoreAlbums = nextBatch.size >= 20 && (targetTotal == 0 || albums.size < targetTotal)
-            }
-        } finally {
-            loadingMoreAlbums = false
+
+    val isNearAlbumsBottom by remember(selectedTab) {
+        derivedStateOf {
+            if (selectedTab != 1) return@derivedStateOf false
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            if (totalItems <= 0) return@derivedStateOf false
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (totalItems - 8).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(artistId, selectedTab, isNearAlbumsBottom, hasMoreAlbums, loading, loadingMoreAlbums, albums.size) {
+        if (isNearAlbumsBottom && hasMoreAlbums && !loading && !loadingMoreAlbums) {
+            triggerLoadMoreAlbums()
         }
     }
 
@@ -707,6 +843,15 @@ fun ArtistDetailScreen(
                                                     )
                                                 }
                                             }
+                                            if (loadingMoreSongs || (!loading && !songsLoading && !hasMoreSongs && filteredSongs.isNotEmpty())) {
+                                                item(key = "artist_songs_footer_2pane", contentType = "artist_list_footer") {
+                                                    ArtistPaginationFooter(
+                                                        loadingMore = loadingMoreSongs,
+                                                        loadingLabel = if (songSearchQuery.isNotBlank()) "正在搜索更多曲目（已加载 ${songs.size} 首）..." else "正在加载更多单曲...",
+                                                        finishedLabel = if (songSearchQuery.isNotBlank()) "已筛选全部 ${songs.size} 首单曲，命中 ${filteredSongs.size} 首" else "已显示全部 ${filteredSongs.size} 首单曲"
+                                                    )
+                                                }
+                                            }
                                         }
                                         1 -> {
                                             val chunkedAlbums = albums.chunked(2)
@@ -732,6 +877,15 @@ fun ArtistDetailScreen(
                                                     if (pair.size == 1) {
                                                         Spacer(modifier = Modifier.weight(1f))
                                                     }
+                                                }
+                                            }
+                                            if (loadingMoreAlbums || (!loading && !hasMoreAlbums && albums.isNotEmpty())) {
+                                                item(key = "artist_albums_footer_2pane", contentType = "artist_list_footer") {
+                                                    ArtistPaginationFooter(
+                                                        loadingMore = loadingMoreAlbums,
+                                                        loadingLabel = "正在加载更多专辑...",
+                                                        finishedLabel = "已显示全部 ${albums.size} 张专辑"
+                                                    )
                                                 }
                                             }
                                         }
@@ -974,7 +1128,7 @@ fun ArtistDetailScreen(
                                         }
                                     }
 
-                                    if (!loading && !songsLoading && filteredSongs.isEmpty()) {
+                                    if (!loading && !songsLoading && !loadingMoreSongs && filteredSongs.isEmpty()) {
                                         item {
                                             Box(
                                                 modifier = Modifier
@@ -1003,6 +1157,17 @@ fun ArtistDetailScreen(
                                                     onClick = { playFromArtist(song, latestFilteredArtistSongs) },
                                                     onMoreClick = { onSongMoreClick(song) }
                                                 )
+                                            }
+                                        }
+                                        if (loadingMoreSongs || (!loading && !songsLoading && !hasMoreSongs && filteredSongs.isNotEmpty())) {
+                                            item(key = "artist_songs_footer_single", contentType = "artist_list_footer") {
+                                                Box(modifier = singlePaneL2ItemMod) {
+                                                    ArtistPaginationFooter(
+                                                        loadingMore = loadingMoreSongs,
+                                                        loadingLabel = if (songSearchQuery.isNotBlank()) "正在搜索更多曲目（已加载 ${songs.size} 首）..." else "正在加载更多单曲...",
+                                                        finishedLabel = if (songSearchQuery.isNotBlank()) "已筛选全部 ${songs.size} 首单曲，命中 ${filteredSongs.size} 首" else "已显示全部 ${filteredSongs.size} 首单曲"
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1051,6 +1216,17 @@ fun ArtistDetailScreen(
                                                 }
                                             }
                                         }
+                                        if (loadingMoreAlbums || (!loading && !hasMoreAlbums && albums.isNotEmpty())) {
+                                            item(key = "artist_albums_footer_grid", contentType = "artist_list_footer") {
+                                                Box(modifier = singlePaneL2ItemMod) {
+                                                    ArtistPaginationFooter(
+                                                        loadingMore = loadingMoreAlbums,
+                                                        loadingLabel = "正在加载更多专辑...",
+                                                        finishedLabel = "已显示全部 ${albums.size} 张专辑"
+                                                    )
+                                                }
+                                            }
+                                        }
                                     } else {
                                         itemsIndexed(
                                             items = albums,
@@ -1062,6 +1238,17 @@ fun ArtistDetailScreen(
                                                     album = albumItem,
                                                     onClick = { onAlbumClick(albumItem.id) }
                                                 )
+                                            }
+                                        }
+                                        if (loadingMoreAlbums || (!loading && !hasMoreAlbums && albums.isNotEmpty())) {
+                                            item(key = "artist_albums_footer_single", contentType = "artist_list_footer") {
+                                                Box(modifier = singlePaneL2ItemMod) {
+                                                    ArtistPaginationFooter(
+                                                        loadingMore = loadingMoreAlbums,
+                                                        loadingLabel = "正在加载更多专辑...",
+                                                        finishedLabel = "已显示全部 ${albums.size} 张专辑"
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1108,6 +1295,41 @@ fun ArtistDetailScreen(
                     onDismiss = { showArtistAvatarPreview = false }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ArtistPaginationFooter(
+    loadingMore: Boolean,
+    loadingLabel: String,
+    finishedLabel: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 18.dp, horizontal = 16.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (loadingMore) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = ConceptPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = loadingLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Text(
+                text = finishedLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+            )
         }
     }
 }

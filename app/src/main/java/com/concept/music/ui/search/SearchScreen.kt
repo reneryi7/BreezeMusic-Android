@@ -149,7 +149,15 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore, hasMore, loadingMore, loading, selectedTab, songResults.size) {
+    val activeResultCount = when (selectedTab) {
+        SearchTab.SONG -> songResults.size
+        SearchTab.ARTIST -> artistResults.size
+        SearchTab.ALBUM -> albumResults.size
+        SearchTab.PLAYLIST -> playlistResults.size
+        SearchTab.COMPLEX -> 0
+    }
+
+    LaunchedEffect(shouldLoadMore, hasMore, loadingMore, loading, selectedTab, activeResultCount) {
         if (shouldLoadMore && hasMore && !loadingMore && !loading && selectedTab != SearchTab.COMPLEX) {
             viewModel.loadMore()
         }
