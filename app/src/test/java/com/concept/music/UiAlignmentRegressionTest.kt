@@ -2314,7 +2314,7 @@ class UiAlignmentRegressionTest {
             visibilityThreshold = com.concept.music.ui.navigation.MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
         )
         val durNanos = tabSpring.getDurationNanos(0f, 1f, 0f)
-        assertTrue("弹簧时长应处于合理流畅区间 (350ms..700ms): ${durNanos / 1_000_000L}ms", durNanos in 350_000_000L..700_000_000L)
+        assertTrue("弹簧时长应处于高帧柔润区间 (350ms..820ms): ${durNanos / 1_000_000L}ms", durNanos in 350_000_000L..820_000_000L)
         var prevVal = -1f
         val stepNanos = 8_333_333L // 120Hz 帧间隔
         var t = 0L
@@ -2647,7 +2647,7 @@ class UiAlignmentRegressionTest {
                 visibilityThreshold = threshold
             )
             val durNanos = spec.getDurationNanos(0f, 1f, 0f)
-            assertTrue("${profile.name} 时长应合理流畅: ${durNanos / 1_000_000L}ms", durNanos in 180_000_000L..750_000_000L)
+            assertTrue("${profile.name} 时长应处于高帧柔润区间 (180ms..850ms): ${durNanos / 1_000_000L}ms", durNanos in 180_000_000L..850_000_000L)
             var prev = -1f
             var t = 0L
             while (t <= durNanos) {

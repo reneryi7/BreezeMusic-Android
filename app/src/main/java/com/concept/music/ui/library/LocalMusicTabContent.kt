@@ -84,6 +84,7 @@ private enum class ActiveSecondaryPopup {
 @Composable
 internal fun LocalMusicTabContent(
     tracks: List<LocalAudioTrack>,
+    precomputedDisplayedTracks: List<LocalAudioTrack>? = null,
     folders: List<LocalMusicFolder>,
     lyricFolders: List<LocalLyricFolder>,
     playlists: List<Playlist>,
@@ -243,11 +244,11 @@ internal fun LocalMusicTabContent(
         }
     }
 
-    // 计算当前视图上下文的底层曲目池（供多选操作条与实时筛选共享）
+    // 优先复用父容器已异步下沉计算的筛选排序结果，避免重复主线程遍历排序
     val activeContextBaseTracks = remember(tracks, drillDown) {
         resolveTracksForDrillDown(tracks, drillDown)
     }
-    val activeDisplayedTracks = remember(activeContextBaseTracks, qualityFilter, sortOption, searchQuery) {
+    val activeDisplayedTracks = precomputedDisplayedTracks ?: remember(activeContextBaseTracks, qualityFilter, sortOption, searchQuery) {
         LocalMusicQueryEngine.filterAndSortTracks(
             tracks = activeContextBaseTracks,
             folderId = null,
@@ -286,44 +287,22 @@ internal fun LocalMusicTabContent(
                     )
                     enteringDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
-                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                        ) { fullWidth -> (fullWidth * 0.30f).toInt() } +
-                            scaleIn(
-                                initialScale = 0.955f,
-                                transformOrigin = TransformOrigin(0.82f, 0.5f),
-                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            ) +
-                            fadeIn(animationSpec = tween(270, delayMillis = 30, easing = ConceptMotion.EmphasizedDecelerate)),
+                            animationSpec = ConceptMotion.spatialPageOffsetSpring()
+                        ) { fullWidth -> fullWidth },
                         initialContentExit = slideOutHorizontally(
-                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
-                            scaleOut(
-                                targetScale = 0.965f,
-                                transformOrigin = TransformOrigin(0.35f, 0.5f),
-                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            ) +
-                            fadeOut(animationSpec = tween(190, easing = ConceptMotion.EmphasizedAccelerate)),
+                            animationSpec = ConceptMotion.spatialPageOffsetSpring()
+                        ) { fullWidth -> -(fullWidth * 0.24f).toInt() },
+                        targetContentZIndex = 1f,
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     exitingDrillDown -> ContentTransform(
                         targetContentEnter = slideInHorizontally(
-                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                        ) { fullWidth -> -(fullWidth * 0.12f).toInt() } +
-                            scaleIn(
-                                initialScale = 0.965f,
-                                transformOrigin = TransformOrigin(0.35f, 0.5f),
-                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            ) +
-                            fadeIn(animationSpec = tween(240, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                            animationSpec = ConceptMotion.spatialPageExitOffsetSpring()
+                        ) { fullWidth -> -(fullWidth * 0.24f).toInt() },
                         initialContentExit = slideOutHorizontally(
-                            animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                        ) { fullWidth -> (fullWidth * 0.30f).toInt() } +
-                            scaleOut(
-                                targetScale = 0.955f,
-                                transformOrigin = TransformOrigin(0.82f, 0.5f),
-                                animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            ) +
-                            fadeOut(animationSpec = tween(190, easing = ConceptMotion.EmphasizedAccelerate)),
+                            animationSpec = ConceptMotion.spatialPageExitOffsetSpring()
+                        ) { fullWidth -> fullWidth },
+                        targetContentZIndex = 0f,
                         sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                     )
                     else -> ContentTransform(
@@ -386,7 +365,15 @@ internal fun LocalMusicTabContent(
             }
 
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (activeDrillDown != null) {
+                            Modifier.background(MaterialTheme.colorScheme.background)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.TopCenter
             ) {
                 LazyColumn(

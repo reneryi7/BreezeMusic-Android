@@ -116,7 +116,7 @@ internal fun LibraryViewModel.scheduleCloudDiskCoverEnrichment(uid: String?, ite
 internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
     if (accountState.value.auth != AuthState.READY) return
     val uid = accountState.value.currentId
-    // 先尝试从磁盘缓存秒读全量云盘摘要，使「我的」页瞬间显示准确总数
+    // 先尝试从磁盘缓存秒读云盘摘要，使「我的」页瞬间显示准确总数
     if (_cloudDiskSummary.value.songs.isEmpty()) {
         val cached = VipManager.discoverCache.getCloudDiskSummary(uid)
         if (cached != null && cached.songs.isNotEmpty()) {
@@ -124,22 +124,23 @@ internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
         }
     }
     if (_cloudDiskLoading.value) return
+    // 仅以单次极轻请求 (page=1, pageSize=1, enrichMetadata=false) 核验云盘曲目总数与容量，
+    // 完整云盘列表与 48 张封面补全延后至用户真正点击进入「本地/云盘」页时流式加载，彻底消除冷启动后台大流与 enrich 风暴。
     viewModelScope.launch(Dispatchers.IO) {
-        delay(360L)
+        delay(600L)
         if (accountState.value.currentId != uid || accountState.value.auth != AuthState.READY) return@launch
         if (_cloudDiskLoading.value) return@launch
         suspendRunCatching {
-            VipManager.music.fetchAllUserCloudDisk(pageSize = 100, enrichMetadata = true) { partial ->
-                if (accountState.value.currentId == uid) {
-                    _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(partial)
-                }
-            }
-        }.onSuccess { full ->
-            if (accountState.value.currentId == uid) {
-                val overlaid = sanitizeAndOverlayLocalUploadedCovers(full)
-                _cloudDiskSummary.value = overlaid
-                VipManager.discoverCache.saveCloudDiskSummary(uid, overlaid)
-                scheduleCloudDiskCoverEnrichment(uid, overlaid.songs)
+            VipManager.music.fetchUserCloudDisk(page = 1, pageSize = 1, enrichMetadata = false)
+        }.onSuccess { probe ->
+            if (accountState.value.currentId == uid && probe.totalCount >= 0) {
+                val cur = _cloudDiskSummary.value
+                _cloudDiskSummary.value = cur.copy(
+                    totalCount = if (probe.totalCount > 0) probe.totalCount else cur.totalCount,
+                    usedBytes = if (probe.usedBytes > 0L) probe.usedBytes else cur.usedBytes,
+                    maxBytes = if (probe.maxBytes > 0L) probe.maxBytes else cur.maxBytes,
+                    hasMore = cur.songs.size < probe.totalCount
+                )
             }
         }
     }
@@ -717,9 +718,10 @@ internal fun LibraryViewModel.refreshLocalListenRanksInternal(
     uid: String?,
     enrichAvatars: Boolean = true
 ) {
-    val weekSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_WEEK)
-    val monthSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_MONTH)
-    val allSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_ALL)
+    // 仅消费 songs 与 totalPlayedMs，显式关闭 includeArtists 避免冷启动与每次切歌白跑 3 次全量歌手拆分聚合排序
+    val weekSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_WEEK, includeArtists = false)
+    val monthSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_MONTH, includeArtists = false)
+    val allSnap = VipManager.listenStats.queryRank(uid, LocalListenStatsRepository.PERIOD_ALL, includeArtists = false)
     if (accountState.value.currentId != uid) return
     _listenRankWeek.value = weekSnap.songs
     _listenRankMonth.value = monthSnap.songs

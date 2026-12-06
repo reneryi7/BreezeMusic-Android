@@ -10,6 +10,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,38 +66,41 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
         page++
     }
 
-    // 同时尝试拉取 CDN 专辑歌曲接口 (/api/v3/album/song)，其中常包含 320hash / sqhash / filesize
+    // 仅当 /v1/album_audio/lite 未返回任何曲目时，才回退拉取 CDN 专辑接口 (/api/v3/album/song)；
+    // 已有曲目将直接进入下文 enrichSongsPrivilegeLite 一次补全 320/SQ/Hi-Res 全档位哈希，省去 2~10 轮冗余串行分页请求。
     val cdnSongs = mutableListOf<Song>()
-    val cdnSeen = mutableSetOf<String>()
-    for (p in 1..10) {
-        val batch = runCatching {
-            val response = transport.callAdvanced(
-                path = "/api/v3/album/song",
-                host = "http://mobilecdnbj.kugou.com",
-                query = mapOf(
-                    "version" to "9108",
-                    "albumid" to albumId,
-                    "plat" to "0",
-                    "pagesize" to "50",
-                    "page" to p.toString(),
-                    "area_code" to "1"
-                ),
-                sign = false,
-                includeDefaultParams = false
-            ).requireSuccess()
-            parseSongs(response.data).map {
-                if (it.albumId.isBlank()) it.copy(albumId = albumId) else it
+    if (allSongs.isEmpty()) {
+        val cdnSeen = mutableSetOf<String>()
+        for (p in 1..10) {
+            val batch = runCatching {
+                val response = transport.callAdvanced(
+                    path = "/api/v3/album/song",
+                    host = "http://mobilecdnbj.kugou.com",
+                    query = mapOf(
+                        "version" to "9108",
+                        "albumid" to albumId,
+                        "plat" to "0",
+                        "pagesize" to "50",
+                        "page" to p.toString(),
+                        "area_code" to "1"
+                    ),
+                    sign = false,
+                    includeDefaultParams = false
+                ).requireSuccess()
+                parseSongs(response.data).map {
+                    if (it.albumId.isBlank()) it.copy(albumId = albumId) else it
+                }
+            }.getOrDefault(emptyList())
+            if (batch.isEmpty()) break
+            var added = 0
+            for (s in batch) {
+                if (cdnSeen.add(s.hash.ifBlank { s.id }.lowercase())) {
+                    cdnSongs.add(s)
+                    added++
+                }
             }
-        }.getOrDefault(emptyList())
-        if (batch.isEmpty()) break
-        var added = 0
-        for (s in batch) {
-            if (cdnSeen.add(s.hash.ifBlank { s.id }.lowercase())) {
-                cdnSongs.add(s)
-                added++
-            }
+            if (added == 0 || batch.size < 15) break
         }
-        if (added == 0 || batch.size < 15) break
     }
 
     val mergedBase = if (allSongs.isNotEmpty()) {
@@ -603,34 +607,45 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
         }.getOrDefault(emptyList())
     }
 
-    // 若部分关注项只有歌手昵称与酷狗 userid，缺少真实 singerid 或头像，并发补全真实歌手 ID 与作品数
+    // 若部分关注项只有歌手昵称与酷狗 userid，缺少真实 singerid 或头像，优先复用会话缓存并以受限 3 路并发补全（防 N+1 网络风暴）
+    val enrichSemaphore = kotlinx.coroutines.sync.Semaphore(3)
     val enriched = coroutineScope {
         baseList.map { item ->
             async {
-                if (item.id.isNotBlank() && item.id != "0" && item.avatarUrl.isNotBlank() && item.songCount > 0) {
+                val cached = item.id.takeIf { it.isNotBlank() && it != "0" }?.let { localFollowedArtistsMap[it] }
+                if (cached != null && cached.avatarUrl.isNotBlank() && cached.songCount > 0) {
+                    item.copy(
+                        id = cached.id.ifBlank { item.id },
+                        name = item.name.ifBlank { cached.name },
+                        avatarUrl = item.avatarUrl.ifBlank { cached.avatarUrl },
+                        songCount = if (item.songCount > 0) item.songCount else cached.songCount
+                    )
+                } else if (item.id.isNotBlank() && item.id != "0" && item.avatarUrl.isNotBlank() && item.songCount > 0) {
                     item
                 } else if (item.name.isNotBlank() && item.name != "关注歌手") {
-                    val detailById = if (item.id.isNotBlank() && item.id != "0") {
-                        runCatching { artistDetail(item.id) }.getOrNull()
-                    } else null
-                    if (detailById != null && detailById.songCount > 0) {
-                        item.copy(
-                            id = detailById.id.ifBlank { item.id },
-                            name = detailById.name.ifBlank { item.name },
-                            avatarUrl = item.avatarUrl.ifBlank { detailById.avatarUrl },
-                            songCount = detailById.songCount
-                        )
-                    } else {
-                        val searched = runCatching {
-                            searchArtists(item.name, page = 1, pageSize = 2, allowSongFallback = true).firstOrNull()
-                        }.getOrNull()
-                        if (searched != null) {
+                    enrichSemaphore.withPermit {
+                        val detailById = if (item.id.isNotBlank() && item.id != "0") {
+                            runCatching { artistDetail(item.id) }.getOrNull()
+                        } else null
+                        if (detailById != null && detailById.songCount > 0) {
                             item.copy(
-                                id = searched.id.ifBlank { item.id },
-                                avatarUrl = item.avatarUrl.ifBlank { searched.avatarUrl },
-                                songCount = if (item.songCount > 0) item.songCount else searched.songCount
+                                id = detailById.id.ifBlank { item.id },
+                                name = detailById.name.ifBlank { item.name },
+                                avatarUrl = item.avatarUrl.ifBlank { detailById.avatarUrl },
+                                songCount = detailById.songCount
                             )
-                        } else item
+                        } else {
+                            val searched = runCatching {
+                                searchArtists(item.name, page = 1, pageSize = 2, allowSongFallback = true).firstOrNull()
+                            }.getOrNull()
+                            if (searched != null) {
+                                item.copy(
+                                    id = searched.id.ifBlank { item.id },
+                                    avatarUrl = item.avatarUrl.ifBlank { searched.avatarUrl },
+                                    songCount = if (item.songCount > 0) item.songCount else searched.songCount
+                                )
+                            } else item
+                        }
                     }
                 } else item
             }

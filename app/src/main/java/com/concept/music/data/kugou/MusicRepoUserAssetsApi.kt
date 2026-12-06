@@ -8,6 +8,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 
 internal fun MusicApiRepository.resolveStandardClientLocalDiffSecImpl(userId: String, rawServerSeconds: Long): Long {
     if (rawServerSeconds <= 0L) return 0L
@@ -679,6 +680,8 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
             )
         }.distinctBy { it.albumId }
 
+        // 受限 3 路并发补全缺失专辑基础信息；严禁为了统计曲目数对每张专辑发起灾难性 N+1 albumSongs() 全曲目抓取
+        val detailSemaphore = kotlinx.coroutines.sync.Semaphore(3)
         coroutineScope {
             parsedDrafts.map { draft ->
                 async {
@@ -687,16 +690,15 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
                     var coverUrl = draft.coverUrl
                     var count = draft.songCount
                     if (name.isBlank() || coverUrl.isBlank() || singer.isBlank()) {
-                        val detail = runCatching { albumDetail(draft.albumId) }.getOrNull()
+                        val detail = detailSemaphore.withPermit {
+                            runCatching { albumDetail(draft.albumId) }.getOrNull()
+                        }
                         if (detail != null) {
                             if (name.isBlank() && detail.name.isNotBlank()) name = detail.name
                             if (singer.isBlank() && detail.artist.isNotBlank()) singer = detail.artist
                             if (coverUrl.isBlank() && detail.coverUrl.isNotBlank()) coverUrl = detail.coverUrl
                             if (count <= 0 && detail.songCount > 0) count = detail.songCount
                         }
-                    }
-                    if (count <= 0) {
-                        count = runCatching { albumSongs(draft.albumId).size }.getOrDefault(0)
                     }
                     draft.copy(
                         albumName = name.ifBlank { "数字专辑" },

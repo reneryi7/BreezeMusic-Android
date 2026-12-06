@@ -715,7 +715,8 @@ internal fun SearchExpandableSongGroupRow(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     currentSong: Song?,
-    allContextSongs: List<Song>,
+    allContextSongs: List<Song> = emptyList(),
+    allContextSongsProvider: (() -> List<Song>)? = null,
     highlightKeyword: String = "",
     onSongClick: (Song, List<Song>) -> Unit,
     onSongMoreClick: (Song) -> Unit
@@ -728,13 +729,17 @@ internal fun SearchExpandableSongGroupRow(
         )
     val cyanAccent = conceptCyanAccentColor()
     val hasVersions = group.versions.isNotEmpty()
+    val resolveContextSongs: () -> List<Song> = {
+        val list = allContextSongsProvider?.invoke() ?: allContextSongs
+        list.ifEmpty { listOf(primary) + group.versions }
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         SongItemRow(
             song = primary,
             orderIndex = orderIndex,
             isPlaying = isPrimaryPlaying,
-            onClick = { onSongClick(primary, allContextSongs.ifEmpty { listOf(primary) + group.versions }) },
+            onClick = { onSongClick(primary, resolveContextSongs()) },
             trailingActionContent = if (hasVersions) {
                 {
                     Surface(
@@ -774,7 +779,7 @@ internal fun SearchExpandableSongGroupRow(
                 snippet = primary.matchedLyricSnippet,
                 keyword = highlightKeyword,
                 accentColor = cyanAccent,
-                onClick = { onSongClick(primary, allContextSongs.ifEmpty { listOf(primary) + group.versions }) }
+                onClick = { onSongClick(primary, resolveContextSongs()) }
             )
         }
 

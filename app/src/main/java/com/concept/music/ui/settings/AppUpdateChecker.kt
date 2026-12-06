@@ -562,38 +562,48 @@ internal suspend fun checkGitHubLatestRelease(
     if (racedResult is UpdateCheckResult.HasUpdate) return@withContext racedResult
     if (racedResult is UpdateCheckResult.UpToDate) return@withContext racedResult
 
-    // 兜底查询官方与双独立镜像的 Releases 列表（per_page=10，并严格过滤 draft 与 prerelease），同样遵循权威源或跨独立镜像双共识校验
-    val ghListRes = probeReleaseApi(
-        apiEndpoint = "${ProjectLinks.GITHUB_RELEASES_LIST_API}&_t=$cacheBuster",
-        requireGitHubOfficialHost = true
-    )
-    if (ghListRes is UpdateCheckResult.HasUpdate || ghListRes is UpdateCheckResult.UpToDate) {
-        return@withContext ghListRes
-    }
-
-    val mirrorListRes = probeReleaseApi("${ProjectLinks.GHPROXY_RELEASES_LIST_API}&_t=$cacheBuster")
-    if (mirrorListRes != null) {
-        collectedOutcomes.add(
-            UpdateProbeOutcome(
-                providerId = "ghfast.top",
-                isAuthoritativeReleaseSource = false,
-                result = mirrorListRes
+    // 兜底并发竞速查询官方与双独立镜像的 Releases 列表，压缩弱网等待时间 3 倍并严格保持双共识安全校验
+    val fallbackConsensus = supervisorScope {
+        val ghDef = async {
+            probeReleaseApi(
+                apiEndpoint = "${ProjectLinks.GITHUB_RELEASES_LIST_API}&_t=$cacheBuster",
+                requireGitHubOfficialHost = true
             )
-        )
-    }
-
-    val mirror2ListRes = probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_RELEASES_LIST_API}&_t=$cacheBuster")
-    if (mirror2ListRes != null) {
-        collectedOutcomes.add(
-            UpdateProbeOutcome(
-                providerId = "gh-proxy.com",
-                isAuthoritativeReleaseSource = false,
-                result = mirror2ListRes
+        }
+        val m1Def = async {
+            probeReleaseApi("${ProjectLinks.GHPROXY_RELEASES_LIST_API}&_t=$cacheBuster")
+        }
+        val m2Def = async {
+            probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_RELEASES_LIST_API}&_t=$cacheBuster")
+        }
+        val ghListRes = ghDef.await()
+        if (ghListRes is UpdateCheckResult.HasUpdate || ghListRes is UpdateCheckResult.UpToDate) {
+            m1Def.cancel()
+            m2Def.cancel()
+            return@supervisorScope ghListRes
+        }
+        m1Def.await()?.let { mirrorListRes ->
+            collectedOutcomes.add(
+                UpdateProbeOutcome(
+                    providerId = "ghfast.top",
+                    isAuthoritativeReleaseSource = false,
+                    result = mirrorListRes
+                )
             )
-        )
+        }
+        m2Def.await()?.let { mirror2ListRes ->
+            collectedOutcomes.add(
+                UpdateProbeOutcome(
+                    providerId = "gh-proxy.com",
+                    isAuthoritativeReleaseSource = false,
+                    result = mirror2ListRes
+                )
+            )
+        }
+        evaluateUpdateProbeConsensus(collectedOutcomes.toList())
     }
 
-    evaluateUpdateProbeConsensus(collectedOutcomes.toList()) ?: UpdateCheckResult.Error(
+    fallbackConsensus ?: UpdateCheckResult.Error(
         message = "检查更新通道暂时超时或受限，未能获取远程版本，请稍后重试或点击前往 Releases 查看"
     )
 }

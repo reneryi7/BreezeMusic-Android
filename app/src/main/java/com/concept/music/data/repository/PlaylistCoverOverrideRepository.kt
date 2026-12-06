@@ -80,14 +80,10 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             val raw = snapshot[key]?.takeIf { it.isNotBlank() } ?: continue
             val ctx = appContext
             if (ctx == null) return raw
-            // 优先命中已通过 canonicalPath 安全校验的受管文件缓存，消除列表滑动重复 realpath syscall
+            // 优先命中已通过 canonicalPath 安全校验的受管文件缓存，彻底消除主线程列表滑动重复 exists()/length() 磁盘 syscall
             val cachedFile = verifiedManagedFiles[raw]
             if (cachedFile != null) {
-                if (cachedFile.exists() && cachedFile.length() > 0L) {
-                    return raw
-                } else {
-                    verifiedManagedFiles.remove(raw)
-                }
+                return raw
             }
             val file = resolveManagedCoverFile(ctx, raw)
             if (file != null && file.exists() && file.length() > 0L) {

@@ -91,6 +91,45 @@ import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import kotlinx.coroutines.launch
 
+@Composable
+private fun IsolatedLibraryDownloadShortcut(
+    isVisible: Boolean,
+    onOpenDownloadQueue: () -> Unit
+) {
+    val downloadBadgeState by MusicDownloadManager.shortcutBadgeState.collectAsState()
+    LaunchedEffect(downloadBadgeState.activeCount, downloadBadgeState.hasUnseenSessionCompletion) {
+        if (downloadBadgeState.activeCount == 0 && downloadBadgeState.hasUnseenSessionCompletion) {
+            kotlinx.coroutines.delay(8_000L)
+            MusicDownloadManager.markDownloadQueueViewed()
+        }
+    }
+    val showDownloadShortcut = downloadBadgeState.activeCount > 0 || downloadBadgeState.hasUnseenSessionCompletion
+    AnimatedVisibility(
+        visible = showDownloadShortcut,
+        enter = fadeIn(tween(220)) +
+            expandHorizontally(
+                expandFrom = Alignment.End,
+                animationSpec = ConceptMotion.spatialSheetSpring()
+            ) +
+            scaleIn(initialScale = 0.86f, animationSpec = ConceptMotion.spatialSheetSpring()),
+        exit = fadeOut(tween(180)) +
+            shrinkHorizontally(
+                shrinkTowards = Alignment.End,
+                animationSpec = tween(220)
+            ) +
+            scaleOut(targetScale = 0.86f, animationSpec = tween(180))
+    ) {
+        DynamicDownloadQueueShortcutButton(
+            state = downloadBadgeState,
+            isVisible = isVisible,
+            onClick = {
+                MusicDownloadManager.markDownloadQueueViewed()
+                onOpenDownloadQueue()
+            }
+        )
+    }
+}
+
 /**
  * 酷狗概念版第三方 - 我的页
  * - 将用户头像账号信息与「听歌等级与累计时长」深度融合为一张立体饱满的一体式数字身份名片卡
@@ -171,15 +210,6 @@ fun LibraryScreen(
     var playlistSortTargetTab by remember { mutableStateOf<Int?>(null) }
     var showAssetToolsMenu by remember { mutableStateOf(false) }
     var isLibrarySubSheetDismissing by remember { mutableStateOf(false) }
-    val focusPodState by FocusPodManager.state.collectAsState()
-    val downloadBadgeState by MusicDownloadManager.shortcutBadgeState.collectAsState()
-
-    LaunchedEffect(downloadBadgeState.activeCount, downloadBadgeState.hasUnseenSessionCompletion) {
-        if (downloadBadgeState.activeCount == 0 && downloadBadgeState.hasUnseenSessionCompletion) {
-            kotlinx.coroutines.delay(8_000L)
-            MusicDownloadManager.markDownloadQueueViewed()
-        }
-    }
 
     LaunchedEffect(isOverlayOpen) {
         if (isOverlayOpen) {
@@ -406,8 +436,9 @@ fun LibraryScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // 4. 概念胶囊工作台 · Focus Pod（单行紧凑版，把首屏核心视野留给自建/收藏歌单）
+            // 4. 概念胶囊工作台 · Focus Pod（独立订阅 FocusPodManager.state，避免 1Hz 专注倒计时重组整个我的页）
             item(key = "lib_focus_pod", contentType = "lib_focus_pod") {
+                val focusPodState by FocusPodManager.state.collectAsState()
                 val podActive = focusPodState.isRunning || focusPodState.activeTracks.isNotEmpty()
                 val podAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
                 val podBrush = if (isDark) {
@@ -1219,31 +1250,10 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val showDownloadShortcut = downloadBadgeState.activeCount > 0 || downloadBadgeState.hasUnseenSessionCompletion
-                        AnimatedVisibility(
-                            visible = showDownloadShortcut,
-                            enter = fadeIn(tween(220)) +
-                                expandHorizontally(
-                                    expandFrom = Alignment.End,
-                                    animationSpec = ConceptMotion.spatialSheetSpring()
-                                ) +
-                                scaleIn(initialScale = 0.86f, animationSpec = ConceptMotion.spatialSheetSpring()),
-                            exit = fadeOut(tween(180)) +
-                                shrinkHorizontally(
-                                    shrinkTowards = Alignment.End,
-                                    animationSpec = tween(220)
-                                ) +
-                                scaleOut(targetScale = 0.86f, animationSpec = tween(180))
-                        ) {
-                            DynamicDownloadQueueShortcutButton(
-                                state = downloadBadgeState,
-                                isVisible = !isOverlayOpen,
-                                onClick = {
-                                    MusicDownloadManager.markDownloadQueueViewed()
-                                    onOpenDownloadQueue()
-                                }
-                            )
-                        }
+                        IsolatedLibraryDownloadShortcut(
+                            isVisible = !isOverlayOpen,
+                            onOpenDownloadQueue = onOpenDownloadQueue
+                        )
 
                         // 平板横屏双栏平铺模式（DUAL_PANE_HOME）下，左侧发现页已常驻搜索入口，右侧我的页不再重复显示搜索按钮；
                         // 平板竖屏或手机端独立展示「我的」页时保留搜索与设置按钮

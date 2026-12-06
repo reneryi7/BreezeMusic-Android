@@ -261,26 +261,10 @@ private class SoftBouncePressNode(
             drawContent()
             return
         }
-        val clampedP = p.coerceIn(0f, 1f)
         val s = (1f + (pressScale - 1f) * p).coerceIn(0.84f, 1.02f)
-        val targetAlpha = (1f + (pressAlpha - 1f) * clampedP).coerceIn(0.50f, 1f)
-        val applyAlphaLayer = targetAlpha < 0.992f
+        // 纯 2D 矩阵 GPU 缩放反馈（彻底移除每按必建的 canvas.saveLayer 离屏 FBO，消除 136MB Scratch RenderTarget 抖动）
         scale(scaleX = s, scaleY = s, pivot = center) {
-            if (applyAlphaLayer) {
-                val paint = cachedLayerPaint ?: Paint().also { cachedLayerPaint = it }
-                paint.alpha = targetAlpha
-                if (cachedRectSize != size) {
-                    cachedRectSize = size
-                    cachedLayerRect = Rect(Offset.Zero, size)
-                }
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(cachedLayerRect, paint)
-                    this@draw.drawContent()
-                    canvas.restore()
-                }
-            } else {
-                this@draw.drawContent()
-            }
+            this@draw.drawContent()
         }
     }
 }
@@ -370,31 +354,24 @@ fun Modifier.softCardClickable(
  */
 fun conceptCategoryContentTransition(direction: Int): ContentTransform {
     val dir = if (direction >= 0) 1 else -1
+    // 去除 scaleIn/scaleOut（避免中文字体 Font Cache 重光栅）并收紧交叉淡变节奏，切分类更干脆利落
     return ContentTransform(
         targetContentEnter = slideInHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> dir * (fullWidth * 0.13f).toInt().coerceAtMost(140) } +
-            scaleIn(
-                initialScale = 0.985f,
-                animationSpec = ConceptMotion.categoryContentSpring()
-            ) +
+        ) { fullWidth -> dir * (fullWidth * 0.12f).toInt().coerceAtMost(128) } +
             fadeIn(
                 animationSpec = tween(
                     durationMillis = 220,
-                    delayMillis = 25,
+                    delayMillis = 20,
                     easing = ConceptMotion.EmphasizedDecelerate
                 )
             ),
         initialContentExit = slideOutHorizontally(
             animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> -dir * (fullWidth * 0.10f).toInt().coerceAtMost(104) } +
-            scaleOut(
-                targetScale = 0.985f,
-                animationSpec = ConceptMotion.categoryContentSpring()
-            ) +
+        ) { fullWidth -> -dir * (fullWidth * 0.10f).toInt().coerceAtMost(96) } +
             fadeOut(
                 animationSpec = tween(
-                    durationMillis = 130,
+                    durationMillis = 135,
                     easing = ConceptMotion.EmphasizedAccelerate
                 )
             ),
@@ -455,25 +432,32 @@ fun rememberCategorySwitchGraphicModifier(
         }
     }
 
+    // 稳态零 RenderNode 快路径：切页动画停稳后直接返回空 Modifier，消除列表页常驻的 30~45 个闲置硬件离屏层
+    val isTransitionActive by remember(selectedIndex) {
+        androidx.compose.runtime.derivedStateOf { selectedIndex != prevIndex || anim.value < 0.999f }
+    }
+    if (!isTransitionActive) return Modifier
+
+    val isLegacyApi = android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R
     return Modifier.graphicsLayer {
         val rawP = if (selectedIndex != prevIndex) 0f else anim.value
         val clampedP = rawP.coerceIn(0f, 1f)
         val inv = 1f - clampedP
         if (inv > 0.001f) {
             val fullW = size.width.takeIf { it > 0f } ?: (360f * density)
-            val maxShiftPx = minOf(fullW * 0.13f, 46f * density)
+            val maxShiftPx = minOf(fullW * 0.12f, 42f * density)
             translationX = if (reducedMotion) 0f else currentDir * inv * maxShiftPx
             translationY = 0f
-            val breathScale = if (reducedMotion) 1f else (0.985f + 0.015f * clampedP)
-            scaleX = breathScale
-            scaleY = breathScale
-            alpha = (0.46f + 0.54f * clampedP).coerceIn(0f, 1f)
-            transformOrigin = TransformOrigin.Center
-            val blurX = if (!reducedMotion && applyMotionBlur && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            scaleX = 1f
+            scaleY = 1f
+            // 使用 ModulateAlpha（API <= 30 进一步保持 alpha = 1f 纯滑移）彻底消除每行列表项切页时的离屏 FBO 与字体重光栅
+            alpha = if (isLegacyApi && !reducedMotion) 1f else (0.55f + 0.45f * clampedP).coerceIn(0f, 1f)
+            val blurX = if (!isLegacyApi && !reducedMotion && applyMotionBlur && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
                 computeSoftCategoryBlurPx(progress = clampedP, density = density, maxBlurDp = 5.0f)
             } else {
                 0f
             }
+            compositingStrategy = if (blurX > 0f) CompositingStrategy.Auto else CompositingStrategy.ModulateAlpha
             applyDirectionalMotionBlur(blurX = blurX, blurY = if (blurX > 0f) 0.5f else 0f)
         } else {
             translationX = 0f
@@ -481,6 +465,7 @@ fun rememberCategorySwitchGraphicModifier(
             scaleX = 1f
             scaleY = 1f
             alpha = 1f
+            compositingStrategy = CompositingStrategy.Auto
             applyDirectionalMotionBlur(blurX = 0f, blurY = 0f)
         }
     }
@@ -535,7 +520,8 @@ fun Modifier.horizontalCategorySwipe(
     LaunchedEffect(currentIndex, enableSwitchSoftBlur, reducedMotion) {
         if (currentIndex != prevObservedIdx) {
             prevObservedIdx = currentIndex
-            if (enableSwitchSoftBlur && !reducedMotion && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            val supportsHardwareBlur = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            if (supportsHardwareBlur && enableSwitchSoftBlur && !reducedMotion && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
                 softBlurProgress.snapTo(0f)
                 softBlurProgress.animateTo(
                     targetValue = 1f,
@@ -843,7 +829,7 @@ fun ConceptSlidingCategoryTabs(
         label = "tabTrailColor"
     )
 
-    val fadeEdgeModifier = if (scrollable) {
+    val fadeEdgeModifier = if (scrollable && android.os.Build.VERSION.SDK_INT > 30) {
         Modifier
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .drawWithCache {

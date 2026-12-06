@@ -220,78 +220,89 @@ fun ArtistDetailScreen(
         }
     }
 
-    LaunchedEffect(artistId, sortMethod, loading, songsLoading) {
-        if (loading || songsLoading) return@LaunchedEffect
-        delay(260L)
-        while (hasMoreSongs && songPage < 30) {
-            loadingMoreSongs = true
-            val cont = withContext(Dispatchers.IO) {
-                try {
-                    val nextPage = songPage + 1
-                    val nextBatch = runCatching {
-                        VipManager.music.artistSongs(artistId, sort = sortMethod, page = nextPage, pageSize = 100)
-                    }.getOrDefault(emptyList())
-                    val existingKeys = songs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
-                    val uniqueNew = nextBatch.filter { existingKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
-                    withContext(Dispatchers.Main) {
-                        if (uniqueNew.isEmpty()) {
-                            hasMoreSongs = false
-                            false
-                        } else {
-                            songs = songs + uniqueNew
-                            songPage = nextPage
-                            val targetTotal = artist?.songCount ?: 0
-                            val more = nextBatch.size >= 30 && (targetTotal == 0 || songs.size < targetTotal)
-                            hasMoreSongs = more
-                            more
-                        }
-                    }
-                } finally {
-                    withContext(Dispatchers.Main) { loadingMoreSongs = false }
-                }
+    // 按需触底分页（替代原先无脑 160ms/200ms 连拉 30 页单曲 + 20 页专辑引发的 50 次整页重组与网络洪峰）；
+    // 当用户滑动接近列表底部或主动在歌手页内搜索时，才平滑按需追加下一页
+    val shouldLoadMoreSongs by remember(selectedTab, hasMoreSongs, loading, songsLoading, loadingMoreSongs, songSearchQuery, songs.size) {
+        derivedStateOf {
+            if (loading || songsLoading || loadingMoreSongs || !hasMoreSongs || songPage >= 30) {
+                false
+            } else if (selectedTab != 0) {
+                false
+            } else if (songSearchQuery.isNotBlank() && songPage < 5) {
+                true
+            } else {
+                val layoutInfo = listState.layoutInfo
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val totalItems = layoutInfo.totalItemsCount
+                totalItems > 0 && lastVisible >= (totalItems - 10).coerceAtLeast(0)
             }
-            if (!cont) break
-            delay(160L)
+        }
+    }
+    LaunchedEffect(artistId, sortMethod, shouldLoadMoreSongs) {
+        if (!shouldLoadMoreSongs) return@LaunchedEffect
+        loadingMoreSongs = true
+        try {
+            val nextPage = songPage + 1
+            val currentKeys = songs.map { it.hash.ifBlank { it.id }.lowercase() }.toHashSet()
+            val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
+                val fetched = runCatching {
+                    VipManager.music.artistSongs(artistId, sort = sortMethod, page = nextPage, pageSize = 100)
+                }.getOrDefault(emptyList())
+                fetched to fetched.filter { currentKeys.add(it.hash.ifBlank { it.id }.lowercase()) }
+            }
+            if (uniqueNew.isEmpty()) {
+                hasMoreSongs = false
+            } else {
+                songs = songs + uniqueNew
+                songPage = nextPage
+                val targetTotal = artist?.songCount ?: 0
+                hasMoreSongs = nextBatch.size >= 30 && (targetTotal == 0 || songs.size < targetTotal)
+            }
+        } finally {
+            loadingMoreSongs = false
         }
     }
 
-    LaunchedEffect(artistId, loading) {
-        if (loading) return@LaunchedEffect
-        delay(360L)
-        while (hasMoreAlbums && albumPage < 20) {
-            loadingMoreAlbums = true
-            val cont = withContext(Dispatchers.IO) {
-                try {
-                    val nextPage = albumPage + 1
-                    val nextBatch = runCatching {
-                        VipManager.music.artistAlbums(artistId, page = nextPage, pageSize = 50)
-                    }.getOrDefault(emptyList())
-                    val existingIds = albums.map { it.id }.toHashSet()
-                    val artistName = artist?.name.orEmpty()
-                    val uniqueNew = nextBatch.filter { existingIds.add(it.id) }.map { alb ->
-                        if (alb.artist.isBlank() || alb.artist == "未知歌手" || alb.artist == "群星") {
-                            alb.copy(artist = artistName.ifBlank { alb.artist })
-                        } else alb
-                    }
-                    withContext(Dispatchers.Main) {
-                        if (uniqueNew.isEmpty()) {
-                            hasMoreAlbums = false
-                            false
-                        } else {
-                            albums = albums + uniqueNew
-                            albumPage = nextPage
-                            val targetTotal = artist?.albumCount ?: 0
-                            val more = nextBatch.size >= 20 && (targetTotal == 0 || albums.size < targetTotal)
-                            hasMoreAlbums = more
-                            more
-                        }
-                    }
-                } finally {
-                    withContext(Dispatchers.Main) { loadingMoreAlbums = false }
-                }
+    val shouldLoadMoreAlbums by remember(selectedTab, hasMoreAlbums, loading, loadingMoreAlbums, albums.size) {
+        derivedStateOf {
+            if (loading || loadingMoreAlbums || !hasMoreAlbums || albumPage >= 20 || selectedTab != 1) {
+                false
+            } else {
+                val layoutInfo = listState.layoutInfo
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val totalItems = layoutInfo.totalItemsCount
+                totalItems > 0 && lastVisible >= (totalItems - 6).coerceAtLeast(0)
             }
-            if (!cont) break
-            delay(200L)
+        }
+    }
+    LaunchedEffect(artistId, shouldLoadMoreAlbums) {
+        if (!shouldLoadMoreAlbums) return@LaunchedEffect
+        loadingMoreAlbums = true
+        try {
+            val nextPage = albumPage + 1
+            val currentIds = albums.map { it.id }.toHashSet()
+            val artistName = artist?.name.orEmpty()
+            val (nextBatch, uniqueNew) = withContext(Dispatchers.IO) {
+                val fetched = runCatching {
+                    VipManager.music.artistAlbums(artistId, page = nextPage, pageSize = 50)
+                }.getOrDefault(emptyList())
+                val deduped = fetched.filter { currentIds.add(it.id) }.map { alb ->
+                    if (alb.artist.isBlank() || alb.artist == "未知歌手" || alb.artist == "群星") {
+                        alb.copy(artist = artistName.ifBlank { alb.artist })
+                    } else alb
+                }
+                fetched to deduped
+            }
+            if (uniqueNew.isEmpty()) {
+                hasMoreAlbums = false
+            } else {
+                albums = albums + uniqueNew
+                albumPage = nextPage
+                val targetTotal = artist?.albumCount ?: 0
+                hasMoreAlbums = nextBatch.size >= 20 && (targetTotal == 0 || albums.size < targetTotal)
+            }
+        } finally {
+            loadingMoreAlbums = false
         }
     }
 
@@ -454,9 +465,14 @@ fun ArtistDetailScreen(
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (effectiveAvatarUrl.isNotBlank()) {
+                                    val avatarModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                        rawUrl = effectiveAvatarUrl,
+                                        sizePx = 360,
+                                        targetCdnSize = "400"
+                                    )
+                                    if (avatarModel != null) {
                                         AsyncImage(
-                                            model = effectiveAvatarUrl,
+                                            model = avatarModel,
                                             contentDescription = artist?.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

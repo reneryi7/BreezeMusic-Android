@@ -284,6 +284,7 @@ fun NowPlayingSheet(
     onSyncCarLyricOffset: () -> Unit = {},
     useHoistedBackHandler: Boolean = false,
     onRegisterInnerBackHandler: (((() -> Boolean))?) -> Unit = {},
+    onVerticalDragActiveChanged: (Boolean) -> Unit = {},
     isVisibleOnScreen: Boolean = true,
     positionProvider: () -> Long = { currentPositionMs }
 ) {
@@ -572,6 +573,16 @@ fun NowPlayingSheet(
             visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
         )
     }
+    val latestOnVerticalDragActiveChanged by rememberUpdatedState(onVerticalDragActiveChanged)
+    val isSheetVerticallyOffset by remember {
+        derivedStateOf { verticalDragAnim.value > 0.5f }
+    }
+    LaunchedEffect(isSheetVerticallyOffset) {
+        latestOnVerticalDragActiveChanged(isSheetVerticallyOffset)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnVerticalDragActiveChanged(false) }
+    }
     val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
 
     // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页或熄屏、开启减弱动态效果时自动挂起旋转循环
@@ -658,35 +669,15 @@ fun NowPlayingSheet(
             )
         }
     }
-    val meshColorPrimary by animateColorAsState(
-        targetValue = extractedPalette.meshPrimary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshPrimary"
-    )
-    val meshColorSecondary by animateColorAsState(
-        targetValue = extractedPalette.meshSecondary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshSecondary"
-    )
-    val meshColorTertiary by animateColorAsState(
-        targetValue = extractedPalette.meshTertiary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshTertiary"
-    )
     val activeAccentColor by animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "activeAccentColor"
     )
     val activeSecondaryAccent by animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "activeSecondaryAccent"
-    )
-    val activeTertiaryAccent by animateColorAsState(
-        targetValue = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "activeTertiaryAccent"
     )
 
     // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 animateColorAsState 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
@@ -790,19 +781,19 @@ fun NowPlayingSheet(
     ) {
         val dimAlpha = if (showLyricView || effectiveLandscape) lyricBackgroundDim.coerceIn(0.40f, 0.92f) else 0.78f
 
-        // 1. 多模式无限演化沉浸式背景层（支持三色流光弥散、无理频液态流体极光、实时音频同频律动光晕与连续物理星尘；离页/遮挡/熄屏自动 0 FPS 停渲）
-        NowPlayingSelectableBackground(
+        // 1. 多模式无限演化沉浸式背景层（将 4 路 520ms 颜色渐变动画隔离在局部宿主内，切歌变色不再引发 1700 行播放页全树逐帧重组）
+        IsolatedNowPlayingBackgroundHost(
             coverUrl = song.coverUrl,
             backgroundStyle = playerBackgroundStyle,
             isPlaying = isPlaying,
             showLyricView = showLyricView || effectiveLandscape,
             dimAlpha = dimAlpha,
-            meshColorPrimary = meshColorPrimary,
-            meshColorSecondary = meshColorSecondary,
-            meshColorTertiary = meshColorTertiary,
+            targetMeshPrimary = extractedPalette.meshPrimary,
+            targetMeshSecondary = extractedPalette.meshSecondary,
+            targetMeshTertiary = extractedPalette.meshTertiary,
             accentPrimary = activeAccentColor,
             accentSecondary = activeSecondaryAccent,
-            accentTertiary = activeTertiaryAccent,
+            targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
             renderActive = isPlayerRenderActive
         )
 
@@ -913,6 +904,7 @@ fun NowPlayingSheet(
                                 onVerticalDrag = { change, dragAmount ->
                                     if (dragAmount > 0f || verticalDragAnim.value > 0f) {
                                         change.consume()
+                                        latestOnVerticalDragActiveChanged(true)
                                         sheetDragScope.launch {
                                             verticalDragAnim.snapTo(
                                                 (verticalDragAnim.value + dragAmount * 0.90f).coerceAtLeast(0f)
@@ -959,6 +951,7 @@ fun NowPlayingSheet(
                         artist = song.artist,
                         qualityLabel = currentQualityLabel,
                         isLyricPage = showLyricView,
+                        isRenderActive = isPlayerRenderActive,
                         climaxModeEnabled = climaxModeEnabled,
                         climaxUnlocked = climaxUnlockedForCurrentSong,
                         sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
@@ -1423,6 +1416,57 @@ fun NowPlayingSheet(
 
 // NowPlayingSelectableBackground 已迁移重构为独立无限演化低功耗引擎：NowPlayingAmbientBackgroundEngine.kt
 
+@Composable
+private fun IsolatedNowPlayingBackgroundHost(
+    coverUrl: String,
+    backgroundStyle: PlayerBackgroundStyle,
+    isPlaying: Boolean,
+    showLyricView: Boolean,
+    dimAlpha: Float,
+    targetMeshPrimary: Color,
+    targetMeshSecondary: Color,
+    targetMeshTertiary: Color,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    targetAccentTertiary: Color,
+    renderActive: Boolean
+) {
+    val meshColorPrimary by animateColorAsState(
+        targetValue = targetMeshPrimary,
+        animationSpec = tween(durationMillis = 520),
+        label = "meshPrimary"
+    )
+    val meshColorSecondary by animateColorAsState(
+        targetValue = targetMeshSecondary,
+        animationSpec = tween(durationMillis = 520),
+        label = "meshSecondary"
+    )
+    val meshColorTertiary by animateColorAsState(
+        targetValue = targetMeshTertiary,
+        animationSpec = tween(durationMillis = 520),
+        label = "meshTertiary"
+    )
+    val activeTertiaryAccent by animateColorAsState(
+        targetValue = targetAccentTertiary,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "activeTertiaryAccent"
+    )
+    NowPlayingSelectableBackground(
+        coverUrl = coverUrl,
+        backgroundStyle = backgroundStyle,
+        isPlaying = isPlaying,
+        showLyricView = showLyricView,
+        dimAlpha = dimAlpha,
+        meshColorPrimary = meshColorPrimary,
+        meshColorSecondary = meshColorSecondary,
+        meshColorTertiary = meshColorTertiary,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary,
+        accentTertiary = activeTertiaryAccent,
+        renderActive = renderActive
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RedesignedTopHeaderBar(
@@ -1430,6 +1474,7 @@ private fun RedesignedTopHeaderBar(
     artist: String,
     qualityLabel: String,
     isLyricPage: Boolean,
+    isRenderActive: Boolean = true,
     climaxModeEnabled: Boolean,
     climaxUnlocked: Boolean,
     sleepActive: Boolean,
@@ -1530,7 +1575,7 @@ private fun RedesignedTopHeaderBar(
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.basicMarquee(
-                                    iterations = Int.MAX_VALUE,
+                                    iterations = if (isRenderActive) Int.MAX_VALUE else 0,
                                     initialDelayMillis = 1200,
                                     velocity = 28.dp
                                 )

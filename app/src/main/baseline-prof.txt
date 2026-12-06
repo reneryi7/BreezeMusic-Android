@@ -1,5 +1,5 @@
 # BreezeMusic Android ART Baseline Profile (Human-Readable Format for AGP profgen + androidx.profileinstaller)
-# Pre-compiles cold start, main navigation, 120Hz scrolling, animation, image loading, networking, and audio playback hot paths.
+# Pre-compiles cold start, main navigation, 60/120Hz scrolling, animation, image loading, networking, JSON, and audio playback hot paths.
 
 # --- Cold Start & App Shell ---
 Lcom/concept/music/ConceptMusicApp;
@@ -8,16 +8,22 @@ Lcom/concept/music/MainActivity;
 HSPLcom/concept/music/MainActivity;->**(**)**
 Lcom/concept/music/MainActivityKt;
 HSPLcom/concept/music/MainActivityKt;->**(**)**
-Lcom/concept/music/AppRootEntryKt;
-HSPLcom/concept/music/AppRootEntryKt;->**(**)**
 
-# --- Navigation, Home, Library & Car Cockpit ---
+# --- Navigation, Home, Library, Secondary Screens & Car Cockpit ---
+HSPLcom/concept/music/ui/navigation/MainAppScaffold**;->**(**)**
+HSPLcom/concept/music/ui/navigation/MainGlobalOverlaysHost**;->**(**)**
+HSPLcom/concept/music/ui/navigation/BottomNavBar**;->**(**)**
 HSPLcom/concept/music/ui/navigation/**;->**(**)**
 HSPLcom/concept/music/ui/home/**;->**(**)**
 HSPLcom/concept/music/ui/library/LibraryScreen**;->**(**)**
+HSPLcom/concept/music/ui/library/PlaylistDetail**;->**(**)**
+HSPLcom/concept/music/ui/search/Search**;->**(**)**
+HSPLcom/concept/music/ui/discover/**;->**(**)**
+HSPLcom/concept/music/ui/comments/**;->**(**)**
+HSPLcom/concept/music/ui/settings/SettingsScreen**;->**(**)**
 HSPLcom/concept/music/ui/car/**;->**(**)**
 
-# --- Core Theme, 120Hz Motion & Interactive Modifiers ---
+# --- Core Theme, Motion & Interactive Modifiers ---
 HSPLcom/concept/music/ui/theme/**;->**(**)**
 
 # --- High-Frequency List Items, MiniPlayer, NowPlaying, Ambient Background & Lyrics ---
@@ -25,7 +31,6 @@ HSPLcom/concept/music/ui/components/SongItemRow**;->**(**)**
 HSPLcom/concept/music/ui/components/MiniPlayerBar**;->**(**)**
 HSPLcom/concept/music/ui/components/NowPlaying**;->**(**)**
 HSPLcom/concept/music/ui/components/LandscapePlayer**;->**(**)**
-HSPLcom/concept/music/ui/components/DedicatedLyric**;->**(**)**
 HSPLcom/concept/music/ui/components/LyricInterludeDots**;->**(**)**
 HSPLcom/concept/music/ui/components/CoverPaletteExtractor**;->**(**)**
 HSPLcom/concept/music/ui/components/ConceptAnchoredPopup**;->**(**)**
@@ -34,20 +39,23 @@ HSPLcom/concept/music/ui/components/PlaylistGridItem**;->**(**)**
 HSPLcom/concept/music/ui/components/PlaylistListItem**;->**(**)**
 
 # --- ViewModels, Data Layer, Protocol & Playback Service ---
-HSPLcom/concept/music/ui/viewmodel/**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/HomeViewModel**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/LibraryViewModel**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/MusicPlayerViewModel**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/MusicPlayerCommentsAndSettingsExt**;->**(**)**
+HSPLcom/concept/music/ui/viewmodel/SearchViewModel**;->**(**)**
 HSPLcom/concept/music/data/vip/**;->**(**)**
-HSPLcom/concept/music/data/kugou/KugouTransport**;->**(**)**
-HSPLcom/concept/music/data/kugou/DirectKugouTransport**;->**(**)**
-HSPLcom/concept/music/data/kugou/NetworkClientProvider**;->**(**)**
-HSPLcom/concept/music/data/kugou/KugouSigner**;->**(**)**
-HSPLcom/concept/music/data/kugou/KrcDecoder**;->**(**)**
-HSPLcom/concept/music/data/kugou/SessionStore**;->**(**)**
-HSPLcom/concept/music/data/kugou/EncryptedSessionStore**;->**(**)**
-HSPLcom/concept/music/data/kugou/MusicRepoPlaybackResolver**;->**(**)**
-HSPLcom/concept/music/data/kugou/LyricRepository**;->**(**)**
-HSPLcom/concept/music/data/model/**;->**(**)**
-HSPLcom/concept/music/data/repository/**;->**(**)**
-HSPLcom/concept/music/util/**;->**(**)**
+HSPLcom/concept/music/data/kugou/**;->**(**)**
+HSPLcom/concept/music/data/recommendation/**;->**(**)**
+HSPLcom/concept/music/data/model/Song**;->**(**)**
+HSPLcom/concept/music/data/model/Lyric**;->**(**)**
+HSPLcom/concept/music/data/model/Playlist**;->**(**)**
+HSPLcom/concept/music/data/repository/DiscoverLocalCache**;->**(**)**
+HSPLcom/concept/music/data/repository/PlaybackHistoryRepository**;->**(**)**
+HSPLcom/concept/music/data/repository/LocalListenStatsRepository**;->**(**)**
+HSPLcom/concept/music/util/NetworkSecurityGuards**;->**(**)**
+HSPLcom/concept/music/util/SecurityGuards**;->**(**)**
 HSPLcom/concept/music/service/PlaybackService**;->**(**)**
 HSPLcom/concept/music/service/AudioCacheManager**;->**(**)**
 HSPLcom/concept/music/service/AudioEffectManager**;->**(**)**
@@ -56,13 +64,29 @@ HSPLcom/concept/music/service/BiquadStereoFilter**;->**(**)**
 HSPLcom/concept/music/service/PlaybackCoordinator**;->**(**)**
 HSPLcom/concept/music/service/AppPermissionManager**;->**(**)**
 
-# --- Key Runtime Frameworks (Coil / OkHttp / Media3) ---
+# --- Key Runtime Frameworks (Coroutines / Gson / Okio / OkHttp / Coil / Media3) ---
+HSPLkotlinx/coroutines/DispatchedTask**;->**(**)**
+HSPLkotlinx/coroutines/EventLoop**;->**(**)**
+HSPLkotlinx/coroutines/flow/StateFlowImpl**;->**(**)**
+HSPLkotlinx/coroutines/scheduling/**;->**(**)**
+HSPLcom/google/gson/Gson**;->**(**)**
+HSPLcom/google/gson/stream/JsonReader**;->**(**)**
+HSPLcom/google/gson/stream/JsonWriter**;->**(**)**
+HSPLcom/google/gson/internal/bind/**;->**(**)**
+HSPLokio/Buffer**;->**(**)**
+HSPLokio/RealBufferedSource**;->**(**)**
+HSPLokio/RealBufferedSink**;->**(**)**
 HSPLcoil/RealImageLoader**;->**(**)**
 HSPLcoil/intercept/**;->**(**)**
 HSPLcoil/compose/**;->**(**)**
+HSPLcoil/decode/**;->**(**)**
+HSPLcoil/memory/**;->**(**)**
+HSPLcoil/disk/**;->**(**)**
 HSPLokhttp3/internal/connection/**;->**(**)**
 HSPLokhttp3/internal/http/**;->**(**)**
 HSPLokhttp3/internal/http2/**;->**(**)**
 HSPLandroidx/media3/exoplayer/ExoPlayerImpl**;->**(**)**
 HSPLandroidx/media3/exoplayer/audio/**;->**(**)**
+HSPLandroidx/media3/decoder/ffmpeg/**;->**(**)**
+HSPLandroidx/media3/extractor/**;->**(**)**
 HSPLandroidx/media3/datasource/cache/**;->**(**)**

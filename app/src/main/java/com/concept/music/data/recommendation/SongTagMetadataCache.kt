@@ -12,7 +12,9 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Collections
@@ -147,14 +149,22 @@ class SongTagMetadataCache(
         }
     }
 
+    // 持久化至 filesDir/recommendation/，避免「一键清理缓存」误删 5000 首歌曲语种/风格标签索引导致重启后推荐命中率归零
     private val cacheFile: File? by lazy {
         customCacheFile ?: runCatching {
+            context?.applicationContext?.filesDir?.resolve("recommendation")?.resolve("song_tag_meta_cache_v1.json")
+        }.getOrNull()
+    }
+    private val legacyCacheFile: File? by lazy {
+        if (customCacheFile != null) null
+        else runCatching {
             context?.applicationContext?.cacheDir?.resolve("song_tag_meta_cache_v1.json")
         }.getOrNull()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private var persistDebounceJob: Job? = null
 
     private val lruMap: MutableMap<String, SongTagMeta> = Collections.synchronizedMap(
         object : LinkedHashMap<String, SongTagMeta>(256, 0.75f, true) {
@@ -171,11 +181,16 @@ class SongTagMetadataCache(
         synchronized(this) {
             if (loadedFromDisk) return
             loadedFromDisk = true
-            val f = cacheFile ?: return
-            if (!f.exists()) return
+            val primary = cacheFile ?: return
+            val legacy = legacyCacheFile
+            val source = when {
+                primary.exists() -> primary
+                legacy != null && legacy.exists() -> legacy
+                else -> return
+            }
             runCatching {
                 val type = object : TypeToken<Map<String, SongTagMeta>>() {}.type
-                val parsed: Map<String, SongTagMeta>? = f.bufferedReader(Charsets.UTF_8).use { reader ->
+                val parsed: Map<String, SongTagMeta>? = source.bufferedReader(Charsets.UTF_8).use { reader ->
                     KugouSigner.gson.fromJson(reader, type)
                 }
                 if (!parsed.isNullOrEmpty()) {
@@ -184,15 +199,20 @@ class SongTagMetadataCache(
                             if (k.isNotBlank()) lruMap[k] = v
                         }
                     }
+                    if (source == legacy && !primary.exists()) {
+                        persistAsync(immediate = false)
+                    }
                 }
             }
         }
     }
 
-    private fun persistAsync() {
+    private fun persistAsync(immediate: Boolean = false) {
         val f = cacheFile ?: return
-        val snapshot: Map<String, SongTagMeta> = synchronized(lruMap) { LinkedHashMap(lruMap) }
-        ioScope.launch {
+        persistDebounceJob?.cancel()
+        persistDebounceJob = ioScope.launch {
+            if (!immediate) delay(1_800L)
+            val snapshot: Map<String, SongTagMeta> = synchronized(lruMap) { LinkedHashMap(lruMap) }
             runCatching {
                 f.parentFile?.let { if (!it.exists()) it.mkdirs() }
                 val tmp = File(f.parentFile, "${f.name}.tmp")
@@ -205,6 +225,7 @@ class SongTagMetadataCache(
                     }
                     runCatching { tmp.delete() }
                 }
+                legacyCacheFile?.let { old -> if (old.exists()) runCatching { old.delete() } }
             }
         }
     }

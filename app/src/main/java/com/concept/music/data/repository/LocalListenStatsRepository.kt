@@ -192,7 +192,7 @@ open class LocalListenStatsRepository(
         }.getOrDefault(LocalListenStatsStore())
         memoryStores[key] = loaded
         if (needsPersistAfterMigration) {
-            persistStoreAsync(key, KugouSigner.gson.toJson(loaded))
+            persistStoreSnapshotAsync(key, snapshotStore(loaded))
         }
         return loaded
     }
@@ -309,15 +309,27 @@ open class LocalListenStatsRepository(
         )
     }
 
-    private fun persistStoreAsync(key: String, snapshotJson: String) {
+    private fun snapshotStore(store: LocalListenStatsStore): LocalListenStatsStore =
+        LocalListenStatsStore(
+            version = store.version,
+            deviceId = store.deviceId,
+            tracks = LinkedHashMap(store.tracks),
+            events = ArrayList(store.events)
+        )
+
+    private fun persistStoreSnapshotAsync(key: String, snapshot: LocalListenStatsStore) {
         if (storeDir == null) return
         ioScope.launch {
             runCatching {
                 val target = storeFileFor(key) ?: return@launch
                 val tmp = File(target.parentFile, "${target.name}.tmp")
-                tmp.writeText(snapshotJson, Charsets.UTF_8)
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    KugouSigner.gson.toJson(snapshot, writer)
+                }
                 if (!tmp.renameTo(target)) {
-                    target.writeText(snapshotJson, Charsets.UTF_8)
+                    target.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        KugouSigner.gson.toJson(snapshot, writer)
+                    }
                     runCatching { tmp.delete() }
                 }
             }
@@ -382,8 +394,7 @@ open class LocalListenStatsRepository(
             store.events.subList(0, dropCount).clear()
         }
 
-        val json = KugouSigner.gson.toJson(store)
-        persistStoreAsync(key, json)
+        persistStoreSnapshotAsync(key, snapshotStore(store))
         _statsVersion.value = _statsVersion.value + 1L
         return eventId
     }
@@ -417,8 +428,7 @@ open class LocalListenStatsRepository(
             )
         }
 
-        val json = KugouSigner.gson.toJson(store)
-        persistStoreAsync(key, json)
+        persistStoreSnapshotAsync(key, snapshotStore(store))
         _statsVersion.value = _statsVersion.value + 1L
         return true
     }
@@ -527,7 +537,7 @@ open class LocalListenStatsRepository(
         val key = userStoreKey(userId)
         val empty = LocalListenStatsStore()
         memoryStores[key] = empty
-        persistStoreAsync(key, KugouSigner.gson.toJson(empty))
+        persistStoreSnapshotAsync(key, empty)
         _statsVersion.value = _statsVersion.value + 1L
     }
 

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +48,15 @@ fun PlaylistListItem(
         abs(playlist.title.hashCode()) % 3 == 1 -> ConceptVioletAccent
         else -> ConceptMintAccent
     }
+    val surfaceBg = conceptElevatedSurfaceColor()
+    val coverBgBrush = remember(accentColor, surfaceBg) {
+        Brush.linearGradient(
+            listOf(
+                accentColor.copy(alpha = 0.22f),
+                surfaceBg
+            )
+        )
+    }
 
     Column(
         modifier = modifier
@@ -64,14 +74,7 @@ fun PlaylistListItem(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                accentColor.copy(alpha = 0.22f),
-                                conceptElevatedSurfaceColor()
-                            )
-                        )
-                    ),
+                    .background(coverBgBrush),
                 contentAlignment = Alignment.Center
             ) {
                 val coverModel = rememberOptimizedAsyncImageModel(rawUrl = playlist.coverUrl, sizePx = 156, targetCdnSize = "150")

@@ -8,13 +8,19 @@ import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import kotlinx.coroutines.*
 
+private val isAndroidArtRuntime: Boolean =
+    System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
+
 internal fun LibraryViewModel.onForegroundImpl(active: Boolean) {
     foreground = active
     if (active && !loginVisible && accountJob?.isActive != true && claimJob?.isActive != true) refreshAccount()
 }
 internal fun LibraryViewModel.refreshAccountImpl() {
     if (accountJob?.isActive == true || claimJob?.isActive == true || loginVisible) return
-    accountJob = viewModelScope.launch {
+    // 真机 Android ART 环境切至 Dispatchers.IO 执行，彻底根除主线程调用 accounts.context() 触发 AndroidKeyStore TEE 同步阻塞；
+    // 纯 JVM 单测环境沿用 viewModelScope (TestDispatcher) 确保协程调度器 100% 确定性。
+    val launchContext = if (isAndroidArtRuntime) Dispatchers.IO else kotlin.coroutines.EmptyCoroutineContext
+    accountJob = viewModelScope.launch(launchContext) {
         if (accountState.value.auth == AuthState.RESTORING) accounts.restore()
         val context = accounts.context() ?: run {
             if (accountState.value.currentId != null && accountState.value.auth == AuthState.READY) {
@@ -67,10 +73,13 @@ internal fun LibraryViewModel.setAutoImpl(enabled: Boolean) {
     if (enabled) refreshAccount()
 }
 internal fun LibraryViewModel.claimVipImpl() {
-    val context = accounts.context() ?: return
     if (accountState.value.auth == AuthState.NEEDS_LOGIN || claimJob?.isActive == true || vipState.value.busy) return
     accountJob?.cancel()
-    claimJob = viewModelScope.launch { vip.claim(context) }
+    val launchContext = if (isAndroidArtRuntime) Dispatchers.IO else kotlin.coroutines.EmptyCoroutineContext
+    claimJob = viewModelScope.launch(launchContext) {
+        val context = accounts.context() ?: return@launch
+        vip.claim(context)
+    }
 }
 internal fun LibraryViewModel.openLoginImpl() {
     if (loginVisible) return

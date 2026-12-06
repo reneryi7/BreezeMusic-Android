@@ -268,9 +268,14 @@ fun AlbumDetailScreen(
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (effectiveCoverUrl.isNotBlank()) {
+                                    val albumCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                        rawUrl = effectiveCoverUrl,
+                                        sizePx = 360,
+                                        targetCdnSize = "400"
+                                    )
+                                    if (albumCoverModel != null) {
                                         AsyncImage(
-                                            model = effectiveCoverUrl,
+                                            model = albumCoverModel,
                                             contentDescription = album?.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -572,9 +577,14 @@ fun AlbumDetailScreen(
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (effectiveCoverUrl.isNotBlank()) {
+                                            val phoneAlbumCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                                rawUrl = effectiveCoverUrl,
+                                                sizePx = 300,
+                                                targetCdnSize = "240"
+                                            )
+                                            if (phoneAlbumCoverModel != null) {
                                                 AsyncImage(
-                                                    model = effectiveCoverUrl,
+                                                    model = phoneAlbumCoverModel,
                                                     contentDescription = album?.name,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()

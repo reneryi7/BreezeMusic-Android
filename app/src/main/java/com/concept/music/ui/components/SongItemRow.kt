@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -239,9 +240,13 @@ fun SongItemRow(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .graphicsLayer {
-                    alpha = if (isUnavailable && !isPlaying) 0.54f else 1f
-                }
+                .then(
+                    if (isUnavailable && !isPlaying) {
+                        Modifier.graphicsLayer { alpha = 0.54f }
+                    } else {
+                        Modifier
+                    }
+                )
                 .clip(SongCoverCornerShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
@@ -374,7 +379,9 @@ fun PlayingAudioWaveIndicator(
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
-    val effectiveAnimating = isPlaying && isLifecycleStarted && !reducedMotion && !isCoveredByOverlay
+    // 联动真实播放引擎状态：暂停态自动静止为静态音律柱（0fps 零空转），仅真正发声播放时才启动无限波形动画
+    val isAudioActivelyPlaying by com.concept.music.service.PlaybackService.isAppPlaybackActiveFlow.collectAsState()
+    val effectiveAnimating = isPlaying && isAudioActivelyPlaying && isLifecycleStarted && !reducedMotion && !isCoveredByOverlay
     val bar1State: androidx.compose.runtime.State<Float>
     val bar2State: androidx.compose.runtime.State<Float>
     val bar3State: androidx.compose.runtime.State<Float>

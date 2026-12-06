@@ -187,6 +187,7 @@ internal fun CometTailProgressBar(
     accentSecondary: Color = ConceptCyanAccent,
     compact: Boolean = false,
     animateEffect: Boolean = true,
+    fractionProvider: (() -> Float)? = null,
     onDragStart: (Float) -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -196,6 +197,9 @@ internal fun CometTailProgressBar(
     val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val cometHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val shouldAnimateComet = isPlaying && animateEffect && isScreenVisible && !isReducedMotion
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
+    val runCometInfiniteAnim = shouldAnimateComet
+    val runStardustAnim = shouldAnimateComet && !isLegacyGpu
     val currentOnDragStart by rememberUpdatedState { frac: Float ->
         cometHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         onDragStart(frac)
@@ -224,10 +228,11 @@ internal fun CometTailProgressBar(
         label = "cometThumbScale"
     )
 
-    // 120Hz 零重组优化：保持无限过渡状态为 State<Float>，仅在 Canvas Draw-Phase 内读取，并复用双 Path 零堆分配
+    // 120Hz 零重组优化：保持无限过渡状态为 State<Float>，仅在 Canvas Draw-Phase 内读取，并复用双 Path 零堆分配；
+    // API <= 30 保留全速 60Hz 光晕呼吸脉冲（纯 drawCircle 零 JNI Shader 分配），仅跳过高开销星尘路径
     val cometPulseState: State<Float>
     val stardustPhaseState: State<Float>
-    if (shouldAnimateComet) {
+    if (runCometInfiniteAnim) {
         val infiniteTransition = rememberInfiniteTransition(label = "cometOpticalFlow")
         cometPulseState = infiniteTransition.animateFloat(
             initialValue = 0.90f,
@@ -238,15 +243,19 @@ internal fun CometTailProgressBar(
             ),
             label = "cometBreath"
         )
-        stardustPhaseState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "stardustPhase"
-        )
+        stardustPhaseState = if (runStardustAnim) {
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "stardustPhase"
+            )
+        } else {
+            remember { mutableFloatStateOf(0f) }
+        }
     } else {
         cometPulseState = remember { mutableFloatStateOf(1.0f) }
         stardustPhaseState = remember { mutableFloatStateOf(0f) }
@@ -326,6 +335,14 @@ internal fun CometTailProgressBar(
             }
         }
 
+        val cachedProgressBrush = remember(accentPrimary, accentSecondary) {
+            Brush.horizontalGradient(colors = progressGradientColors)
+        }
+        val legacyGlowOuterColor = remember(accentPrimary) { accentPrimary.copy(alpha = 0.24f) }
+        val legacyGlowInnerColor = remember(accentSecondary) { lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.52f) }
+        val legacyWakeOuterColor = remember(accentSecondary) { accentSecondary.copy(alpha = 0.24f) }
+        val legacyWakeInnerColor = remember(accentSecondary) { lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.68f) }
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -366,10 +383,46 @@ internal fun CometTailProgressBar(
                 )
             }
 
-            val headX = (w * fraction.coerceIn(0f, 1f)).coerceIn(0f, w)
+            val liveFraction = (fractionProvider?.invoke() ?: fraction).coerceIn(0f, 1f)
+            val headX = (w * liveFraction).coerceIn(0f, w)
             val headCenter = Offset(headX, centerY)
             val currentThumbScale = thumbScaleState.value
             val thumbRadius = (if (compact) 3.8.dp else 5.0.dp).toPx() * currentThumbScale
+
+            if (isLegacyGpu) {
+                if (headX > 1f) {
+                    drawRoundRect(
+                        brush = cachedProgressBrush,
+                        topLeft = Offset(0f, topY),
+                        size = Size(headX, barH),
+                        cornerRadius = barRadius
+                    )
+                }
+                val wakeLen = min(headX, 46.dp.toPx())
+                if (wakeLen > 4f) {
+                    val wakeStart = (headX - wakeLen).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = legacyWakeOuterColor,
+                        topLeft = Offset(wakeStart, centerY - barH * 0.85f),
+                        size = Size(wakeLen, barH * 1.70f),
+                        cornerRadius = CornerRadius(barH, barH)
+                    )
+                    val innerWakeLen = wakeLen * 0.55f
+                    drawRoundRect(
+                        color = legacyWakeInnerColor,
+                        topLeft = Offset((headX - innerWakeLen).coerceAtLeast(0f), topY),
+                        size = Size(innerWakeLen, barH),
+                        cornerRadius = barRadius
+                    )
+                }
+                val legacyPulse = (if (isPlaying) cometPulseState.value else 1f).coerceIn(0.90f, 1.12f)
+                val haloRadius = (if (compact) 8.5.dp else 11.5.dp).toPx() * currentThumbScale * legacyPulse
+                drawCircle(color = legacyGlowOuterColor, radius = haloRadius, center = headCenter)
+                drawCircle(color = legacyGlowInnerColor, radius = haloRadius * 0.58f, center = headCenter)
+                drawCircle(color = Color.White, radius = thumbRadius, center = headCenter)
+                return@Canvas
+            }
+
             val pulseFactor = (if (isPlaying) cometPulseState.value else 1f).coerceIn(0.88f, 1.16f)
             val currentStardustPhase = stardustPhaseState.value
 
@@ -744,7 +797,7 @@ internal fun AnimatedPlayPauseCenterButton(
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val isReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    val shouldAnimateAura = isPlaying && isRenderActive && isScreenVisible && !isReducedMotion
+    val shouldAnimateAura = isPlaying && isRenderActive && isScreenVisible && !isReducedMotion && android.os.Build.VERSION.SDK_INT > 30
 
     // 120Hz 零重组优化：保持呼吸光环与形态插值为 State<Float>，仅在 graphicsLayer / Canvas 绘制阶段读取
     val auraScaleState: State<Float> = if (shouldAnimateAura) {
@@ -797,7 +850,7 @@ internal fun AnimatedPlayPauseCenterButton(
         Surface(
             shape = CircleShape,
             color = Color.Transparent,
-            shadowElevation = 14.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .size(if (isLargeScreen) 76.dp else 66.dp)
                 .clip(CircleShape)

@@ -82,14 +82,22 @@ fun Modifier.conceptSoftPopupShadow(
     progressProvider: () -> Float = { 1f }
 ): Modifier = this.drawWithCache {
     val radiusPx = cornerRadius.toPx()
-    val cardPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(Offset.Zero, size),
-                cornerRadius = CornerRadius(radiusPx, radiusPx)
+    // Android 12+ (API 31+) 使用 BlurMaskFilter；API <= 30 老设备跳过 CPU BlurMaskFilter + ClipOp.Difference 软光栅，
+    // 直接在卡片底层绘制零开销多层同心圆角柔影（卡片本身不透明，无需 ClipOp.Difference 挖空）
+    val useHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val cardPath = if (useHardwareBlur) {
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(Offset.Zero, size),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx)
+                )
             )
-        )
-    }
+        }
+    } else null
+    val fallbackStep1Px = 11.dp.toPx()
+    val fallbackStep2Px = 6.dp.toPx()
+    val fallbackStep3Px = 2.5.dp.toPx()
 
     val contactBlurPx = (if (isDark) 5.dp else 4.dp).toPx().coerceAtLeast(1f)
     val contactOffsetY = (if (isDark) 2.dp else 1.dp).toPx()
@@ -102,7 +110,6 @@ fun Modifier.conceptSoftPopupShadow(
     val ambientBaseColor = if (isDark) Color.Black else Color(0xFF0F172A)
     val ambientBaseAlpha = (if (isDark) 0.36f else 0.11f) * ambientAlphaMultiplier
 
-    val useHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
     val contactPaint = if (useHardwareBlur) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = contactBaseColor.toArgb()
@@ -132,10 +139,10 @@ fun Modifier.conceptSoftPopupShadow(
         if (rawP <= 0.01f) return@onDrawBehind
         val shadowFactor = rawP.pow(1.35f)
 
-        drawIntoCanvas { canvas ->
-            canvas.save()
-            canvas.clipPath(cardPath, ClipOp.Difference)
-            if (useHardwareBlur && contactPaint != null && ambientPaint != null) {
+        if (useHardwareBlur && cardPath != null && contactPaint != null && ambientPaint != null) {
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.clipPath(cardPath, ClipOp.Difference)
                 val nc = canvas.nativeCanvas
                 // Layer 2: 环境漫射柔影
                 val ambAlphaInt = (ambientBaseAlpha * shadowFactor * 255f).roundToInt().coerceIn(0, 255)
@@ -165,19 +172,28 @@ fun Modifier.conceptSoftPopupShadow(
                         contactPaint
                     )
                 }
-            } else {
-                // API 26–27 优雅降级：多层同心柔和渐变扩散环
-                val steps = listOf(12.dp.toPx() to 0.25f, 7.dp.toPx() to 0.45f, 3.dp.toPx() to 0.70f)
-                steps.forEach { (expand, weight) ->
-                    drawRoundRect(
-                        color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * weight * shadowFactor).coerceIn(0f, 1f)),
-                        topLeft = Offset(-expand * 0.6f, ambientOffsetY * 0.5f - expand * 0.3f),
-                        size = Size(size.width + expand * 1.2f, size.height + expand * 1.1f),
-                        cornerRadius = CornerRadius(radiusPx + expand * 0.4f, radiusPx + expand * 0.4f)
-                    )
-                }
+                canvas.restore()
             }
-            canvas.restore()
+        } else {
+            // API <= 30 零 SW Path Mask 硬件圆角扩散柔影（无 ClipOp.Difference / 无 BlurMaskFilter）
+            drawRoundRect(
+                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.24f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackStep1Px * 0.55f, ambientOffsetY * 0.50f - fallbackStep1Px * 0.25f),
+                size = Size(size.width + fallbackStep1Px * 1.1f, size.height + fallbackStep1Px * 1.0f),
+                cornerRadius = CornerRadius(radiusPx + fallbackStep1Px * 0.35f, radiusPx + fallbackStep1Px * 0.35f)
+            )
+            drawRoundRect(
+                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.44f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackStep2Px * 0.55f, ambientOffsetY * 0.45f - fallbackStep2Px * 0.25f),
+                size = Size(size.width + fallbackStep2Px * 1.1f, size.height + fallbackStep2Px * 1.0f),
+                cornerRadius = CornerRadius(radiusPx + fallbackStep2Px * 0.35f, radiusPx + fallbackStep2Px * 0.35f)
+            )
+            drawRoundRect(
+                color = contactBaseColor.copy(alpha = (contactBaseAlpha * 0.65f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackStep3Px * 0.4f, contactOffsetY),
+                size = Size(size.width + fallbackStep3Px * 0.8f, size.height + fallbackStep3Px * 0.6f),
+                cornerRadius = CornerRadius(radiusPx + fallbackStep3Px * 0.3f, radiusPx + fallbackStep3Px * 0.3f)
+            )
         }
 
         // 深色模式下于卡片顶缘补充极微环境漫反射提亮（无任何边框线，维持无框通透层次）
@@ -262,18 +278,14 @@ fun ConceptAnchoredPopup(
                 }
                 activeAnimJob?.cancel()
                 activeAnimJob = scope.launch {
-                    val currentP = progress.value.coerceIn(0f, 1f)
-                    val closeDuration = if (reducedMotion) {
-                        85
+                    val closeSpec = if (reducedMotion) {
+                        tween<Float>(durationMillis = 85, easing = ConceptMotion.EmphasizedDecelerate)
                     } else {
-                        (200f * currentP).roundToInt().coerceIn(115, 200)
+                        ConceptMotion.anchoredPopupExitSpring(visibilityThreshold = 0.0008f)
                     }
                     progress.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = closeDuration,
-                            easing = ConceptMotion.GentleSpatialExitEasing
-                        )
+                        animationSpec = closeSpec
                     )
                     mounted = false
                     isClosing = false

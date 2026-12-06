@@ -49,6 +49,7 @@ fun ShareMusicBottomSheet(
     song: Song? = null,
     playlist: Playlist? = null,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     onOpenLyricPoster: (() -> Unit)? = null
 ) {
     val enrichedSong by produceState(initialValue = song, key1 = song) {
@@ -92,6 +93,7 @@ fun ShareMusicBottomSheet(
             pendingAfterDismiss?.invoke()
             pendingAfterDismiss = null
         },
+        onDismissStart = onDismissStart,
         isLandscape = useCenteredCompactDialog,
         zIndex = 94f
     ) {

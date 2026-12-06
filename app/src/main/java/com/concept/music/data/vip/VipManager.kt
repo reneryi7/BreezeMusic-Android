@@ -87,7 +87,7 @@ object VipManager {
                 }
             }
         )
-        lyric = LyricRepository(transport, store::device)
+        lyric = LyricRepository(transport, store::device, diskCacheDir = java.io.File(appCtx.cacheDir, "lyric_cache_v1"))
         history = PlaybackHistoryRepository(appCtx)
         _listenStats = LocalListenStatsRepository(appCtx)
         _localMusic = LocalMusicRepository(appCtx)
@@ -102,13 +102,18 @@ object VipManager {
         _recommendationEngine = PersonalRecommendationEngine()
 
         initScope.launch {
-            // 听歌等级磁盘偏好移出 Application.onCreate 主线程，在后台 IO 并发水合
-            launch { runCatching { ListeningGradeManager.initialize(appCtx) } }
-            // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册，并水合磁盘快照与 KeyStore 会话
-            val dfidJob = if (!store.isDfidRegistered() || store.device().dfid == "-") {
-                launch { runCatching { auth.registerDevice(forceRefresh = false) } }
-            } else null
             val activeUid = runCatching { store.activeId() }.getOrNull()
+            // 提前在后台线程预热播放器 SharedPreferences，消除 MusicPlayerViewModel 主线程首次读取阻塞
+            launch { runCatching { appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE) } }
+            // 最高优先级独立并发预热 KeyStore 加密会话，避免后续网络/前台同步排队等待或阻塞
+            if (activeUid != null) {
+                launch { runCatching { store.session(activeUid) } }
+            }
+            // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册
+            if (!store.isDfidRegistered() || store.device().dfid == "-") {
+                launch { runCatching { auth.registerDevice(forceRefresh = false) } }
+            }
+            // 仅预热发现页首屏立即可见的轻量核心数据与推荐偏好，避免冷启动瞬间并发轰炸磁盘
             launch {
                 runCatching {
                     recommendationPrefs.activateUser(activeUid, isLoggedIn = !activeUid.isNullOrBlank())
@@ -117,14 +122,10 @@ object VipManager {
                     discoverCache.getNewSongs("CHINESE")
                     discoverCache.getRanks()
                     discoverCache.getFmChannels()
-                    discoverCache.getUserPlaylists(activeUid)
-                    discoverCache.getLikedSongs(activeUid)
                 }
             }
-            runCatching {
-                activeUid?.let { uid -> store.session(uid) }
-            }
-            dfidJob?.join()
+            // 听歌等级偏好错峰后台初始化，不与首屏缓存争抢闪存 I/O
+            launch { runCatching { ListeningGradeManager.initialize(appCtx) } }
         }
     }
 

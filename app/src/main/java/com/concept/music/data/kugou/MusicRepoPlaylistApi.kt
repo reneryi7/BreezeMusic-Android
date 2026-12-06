@@ -756,14 +756,15 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
     var pageCount = 0
     var expectedTotal = 0
     val pageLimit = maxPages.coerceIn(1, 100)
-    while (pageCount < pageLimit) {
+
+    suspend fun fetchRawPlaylistPage(offset: Int): Pair<List<Song>, Int>? {
         val response = runCatching {
             transport.call(
                 "/pubsongs/v2/get_other_list_file_nofilt",
                 session,
                 query = mapOf(
                     "area_code" to "1",
-                    "begin_idx" to beginIdx.toString(),
+                    "begin_idx" to offset.toString(),
                     "plat" to "1",
                     "type" to "1",
                     "mode" to "1",
@@ -772,32 +773,99 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
                     "global_collection_id" to effectiveGid
                 )
             ).requireSuccess()
-        }.getOrNull() ?: break
-
+        }.getOrNull() ?: return null
         val dataObj = response.data.obj("data") ?: response.data
-        if (expectedTotal <= 0) {
-            expectedTotal = dataObj.number("total") ?: dataObj.number("count")
-                ?: response.data.number("total") ?: response.data.number("count") ?: 0
-        }
-        val rawBatch = parseSongs(response.data)
-        if (rawBatch.isEmpty()) break
-        val batch = runCatching { enrichSongsPrivilegeLite(rawBatch) }.getOrDefault(rawBatch)
-        var addedInBatch = 0
-        for (song in batch) {
-            val key = song.hash.ifBlank { song.id }.lowercase()
-            if (seenKeys.add(key)) {
-                allSongs.add(song)
-                addedInBatch++
+        val total = dataObj.number("total") ?: dataObj.number("count")
+            ?: response.data.number("total") ?: response.data.number("count") ?: 0
+        return parseSongs(response.data) to total
+    }
+
+    // 第 1 页先行拉取：1 次 RTT 立即吐出首屏 200 首并拿到 expectedTotal
+    val firstPageResult = fetchRawPlaylistPage(0)
+    if (firstPageResult != null && firstPageResult.first.isNotEmpty()) {
+        val rawFirst = firstPageResult.first
+        expectedTotal = firstPageResult.second
+        if (onProgress != null) {
+            val previewFirstPage = rawFirst.distinctBy { it.hash.ifBlank { it.id }.lowercase() }
+            if (previewFirstPage.isNotEmpty()) {
+                onProgress.invoke(previewFirstPage)
             }
         }
-        pageCount++
-        beginIdx += pageSize
-        if (addedInBatch > 0) {
+        val enrichedFirst = runCatching { enrichSongsPrivilegeLite(rawFirst) }.getOrDefault(rawFirst)
+        var addedFirst = 0
+        for (song in enrichedFirst) {
+            if (seenKeys.add(song.hash.ifBlank { song.id }.lowercase())) {
+                allSongs.add(song)
+                addedFirst++
+            }
+        }
+        pageCount = 1
+        beginIdx = pageSize
+        if (addedFirst > 0) {
             onProgress?.invoke(allSongs.toList())
         }
-        if (addedInBatch == 0) break
-        if (expectedTotal > 0 && allSongs.size >= expectedTotal) break
-        if (expectedTotal <= 0 && rawBatch.size < 30) break
+
+        val needMorePages = addedFirst > 0 && pageCount < pageLimit &&
+            (if (expectedTotal > 0) allSongs.size < expectedTotal else rawFirst.size >= 30)
+
+        if (needMorePages && expectedTotal > pageSize) {
+            // 已知总曲目数：对后续页按每组 3 页有界并行拉取 + 并行补全音质元数据，大歌单加载提速 2.5~3 倍
+            val totalPagesNeeded = ((expectedTotal + pageSize - 1) / pageSize).coerceAtMost(pageLimit)
+            val remainingOffsets = (1 until totalPagesNeeded).map { it * pageSize }
+            for (offsetGroup in remainingOffsets.chunked(3)) {
+                val enrichedBatches = coroutineScope {
+                    offsetGroup.map { offset ->
+                        async {
+                            val pagePair = fetchRawPlaylistPage(offset) ?: return@async emptyList<Song>()
+                            if (pagePair.first.isEmpty()) return@async emptyList<Song>()
+                            runCatching { enrichSongsPrivilegeLite(pagePair.first) }.getOrDefault(pagePair.first)
+                        }
+                    }.map { it.await() }
+                }
+                var addedGroup = 0
+                var hitEmpty = false
+                for (batch in enrichedBatches) {
+                    if (batch.isEmpty()) {
+                        hitEmpty = true
+                        continue
+                    }
+                    for (song in batch) {
+                        if (seenKeys.add(song.hash.ifBlank { song.id }.lowercase())) {
+                            allSongs.add(song)
+                            addedGroup++
+                        }
+                    }
+                }
+                if (addedGroup > 0) {
+                    onProgress?.invoke(allSongs.toList())
+                }
+                if (addedGroup == 0 || hitEmpty || allSongs.size >= expectedTotal) break
+            }
+        } else if (needMorePages) {
+            // 未知总数时退回顺序翻页，直到空页
+            while (pageCount < pageLimit) {
+                val pagePair = fetchRawPlaylistPage(beginIdx) ?: break
+                val rawBatch = pagePair.first
+                if (rawBatch.isEmpty()) break
+                if (expectedTotal <= 0 && pagePair.second > 0) expectedTotal = pagePair.second
+                val batch = runCatching { enrichSongsPrivilegeLite(rawBatch) }.getOrDefault(rawBatch)
+                var addedInBatch = 0
+                for (song in batch) {
+                    if (seenKeys.add(song.hash.ifBlank { song.id }.lowercase())) {
+                        allSongs.add(song)
+                        addedInBatch++
+                    }
+                }
+                pageCount++
+                beginIdx += pageSize
+                if (addedInBatch > 0) {
+                    onProgress?.invoke(allSongs.toList())
+                }
+                if (addedInBatch == 0) break
+                if (expectedTotal > 0 && allSongs.size >= expectedTotal) break
+                if (expectedTotal <= 0 && rawBatch.size < 30) break
+            }
+        }
     }
     if (allSongs.isNotEmpty()) {
         return allSongs

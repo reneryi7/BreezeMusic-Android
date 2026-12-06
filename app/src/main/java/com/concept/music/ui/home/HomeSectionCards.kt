@@ -636,7 +636,13 @@ internal fun FmChannelCardView(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(34.dp)
-                        .shadow(4.dp, CircleShape)
+                        .then(
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                Modifier.shadow(4.dp, CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clip(CircleShape)
                         .background(categoryAccent)
                 ) {
@@ -790,6 +796,7 @@ internal fun DailyRecommendBanner(
 
             Spacer(modifier = Modifier.width(10.dp))
 
+            val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
             FilledIconButton(
                 onClick = onPlayAll,
                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -797,11 +804,14 @@ internal fun DailyRecommendBanner(
                 ),
                 modifier = Modifier
                     .size(48.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = CircleShape,
-                        ambientColor = ConceptCoralAccent,
-                        spotColor = ConceptCoralAccent
+                    .then(
+                        if (isLegacyGpu) Modifier
+                        else Modifier.shadow(
+                            elevation = 8.dp,
+                            shape = CircleShape,
+                            ambientColor = ConceptCoralAccent,
+                            spotColor = ConceptCoralAccent
+                        )
                     )
             ) {
                 Icon(
@@ -832,6 +842,7 @@ internal fun StaggeredThreeCovers(
     val cover2Model = rememberOptimizedAsyncImageModel(rawUrl = cover2, sizePx = 200, targetCdnSize = "240")
     val cover3Model = rememberOptimizedAsyncImageModel(rawUrl = cover3, sizePx = 160, targetCdnSize = "150")
 
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     Box(
         modifier = Modifier
             .width(primarySize + 40.dp)
@@ -846,7 +857,7 @@ internal fun StaggeredThreeCovers(
                     rotationZ = 14f
                     alpha = 0.72f
                 }
-                .shadow(5.dp, RoundedCornerShape(16.dp))
+                .then(if (isLegacyGpu) Modifier else Modifier.shadow(5.dp, RoundedCornerShape(16.dp)))
                 .clip(RoundedCornerShape(16.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFF3A5A8C), Color(0xFF1F3252))))
         ) {
@@ -869,7 +880,7 @@ internal fun StaggeredThreeCovers(
                     rotationZ = 7f
                     alpha = 0.88f
                 }
-                .shadow(6.dp, RoundedCornerShape(18.dp))
+                .then(if (isLegacyGpu) Modifier else Modifier.shadow(6.dp, RoundedCornerShape(18.dp)))
                 .clip(RoundedCornerShape(18.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFF284B7E), Color(0xFF182A49))))
         ) {
@@ -890,7 +901,7 @@ internal fun StaggeredThreeCovers(
                 .graphicsLayer {
                     rotationZ = -3f
                 }
-                .shadow(10.dp, RoundedCornerShape(22.dp))
+                .then(if (isLegacyGpu) Modifier else Modifier.shadow(10.dp, RoundedCornerShape(22.dp)))
                 .clip(RoundedCornerShape(22.dp))
                 .background(
                     Brush.linearGradient(

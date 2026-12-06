@@ -451,9 +451,20 @@ internal fun PlaylistSideHeroPane(
         else -> listOf(ConceptPrimary, ConceptPrimaryDark)
     }
     val localCoverFile = remember(effectiveCoverUrl) {
-        PlaylistCoverOverrideRepository.resolveManagedCoverFile(context, effectiveCoverUrl)
-            ?.takeIf { it.exists() && it.length() > 0L }
+        PlaylistCoverOverrideRepository.resolveVerifiedManagedCoverFile(context, effectiveCoverUrl)
     }
+    val localCoverRequest = remember(context, localCoverFile) {
+        localCoverFile?.let { file ->
+            coil.request.ImageRequest.Builder(context)
+                .data(file)
+                .size(280, 280)
+                .precision(coil.size.Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val heroBgBrush = remember(gradientColors) { Brush.linearGradient(colors = gradientColors) }
+    val heroShadowDp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) 14.dp else 0.dp
 
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -473,9 +484,9 @@ internal fun PlaylistSideHeroPane(
             Box(
                 modifier = Modifier
                     .size(172.dp)
-                    .shadow(14.dp, RoundedCornerShape(26.dp))
+                    .then(if (heroShadowDp > 0.dp) Modifier.shadow(heroShadowDp, RoundedCornerShape(26.dp)) else Modifier)
                     .clip(RoundedCornerShape(26.dp))
-                    .background(Brush.linearGradient(colors = gradientColors))
+                    .background(heroBgBrush)
                     .softCardClickable(
                         shape = RoundedCornerShape(26.dp),
                         enabled = effectiveCoverUrl.isNotBlank() || canEditCover,
@@ -483,9 +494,14 @@ internal fun PlaylistSideHeroPane(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (localCoverFile != null || effectiveCoverUrl.isNotBlank()) {
+                val heroCoverModel = localCoverRequest ?: com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                    rawUrl = effectiveCoverUrl,
+                    sizePx = 280,
+                    targetCdnSize = "240"
+                )
+                if (heroCoverModel != null) {
                     AsyncImage(
-                        model = localCoverFile ?: effectiveCoverUrl,
+                        model = heroCoverModel,
                         contentDescription = playlist?.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -705,9 +721,20 @@ internal fun PlaylistHeaderCard(
         else -> listOf(ConceptPrimary, ConceptPrimaryDark)
     }
     val localCoverFile = remember(effectiveCoverUrl) {
-        PlaylistCoverOverrideRepository.resolveManagedCoverFile(context, effectiveCoverUrl)
-            ?.takeIf { it.exists() && it.length() > 0L }
+        PlaylistCoverOverrideRepository.resolveVerifiedManagedCoverFile(context, effectiveCoverUrl)
     }
+    val localCoverRequest = remember(context, localCoverFile) {
+        localCoverFile?.let { file ->
+            coil.request.ImageRequest.Builder(context)
+                .data(file)
+                .size(280, 280)
+                .precision(coil.size.Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val headerBgBrush = remember(gradientColors) { Brush.linearGradient(colors = gradientColors) }
+    val headerShadowDp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) 8.dp else 0.dp
 
     Column(
         modifier = Modifier
@@ -721,9 +748,9 @@ internal fun PlaylistHeaderCard(
             Box(
                 modifier = Modifier
                     .size(100.dp)
-                    .shadow(8.dp, RoundedCornerShape(20.dp))
+                    .then(if (headerShadowDp > 0.dp) Modifier.shadow(headerShadowDp, RoundedCornerShape(20.dp)) else Modifier)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(colors = gradientColors))
+                    .background(headerBgBrush)
                     .softCardClickable(
                         shape = RoundedCornerShape(20.dp),
                         enabled = effectiveCoverUrl.isNotBlank() || canEditCover,
@@ -731,9 +758,14 @@ internal fun PlaylistHeaderCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (localCoverFile != null || effectiveCoverUrl.isNotBlank()) {
+                val heroCoverModel = localCoverRequest ?: com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                    rawUrl = effectiveCoverUrl,
+                    sizePx = 280,
+                    targetCdnSize = "240"
+                )
+                if (heroCoverModel != null) {
                     AsyncImage(
-                        model = localCoverFile ?: effectiveCoverUrl,
+                        model = heroCoverModel,
                         contentDescription = playlist?.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

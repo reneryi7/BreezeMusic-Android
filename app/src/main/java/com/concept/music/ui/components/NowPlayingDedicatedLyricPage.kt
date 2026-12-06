@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -40,11 +41,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -281,13 +287,10 @@ internal fun RedesignedDedicatedLyricPage(
                 }
 
                 // 在平板端将歌词列表约束在中央原位置（widthIn(max = 560.dp)），使左右两侧空白区域完全暴露给外层 Box，点击左右空白即可返回封面页；
-                // 同时在列表内部点击非歌词文字空白处也支持返回封面页
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .then(if (isLargeScreen) Modifier.widthIn(max = 560.dp) else Modifier)
-                        .fillMaxSize()
+                // 同时在列表内部点击非歌词文字空白处也支持返回封面页；
+                // API <= 30 老设备跳过全屏 8.2MB CompositingStrategy.Offscreen + DstIn 离屏 FBO（歌词行已自带按距离渐变透明度），彻底消除 Adreno GMEM 刷盘掉帧
+                val lyricEdgeFadeMod = if (Build.VERSION.SDK_INT > 30) {
+                    Modifier
                         .graphicsLayer {
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                         }
@@ -321,6 +324,16 @@ internal fun RedesignedDedicatedLyricPage(
                                 )
                             }
                         }
+                } else {
+                    Modifier
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .then(if (isLargeScreen) Modifier.widthIn(max = 560.dp) else Modifier)
+                        .fillMaxSize()
+                        .then(lyricEdgeFadeMod)
                         .pointerInput(onReturnToCover) {
                             detectTapGestures(onTap = { onReturnToCover() })
                         }
@@ -358,7 +371,7 @@ internal fun RedesignedDedicatedLyricPage(
                             label = "lyricLineScale"
                         )
 
-                        val targetDepthBlurVal = if (lyricBlurEnabled && !isUserScrubbing && !isCurrent) {
+                        val targetDepthBlurVal = if (supportsHardwareBlur && lyricBlurEnabled && !isUserScrubbing && !isCurrent) {
                             when (distance) {
                                 1 -> 0.72f * lyricBlurIntensity
                                 2 -> 1.35f * lyricBlurIntensity
@@ -366,22 +379,24 @@ internal fun RedesignedDedicatedLyricPage(
                                 else -> 2.85f * lyricBlurIntensity
                             }.coerceIn(0f, 5.0f)
                         } else 0f
-                        val depthBlurState = animateFloatAsState(
-                            targetValue = targetDepthBlurVal,
-                            animationSpec = tween(
-                                durationMillis = 420,
-                                easing = ConceptMotion.LyricSmoothScrollEasing
-                            ),
-                            label = "lyricLineDepthBlur"
-                        )
+                        val depthBlurState = if (supportsHardwareBlur) {
+                            animateFloatAsState(
+                                targetValue = targetDepthBlurVal,
+                                animationSpec = tween(
+                                    durationMillis = 420,
+                                    easing = ConceptMotion.LyricSmoothScrollEasing
+                                ),
+                                label = "lyricLineDepthBlur"
+                            )
+                        } else null
 
                         val targetDistanceAlpha = when {
                             isCurrent -> 1.0f
                             isScrubTarget -> 0.92f
-                            distance == 1 -> 0.58f
-                            distance == 2 -> 0.38f
-                            distance == 3 -> 0.24f
-                            else -> 0.14f
+                            distance == 1 -> if (supportsHardwareBlur) 0.58f else 0.52f
+                            distance == 2 -> if (supportsHardwareBlur) 0.38f else 0.32f
+                            distance == 3 -> if (supportsHardwareBlur) 0.24f else 0.19f
+                            else -> if (supportsHardwareBlur) 0.14f else 0.11f
                         }
                         val distanceAlphaState = animateFloatAsState(
                             targetValue = targetDistanceAlpha,
@@ -406,8 +421,11 @@ internal fun RedesignedDedicatedLyricPage(
                                     scaleX = s
                                     scaleY = s
                                     alpha = if (isCurrent) 1f else distanceAlphaState.value
+                                    if (!supportsHardwareBlur) {
+                                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                    }
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(transformOriginX, 0.5f)
-                                    if (supportsHardwareBlur) {
+                                    if (supportsHardwareBlur && depthBlurState != null) {
                                         applyQuantizedSymmetricalBlur(depthBlurState.value)
                                     }
                                 }
@@ -463,7 +481,8 @@ internal fun RedesignedDedicatedLyricPage(
                                                     lineHeight = (phoneticFontSize * 1.38f).sp,
                                                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                                     textAlign = textAlign,
-                                                    letterSpacing = 0.4.sp
+                                                    letterSpacing = 0.4.sp,
+                                                    textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                 ),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -487,23 +506,17 @@ internal fun RedesignedDedicatedLyricPage(
                                             val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.SemiBold
                                             val lineSize = effectiveLyricPageFontSize.sp
 
-                                            val fallbackBlurShadow = if (!supportsHardwareBlur && targetDepthBlurVal >= 0.15f) {
-                                                Shadow(
-                                                    color = Color.White.copy(alpha = 0.85f),
-                                                    offset = Offset.Zero,
-                                                    blurRadius = (targetDepthBlurVal * 3.0f).coerceAtLeast(1f)
-                                                )
-                                            } else null
-
+                                            // Android 11 及以下不支持硬件 RenderEffect，禁止退回 CPU BlurMaskFilter Shadow 软模糊（每行 15~40ms 卡顿），
+                                            // 改由零开销 GPU 景深透明度 + 弹性缩放表达聚焦层次。
                                             Text(
                                                 text = line.text,
                                                 style = MaterialTheme.typography.bodyLarge.copy(
                                                     fontWeight = textWeight,
-                                                    color = if (fallbackBlurShadow != null) Color.Transparent else textColor,
+                                                    color = textColor,
                                                     fontSize = lineSize,
                                                     lineHeight = (effectiveLyricPageFontSize + 9f).sp,
                                                     textAlign = textAlign,
-                                                    shadow = fallbackBlurShadow
+                                                    textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                 ),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -524,7 +537,8 @@ internal fun RedesignedDedicatedLyricPage(
                                                     fontSize = transFontSize.sp,
                                                     lineHeight = (transFontSize * 1.42f).sp,
                                                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                    textAlign = textAlign
+                                                    textAlign = textAlign,
+                                                    textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                 ),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -847,6 +861,156 @@ internal fun RedesignedDedicatedLyricPage(
     }
 }
 
+/**
+ * 计算当前时间点在逐字列表中的离散激活槽位编码：
+ * - `>= 0`：当前正在扫光的唯一字块索引；
+ * - `< 0`：当前处于字间停顿/行首/行尾（无任何字块在扫光），`-encoded - 2` 表示已唱完的最大索引。
+ * 离散化后每秒仅变化 ~3 次（换字瞬间），其余帧 0 次重组、0 次文字排版、0 次 Shader 分配！
+ */
+internal fun resolveActiveKaraokeWordSlot(
+    words: List<com.concept.music.data.model.LyricWord>,
+    posMs: Long
+): Int {
+    for (i in words.indices) {
+        val w = words[i]
+        val end = if (w.durationMs > 0L) w.startTimeMs + w.durationMs else w.startTimeMs
+        if (posMs >= w.startTimeMs && posMs < end) {
+            return i
+        }
+    }
+    val lastStarted = words.indexOfLast { posMs >= it.startTimeMs }
+    return -(lastStarted + 2)
+}
+
+internal fun resolveKaraokeWordState(wordIndex: Int, activeSlot: Int): Int {
+    return if (activeSlot >= 0) {
+        when {
+            wordIndex < activeSlot -> 1
+            wordIndex == activeSlot -> 0
+            else -> -1
+        }
+    } else {
+        val lastCompleted = -activeSlot - 2
+        if (wordIndex <= lastCompleted) 1 else -1
+    }
+}
+
+/**
+ * 零重组 Draw-Phase 逐字流光单元（TextMeasurer 预排版 + 硬件 clipRect 亚像素扫光）：
+ * - 整句生命周期内每个字块仅执行 1 次文字排版（彻底消除每帧 60 次 `buildAnnotatedString` + `StaticLayout` + `Brush.horizontalGradient` JNI 分配）；
+ * - 非当前字块（14/15 字）不读取高频 `positionState`，不挂载 `graphicsLayer`，0 重组 0 重绘；
+ * - 仅当前正在演唱的 1 个字块在绘制期读取 `positionState.longValue` 完成丝滑扫光、长音提亮与轻浮缩放。
+ */
+@Composable
+internal fun DrawPhaseKaraokeWordCell(
+    text: String,
+    wordStartMs: Long,
+    wordDurationMs: Long,
+    wordState: Int,
+    positionState: LongState,
+    textMeasurer: TextMeasurer,
+    baseStyle: androidx.compose.ui.text.TextStyle,
+    activePrimaryColor: Color,
+    activeSecondaryColor: Color,
+    dimColor: Color,
+    liftPx: Float = 3.2f,
+    scaleBoost: Float = 0.036f,
+    modifier: Modifier = Modifier
+) {
+    val layoutResult = remember(text, baseStyle) {
+        textMeasurer.measure(
+            text = text,
+            style = baseStyle,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+    val density = LocalDensity.current
+    val widthDp = with(density) { layoutResult.size.width.toDp() }
+    val heightDp = with(density) { layoutResult.size.height.toDp() }
+
+    if (wordState != 0) {
+        val staticColor = if (wordState > 0) activePrimaryColor else dimColor
+        Spacer(
+            modifier = modifier
+                .size(width = widthDp, height = heightDp)
+                .drawBehind {
+                    drawText(
+                        textLayoutResult = layoutResult,
+                        color = staticColor
+                    )
+                }
+        )
+        return
+    }
+
+    val isLongNote = wordDurationMs >= 700L
+    Spacer(
+        modifier = modifier
+            .size(width = widthDp, height = heightDp)
+            .graphicsLayer {
+                val progress = if (wordDurationMs > 0L) {
+                    ((positionState.longValue - wordStartMs).toFloat() / wordDurationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val wave = kotlin.math.sin(progress * kotlin.math.PI.toFloat())
+                val shimmer = if (isLongNote) {
+                    0.85f + 0.15f * kotlin.math.sin(progress * kotlin.math.PI.toFloat() * 3f)
+                } else {
+                    1f
+                }
+                translationY = -liftPx * wave * shimmer
+                val s = 1f + scaleBoost * wave * shimmer
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val progress = if (wordDurationMs > 0L) {
+                    ((positionState.longValue - wordStartMs).toFloat() / wordDurationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                drawText(
+                    textLayoutResult = layoutResult,
+                    color = dimColor
+                )
+                val clipRight = size.width * progress
+                if (clipRight > 0.5f) {
+                    val leadColor = if (isLongNote) {
+                        val wave = kotlin.math.sin(progress * kotlin.math.PI.toFloat())
+                        val shimmer = 0.85f + 0.15f * kotlin.math.sin(progress * kotlin.math.PI.toFloat() * 3f)
+                        androidx.compose.ui.graphics.lerp(
+                            activePrimaryColor,
+                            Color.White,
+                            (0.28f * wave * shimmer).coerceIn(0f, 0.35f)
+                        )
+                    } else {
+                        activePrimaryColor
+                    }
+                    clipRect(left = 0f, top = 0f, right = clipRight, bottom = size.height) {
+                        drawText(
+                            textLayoutResult = layoutResult,
+                            color = leadColor
+                        )
+                    }
+                    if (progress in 0.02f..0.98f) {
+                        val edgeW = (size.width * 0.18f).coerceIn(3f, 14f)
+                        val edgeLeft = (clipRight - edgeW).coerceAtLeast(0f)
+                        if (clipRight - edgeLeft > 1f) {
+                            clipRect(left = edgeLeft, top = 0f, right = clipRight, bottom = size.height) {
+                                drawText(
+                                    textLayoutResult = layoutResult,
+                                    color = activeSecondaryColor
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DedicatedActiveKaraokeWords(
@@ -861,88 +1025,55 @@ private fun DedicatedActiveKaraokeWords(
     activeSecondaryColor: Color
 ) {
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    var sampledPosMs by remember { mutableLongStateOf(lyricPositionProvider()) }
-    LaunchedEffect(initialPositionMs) {
-        sampledPosMs = lyricPositionProvider()
+    val sampledPosMsState = remember(words) { mutableLongStateOf(lyricPositionProvider()) }
+    LaunchedEffect(initialPositionMs, words) {
+        sampledPosMsState.longValue = lyricPositionProvider()
     }
-    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, lyricPositionProvider) {
+    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, lyricPositionProvider, words) {
         if (isPlaying && isScreenVisible && isRenderActive) {
             while (isActive) {
                 withFrameMillis {
-                    sampledPosMs = lyricPositionProvider()
+                    sampledPosMsState.longValue = lyricPositionProvider()
                 }
             }
         } else {
-            sampledPosMs = lyricPositionProvider()
+            sampledPosMsState.longValue = lyricPositionProvider()
         }
     }
-    val livePosMs = sampledPosMs
-    val dimColor = Color.White.copy(alpha = 0.40f)
+    val activeSlot by remember(words) {
+        derivedStateOf { resolveActiveKaraokeWordSlot(words, sampledPosMsState.longValue) }
+    }
+    val dimColor = remember { Color.White.copy(alpha = 0.40f) }
+    val headlineSmall = MaterialTheme.typography.headlineSmall
+    val baseStyle = remember(headlineSmall, lyricFontSize) {
+        headlineSmall.copy(
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = lyricFontSize.sp,
+            lineHeight = (lyricFontSize + 9f).sp,
+            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
+        )
+    }
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
     FlowRow(
         horizontalArrangement = flowArrangement,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.fillMaxWidth()
     ) {
-        words.forEach { word ->
-            val wordProgress = when {
-                word.durationMs > 0L -> ((livePosMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                livePosMs >= word.startTimeMs -> 1f
-                else -> 0f
-            }
-            val isSinging = wordProgress in 0.01f..0.99f
-
-            val annotatedWord = buildAnnotatedString {
-                if (wordProgress <= 0f) {
-                    withStyle(SpanStyle(color = dimColor)) {
-                        append(word.text)
-                    }
-                } else if (wordProgress >= 1f) {
-                    withStyle(SpanStyle(color = activePrimaryColor)) {
-                        append(word.text)
-                    }
-                } else {
-                    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
-                    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
-                    withStyle(
-                        SpanStyle(
-                            brush = Brush.horizontalGradient(
-                                0.0f to activePrimaryColor,
-                                leftStop to activeSecondaryColor,
-                                rightStop to dimColor,
-                                1.0f to dimColor
-                            )
-                        )
-                    ) {
-                        append(word.text)
-                    }
-                }
-            }
-
-            val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-            val isLongNote = word.durationMs >= 700L && isSinging
-            val shimmer = if (isLongNote) 0.85f + 0.15f * sin(wordProgress * PI.toFloat() * 3f) else 1f
-
-            Text(
-                text = annotatedWord,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = lyricFontSize.sp,
-                    lineHeight = (lyricFontSize + 9f).sp,
-                    shadow = if (isLongNote) {
-                        Shadow(
-                            color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
-                            offset = Offset.Zero,
-                            blurRadius = (20f * wave * shimmer + 6f).coerceAtLeast(1f)
-                        )
-                    } else null
-                ),
-                modifier = Modifier.graphicsLayer {
-                    translationY = -3.4f * wave * shimmer
-                    val s = 1f + 0.038f * wave * shimmer
-                    scaleX = s
-                    scaleY = s
-                }
+        words.forEachIndexed { index, word ->
+            DrawPhaseKaraokeWordCell(
+                text = word.text,
+                wordStartMs = word.startTimeMs,
+                wordDurationMs = word.durationMs,
+                wordState = resolveKaraokeWordState(index, activeSlot),
+                positionState = sampledPosMsState,
+                textMeasurer = textMeasurer,
+                baseStyle = baseStyle,
+                activePrimaryColor = activePrimaryColor,
+                activeSecondaryColor = activeSecondaryColor,
+                dimColor = dimColor,
+                liftPx = 3.4f,
+                scaleBoost = 0.038f
             )
         }
     }

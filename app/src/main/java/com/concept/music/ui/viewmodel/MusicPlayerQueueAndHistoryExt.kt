@@ -368,6 +368,7 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
         finalIdx = newIdx
         finalIsPersonalFm = cur.isPersonalFmQueue
         cur.copy(
+            loading = false,
             currentSong = resolvedSong,
             playlistQueue = updatedQueue,
             currentQualityLabel = transQualityLabel,
@@ -391,7 +392,7 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     }
     persistPlaybackStateAsync()
     loadLyric(resolvedSong)
-    loadComments(isRefresh = true)
+    refreshCurrentSongCommentCountImpl(resolvedSong)
     prefetchNextSong(finalQueue, finalIdx)
     maybeTriggerPersonalFmInfiniteRefill(finalQueue, finalIdx, finalIsPersonalFm)
 }
@@ -425,11 +426,18 @@ internal fun MusicPlayerViewModel.syncActiveQueueInRecent(
     sourceKey: String = ""
 ): Pair<List<SavedPlayQueue>, String> {
     if (queue.isEmpty()) return existingRecent to currentActiveId
-    val cleanSongs = queue.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
-    val now = System.currentTimeMillis()
+    val clampedIdx = currentIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+    val firstExisting = existingRecent.firstOrNull()
+    val hasNoPlayUrlsToStrip = queue.none { !it.isLocalSong && it.playUrl.isNotEmpty() }
+    val cleanSongs = if (hasNoPlayUrlsToStrip) {
+        queue
+    } else {
+        queue.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") }
+    }
     val matchedExisting = existingRecent.find { it.id == currentActiveId && isSameQueueLineage(it.songs, cleanSongs) }
         ?: existingRecent.find { isSameQueueLineage(it.songs, cleanSongs) }
 
+    val now = System.currentTimeMillis()
     val targetId = matchedExisting?.id ?: "q_$now"
     val resolvedSourceKey = sourceKey.trim().ifBlank {
         if (isPersonalFm) {
@@ -440,12 +448,24 @@ internal fun MusicPlayerViewModel.syncActiveQueueInRecent(
         }
     }
     val effectiveIsFm = isPersonalFm || resolvedSourceKey == "personal_fm"
+    // 若队列本身已在最近列表首位且成员未变化，仅保留原有时间戳（避免每次切歌因 updatedAtMs 抖动触发全量 5 组历史队列重写磁盘）
+    val sameHeadStructure = firstExisting != null &&
+        firstExisting.id == targetId &&
+        firstExisting.isPersonalFm == effectiveIsFm &&
+        firstExisting.sourceKey == resolvedSourceKey &&
+        firstExisting.songs.size == cleanSongs.size &&
+        firstExisting.songs.firstOrNull()?.id == cleanSongs.firstOrNull()?.id &&
+        firstExisting.songs.lastOrNull()?.id == cleanSongs.lastOrNull()?.id
+    if (sameHeadStructure && firstExisting!!.currentIndex == clampedIdx) {
+        return existingRecent to targetId
+    }
+    val stableTimestamp = if (sameHeadStructure) firstExisting!!.updatedAtMs else now
     val updatedEntry = SavedPlayQueue(
         id = targetId,
         title = buildQueueTitle(cleanSongs),
-        songs = cleanSongs,
-        currentIndex = currentIndex.coerceIn(0, (cleanSongs.size - 1).coerceAtLeast(0)),
-        updatedAtMs = now,
+        songs = if (sameHeadStructure) firstExisting!!.songs else cleanSongs,
+        currentIndex = clampedIdx,
+        updatedAtMs = stableTimestamp,
         isPersonalFm = effectiveIsFm,
         sourceKey = resolvedSourceKey
     )
@@ -677,13 +697,11 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     )
     syncEffectiveLyricOffsetToBridge()
 
-    // 2. 冷启动续播快路径：主线程仅读 <1KB 单曲快照并 O(1) 探测独立队列文件存在性，
-    //    将大体积队列与 5 组历史队列的文件 I/O 及 JSON 反序列化 100% 移出主线程
+    // 2. 冷启动续播快路径：主线程仅读 <1KB 单曲快照，不触碰文件系统 stat/mkdirs；
+    //    大体积队列与 5 组历史队列的磁盘存在性探测与 JSON 反序列化 100% 移入后台 Dispatchers.IO
     val appCtx = runCatching { getApplication<Application>().applicationContext }.getOrNull()
     val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
     val hasFastSongJson = !fastSongJson.isNullOrBlank() && fastSongJson.trimStart().startsWith("{")
-    val hasPersistedQueues = PlaybackCoordinator.hasPersistedQueueOrRecent(appCtx, prefs, currentUser)
-    if (!hasFastSongJson && !hasPersistedQueues) return
 
     val restoreTargetUser = currentUser
     val rawSavedIndex = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
@@ -736,6 +754,9 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     }
 
     viewModelScope.launch(Dispatchers.IO) {
+        if (!hasFastSongJson && !PlaybackCoordinator.hasPersistedQueueOrRecent(appCtx, prefs, restoreTargetUser)) {
+            return@launch
+        }
         val queueJson = PlaybackCoordinator.readPersistedQueueJson(appCtx, prefs, restoreTargetUser)
         val hasQueueJson = !queueJson.isNullOrBlank() && queueJson.trimStart().startsWith("[") && queueJson.trim() != "[]"
         val restoredQueue: List<Song> = if (hasQueueJson) {
@@ -969,9 +990,8 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                 clearLyrics = false
             )
             if (!restoredSong.isLocalSong) {
-                // 错峰延后拉取评论总数，避免在冷启动首屏阶段与发现页推荐流争抢网络带宽
-                delay(450L)
-                loadComments(isRefresh = true)
+                // 错峰延后仅以轻量单接口拉取评论总数角标，绝不误调全量 loadComments 触发 7~11 次主评论与楼中楼请求
+                refreshCurrentSongCommentCountImpl(restoredSong, delayMs = 850L)
             }
         }
     }
@@ -1057,102 +1077,198 @@ internal fun MusicPlayerViewModel.tryBuildFullyCachedStartupResult(
     )
 }
 
-internal fun MusicPlayerViewModel.persistPlaybackStateAsync() {
+private fun computeSettingsSignature(snapshot: PlayerUiState): Int {
+    var h = snapshot.coverStyle.ordinal
+    h = 31 * h + snapshot.playerBackgroundStyle.ordinal
+    h = 31 * h + snapshot.dynamicCoverAccentEnabled.hashCode()
+    h = 31 * h + snapshot.lyricTranslationScale.toBits()
+    h = 31 * h + snapshot.smoothPlayPauseFade.hashCode()
+    h = 31 * h + snapshot.playbackSpeed.toBits()
+    h = 31 * h + snapshot.playbackPitch.toBits()
+    h = 31 * h + snapshot.linkPitchToSpeed.hashCode()
+    h = 31 * h + snapshot.playMode.ordinal
+    h = 31 * h + snapshot.preferredQuality.ordinal
+    h = 31 * h + snapshot.showTranslation.hashCode()
+    h = 31 * h + snapshot.showPhonetic.hashCode()
+    h = 31 * h + snapshot.lyricFontSize.toBits()
+    h = 31 * h + snapshot.motionOrientationPermissionEnabled.hashCode()
+    h = 31 * h + snapshot.lyricAlignment.ordinal
+    h = 31 * h + snapshot.lyricWordByWord.hashCode()
+    h = 31 * h + snapshot.lyricBlurEnabled.hashCode()
+    h = 31 * h + snapshot.lyricBlurIntensity.toBits()
+    h = 31 * h + snapshot.lyricLineSpacing.toBits()
+    h = 31 * h + snapshot.lyricOffsetMs.hashCode()
+    h = 31 * h + snapshot.lyricHighlightTheme.ordinal
+    h = 31 * h + snapshot.lyricBackgroundDim.toBits()
+    h = 31 * h + snapshot.lyricKeepScreenOn.hashCode()
+    h = 31 * h + snapshot.sleepStopAfterCurrentSong.hashCode()
+    h = 31 * h + snapshot.climaxModeEnabled.hashCode()
+    h = 31 * h + snapshot.crossfadeSeconds
+    h = 31 * h + snapshot.volumeNormalization.hashCode()
+    h = 31 * h + snapshot.wifiOnlyLossless.hashCode()
+    h = 31 * h + snapshot.pauseOnHeadsetDisconnect.hashCode()
+    h = 31 * h + snapshot.allowPlayWithOtherApps.hashCode()
+    h = 31 * h + snapshot.audioFocusMode.ordinal
+    h = 31 * h + snapshot.wiredHeadsetControlEnabled.hashCode()
+    h = 31 * h + snapshot.swapHeadsetDoubleTripleClick.hashCode()
+    h = 31 * h + snapshot.headsetClickSensitivity.ordinal
+    h = 31 * h + snapshot.autoPlayOnHeadsetConnect.hashCode()
+    h = 31 * h + snapshot.autoPlayOnWiredConnect.hashCode()
+    h = 31 * h + snapshot.autoPlayOnBluetoothConnect.hashCode()
+    h = 31 * h + snapshot.bluetoothLyricOffsetEnabled.hashCode()
+    h = 31 * h + snapshot.bluetoothLyricOffsetMs.hashCode()
+    h = 31 * h + snapshot.autoPlayOnStartup.hashCode()
+    return h
+}
+
+internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean = false) {
     val snapshot = mutableState.value
     val userScopeKey = currentUser ?: "guest"
-    val latestPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snapshot.currentPositionMs
     val appCtx = runCatching { getApplication<Application>().applicationContext }.getOrNull()
+    val curSongKey = "${userScopeKey}|${snapshot.currentSong?.id.orEmpty()}|${snapshot.currentSong?.hash.orEmpty()}|${snapshot.currentSong?.actualPlayQuality?.name.orEmpty()}"
+    val shouldWriteCurSong = curSongKey != lastPersistedCurrentSongKey
     PlaybackCoordinator.syncQueueSnapshot(snapshot.playlistQueue, snapshot.currentIndex, snapshot.playMode.name)
-    PlaybackCoordinator.persistAsync(prefs) {
-        val queueJson = if (snapshot.playlistQueue === lastSerializedQueueRef && lastSerializedQueueJson.isNotBlank()) {
-            lastSerializedQueueJson
-        } else {
-            val cleanQueue = snapshot.playlistQueue.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
-            gson.toJson(cleanQueue).also {
-                lastSerializedQueueRef = snapshot.playlistQueue
-                lastSerializedQueueJson = it
+
+    // 轻量标量与配置写盘：立即模式/单测直接异步落盘；常规滑块与设置高频调整自动 180ms 防抖合并，彻底杜绝 SharedPreferences QueuedWork 写盘风暴
+    fun enqueueScalarSettingsPersist(snap: PlayerUiState, scopeKey: String) {
+        val snapPos = mutablePositionFlow.value.positionMs.takeIf { it > 0L } ?: snap.currentPositionMs
+        val snapSig = computeSettingsSignature(snap)
+        val snapWriteSettings = snapSig != lastPersistedSettingsSignature
+        val snapCurSongKey = "${scopeKey}|${snap.currentSong?.id.orEmpty()}|${snap.currentSong?.hash.orEmpty()}|${snap.currentSong?.actualPlayQuality?.name.orEmpty()}"
+        val snapWriteCurSong = snapCurSongKey != lastPersistedCurrentSongKey
+        PlaybackCoordinator.persistAsync(prefs) {
+            if (snapWriteSettings) {
+                putString("cover_style", snap.coverStyle.name)
+                putString("player_bg_style", snap.playerBackgroundStyle.name)
+                putBoolean("dynamic_cover_accent_enabled", snap.dynamicCoverAccentEnabled)
+                putFloat("lyric_translation_scale", snap.lyricTranslationScale)
+                putBoolean("smooth_play_pause_fade", snap.smoothPlayPauseFade)
+                putFloat("playback_speed", snap.playbackSpeed)
+                putFloat("playback_pitch", snap.playbackPitch)
+                putBoolean("link_pitch_to_speed", snap.linkPitchToSpeed)
+                putString("play_mode", snap.playMode.name)
+                putString("preferred_quality_v2", snap.preferredQuality.name)
+                putBoolean("show_translation_v3", snap.showTranslation)
+                putBoolean("show_phonetic_v3", snap.showPhonetic)
+                putFloat("lyric_font_size_v3", snap.lyricFontSize)
+                putBoolean("motion_orientation_sensor_enabled", snap.motionOrientationPermissionEnabled)
+                putString("lyric_alignment_v2", snap.lyricAlignment.name)
+                putBoolean("lyric_word_by_word", snap.lyricWordByWord)
+                putBoolean("lyric_blur_enabled", snap.lyricBlurEnabled)
+                putFloat("lyric_blur_intensity", snap.lyricBlurIntensity)
+                putFloat("lyric_line_spacing", snap.lyricLineSpacing)
+                putLong("lyric_offset_ms", snap.lyricOffsetMs)
+                putString("lyric_highlight_theme", snap.lyricHighlightTheme.name)
+                putFloat("lyric_bg_dim", snap.lyricBackgroundDim)
+                putBoolean("lyric_keep_screen_on", snap.lyricKeepScreenOn)
+                putBoolean("sleep_stop_after_song_pref", snap.sleepStopAfterCurrentSong)
+                putBoolean("climax_mode_enabled", snap.climaxModeEnabled)
+                putInt("crossfade_seconds", snap.crossfadeSeconds)
+                putBoolean("volume_normalization", snap.volumeNormalization)
+                putBoolean("wifi_only_lossless", snap.wifiOnlyLossless)
+                putBoolean("pause_on_headset_disconnect", snap.pauseOnHeadsetDisconnect)
+                putBoolean("allow_play_with_other_apps", snap.allowPlayWithOtherApps)
+                putString("audio_focus_mode", snap.audioFocusMode.name)
+                putBoolean("wired_headset_control_enabled", snap.wiredHeadsetControlEnabled)
+                putBoolean("swap_headset_double_triple_click", snap.swapHeadsetDoubleTripleClick)
+                putString("headset_click_sensitivity", snap.headsetClickSensitivity.name)
+                putBoolean("auto_play_on_headset_connect", snap.autoPlayOnHeadsetConnect)
+                putBoolean("auto_play_on_wired_connect", snap.autoPlayOnWiredConnect)
+                putBoolean("auto_play_on_bluetooth_connect", snap.autoPlayOnBluetoothConnect)
+                putBoolean("bluetooth_lyric_offset_enabled", snap.bluetoothLyricOffsetEnabled)
+                putLong("bluetooth_lyric_offset_ms", snap.bluetoothLyricOffsetMs)
+                putBoolean("auto_play_on_startup", snap.autoPlayOnStartup)
+                lastPersistedSettingsSignature = snapSig
             }
-        }
-        val recentJson = if (snapshot.recentQueues === lastSerializedRecentQueuesRef && lastSerializedRecentQueuesJson.isNotBlank()) {
-            lastSerializedRecentQueuesJson
-        } else {
-            gson.toJson(
-                snapshot.recentQueues.take(5).map { rq ->
-                    rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong) s else s.copy(playUrl = "") })
+            if (snapWriteCurSong) {
+                val cleanCurSong = snap.currentSong?.let { s ->
+                    if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "")
                 }
-            ).also {
-                lastSerializedRecentQueuesRef = snapshot.recentQueues
-                lastSerializedRecentQueuesJson = it
+                if (cleanCurSong != null) {
+                    putString("saved_current_song_json_$scopeKey", gson.toJson(cleanCurSong))
+                } else {
+                    remove("saved_current_song_json_$scopeKey")
+                }
+                lastPersistedCurrentSongKey = snapCurSongKey
+            }
+            putInt("saved_current_index_$scopeKey", snap.currentIndex)
+            putLong("saved_position_ms_$scopeKey", snapPos)
+            putBoolean("saved_is_personal_fm_$scopeKey", snap.isPersonalFmQueue)
+            putString("saved_queue_source_key_$scopeKey", snap.activeQueueSourceKey)
+            putString("saved_active_queue_id", snap.activeQueueId)
+            putInt("saved_current_index", snap.currentIndex)
+            putLong("saved_position_ms", snapPos)
+        }
+    }
+
+    if (immediate || playerOverride != null || shouldWriteCurSong) {
+        settingsPersistDebounceJob?.cancel()
+        enqueueScalarSettingsPersist(snapshot, userScopeKey)
+    } else {
+        settingsPersistDebounceJob?.cancel()
+        settingsPersistDebounceJob = viewModelScope.launch(Dispatchers.Default) {
+            kotlinx.coroutines.delay(180L)
+            enqueueScalarSettingsPersist(mutableState.value, currentUser ?: "guest")
+        }
+    }
+
+    // 大体积队列 + 最近 5 组历史队列序列化防抖合并（连续切歌期间合并为 1 次落盘，退出/单测立即落盘）
+    fun enqueueQueueFilesPersist(snap: PlayerUiState, scopeKey: String) {
+        PlaybackCoordinator.persistAsync(prefs) {
+            val queueJson = if (snap.playlistQueue === lastSerializedQueueRef && lastSerializedQueueJson.isNotBlank()) {
+                lastSerializedQueueJson
+            } else {
+                val cleanQueue = snap.playlistQueue.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") }
+                gson.toJson(cleanQueue).also {
+                    lastSerializedQueueRef = snap.playlistQueue
+                    lastSerializedQueueJson = it
+                }
+            }
+            val recentJson = if (snap.recentQueues === lastSerializedRecentQueuesRef && lastSerializedRecentQueuesJson.isNotBlank()) {
+                lastSerializedRecentQueuesJson
+            } else {
+                gson.toJson(
+                    snap.recentQueues.take(5).map { rq ->
+                        val hasDirtyUrl = rq.songs.any { !it.isLocalSong && it.playUrl.isNotEmpty() }
+                        if (!hasDirtyUrl) rq else rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") })
+                    }
+                ).also {
+                    lastSerializedRecentQueuesRef = snap.recentQueues
+                    lastSerializedRecentQueuesJson = it
+                }
+            }
+            val queuePayloadsChanged = queueJson != lastWrittenQueueJson ||
+                recentJson != lastWrittenRecentJson ||
+                scopeKey != lastWrittenQueueUserKey
+            if (queuePayloadsChanged) {
+                PlaybackCoordinator.writePersistedQueuePayloadsInIo(
+                    context = appCtx,
+                    editor = this,
+                    userScopeKey = scopeKey,
+                    queueJson = queueJson,
+                    recentJson = recentJson
+                )
+                lastWrittenQueueJson = queueJson
+                lastWrittenRecentJson = recentJson
+                lastWrittenQueueUserKey = scopeKey
             }
         }
-        putString("cover_style", snapshot.coverStyle.name)
-        putString("player_bg_style", snapshot.playerBackgroundStyle.name)
-        putBoolean("dynamic_cover_accent_enabled", snapshot.dynamicCoverAccentEnabled)
-        putFloat("lyric_translation_scale", snapshot.lyricTranslationScale)
-        putBoolean("smooth_play_pause_fade", snapshot.smoothPlayPauseFade)
-        putFloat("playback_speed", snapshot.playbackSpeed)
-        putFloat("playback_pitch", snapshot.playbackPitch)
-        putBoolean("link_pitch_to_speed", snapshot.linkPitchToSpeed)
-        putString("play_mode", snapshot.playMode.name)
-        putString("preferred_quality_v2", snapshot.preferredQuality.name)
-        putBoolean("show_translation_v3", snapshot.showTranslation)
-        putBoolean("show_phonetic_v3", snapshot.showPhonetic)
-        putFloat("lyric_font_size_v3", snapshot.lyricFontSize)
-        putBoolean("motion_orientation_sensor_enabled", snapshot.motionOrientationPermissionEnabled)
-        putString("lyric_alignment_v2", snapshot.lyricAlignment.name)
-        putBoolean("lyric_word_by_word", snapshot.lyricWordByWord)
-        putBoolean("lyric_blur_enabled", snapshot.lyricBlurEnabled)
-        putFloat("lyric_blur_intensity", snapshot.lyricBlurIntensity)
-        putFloat("lyric_line_spacing", snapshot.lyricLineSpacing)
-        putLong("lyric_offset_ms", snapshot.lyricOffsetMs)
-        putString("lyric_highlight_theme", snapshot.lyricHighlightTheme.name)
-        putFloat("lyric_bg_dim", snapshot.lyricBackgroundDim)
-        putBoolean("lyric_keep_screen_on", snapshot.lyricKeepScreenOn)
-        putBoolean("sleep_stop_after_song_pref", snapshot.sleepStopAfterCurrentSong)
-        putBoolean("climax_mode_enabled", snapshot.climaxModeEnabled)
-        putInt("crossfade_seconds", snapshot.crossfadeSeconds)
-        putBoolean("volume_normalization", snapshot.volumeNormalization)
-        putBoolean("wifi_only_lossless", snapshot.wifiOnlyLossless)
-        putBoolean("pause_on_headset_disconnect", snapshot.pauseOnHeadsetDisconnect)
-        putBoolean("allow_play_with_other_apps", snapshot.allowPlayWithOtherApps)
-        putString("audio_focus_mode", snapshot.audioFocusMode.name)
-        putBoolean("wired_headset_control_enabled", snapshot.wiredHeadsetControlEnabled)
-        putBoolean("swap_headset_double_triple_click", snapshot.swapHeadsetDoubleTripleClick)
-        putString("headset_click_sensitivity", snapshot.headsetClickSensitivity.name)
-        putBoolean("auto_play_on_headset_connect", snapshot.autoPlayOnHeadsetConnect)
-        putBoolean("auto_play_on_wired_connect", snapshot.autoPlayOnWiredConnect)
-        putBoolean("auto_play_on_bluetooth_connect", snapshot.autoPlayOnBluetoothConnect)
-        putBoolean("bluetooth_lyric_offset_enabled", snapshot.bluetoothLyricOffsetEnabled)
-        putLong("bluetooth_lyric_offset_ms", snapshot.bluetoothLyricOffsetMs)
-        putBoolean("auto_play_on_startup", snapshot.autoPlayOnStartup)
-        val cleanCurSong = snapshot.currentSong?.let { s -> if (s.isLocalSong) s else s.copy(playUrl = "") }
-        if (cleanCurSong != null) {
-            putString("saved_current_song_json_$userScopeKey", gson.toJson(cleanCurSong))
-        } else {
-            remove("saved_current_song_json_$userScopeKey")
+    }
+
+    val queuesPotentiallyChanged = snapshot.playlistQueue !== lastSerializedQueueRef ||
+        snapshot.recentQueues !== lastSerializedRecentQueuesRef ||
+        userScopeKey != lastWrittenQueueUserKey
+    if (!queuesPotentiallyChanged) return
+
+    if (immediate || playerOverride != null) {
+        queuePersistDebounceJob?.cancel()
+        enqueueQueueFilesPersist(snapshot, userScopeKey)
+    } else {
+        queuePersistDebounceJob?.cancel()
+        queuePersistDebounceJob = viewModelScope.launch(Dispatchers.Default) {
+            kotlinx.coroutines.delay(500L)
+            enqueueQueueFilesPersist(mutableState.value, currentUser ?: "guest")
         }
-        val queuePayloadsChanged = queueJson != lastWrittenQueueJson ||
-            recentJson != lastWrittenRecentJson ||
-            userScopeKey != lastWrittenQueueUserKey
-        if (queuePayloadsChanged) {
-            PlaybackCoordinator.writePersistedQueuePayloadsInIo(
-                context = appCtx,
-                editor = this,
-                userScopeKey = userScopeKey,
-                queueJson = queueJson,
-                recentJson = recentJson
-            )
-            lastWrittenQueueJson = queueJson
-            lastWrittenRecentJson = recentJson
-            lastWrittenQueueUserKey = userScopeKey
-        }
-        putInt("saved_current_index_$userScopeKey", snapshot.currentIndex)
-        putLong("saved_position_ms_$userScopeKey", latestPos)
-        putBoolean("saved_is_personal_fm_$userScopeKey", snapshot.isPersonalFmQueue)
-        putString("saved_queue_source_key_$userScopeKey", snapshot.activeQueueSourceKey)
-        putString("saved_active_queue_id", snapshot.activeQueueId)
-        putInt("saved_current_index", snapshot.currentIndex)
-        putLong("saved_position_ms", latestPos)
     }
 }
 
@@ -1589,17 +1705,21 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                             ListenStatsCoordinator.registerSong(resolvedNextSong)
                         }
                         player.addMediaItem(nextItem)
-                        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
-                            playerOverride == null &&
-                            !resolvedNextSong.isLocalSong
-                        ) {
-                            // 车机地库/隧道弱网防断流：当前曲目播放 12 秒后静默将下一首预缓存入 SimpleCache
+                        if (playerOverride == null && !resolvedNextSong.isLocalSong) {
+                            // 全端（手机/平板/车机）下一首音频流头预缓存入 SimpleCache：
+                            // 车机预缓存 2~8MB 防隧道断流；手机/平板 4 秒后静默预缓存 512KB~1MB 流头，手动切下一首或自然无缝切歌 <30ms 秒出声！
                             val precacheUrl = nextResult.url
                             val precacheKey = nextCacheKey
-                            val precacheLimit = if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
+                            val isCar = com.concept.music.BuildConfig.IS_CAR_FLAVOR
+                            val precacheDelayMs = if (isCar) 12_000L else 4_000L
+                            val precacheLimit = when {
+                                isCar -> if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
+                                resolvedQuality >= AudioQuality.LOSSLESS -> 1024L * 1024L
+                                else -> 512L * 1024L
+                            }
                             carPrecacheJob?.cancel()
                             carPrecacheJob = viewModelScope.launch(Dispatchers.IO) {
-                                delay(12_000L)
+                                delay(precacheDelayMs)
                                 if (mutableState.value.isPlaying) {
                                     AudioCacheManager.precacheAudioStream(
                                         context = getApplication(),

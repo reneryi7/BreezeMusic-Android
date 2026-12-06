@@ -316,9 +316,14 @@ fun RankDetailScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 val cover = currentRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
-                                if (cover.isNotBlank()) {
+                                val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                    rawUrl = cover,
+                                    sizePx = 300,
+                                    targetCdnSize = "240"
+                                )
+                                if (coverModel != null) {
                                     AsyncImage(
-                                        model = cover,
+                                        model = coverModel,
                                         contentDescription = currentRank.rankName,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -578,9 +583,14 @@ fun RankDetailScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 val cover = activeRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
-                                if (cover.isNotBlank()) {
+                                val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                    rawUrl = cover,
+                                    sizePx = 240,
+                                    targetCdnSize = "240"
+                                )
+                                if (coverModel != null) {
                                     AsyncImage(
-                                        model = cover,
+                                        model = coverModel,
                                         contentDescription = activeRank.rankName,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -979,7 +989,11 @@ internal fun RankGridPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    items(rows) { pair ->
+                    items(
+                        items = rows,
+                        key = { pair -> pair.joinToString("_") { it.rankId.toString() } },
+                        contentType = { "rank_sheet_pair_row" }
+                    ) { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -987,18 +1001,23 @@ internal fun RankGridPickerSheet(
                             pair.forEach { item ->
                                 val isSelected = item.rankId == selectedRankId
                                 val itemAccent = rankAccentColor(item)
-                                val selectedScale by animateFloatAsState(
+                                val selectedScaleState = animateFloatAsState(
                                     targetValue = if (isSelected) 1.02f else 1f,
                                     animationSpec = ConceptMotion.categoryContentSpring(),
                                     label = "rankItemSelectScale_${item.rankId}"
                                 )
                                 val baseCardBg = conceptElevatedSurfaceColor()
-                                val selectedBrush = Brush.linearGradient(
-                                    colors = listOf(
-                                        itemAccent.copy(alpha = if (isDark) 0.28f else 0.18f),
-                                        itemAccent.copy(alpha = if (isDark) 0.12f else 0.06f)
+                                val selectedBrush = remember(itemAccent, isDark) {
+                                    Brush.linearGradient(
+                                        colors = listOf(
+                                            itemAccent.copy(alpha = if (isDark) 0.28f else 0.18f),
+                                            itemAccent.copy(alpha = if (isDark) 0.12f else 0.06f)
+                                        )
                                     )
-                                )
+                                }
+                                val coverFallbackBrush = remember(itemAccent) {
+                                    Brush.linearGradient(listOf(itemAccent, ConceptPrimaryDark))
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = baseCardBg,
@@ -1006,8 +1025,9 @@ internal fun RankGridPickerSheet(
                                     modifier = Modifier
                                         .weight(1f)
                                         .graphicsLayer {
-                                            scaleX = selectedScale
-                                            scaleY = selectedScale
+                                            val s = selectedScaleState.value
+                                            scaleX = s
+                                            scaleY = s
                                         }
                                         .softCardClickable(shape = RoundedCornerShape(18.dp)) {
                                             onDismissStart()
@@ -1028,14 +1048,20 @@ internal fun RankGridPickerSheet(
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .background(Brush.linearGradient(listOf(itemAccent, ConceptPrimaryDark))),
+                                                .background(coverFallbackBrush),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (item.coverUrl.isNotBlank()) {
+                                            val itemCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                                rawUrl = item.coverUrl,
+                                                sizePx = 144,
+                                                targetCdnSize = "150"
+                                            )
+                                            if (itemCoverModel != null) {
                                                 AsyncImage(
-                                                    model = item.coverUrl,
+                                                    model = itemCoverModel,
                                                     contentDescription = item.rankName,
                                                     contentScale = ContentScale.Crop,
+                                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             } else {

@@ -10,10 +10,12 @@ import com.concept.music.data.model.AlbumItem
 import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.ComplexSearchResult
 import com.concept.music.data.model.PlaylistItem
+import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.SearchTab
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.SearchHistoryRepository
 import com.concept.music.data.vip.VipManager
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -85,6 +87,12 @@ class SearchViewModel(
     private val _hasMore = MutableStateFlow(false)
     val hasMore = _hasMore.asStateFlow()
 
+    private data class PrefetchedSongPage(
+        val keyword: String,
+        val page: Int,
+        val result: SearchResult
+    )
+
     private var currentPage = 1
     private val pageSize = 40
     private var lastComplexKeyword = ""
@@ -92,15 +100,68 @@ class SearchViewModel(
     private var searchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var versionEnrichJob: Job? = null
+    @Volatile
+    private var prefetchedSongPage: PrefetchedSongPage? = null
+    private var prefetchSongPageKey: Pair<String, Int>? = null
+    private var prefetchSongJob: Deferred<PrefetchedSongPage?>? = null
+    @Volatile
+    private var hasInitializedSearchData: Boolean = false
 
-    init {
+    private fun cancelSongPrefetch() {
+        prefetchSongJob?.cancel()
+        prefetchSongJob = null
+        prefetchSongPageKey = null
+        prefetchedSongPage = null
+    }
+
+    /**
+     * 后台静默预取单曲栏下一页数据：
+     * 用户在浏览当前页上半段时即把下一页拉取并完成权限补全缓存在内存；
+     * 滑至下半段触发 loadMore() 时直接 0ms 瞬时消费，彻底消除下滑卡顿等转圈。
+     */
+    private fun scheduleNextSongPagePrefetch(keyword: String, nextPage: Int, delayMs: Long = 80L) {
+        val trimmed = keyword.trim()
+        if (trimmed.isBlank() || nextPage <= 1) return
+        val cached = prefetchedSongPage
+        if (cached != null && cached.keyword == trimmed && cached.page == nextPage) return
+        if (prefetchSongPageKey == (trimmed to nextPage) && prefetchSongJob?.isActive == true) return
+
+        prefetchSongJob?.cancel()
+        prefetchSongPageKey = trimmed to nextPage
+        prefetchSongJob = viewModelScope.async(Dispatchers.IO) {
+            if (delayMs > 0L) delay(delayMs)
+            if (_query.value.trim() != trimmed) return@async null
+            val res = suspendRunCatching {
+                VipManager.music.searchSongs(trimmed, page = nextPage, pageSize = pageSize)
+            }.getOrNull() ?: return@async null
+            val entry = PrefetchedSongPage(trimmed, nextPage, res)
+            if (_query.value.trim() == trimmed) {
+                prefetchedSongPage = entry
+            }
+            entry
+        }
+    }
+
+    fun ensureNextSongPagePrefetched() {
+        val kw = _query.value.trim()
+        if (kw.isBlank() || _selectedTab.value != SearchTab.SONG || !_hasMore.value || _loading.value || _loadingMore.value) return
+        val nextPage = (tabCurrentPages[SearchTab.SONG] ?: currentPage) + 1
+        scheduleNextSongPagePrefetch(kw, nextPage, delayMs = 60L)
+    }
+
+    /**
+     * 懒加载搜索历史与热搜词：仅当用户真正进入搜索页时触发磁盘与网络读取，
+     * 避免冷启动阶段抢占首页渲染与音频起播的 I/O 与 OkHttp 并发槽位。
+     */
+    fun ensureInitialized() {
+        if (hasInitializedSearchData) return
+        hasInitializedSearchData = true
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { historyRepo.get() }.getOrNull()?.let { loaded ->
                 if (_searchHistory.value.isEmpty() && loaded.isNotEmpty()) {
                     _searchHistory.value = loaded
                 }
             }
-            delay(400L)
             if (_hotKeywords.value.isEmpty()) {
                 runCatching { VipManager.music.searchHot() }.getOrNull()?.let {
                     if (it.isNotEmpty()) _hotKeywords.value = it
@@ -235,7 +296,13 @@ class SearchViewModel(
                 currentPage = tabCurrentPages[tab] ?: 1
                 _hasMore.value = tabHasMore[tab] ?: (tab != SearchTab.COMPLEX)
                 when (tab) {
-                    SearchTab.SONG -> if (_songResults.value.size < pageSize && currentPage == 1) performSearchForCurrentTab(currentKw, silent = true)
+                    SearchTab.SONG -> {
+                        if (_songResults.value.size < pageSize && currentPage == 1) {
+                            performSearchForCurrentTab(currentKw, silent = true)
+                        } else if (_hasMore.value) {
+                            scheduleNextSongPagePrefetch(currentKw, currentPage + 1, delayMs = 60L)
+                        }
+                    }
                     SearchTab.ARTIST -> if (_artistResults.value.size < 10 && currentPage == 1) performSearchForCurrentTab(currentKw, silent = true)
                     SearchTab.ALBUM -> if (_albumResults.value.size < 12 && currentPage == 1) performSearchForCurrentTab(currentKw, silent = true)
                     SearchTab.PLAYLIST -> if (_playlistResults.value.size < 12 && currentPage == 1) performSearchForCurrentTab(currentKw, silent = true)
@@ -259,6 +326,7 @@ class SearchViewModel(
         if (trimmed.isBlank()) return
         suggestJob?.cancel()
         versionEnrichJob?.cancel()
+        cancelSongPrefetch()
         _suggestions.value = emptyList()
         _query.value = trimmed
         _lastSearchedKeyword.value = trimmed
@@ -305,6 +373,7 @@ class SearchViewModel(
     private fun performSearchForCurrentTab(keyword: String, silent: Boolean = false) {
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        cancelSongPrefetch()
         currentPage = 1
 
         searchJob = viewModelScope.launch {
@@ -372,7 +441,13 @@ class SearchViewModel(
                         val res = VipManager.music.searchSongs(keyword, page = 1, pageSize = pageSize)
                         _songResults.value = res.songs
                         updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.SONG, keyword)
-                        _hasMore.value = res.hasMore || res.songs.size >= pageSize
+                        val more = res.hasMore || res.songs.size >= (pageSize * 3 / 4)
+                        tabCurrentPages[SearchTab.SONG] = 1
+                        tabHasMore[SearchTab.SONG] = more
+                        _hasMore.value = more
+                        if (more) {
+                            scheduleNextSongPagePrefetch(keyword, nextPage = 2, delayMs = 90L)
+                        }
                     }
                     SearchTab.ARTIST -> {
                         val res = VipManager.music.searchArtists(keyword, page = 1, pageSize = pageSize, allowSongFallback = true)
@@ -409,30 +484,62 @@ class SearchViewModel(
 
         loadMoreJob?.cancel()
         loadMoreJob = viewModelScope.launch {
-            _loadingMore.value = true
             val nextPage = currentPage + 1
+            val cachedPrefetch = if (_selectedTab.value == SearchTab.SONG) {
+                prefetchedSongPage?.takeIf { it.keyword == currentQuery && it.page == nextPage }
+            } else null
+            // 命中已就绪的预取缓冲页时直接 0ms 无感追加，绝不闪烁底部转圈引起列表跳动
+            if (cachedPrefetch == null) {
+                _loadingMore.value = true
+            }
             try {
                 when (_selectedTab.value) {
                     SearchTab.SONG -> {
-                        val res = VipManager.music.searchSongs(currentQuery, page = nextPage, pageSize = pageSize)
+                        val res = when {
+                            cachedPrefetch != null -> {
+                                prefetchedSongPage = null
+                                prefetchSongPageKey = null
+                                prefetchSongJob = null
+                                cachedPrefetch.result
+                            }
+                            prefetchSongPageKey == (currentQuery to nextPage) && prefetchSongJob != null -> {
+                                val inFlight = prefetchSongJob
+                                val awaited = runCatching { inFlight?.await() }.getOrNull()
+                                prefetchedSongPage = null
+                                prefetchSongPageKey = null
+                                prefetchSongJob = null
+                                awaited?.result ?: VipManager.music.searchSongs(currentQuery, page = nextPage, pageSize = pageSize)
+                            }
+                            else -> {
+                                VipManager.music.searchSongs(currentQuery, page = nextPage, pageSize = pageSize)
+                            }
+                        }
+                        if (_query.value.trim() != currentQuery) return@launch
                         if (res.songs.isNotEmpty()) {
-                            val existingKeys = _songResults.value.map(::songDedupKey).toSet()
+                            val existingKeys = _songResults.value.map(::songDedupKey).toHashSet()
                             val newItems = res.songs.filter { songDedupKey(it) !in existingKeys }
                             currentPage = nextPage
                             tabCurrentPages[SearchTab.SONG] = nextPage
-                            val merged = _songResults.value + newItems
-                            _songResults.value = merged
-                            val prevVersionsByKey = _songTabGroups.value.associate { songGroupKey(it.primary) to it.versions }
-                            _songTabGroups.value = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                                VipManager.music.groupSearchSongsWithInlineVersions(merged).map { bucket ->
-                                    val g = bucket.toGroup()
-                                    val prevV = prevVersionsByKey[songGroupKey(g.primary)].orEmpty()
-                                    if (prevV.size > g.versions.size) g.copy(versions = prevV) else g
+                            if (newItems.isNotEmpty()) {
+                                val merged = _songResults.value + newItems
+                                _songResults.value = merged
+                                // O(pageSize) 增量分组：仅对本页新增曲目执行分组并顺延追加，严禁重排前面已浏览列表项导致位置/Key 跳动
+                                val existingGroups = _songTabGroups.value
+                                val existingGroupKeys = existingGroups.map { songGroupKey(it.primary) }.toHashSet()
+                                val appendedGroups = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                    VipManager.music.groupSearchSongsWithInlineVersions(newItems)
+                                        .map { it.toGroup() }
+                                        .filter { songGroupKey(it.primary) !in existingGroupKeys }
                                 }
+                                _songTabGroups.value = existingGroups + appendedGroups
                             }
-                            val more = newItems.isNotEmpty() && (res.hasMore || res.songs.size >= pageSize)
+                            val more = newItems.isNotEmpty() && (res.hasMore || res.songs.size >= (pageSize * 3 / 4))
                             tabHasMore[SearchTab.SONG] = more
                             _hasMore.value = more
+                            if (more) {
+                                // 立即静默预取再下一页 (nextPage + 1)，保障持续顺滑翻阅 0 等待
+                                scheduleNextSongPagePrefetch(currentQuery, nextPage + 1, delayMs = 60L)
+                            }
                         } else {
                             tabHasMore[SearchTab.SONG] = false
                             _hasMore.value = false
@@ -507,6 +614,7 @@ class SearchViewModel(
         searchJob?.cancel()
         loadMoreJob?.cancel()
         versionEnrichJob?.cancel()
+        cancelSongPrefetch()
         _query.value = ""
         _lastSearchedKeyword.value = ""
         lastComplexKeyword = ""

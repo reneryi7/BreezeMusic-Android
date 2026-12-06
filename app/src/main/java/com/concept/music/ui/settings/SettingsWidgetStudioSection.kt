@@ -49,7 +49,11 @@ import com.concept.music.widget.WidgetPinAttemptStatus
 import com.concept.music.widget.WidgetPinStrategy
 import com.concept.music.widget.resolveBreezeWidgetPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -73,7 +77,42 @@ internal fun SettingsWidgetStudioSection(
     }
 
     val config by BreezeWidgetPrefs.config.collectAsState()
-    val playerState by viewModel.uiState.collectAsState()
+    // 精准切片订阅小组件预览关心的低频字段，彻底隔离播放进度与评论等高频字段导致的每秒 5 次整页重组
+    val playerSlice by remember(viewModel) {
+        viewModel.uiState.map { st ->
+            val lines = st.currentLyric.lines
+            val lIdx = st.currentLyricIndex
+            val queue = st.playlistQueue
+            val idx = st.currentIndex
+            WidgetStudioPlayerSlice(
+                currentSong = st.currentSong,
+                nextSong1 = if (queue.size > 1 && idx in queue.indices) queue[(idx + 1) % queue.size] else null,
+                nextSong2 = if (queue.size > 2 && idx in queue.indices) queue[(idx + 2) % queue.size] else null,
+                isPlaying = st.isPlaying,
+                playMode = st.playMode,
+                durationMs = st.durationMs,
+                prevLyric = lines.getOrNull(lIdx - 1)?.text?.trim().orEmpty(),
+                currentLyric = lines.getOrNull(lIdx)?.text?.trim().orEmpty().ifBlank { "耳畔微风起 · 帧享真无损" },
+                nextLyric = lines.getOrNull(lIdx + 1)?.text?.trim().orEmpty()
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.uiState.value.let { st ->
+        val lines = st.currentLyric.lines
+        val lIdx = st.currentLyricIndex
+        val queue = st.playlistQueue
+        val idx = st.currentIndex
+        WidgetStudioPlayerSlice(
+            currentSong = st.currentSong,
+            nextSong1 = if (queue.size > 1 && idx in queue.indices) queue[(idx + 1) % queue.size] else null,
+            nextSong2 = if (queue.size > 2 && idx in queue.indices) queue[(idx + 2) % queue.size] else null,
+            isPlaying = st.isPlaying,
+            playMode = st.playMode,
+            durationMs = st.durationMs,
+            prevLyric = lines.getOrNull(lIdx - 1)?.text?.trim().orEmpty(),
+            currentLyric = lines.getOrNull(lIdx)?.text?.trim().orEmpty().ifBlank { "耳畔微风起 · 帧享真无损" },
+            nextLyric = lines.getOrNull(lIdx + 1)?.text?.trim().orEmpty()
+        )
+    })
 
     var selectedSize by remember {
         mutableStateOf(
@@ -91,7 +130,12 @@ internal fun SettingsWidgetStudioSection(
         }
     }
     var darkWallpaperPreview by remember { mutableStateOf(isAppDark) }
-    var activeWidgetCount by remember { mutableIntStateOf(BreezeWidgetManager.countActiveWidgets(context)) }
+    var activeWidgetCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(context) {
+        activeWidgetCount = withContext(Dispatchers.IO) {
+            BreezeWidgetManager.countActiveWidgets(context)
+        }
+    }
     val detectedRom = remember { BreezeWidgetPinAdapter.detectCurrentRom() }
     var pinGuidanceDialog by remember { mutableStateOf<OemWidgetPinGuidance?>(null) }
     var lastPinAttemptResult by remember { mutableStateOf<WidgetPinAttemptResult?>(null) }
@@ -107,7 +151,9 @@ internal fun SettingsWidgetStudioSection(
     // 监听小组件真实落地广播（ColorOS / AOSP / OneUI 确认添加后立即刷新计数与反馈）
     LaunchedEffect(Unit) {
         BreezeWidgetManager.widgetPinnedEvents.collect { pinnedSize ->
-            activeWidgetCount = BreezeWidgetManager.countActiveWidgets(context)
+            activeWidgetCount = withContext(Dispatchers.IO) {
+                BreezeWidgetManager.countActiveWidgets(context)
+            }
             pendingPinBaselineIds = null
             pendingPinTargetSize = null
             pinGuidanceDialog = null
@@ -119,23 +165,27 @@ internal fun SettingsWidgetStudioSection(
         }
     }
 
-    // 返回前台时比对活跃 Widget ID 集合差值（兼容鸿蒙/荣耀/澎湃OS 不触发 successCallback 的情况）
+    // 返回前台时在 IO 协程比对活跃 Widget ID 集合差值，避免 ON_RESUME 主线程跨进程 AppWidgetManager Binder IPC
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val nowIds = BreezeWidgetManager.snapshotActiveWidgetIds(context)
-                activeWidgetCount = nowIds.size
-                val baseIds = pendingPinBaselineIds
-                if (baseIds != null && nowIds.any { it !in baseIds }) {
-                    val addedSize = pendingPinTargetSize ?: selectedSize
-                    pendingPinBaselineIds = null
-                    pendingPinTargetSize = null
-                    pinGuidanceDialog = null
-                    Toast.makeText(
-                        context,
-                        "已成功添加「${addedSize.gridSpec} ${addedSize.label}」到桌面",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                studioScope.launch {
+                    val nowIds = withContext(Dispatchers.IO) {
+                        BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                    }
+                    activeWidgetCount = nowIds.size
+                    val baseIds = pendingPinBaselineIds
+                    if (baseIds != null && nowIds.any { it !in baseIds }) {
+                        val addedSize = pendingPinTargetSize ?: selectedSize
+                        pendingPinBaselineIds = null
+                        pendingPinTargetSize = null
+                        pinGuidanceDialog = null
+                        Toast.makeText(
+                            context,
+                            "已成功添加「${addedSize.gridSpec} ${addedSize.label}」到桌面",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         }
@@ -144,37 +194,21 @@ internal fun SettingsWidgetStudioSection(
     }
 
     // 构造实时预览快照：优先展示当前播放曲目与真实歌词，空闲态展示优雅的微风演示样例
-    val previewSnapshot = remember(
-        playerState.currentSong?.id,
-        playerState.isPlaying,
-        playerState.currentLyricIndex,
-        playerState.playMode,
-        playerState.currentIndex,
-        playerState.playlistQueue.size
-    ) {
-        val current = playerState.currentSong
+    val previewSnapshot = remember(playerSlice) {
+        val current = playerSlice.currentSong
         if (current != null) {
-            val queue = playerState.playlistQueue
-            val idx = playerState.currentIndex
-            val next1 = if (queue.size > 1 && idx in queue.indices) queue[(idx + 1) % queue.size] else null
-            val next2 = if (queue.size > 2 && idx in queue.indices) queue[(idx + 2) % queue.size] else null
-            val lines = playerState.currentLyric.lines
-            val lIdx = playerState.currentLyricIndex
-            val prevL = lines.getOrNull(lIdx - 1)?.text?.trim().orEmpty()
-            val curL = lines.getOrNull(lIdx)?.text?.trim().orEmpty().ifBlank { "耳畔微风起 · 帧享真无损" }
-            val nextL = lines.getOrNull(lIdx + 1)?.text?.trim().orEmpty()
             BreezeWidgetPlaybackSnapshot.fromSong(
                 song = current,
-                nextSong1 = next1,
-                nextSong2 = next2,
-                isPlaying = playerState.isPlaying,
+                nextSong1 = playerSlice.nextSong1,
+                nextSong2 = playerSlice.nextSong2,
+                isPlaying = playerSlice.isPlaying,
                 isFavorite = true,
-                playMode = playerState.playMode,
-                prevLyric = prevL,
-                currentLyric = curL,
-                nextLyric = nextL,
-                positionMs = playerState.currentPositionMs.coerceAtLeast(if (playerState.durationMs > 0L) playerState.durationMs / 3 else 68_000L),
-                durationMs = playerState.durationMs.coerceAtLeast(210_000L)
+                playMode = playerSlice.playMode,
+                prevLyric = playerSlice.prevLyric,
+                currentLyric = playerSlice.currentLyric,
+                nextLyric = playerSlice.nextLyric,
+                positionMs = if (playerSlice.durationMs > 0L) playerSlice.durationMs / 3 else 68_000L,
+                durationMs = playerSlice.durationMs.coerceAtLeast(210_000L)
             )
         } else {
             BreezeWidgetPlaybackSnapshot(
@@ -406,10 +440,19 @@ internal fun SettingsWidgetStudioSection(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        // 本地不透明度草稿状态：拖动滑块期间仅实时驱动预览背景层、0 次 SharedPreferences 写盘，松手后一次落盘推送桌面
+        var draftBgAlpha by remember(config.sanitizedBackgroundAlpha) {
+            mutableFloatStateOf(config.sanitizedBackgroundAlpha)
+        }
+        val previewConfig = remember(config, draftBgAlpha) {
+            if (kotlin.math.abs(draftBgAlpha - config.sanitizedBackgroundAlpha) < 0.001f) config
+            else config.copy(backgroundAlpha = draftBgAlpha)
+        }
+
         // 实时高保真模拟桌面预览舞台
         WidgetLivePreviewStage(
             sizeClass = selectedSize,
-            config = config,
+            config = previewConfig,
             snapshot = previewSnapshot,
             palette = palette,
             artwork = loadedArtwork,
@@ -476,7 +519,7 @@ internal fun SettingsWidgetStudioSection(
         )
 
         // 背景不透明度调节
-        val alphaPercent = (config.sanitizedBackgroundAlpha * 100f).roundToInt()
+        val alphaPercent = (draftBgAlpha * 100f).roundToInt()
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -510,11 +553,10 @@ internal fun SettingsWidgetStudioSection(
             }
         }
         Slider(
-            value = config.sanitizedBackgroundAlpha,
-            onValueChange = { next ->
-                BreezeWidgetPrefs.update(context) { it.copy(backgroundAlpha = next) }
-            },
+            value = draftBgAlpha,
+            onValueChange = { next -> draftBgAlpha = next },
             onValueChangeFinished = {
+                BreezeWidgetPrefs.update(context) { it.copy(backgroundAlpha = draftBgAlpha) }
                 BreezeWidgetManager.onConfigChanged(context)
             },
             valueRange = BreezeWidgetConfig.MIN_BG_ALPHA..BreezeWidgetConfig.MAX_BG_ALPHA,
@@ -662,3 +704,16 @@ internal fun SettingsWidgetStudioSection(
         )
     }
 }
+
+@Immutable
+private data class WidgetStudioPlayerSlice(
+    val currentSong: com.concept.music.data.model.Song?,
+    val nextSong1: com.concept.music.data.model.Song?,
+    val nextSong2: com.concept.music.data.model.Song?,
+    val isPlaying: Boolean,
+    val playMode: PlayMode,
+    val durationMs: Long,
+    val prevLyric: String,
+    val currentLyric: String,
+    val nextLyric: String
+)

@@ -252,13 +252,15 @@ fun HomeScreen(
             .nestedScroll(pullRefreshState.nestedScrollConnection)
     ) {
         val homeAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
-        BoxWithConstraints(
+        val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+        // 直接复用全局自适应信息替代手机端昂贵的 BoxWithConstraints (SubcomposeLayout)，消除发现页冷启动额外子组合测量开销
+        val isWideDiscoverPane = homeAdaptive.isLargeScreenDevice &&
+            homeAdaptive.navigationMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME &&
+            screenWidthDp >= 680
+        Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
-        // 仅在平板版安装包且当前发现页容器自身宽度 >= 680dp（如平板竖屏独享整屏宽度）时才将日推与私人FM左右并排；
-        // 在平板横屏「发现+我的」双栏平铺（DUAL_PANE_HOME）下，发现页占左半屏，保持上下排布更舒展美观。
-        val isWideDiscoverPane = homeAdaptive.isLargeScreenDevice && maxWidth >= 680.dp
         val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             modifier = Modifier

@@ -108,8 +108,9 @@ fun LocalAndCloudMusicScreen(
     var hasPromptedRuntimeAudioPerm by remember { mutableStateOf(false) }
     var pendingTreeActionAfterPerm by remember { mutableStateOf<String?>(null) } // "music" or "lyric"
 
-    // 计算当前本地歌曲列表可见的曲目 ID 集合（供顶栏全选/取消全选同步读取）
-    val visibleLocalTrackIds = remember(
+    // 单次计算当前视图上下文筛选/排序结果（本地大曲库异步下沉 Dispatchers.Default），供顶栏全选与子页列表共享，彻底消除 2~3 倍重复主线程排序
+    val sharedDisplayedLocalTracks by produceState(
+        initialValue = emptyList<com.concept.music.data.model.LocalAudioTrack>(),
         localTracks,
         localDrillDown,
         localPrimaryTab,
@@ -118,28 +119,34 @@ fun LocalAndCloudMusicScreen(
         searchQuery
     ) {
         val showSongList = localDrillDown != null || localPrimaryTab == LocalPrimaryTab.ALL_SONGS
-        if (!showSongList) {
-            emptySet()
+        if (!showSongList || localTracks.isEmpty()) {
+            value = emptyList()
         } else {
-            val basePool = when (val d = localDrillDown) {
-                is LocalDrillDownTarget.Folder -> localTracks.filter { it.folderId == d.folderId }
-                is LocalDrillDownTarget.Artist -> localTracks.filter { t ->
-                    val list = t.artists.ifEmpty { LocalMusicQueryEngine.splitArtistNames(t.artist) }
-                    list.any { LocalMusicQueryEngine.normalizeArtistKey(it) == d.normalizedKey }
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val basePool = when (val d = localDrillDown) {
+                    is LocalDrillDownTarget.Folder -> localTracks.filter { it.folderId == d.folderId }
+                    is LocalDrillDownTarget.Artist -> localTracks.filter { t ->
+                        val list = t.artists.ifEmpty { LocalMusicQueryEngine.splitArtistNames(t.artist) }
+                        list.any { LocalMusicQueryEngine.normalizeArtistKey(it) == d.normalizedKey }
+                    }
+                    is LocalDrillDownTarget.Album -> localTracks.filter { t ->
+                        LocalMusicQueryEngine.normalizeAlbumKey(t.album) == d.normalizedKey
+                    }
+                    null -> localTracks
                 }
-                is LocalDrillDownTarget.Album -> localTracks.filter { t ->
-                    LocalMusicQueryEngine.normalizeAlbumKey(t.album) == d.normalizedKey
-                }
-                null -> localTracks
+                LocalMusicQueryEngine.filterAndSortTracks(
+                    tracks = basePool,
+                    folderId = null,
+                    qualityFilter = localQualityFilter,
+                    sortOption = localSortOption,
+                    searchQuery = searchQuery
+                )
             }
-            LocalMusicQueryEngine.filterAndSortTracks(
-                tracks = basePool,
-                folderId = null,
-                qualityFilter = localQualityFilter,
-                sortOption = localSortOption,
-                searchQuery = searchQuery
-            ).map { it.id }.toSet()
         }
+    }
+    val visibleLocalTrackIds = remember(sharedDisplayedLocalTracks) {
+        if (sharedDisplayedLocalTracks.isEmpty()) emptySet()
+        else sharedDisplayedLocalTracks.mapTo(HashSet(sharedDisplayedLocalTracks.size)) { it.id }
     }
 
     LaunchedEffect(visibleLocalTrackIds, localSelectionMode) {
@@ -631,6 +638,7 @@ fun LocalAndCloudMusicScreen(
                         LocalCloudDefaultTab.LOCAL -> {
                             LocalMusicTabContent(
                                 tracks = localTracks,
+                                precomputedDisplayedTracks = sharedDisplayedLocalTracks,
                                 folders = localFolders,
                                 lyricFolders = localLyricFolders,
                                 playlists = playlists,

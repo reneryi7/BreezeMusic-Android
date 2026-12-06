@@ -99,7 +99,7 @@ class MusicApiRepository(
     internal val playbackResultCache = ConcurrentHashMap<String, PlaybackResult>()
     internal val playbackResultCacheTimestamp = ConcurrentHashMap<String, Long>()
     internal val playbackCacheTtlMs = 20 * 60 * 1000L
-    internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(600)
+    internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(2500)
 
     // 记录每个电台与随心听的漫游偏移游标与已推去重池，确保每次刷新/换一批/继续漫游都获取 20 首全新曲目
     internal val fmChannelCursorMap = ConcurrentHashMap<String, AtomicInteger>()
@@ -111,10 +111,10 @@ class MusicApiRepository(
     internal val seenPersonalFmHashes = com.concept.music.util.BoundedLruSet<String>(600)
     internal val userTasteSeedsCache = java.util.concurrent.CopyOnWriteArrayList<Song>()
     internal val rankLatestVolMap = ConcurrentHashMap<String, Int>()
-    internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(1200)
-    internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(1200)
-    internal val albumCompanyCache = com.concept.music.util.BoundedLruCache<String, String>(1200)
-    internal val albumNameCache = com.concept.music.util.BoundedLruCache<String, String>(1200)
+    internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
+    internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
+    internal val albumCompanyCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
+    internal val albumNameCache = com.concept.music.util.BoundedLruCache<String, String>(3000)
     internal val collectedPlaylistMetaCache = com.concept.music.util.BoundedLruCache<String, Playlist>(400)
     internal val commentResolvedResourceCache = com.concept.music.util.BoundedLruCache<String, Pair<String, String>>(400)
 

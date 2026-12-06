@@ -23,41 +23,47 @@ object KugouSigner {
     private const val PUBLIC_KEY_SIMULATE_OAEP = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoW2+Ylo8ALePSQTP0xBFlFmEOHvBD9tS+s7DBlfKEu3RzzvZTaX1JtYbX4+AVUqj6ARz8IM+CKByqGFvbHN/W64XxNI+q7z36ajCL3VTJ2W5G9MCJitc6oGbire4NQfhaEq0nC+hxBWQvCbIFflA2ItrLUbSU7z1bHA/a+jlQm4OWvY+IKnTryOJTPuT1yNOVjbJ8wBLKy2DgQr9pPqWPmEQtGpR5IM9V8Kao6PaSdKYOWGbX3i2+RzIKhvZUxxtJwdVbqPlDPlW9h4/xIBc56Lgvr4aIl8nFtwbj4UJVUTFuGrs0tY9H/tXvZ22dUCKuGxW/gW7ZF+gXz6vHtYarQIDAQAB"
     private const val SIMULATE_AES_IV = "kugousecurity123"
     const val STANDARD_SALT = "OIlwieks28dk2k092lksi2UIkp"
-    val gson = GsonBuilder()
-        .disableHtmlEscaping()
-        .registerTypeAdapterFactory(object : com.google.gson.TypeAdapterFactory {
-            override fun <T : Any?> create(gson: com.google.gson.Gson, type: com.google.gson.reflect.TypeToken<T>): com.google.gson.TypeAdapter<T>? {
-                val rawType = type.rawType
-                val isSong = rawType == com.concept.music.data.model.Song::class.java
-                val isPlaylist = rawType == com.concept.music.data.model.Playlist::class.java
-                if (!isSong && !isPlaylist) return null
-                val delegate = gson.getDelegateAdapter(this, type)
-                return object : com.google.gson.TypeAdapter<T>() {
-                    override fun write(out: com.google.gson.stream.JsonWriter, value: T?) {
-                        delegate.write(out, value)
-                    }
+    val gson: com.google.gson.Gson by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        GsonBuilder()
+            .disableHtmlEscaping()
+            .registerTypeAdapterFactory(object : com.google.gson.TypeAdapterFactory {
+                override fun <T : Any?> create(gson: com.google.gson.Gson, type: com.google.gson.reflect.TypeToken<T>): com.google.gson.TypeAdapter<T>? {
+                    val rawType = type.rawType
+                    val isSong = rawType == com.concept.music.data.model.Song::class.java
+                    val isPlaylist = rawType == com.concept.music.data.model.Playlist::class.java
+                    if (!isSong && !isPlaylist) return null
+                    val delegate = gson.getDelegateAdapter(this, type)
+                    return object : com.google.gson.TypeAdapter<T>() {
+                        override fun write(out: com.google.gson.stream.JsonWriter, value: T?) {
+                            delegate.write(out, value)
+                        }
 
-                    @Suppress("UNCHECKED_CAST")
-                    override fun read(reader: com.google.gson.stream.JsonReader): T? {
-                        val parsed = delegate.read(reader) ?: return null
-                        return when (parsed) {
-                            is com.concept.music.data.model.Song -> parsed.sanitizeFromJson() as T
-                            is com.concept.music.data.model.Playlist -> parsed.sanitizeFromJson() as T
-                            else -> parsed
+                        @Suppress("UNCHECKED_CAST")
+                        override fun read(reader: com.google.gson.stream.JsonReader): T? {
+                            val parsed = delegate.read(reader) ?: return null
+                            return when (parsed) {
+                                is com.concept.music.data.model.Song -> parsed.sanitizeFromJson() as T
+                                is com.concept.music.data.model.Playlist -> parsed.sanitizeFromJson() as T
+                                else -> parsed
+                            }
                         }
                     }
                 }
-            }
-        })
-        .create()
+            })
+            .create()
+    }
     private val HEX_CHARS = charArrayOf(
         '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
     )
     private val ANDROID_SALT_BYTES = ANDROID_SALT.toByteArray(Charsets.UTF_8)
     private val WEB_SALT_BYTES = WEB_SALT.toByteArray(Charsets.UTF_8)
     private val STANDARD_SALT_BYTES = STANDARD_SALT.toByteArray(Charsets.UTF_8)
-    private val SIMULATE_AES_IV_SPEC = IvParameterSpec(SIMULATE_AES_IV.toByteArray(Charsets.UTF_8))
-    private val sharedSecureRandom = SecureRandom()
+    private val SIMULATE_AES_IV_SPEC by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        IvParameterSpec(SIMULATE_AES_IV.toByteArray(Charsets.UTF_8))
+    }
+    private val sharedSecureRandom: SecureRandom by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SecureRandom()
+    }
     private val md5ThreadLocal: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
         MessageDigest.getInstance("MD5")
     }
@@ -76,12 +82,14 @@ object KugouSigner {
         KeyFactory.getInstance("RSA")
             .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(PUBLIC_KEY_SIMULATE_OAEP)))
     }
-    private val simulateOaepSpec = javax.crypto.spec.OAEPParameterSpec(
-        "SHA-256",
-        "MGF1",
-        java.security.spec.MGF1ParameterSpec.SHA256,
-        javax.crypto.spec.PSource.PSpecified.DEFAULT
-    )
+    private val simulateOaepSpec by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        javax.crypto.spec.OAEPParameterSpec(
+            "SHA-256",
+            "MGF1",
+            java.security.spec.MGF1ParameterSpec.SHA256,
+            javax.crypto.spec.PSource.PSpecified.DEFAULT
+        )
+    }
 
     private fun borrowMd5(): MessageDigest = md5ThreadLocal.get()!!.apply { reset() }
 

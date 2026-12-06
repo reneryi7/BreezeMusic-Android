@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -26,8 +27,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.ui.theme.ConceptCyanAccent
@@ -433,8 +436,11 @@ private fun BottomNavInteractiveContent(
                     Text(
                         text = screen.title,
                         color = textColor,
-                        fontSize = if (isSelected) 13.5.sp else 13.sp,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        style = androidx.compose.material3.LocalTextStyle.current.copy(
+                            textMotion = TextMotion.Animated
+                        )
                     )
                 }
             }
@@ -456,82 +462,91 @@ private fun DiscoverDualStateIcon(
     val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF647896)
     val activePrimary = ConceptPrimary
     val activeSecondary = ConceptCyanAccent
-    val needlePath = remember { Path() }
 
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val center = Offset(w / 2f, h / 2f)
-        val radius = w * 0.36f
-        val p = progressState.value.coerceIn(0f, 1f)
-
-        // 1. 选中态外围环绕圆润椭圆星环
-        if (p > 0.02f) {
-            rotate(degrees = -26f + 12f * p, pivot = center) {
-                drawOval(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            activeSecondary.copy(alpha = 0.85f * p),
-                            activePrimary.copy(alpha = 0.35f * p),
-                            activeSecondary.copy(alpha = 0.85f * p)
-                        )
-                    ),
-                    topLeft = Offset(w * 0.05f, h * 0.34f),
-                    size = Size(w * 0.90f, h * 0.32f),
-                    style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
+    // 使用 drawWithCache 预缓存不可变基准星芒 Path 与基础 Stroke/Brush，缩放通过 Canvas 矩阵完成，0 SW Path Mask 失效
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val center = Offset(w / 2f, h / 2f)
+            val radius = w * 0.36f
+            val baseLen = radius * 0.62f
+            val baseWaist = radius * 0.27f
+            val cachedStarPath = Path().apply {
+                moveTo(center.x, center.y - baseLen)
+                quadraticBezierTo(center.x + baseWaist, center.y - baseWaist, center.x + baseLen, center.y)
+                quadraticBezierTo(center.x + baseWaist, center.y + baseWaist, center.x, center.y + baseLen)
+                quadraticBezierTo(center.x - baseWaist, center.y + baseWaist, center.x - baseLen, center.y)
+                quadraticBezierTo(center.x - baseWaist, center.y - baseWaist, center.x, center.y - baseLen)
+                close()
+            }
+            val orbitStroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
+            val ringStroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            val orbitBrush = Brush.horizontalGradient(
+                listOf(
+                    activeSecondary.copy(alpha = 0.85f),
+                    activePrimary.copy(alpha = 0.35f),
+                    activeSecondary.copy(alpha = 0.85f)
                 )
+            )
+            val planetBrush = Brush.linearGradient(
+                colors = listOf(activePrimary, activeSecondary.copy(alpha = 0.92f)),
+                start = Offset(center.x - radius, center.y - radius),
+                end = Offset(center.x + radius, center.y + radius)
+            )
+            val dotMaxRadius = 2.4.dp.toPx()
+
+            onDrawBehind {
+                val p = progressState.value.coerceIn(0f, 1f)
+
+                if (p > 0.02f) {
+                    rotate(degrees = -26f + 12f * p, pivot = center) {
+                        drawOval(
+                            brush = orbitBrush,
+                            alpha = p,
+                            topLeft = Offset(w * 0.05f, h * 0.34f),
+                            size = Size(w * 0.90f, h * 0.32f),
+                            style = orbitStroke
+                        )
+                    }
+                }
+
+                if (p > 0.05f) {
+                    drawCircle(
+                        brush = planetBrush,
+                        alpha = p,
+                        radius = radius * (0.88f + 0.12f * p),
+                        center = center
+                    )
+                }
+
+                if (p < 0.98f) {
+                    drawCircle(
+                        color = inactiveColor.copy(alpha = 1f - p * 0.85f),
+                        radius = radius,
+                        center = center,
+                        style = ringStroke
+                    )
+                }
+
+                rotate(degrees = 45f * p, pivot = center) {
+                    val needleScale = 0.93f + 0.10f * p
+                    scale(scaleX = needleScale, scaleY = needleScale, pivot = center) {
+                        val needleColor = if (p > 0.5f) Color.White else inactiveColor
+                        drawPath(path = cachedStarPath, color = needleColor)
+                    }
+                }
+
+                if (p > 0.1f) {
+                    drawCircle(
+                        color = activeSecondary.copy(alpha = p),
+                        radius = dotMaxRadius * p,
+                        center = Offset(w * 0.83f, h * 0.20f)
+                    )
+                }
             }
         }
-
-        // 2. 主星球球体：从圆润线框平滑过渡为饱满渐变实心球
-        if (p > 0.05f) {
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        activePrimary.copy(alpha = p),
-                        activeSecondary.copy(alpha = 0.92f * p)
-                    ),
-                    start = Offset(center.x - radius, center.y - radius),
-                    end = Offset(center.x + radius, center.y + radius)
-                ),
-                radius = radius * (0.88f + 0.12f * p),
-                center = center
-            )
-        }
-
-        if (p < 0.98f) {
-            drawCircle(
-                color = inactiveColor.copy(alpha = 1f - p * 0.85f),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-            )
-        }
-
-        // 3. 中心探针/星芒：随选中态旋转 45 度并切换为饱满纯白圆润星核（复用 Path 零分配）
-        rotate(degrees = 45f * p, pivot = center) {
-            val needleColor = if (p > 0.5f) Color.White else inactiveColor
-            needlePath.reset()
-            val len = radius * (0.58f + 0.06f * p)
-            val waist = radius * (0.24f + 0.06f * p)
-            needlePath.moveTo(center.x, center.y - len)
-            needlePath.quadraticBezierTo(center.x + waist, center.y - waist, center.x + len, center.y)
-            needlePath.quadraticBezierTo(center.x + waist, center.y + waist, center.x, center.y + len)
-            needlePath.quadraticBezierTo(center.x - waist, center.y + waist, center.x - len, center.y)
-            needlePath.quadraticBezierTo(center.x - waist, center.y - waist, center.x, center.y - len)
-            needlePath.close()
-            drawPath(path = needlePath, color = needleColor)
-        }
-
-        // 4. 选中态右上角跃动小音律圆点
-        if (p > 0.1f) {
-            drawCircle(
-                color = activeSecondary.copy(alpha = p),
-                radius = 2.4.dp.toPx() * p,
-                center = Offset(w * 0.83f, h * 0.20f)
-            )
-        }
-    }
+    )
 }
 
 /**

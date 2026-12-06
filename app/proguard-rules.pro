@@ -27,6 +27,9 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
 
+# Keep Media3 FFmpeg audio extension renderer instantiated via reflection by DefaultRenderersFactory
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+
 # Strip debug/verbose/info logs in release builds to prevent leaking user IDs, tokens, or playback traces
 -assumenosideeffects class android.util.Log {
     public static int v(...);

@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,6 +138,28 @@ internal fun DrawScope.drawContinuousPlayPauseMorph(
     fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     // 左半路径：从三角左半梯形平滑过渡到左暂停竖条
+    // 稳态暂停图标零 Path 硬件直绘（覆盖 99% 稳态帧，避免每帧新建 2 个 Path 触发 SW Path Mask 光栅化）
+    if (p >= 0.99f) {
+        val pad = min(w, h) * 0.055f
+        val barW = (w * 0.24f) + pad * 2f
+        val barH = (h * 0.72f) + pad * 2f
+        val topY = h * 0.14f - pad
+        val cr = CornerRadius(barW * 0.36f, barW * 0.36f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.18f - pad, topY),
+            size = Size(barW, barH),
+            cornerRadius = cr
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.58f - pad, topY),
+            size = Size(barW, barH),
+            cornerRadius = cr
+        )
+        return
+    }
+
     val lTopLeftX = lerpF(w * 0.19f, w * 0.18f, p)
     val lTopLeftY = lerpF(h * 0.14f, h * 0.14f, p)
     val lTopRightX = lerpF(w * 0.53f, w * 0.42f, p)
@@ -198,27 +221,28 @@ internal fun PlumpHeartCanvasIcon(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.50f, h * 0.85f)
-            cubicTo(w * 0.10f, h * 0.60f, w * 0.06f, h * 0.25f, w * 0.28f, h * 0.16f)
-            cubicTo(w * 0.42f, h * 0.10f, w * 0.50f, h * 0.22f, w * 0.50f, h * 0.28f)
-            cubicTo(w * 0.50f, h * 0.22f, w * 0.58f, h * 0.10f, w * 0.72f, h * 0.16f)
-            cubicTo(w * 0.94f, h * 0.25f, w * 0.90f, h * 0.60f, w * 0.50f, h * 0.85f)
-            close()
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                moveTo(w * 0.50f, h * 0.85f)
+                cubicTo(w * 0.10f, h * 0.60f, w * 0.06f, h * 0.25f, w * 0.28f, h * 0.16f)
+                cubicTo(w * 0.42f, h * 0.10f, w * 0.50f, h * 0.22f, w * 0.50f, h * 0.28f)
+                cubicTo(w * 0.50f, h * 0.22f, w * 0.58f, h * 0.10f, w * 0.72f, h * 0.16f)
+                cubicTo(w * 0.94f, h * 0.25f, w * 0.90f, h * 0.60f, w * 0.50f, h * 0.85f)
+                close()
+            }
+            val outlineStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            onDrawBehind {
+                if (isFavorite) {
+                    drawPath(path = path, color = color)
+                } else {
+                    drawPath(path = path, color = color, style = outlineStroke)
+                }
+            }
         }
-        if (isFavorite) {
-            drawPath(path = path, color = color)
-        } else {
-            drawPath(
-                path = path,
-                color = color,
-                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
-    }
+    )
 }
 
 @Composable

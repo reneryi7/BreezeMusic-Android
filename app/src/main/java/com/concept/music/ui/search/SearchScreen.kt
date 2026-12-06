@@ -73,6 +73,7 @@ fun SearchScreen(
     val searchHistory by viewModel.searchHistory.collectAsState()
     val hotKeywords by viewModel.hotKeywords.collectAsState()
     LaunchedEffect(Unit) {
+        viewModel.ensureInitialized()
         if (hotKeywords.isEmpty()) {
             viewModel.loadHotKeywords()
         }
@@ -125,15 +126,30 @@ fun SearchScreen(
 
     var edgeDragStartX by remember { mutableFloatStateOf(-1f) }
 
-    val shouldLoadMore by remember(activeListState) {
+    // 高提前量无感分页触发器：单曲栏在距底 16 首（或过半）时即提前消费/拉取下一页，
+    // 配合 ViewModel 后台双页预取缓冲池，高速下滑浏览彻底告别“滑到底卡住等转圈”
+    val shouldLoadMore by remember(activeListState, selectedTab) {
         derivedStateOf {
-            val totalItems = activeListState.layoutInfo.totalItemsCount
-            val lastVisibleIndex = activeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems > 0 && lastVisibleIndex >= totalItems - 4
+            val layoutInfo = activeListState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (totalItems <= 0) return@derivedStateOf false
+            val prefetchMargin = when (selectedTab) {
+                SearchTab.SONG -> 16
+                else -> 8
+            }
+            val triggerIndex = (totalItems - prefetchMargin).coerceAtLeast(totalItems / 2)
+            lastVisibleIndex >= triggerIndex
         }
     }
 
-    LaunchedEffect(shouldLoadMore, hasMore, loadingMore, loading, selectedTab) {
+    LaunchedEffect(selectedTab, hasMore, songResults.size) {
+        if (selectedTab == SearchTab.SONG && hasMore && songResults.isNotEmpty()) {
+            viewModel.ensureNextSongPagePrefetched()
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore, hasMore, loadingMore, loading, selectedTab, songResults.size) {
         if (shouldLoadMore && hasMore && !loadingMore && !loading && selectedTab != SearchTab.COMPLEX) {
             viewModel.loadMore()
         }
@@ -414,13 +430,17 @@ fun SearchScreen(
                                 }
                                 SearchTab.SONG -> {
                                     val effectiveGroups = remember(songTabGroups, songResults) {
-                                        songTabGroups.ifEmpty { songResults.map { SearchSongVersionGroup(primary = it, versions = emptyList()) } }
+                                        val raw = songTabGroups.ifEmpty {
+                                            songResults.map { SearchSongVersionGroup(primary = it, versions = emptyList()) }
+                                        }
+                                        raw.distinctBy { "${it.primary.id}_${it.primary.hash}" }
                                     }
                                     if (effectiveGroups.isEmpty()) {
                                         EmptySearchState(message = "未找到“$displayKw”的相关单曲")
                                     } else {
                                         val searchScope = rememberCoroutineScope()
                                         val latestSongResults by rememberUpdatedState(songResults)
+                                        val latestSongResultsProvider = remember { { latestSongResults } }
                                         val showSongSearchScrollTop by remember(effectiveGroups.size) {
                                             derivedStateOf {
                                                 songListState.firstVisibleItemIndex > 2 ||
@@ -455,7 +475,7 @@ fun SearchScreen(
                                                                         isExpanded = gKey in expandedVersionSongKeys,
                                                                         onToggleExpand = { viewModel.toggleSongVersionsExpanded(gKey) },
                                                                         currentSong = currentSong,
-                                                                        allContextSongs = latestSongResults,
+                                                                        allContextSongsProvider = latestSongResultsProvider,
                                                                         highlightKeyword = displayKw,
                                                                         onSongClick = onSongClick,
                                                                         onSongMoreClick = onSongMoreClick
@@ -468,7 +488,7 @@ fun SearchScreen(
                                                 } else {
                                                     itemsIndexed(
                                                         items = effectiveGroups,
-                                                        key = { idx, g -> "search_song_${g.primary.id}_${g.primary.hash}_$idx" },
+                                                        key = { _, g -> "search_song_${g.primary.id}_${g.primary.hash}" },
                                                         contentType = { _, _ -> "song_group_row" }
                                                     ) { index, group ->
                                                         val gKey = viewModel.songGroupKey(group.primary)
@@ -478,7 +498,7 @@ fun SearchScreen(
                                                             isExpanded = gKey in expandedVersionSongKeys,
                                                             onToggleExpand = { viewModel.toggleSongVersionsExpanded(gKey) },
                                                             currentSong = currentSong,
-                                                            allContextSongs = latestSongResults,
+                                                            allContextSongsProvider = latestSongResultsProvider,
                                                             highlightKeyword = displayKw,
                                                             onSongClick = onSongClick,
                                                             onSongMoreClick = onSongMoreClick
@@ -486,12 +506,23 @@ fun SearchScreen(
                                                     }
                                                 }
                                                 if (loadingMore) {
-                                                    item {
-                                                        Box(
-                                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                                            contentAlignment = Alignment.Center
+                                                    item(key = "search_song_loading_footer", contentType = "loading_footer") {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                                            horizontalArrangement = Arrangement.Center,
+                                                            verticalAlignment = Alignment.CenterVertically
                                                         ) {
-                                                            CircularProgressIndicator(color = ConceptPrimary, modifier = Modifier.size(24.dp))
+                                                            CircularProgressIndicator(
+                                                                color = ConceptPrimary,
+                                                                strokeWidth = 2.2.dp,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                text = "正在加载更多单曲...",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
                                                         }
                                                     }
                                                 }

@@ -359,7 +359,10 @@ object BreezeWidgetManager {
         clearLyrics: Boolean = false
     ) {
         val appCtx = context.applicationContext
-        ensureSnapshotLoaded(appCtx)
+        val hasWidgets = hasAnyActiveWidgets(appCtx)
+        if (hasWidgets) {
+            ensureSnapshotLoaded(appCtx)
+        }
         val prev = cachedSnapshot
         val next = if (song == null) {
             BreezeWidgetPlaybackSnapshot(
@@ -391,7 +394,8 @@ object BreezeWidgetManager {
         }
         if (next == prev) return
         cachedSnapshot = next
-        persistSnapshot(appCtx, next)
+        if (!hasWidgets) return
+        scope.launch { persistSnapshot(appCtx, next) }
         scheduleRefreshAll(appCtx, debounceMs = 40L)
     }
 
@@ -407,7 +411,10 @@ object BreezeWidgetManager {
         playMode: PlayMode? = null
     ) {
         val appCtx = context.applicationContext
-        ensureSnapshotLoaded(appCtx)
+        val hasWidgets = hasAnyActiveWidgets(appCtx)
+        if (hasWidgets) {
+            ensureSnapshotLoaded(appCtx)
+        }
         val prev = cachedSnapshot
         val next = prev.copy(
             title = songTitle?.let { it.ifBlank { BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_TITLE } } ?: prev.title,
@@ -429,11 +436,12 @@ object BreezeWidgetManager {
             (next.prevLyric != prev.prevLyric || next.currentLyric != prev.currentLyric || next.nextLyric != prev.nextLyric)
 
         cachedSnapshot = next
+        if (!hasWidgets) return
         if (onlyLyricsChanged) {
             // 句间歌词高频滚动仅更新内存快照并执行轻量局部推送，免除每 2~3 秒全量重写 SharedPreferences XML 的磁盘 IO
             pushPartialLyricTransition(appCtx, next)
         } else {
-            persistSnapshot(appCtx, next)
+            scope.launch { persistSnapshot(appCtx, next) }
             scheduleRefreshAll(appCtx, debounceMs = 60L)
         }
     }

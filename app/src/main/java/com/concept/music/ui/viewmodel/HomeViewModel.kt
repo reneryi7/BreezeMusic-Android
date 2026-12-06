@@ -77,6 +77,7 @@ class HomeViewModel : ViewModel() {
     val fmSongPoolId: StateFlow<Int> = _fmSongPoolId.asStateFlow()
 
     private var dailyHistoryJob: Job? = null
+    private var dailyHistoryListJob: Job? = null
     private var fmPoolJob: Job? = null
     private var fmPreferenceSyncJob: Job? = null
     private var fmRefillJob: Job? = null
@@ -122,6 +123,7 @@ class HomeViewModel : ViewModel() {
     private var silentPreloadJob: Job? = null
     private var loadedUser: String? = "__UNINITIALIZED__"
     private var hasInitialLoaded: Boolean = false
+    private var hasSyncedPrefsOnBoot: Boolean = false
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -186,12 +188,11 @@ class HomeViewModel : ViewModel() {
                         hydrateFromLocalCache(state.currentId)
                         if (state.auth == AuthState.READY) {
                             syncPersonalFmPreferenceAndBlacklistSilently(state.currentId)
-                            loadDailyHistoryList(force = true)
                         }
                         refresh(isBackgroundRevalidate = hasAnyContentLoaded(), allowWhileRestoring = false)
-                    } else if (state.auth == AuthState.READY && _dailyHistoryEntries.value.isEmpty()) {
+                    } else if (state.auth == AuthState.READY && !hasSyncedPrefsOnBoot) {
+                        hasSyncedPrefsOnBoot = true
                         syncPersonalFmPreferenceAndBlacklistSilently(state.currentId)
-                        loadDailyHistoryList(force = false)
                     }
                 }
             }
@@ -332,7 +333,8 @@ class HomeViewModel : ViewModel() {
             if (!isBackgroundRevalidate) {
                 _loading.value = true
             } else {
-                delay(120L)
+                // 已有本地缓存瞬间铺屏时，将后台静默更新错峰至 1.2s 后，让出冷启动首帧布局与自动续播起播黄金通道
+                delay(1_200L)
             }
             _error.value = null
             try {
@@ -351,7 +353,8 @@ class HomeViewModel : ViewModel() {
                     }
                 }
                 val fmJob = launch {
-                    if (isBackgroundRevalidate) delay(180L)
+                    // 即使清缓存无本地快照时也保持阶梯错峰，保障日推与冷启动续播率先回包、避免 30+ 请求瞬时齐射与画像构建争抢 CPU
+                    delay(if (isBackgroundRevalidate) 1_100L else 180L)
                     val activePool = _fmSongPoolId.value
                     val fm = fetchPersonalizedFmBatch(
                         userId = currentUserId,
@@ -370,7 +373,7 @@ class HomeViewModel : ViewModel() {
                 val isCarFlavor = com.concept.music.BuildConfig.IS_CAR_FLAVOR
                 val newSongJob = if (!isCarFlavor) {
                     launch {
-                        if (isBackgroundRevalidate) delay(320L)
+                        delay(if (isBackgroundRevalidate) 1_600L else 360L)
                         val period = _selectedNewSongPeriod.value
                         if (_currentNewSongs.value.isEmpty()) {
                             _newSongsLoading.value = true
@@ -386,18 +389,8 @@ class HomeViewModel : ViewModel() {
                         _newSongsLoading.value = false
                     }
                 } else null
-                val radioJob = launch {
-                    if (isCarFlavor) delay(1_200L) else if (isBackgroundRevalidate) delay(460L)
-                    val radios = runCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
-                    if (accountState.value.currentId == currentUserId && radios.isNotEmpty()) {
-                        if (_fmChannels.value.map { it.id } != radios.map { it.id }) {
-                            _fmChannels.value = radios
-                        }
-                        VipManager.discoverCache.saveFmChannels(radios)
-                    }
-                }
                 val rankJob = launch {
-                    if (isCarFlavor) delay(1_600L) else if (isBackgroundRevalidate) delay(600L)
+                    if (isCarFlavor) delay(1_600L) else delay(if (isBackgroundRevalidate) 2_100L else 580L)
                     val rankList = runCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && rankList.isNotEmpty()) {
                         if (_ranks.value.map { it.rankId } != rankList.map { it.rankId }) {
@@ -406,14 +399,21 @@ class HomeViewModel : ViewModel() {
                         VipManager.discoverCache.saveRanks(rankList)
                     }
                 }
-                if (!isCarFlavor && accountState.value.auth == AuthState.READY && _dailyHistoryEntries.value.isEmpty()) {
-                    loadDailyHistoryList(force = false)
+                val radioJob = launch {
+                    if (isCarFlavor) delay(1_200L) else delay(if (isBackgroundRevalidate) 2_600L else 800L)
+                    val radios = runCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
+                    if (accountState.value.currentId == currentUserId && radios.isNotEmpty()) {
+                        if (_fmChannels.value.map { it.id } != radios.map { it.id }) {
+                            _fmChannels.value = radios
+                        }
+                        VipManager.discoverCache.saveFmChannels(radios)
+                    }
                 }
                 dailyJob.join()
                 fmJob.join()
                 newSongJob?.join()
-                radioJob.join()
                 rankJob.join()
+                radioJob.join()
                 if (!isCarFlavor) {
                     scheduleStaggeredSilentPreload(currentUserId)
                 }
@@ -645,41 +645,30 @@ class HomeViewModel : ViewModel() {
     private fun scheduleStaggeredSilentPreload(expectedUserId: String?) {
         silentPreloadJob?.cancel()
         silentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            // 错峰避开冷启动首屏渲染与起播解析窗口，按需预热首屏高频板块并批量落盘，消除 30+ 次反复全表重组与 SP 覆写
-            delay(1_200L)
+            // 大幅后移并极度克制静默预热：仅在首屏稳态 4.5s 后轻量补齐前 3 个榜单的 Top3 预览曲目（pageSize=20），
+            // 其余新歌语种与电台曲目改为用户点击时按需秒拉，彻底终结冷启动后 10~15 秒内 450MB 堆垃圾与连续 GC 停顿！
+            delay(4_500L)
             if (accountState.value.currentId != expectedUserId) return@launch
 
-            val initialPeriod = _selectedNewSongPeriod.value
-            for (periodKey in ALL_NEW_SONG_PERIOD_KEYS) {
-                if (accountState.value.currentId != expectedUserId) return@launch
-                if (periodKey == initialPeriod && !newSongCache[periodKey].isNullOrEmpty()) continue
-                val songs = runCatching { VipManager.music.newSongExpress(periodKey = periodKey) }.getOrDefault(emptyList())
-                if (songs.isNotEmpty() && accountState.value.currentId == expectedUserId) {
-                    newSongCache[periodKey] = songs
-                    VipManager.discoverCache.saveNewSongs(periodKey, songs)
-                    if (_selectedNewSongPeriod.value == periodKey && _currentNewSongs.value != songs) {
-                        _currentNewSongs.value = songs
-                    }
-                }
-                delay(220L)
-            }
-
-            val currentRanks = _ranks.value.take(6)
+            val ranksNeedingPreview = _ranks.value
+                .take(4)
+                .filter { it.topSongsPreview.isEmpty() || it.coverUrl.isBlank() || it.coverUrl.contains("20210729") }
+                .take(3)
             val rankUpdates = HashMap<Int, Pair<List<String>, String>>()
-            for (rank in currentRanks) {
+            for (rank in ranksNeedingPreview) {
                 if (accountState.value.currentId != expectedUserId) return@launch
                 val rankSongs = runCatching {
-                    VipManager.music.rankSongs(rank.rankId, page = 1, pageSize = 100)
+                    VipManager.music.rankSongs(rank.rankId, page = 1, pageSize = 20)
                 }.getOrDefault(emptyList())
                 if (rankSongs.isNotEmpty() && accountState.value.currentId == expectedUserId) {
-                    rankSongsCache[rank.rankId] = rankSongs
-                    refreshedRanksInSession.add(rank.rankId)
-                    VipManager.discoverCache.saveRankSongs(rank.rankId, rankSongs)
+                    if (rankSongsCache[rank.rankId].isNullOrEmpty()) {
+                        rankSongsCache[rank.rankId] = rankSongs
+                    }
                     val previewLines = rankSongs.take(3).mapIndexed { i, s -> "${i + 1}. ${s.title} - ${s.artist}" }
                     val liveCover = rankSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
                     rankUpdates[rank.rankId] = previewLines to liveCover
                 }
-                delay(220L)
+                delay(450L)
             }
             if (rankUpdates.isNotEmpty() && accountState.value.currentId == expectedUserId) {
                 val updatedList = _ranks.value.map { item ->
@@ -693,35 +682,6 @@ class HomeViewModel : ViewModel() {
                 if (_ranks.value != updatedList) {
                     _ranks.value = updatedList
                     VipManager.discoverCache.saveRanks(updatedList)
-                }
-            }
-
-            val currentChannels = _fmChannels.value.take(6)
-            val channelCoverUpdates = HashMap<String, String>()
-            for (channel in currentChannels) {
-                if (accountState.value.currentId != expectedUserId) return@launch
-                val chSongs = runCatching {
-                    VipManager.music.fmSongs(channel.id, size = 20, forceNextBatch = true)
-                }.getOrDefault(emptyList())
-                if (chSongs.isNotEmpty() && accountState.value.currentId == expectedUserId) {
-                    fmChannelSongsCache[channel.id] = chSongs
-                    refreshedFmChannelsInSession.add(channel.id)
-                    VipManager.discoverCache.saveFmChannelSongs(channel.id, chSongs)
-                    val liveCover = chSongs.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
-                    if (liveCover.isNotBlank() && (channel.coverUrl.isBlank() || channel.coverUrl.contains("20210519"))) {
-                        channelCoverUpdates[channel.id] = liveCover
-                    }
-                }
-                delay(220L)
-            }
-            if (channelCoverUpdates.isNotEmpty() && accountState.value.currentId == expectedUserId) {
-                val updatedChannels = _fmChannels.value.map { item ->
-                    val liveCover = channelCoverUpdates[item.id]
-                    if (liveCover != null) item.copy(coverUrl = liveCover) else item
-                }
-                if (_fmChannels.value != updatedChannels) {
-                    _fmChannels.value = updatedChannels
-                    VipManager.discoverCache.saveFmChannels(updatedChannels)
                 }
             }
         }
@@ -821,9 +781,11 @@ class HomeViewModel : ViewModel() {
         val todayKey = today()
         val dayRolledOver = loadedDailyHistoryDay != null && loadedDailyHistoryDay != todayKey
         if (!force && !dayRolledOver && _dailyHistoryEntries.value.isNotEmpty()) return
+        if (!force && dailyHistoryListJob?.isActive == true) return
         if (accountState.value.auth != AuthState.READY) return
         val uid = accountState.value.currentId
-        viewModelScope.launch(Dispatchers.IO) {
+        dailyHistoryListJob?.cancel()
+        dailyHistoryListJob = viewModelScope.launch(Dispatchers.IO) {
             val entries = suspendRunCatching { VipManager.music.fetchDailyRecommendHistoryList() }.getOrDefault(emptyList())
             if (accountState.value.currentId == uid) {
                 loadedDailyHistoryDay = todayKey

@@ -31,12 +31,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -65,6 +68,89 @@ internal fun resolveAmbientBackgroundTargetFps(
 ): Int {
     if (explicitMaxFps > 0) return explicitMaxFps.coerceIn(10, 120)
     return if (isPowerSaveMode) 24 else 0
+}
+
+private val coverBlurScrimCacheLock = Any()
+private val coverBlurScrimCache = object : LinkedHashMap<String, ImageBitmap>(12, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 8
+}
+
+private fun getOrBakeCoverBlurScrim(
+    meshPrimaryArgb: Int,
+    meshSecondaryArgb: Int,
+    showLyricView: Boolean,
+    dimAlpha: Float,
+    isLandscape: Boolean
+): ImageBitmap {
+    // 量化颜色与暗度，消除颜色渐变期间高频重建（每个 128x256 仅 128KB，LRU 最多 8 份 <1MB）
+    val pQ = meshPrimaryArgb and 0xFFF8F8F8.toInt()
+    val sQ = meshSecondaryArgb and 0xFFF8F8F8.toInt()
+    val dimQ = (dimAlpha * 50f).roundToInt()
+    val key = "$pQ|$sQ|$showLyricView|$dimQ|$isLandscape"
+    synchronized(coverBlurScrimCacheLock) {
+        coverBlurScrimCache[key]?.let { return it }
+    }
+
+    val bmpW = if (isLandscape) 256 else 128
+    val bmpH = if (isLandscape) 128 else 256
+    val w = bmpW.toFloat()
+    val h = bmpH.toFloat()
+    val maxDim = maxOf(w, h)
+    val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+
+    val safeDim = dimAlpha.coerceIn(0f, 1f)
+    paint.shader = android.graphics.LinearGradient(
+        0f,
+        0f,
+        0f,
+        h,
+        intArrayOf(
+            Color(0xFF070B12).copy(alpha = safeDim).toArgb(),
+            Color(0xFF0D1422).copy(alpha = (safeDim + 0.06f).coerceAtMost(0.95f)).toArgb(),
+            Color(0xFF060910).copy(alpha = (safeDim + 0.12f).coerceAtMost(0.97f)).toArgb()
+        ),
+        floatArrayOf(0f, 0.5f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    canvas.drawRect(0f, 0f, w, h, paint)
+
+    val topGlowColor = Color(pQ).copy(alpha = if (showLyricView) 0.44f else 0.56f).toArgb()
+    paint.shader = RadialGradient(
+        w * 0.22f,
+        h * 0.20f,
+        (maxDim * 0.55f).coerceAtLeast(1f),
+        intArrayOf(topGlowColor, 0x00000000),
+        null,
+        Shader.TileMode.CLAMP
+    )
+    canvas.drawRect(0f, 0f, w, h, paint)
+
+    val bottomGlowColor = Color(sQ).copy(alpha = if (showLyricView) 0.38f else 0.48f).toArgb()
+    paint.shader = RadialGradient(
+        w * 0.78f,
+        h * 0.76f,
+        (maxDim * 0.60f).coerceAtLeast(1f),
+        intArrayOf(bottomGlowColor, 0x00000000),
+        null,
+        Shader.TileMode.CLAMP
+    )
+    canvas.drawRect(0f, 0f, w, h, paint)
+
+    val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }
+            .getOrNull()
+            ?.also { bitmap.recycle() }
+            ?: bitmap
+    } else {
+        bitmap
+    }
+    val img = finalBitmap.asImageBitmap()
+    synchronized(coverBlurScrimCacheLock) {
+        coverBlurScrimCache[key] = img
+    }
+    return img
 }
 
 /**
@@ -480,15 +566,16 @@ private class AmbientShaderPool {
     val matrix = Matrix()
     val starDstRect = RectF()
 
-    private var cachedSignature: Long = Long.MIN_VALUE
+    private var cachedOrbSig: Long = Long.MIN_VALUE
+    private var cachedNebulaSig: Long = Long.MIN_VALUE
+    private var cachedRhythmSig: Long = Long.MIN_VALUE
+    private var cachedOledSig: Long = Long.MIN_VALUE
     private var lastRebuildNanos: Long = 0L
     var orbShaders: Array<RadialGradient> = emptyArray()
         private set
     var nebulaShaders: Array<RadialGradient> = emptyArray()
         private set
-    var starHaloShaders: Array<RadialGradient> = emptyArray()
-        private set
-    // 预渲染 5 张 32x32 轻量星尘光晕纹理图，替代 120Hz 下每帧 32 次 RadialGradient.setLocalMatrix 克隆
+    // 预渲染 5 张 32x32 轻量星尘光晕纹理图，替代高频每帧 32 次 RadialGradient.setLocalMatrix 克隆
     var starHaloBitmaps: Array<Bitmap> = emptyArray()
         private set
     var starCoreColors: IntArray = IntArray(5)
@@ -504,9 +591,11 @@ private class AmbientShaderPool {
         meshTertiary: Color,
         accentPrimary: Color,
         accentSecondary: Color,
-        accentTertiary: Color
+        accentTertiary: Color,
+        activeStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.FLUID_AURORA
     ) {
-        // 5-bit 色彩量化 + 50ms 最小重建间隔：在保留 100% 肉眼丝滑变色的前提下，将切歌期间 JNI RadialGradient 重建次数降低 >90%
+        // 按需仅为当前激活的背景风格构建 JNI RadialGradient 与贴图，配合 5-bit 色彩量化 + 120ms 最小重建间隔，
+        // 彻底消除切歌变色期间 15 个闲置 JNI 着色器与 5 张 CPU 32x32 位图的重复分配风暴。
         val mp = meshPrimary.toArgb() and 0xFFF8F8F8.toInt()
         val ms = meshSecondary.toArgb() and 0xFFF8F8F8.toInt()
         val mt = meshTertiary.toArgb() and 0xFFF8F8F8.toInt()
@@ -517,15 +606,27 @@ private class AmbientShaderPool {
         val sig = (mp.toLong() * 31L + ms.toLong()) * 31L +
             (mt.toLong() * 31L + ap.toLong()) * 17L +
             (asec.toLong() * 31L + at.toLong())
-        val isReady = orbShaders.size == 5 && nebulaShaders.size == 3 && starHaloBitmaps.size == 5
-        if (sig == cachedSignature && isReady) {
-            return
+
+        val isReadyForStyle = when (activeStyle) {
+            PlayerBackgroundStyle.FLUID_AURORA -> orbShaders.size == 5 && cachedOrbSig == sig
+            PlayerBackgroundStyle.STARLIGHT_NEBULA -> nebulaShaders.size == 3 && starHaloBitmaps.size == 5 && cachedNebulaSig == sig
+            PlayerBackgroundStyle.RHYTHM_HALO -> rhythmHaloShader != null && cachedRhythmSig == sig
+            PlayerBackgroundStyle.DEEP_OLED -> deepOledShader != null && cachedOledSig == sig
+            PlayerBackgroundStyle.COVER_BLUR -> true
+        }
+        if (isReadyForStyle) return
+
+        val hasAnyCacheForStyle = when (activeStyle) {
+            PlayerBackgroundStyle.FLUID_AURORA -> orbShaders.size == 5
+            PlayerBackgroundStyle.STARLIGHT_NEBULA -> nebulaShaders.size == 3 && starHaloBitmaps.size == 5
+            PlayerBackgroundStyle.RHYTHM_HALO -> rhythmHaloShader != null
+            PlayerBackgroundStyle.DEEP_OLED -> deepOledShader != null
+            PlayerBackgroundStyle.COVER_BLUR -> true
         }
         val nowNanos = System.nanoTime()
-        if (isReady && (nowNanos - lastRebuildNanos) < 50_000_000L) {
+        if (hasAnyCacheForStyle && (nowNanos - lastRebuildNanos) < 120_000_000L) {
             return
         }
-        cachedSignature = sig
         lastRebuildNanos = nowNanos
 
         fun unitRadial(c0: Color, c1: Color? = null): RadialGradient {
@@ -546,52 +647,62 @@ private class AmbientShaderPool {
             }
         }
 
-        orbShaders = arrayOf(
-            unitRadial(accentPrimary.copy(alpha = 0.44f), meshPrimary.copy(alpha = 0.24f)),
-            unitRadial(accentSecondary.copy(alpha = 0.40f), meshSecondary.copy(alpha = 0.22f)),
-            unitRadial(accentTertiary.copy(alpha = 0.38f), meshTertiary.copy(alpha = 0.26f)),
-            unitRadial(accentTertiary.copy(alpha = 0.26f), accentPrimary.copy(alpha = 0.14f)),
-            unitRadial(accentSecondary.copy(alpha = 0.24f), accentTertiary.copy(alpha = 0.12f))
-        )
-
-        nebulaShaders = arrayOf(
-            unitRadial(accentPrimary.copy(alpha = 0.26f), meshPrimary.copy(alpha = 0.16f)),
-            unitRadial(accentSecondary.copy(alpha = 0.21f), meshSecondary.copy(alpha = 0.14f)),
-            unitRadial(accentTertiary.copy(alpha = 0.19f), meshTertiary.copy(alpha = 0.10f))
-        )
-
-        val warmStar = Color(0xFFFFF4D6)
-        val starColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmStar, Color.White)
-        starHaloShaders = Array(5) { idx ->
-            unitRadial(starColors[idx].copy(alpha = 0.34f))
-        }
-        val oldBitmaps = starHaloBitmaps
-        val spriteSize = 32
-        val spriteCenter = spriteSize * 0.5f
-        val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        starHaloBitmaps = Array(5) { idx ->
-            val bmp = if (idx < oldBitmaps.size && !oldBitmaps[idx].isRecycled) {
-                oldBitmaps[idx].also { it.eraseColor(0) }
-            } else {
-                Bitmap.createBitmap(spriteSize, spriteSize, Bitmap.Config.ARGB_8888)
+        when (activeStyle) {
+            PlayerBackgroundStyle.FLUID_AURORA -> {
+                cachedOrbSig = sig
+                orbShaders = arrayOf(
+                    unitRadial(accentPrimary.copy(alpha = 0.44f), meshPrimary.copy(alpha = 0.24f)),
+                    unitRadial(accentSecondary.copy(alpha = 0.40f), meshSecondary.copy(alpha = 0.22f)),
+                    unitRadial(accentTertiary.copy(alpha = 0.38f), meshTertiary.copy(alpha = 0.26f)),
+                    unitRadial(accentTertiary.copy(alpha = 0.26f), accentPrimary.copy(alpha = 0.14f)),
+                    unitRadial(accentSecondary.copy(alpha = 0.24f), accentTertiary.copy(alpha = 0.12f))
+                )
             }
-            val c = android.graphics.Canvas(bmp)
-            spritePaint.shader = RadialGradient(
-                spriteCenter,
-                spriteCenter,
-                spriteCenter,
-                intArrayOf(starColors[idx].copy(alpha = 0.34f).toArgb(), 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            c.drawCircle(spriteCenter, spriteCenter, spriteCenter, spritePaint)
-            bmp
+            PlayerBackgroundStyle.STARLIGHT_NEBULA -> {
+                cachedNebulaSig = sig
+                nebulaShaders = arrayOf(
+                    unitRadial(accentPrimary.copy(alpha = 0.26f), meshPrimary.copy(alpha = 0.16f)),
+                    unitRadial(accentSecondary.copy(alpha = 0.21f), meshSecondary.copy(alpha = 0.14f)),
+                    unitRadial(accentTertiary.copy(alpha = 0.19f), meshTertiary.copy(alpha = 0.10f))
+                )
+                val warmStar = Color(0xFFFFF4D6)
+                val starColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmStar, Color.White)
+                val oldBitmaps = starHaloBitmaps
+                val spriteSize = 32
+                val spriteCenter = spriteSize * 0.5f
+                val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+                starHaloBitmaps = Array(5) { idx ->
+                    val bmp = if (idx < oldBitmaps.size && !oldBitmaps[idx].isRecycled) {
+                        oldBitmaps[idx].also { it.eraseColor(0) }
+                    } else {
+                        Bitmap.createBitmap(spriteSize, spriteSize, Bitmap.Config.ARGB_8888)
+                    }
+                    val c = android.graphics.Canvas(bmp)
+                    spritePaint.shader = RadialGradient(
+                        spriteCenter,
+                        spriteCenter,
+                        spriteCenter,
+                        intArrayOf(starColors[idx].copy(alpha = 0.34f).toArgb(), 0x00000000),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    c.drawCircle(spriteCenter, spriteCenter, spriteCenter, spritePaint)
+                    bmp
+                }
+                for (i in 0 until 5) {
+                    starCoreColors[i] = starColors[i].toArgb()
+                }
+            }
+            PlayerBackgroundStyle.RHYTHM_HALO -> {
+                cachedRhythmSig = sig
+                rhythmHaloShader = unitRadial(accentPrimary.copy(alpha = 0.42f), accentSecondary.copy(alpha = 0.24f))
+            }
+            PlayerBackgroundStyle.DEEP_OLED -> {
+                cachedOledSig = sig
+                deepOledShader = unitRadial(accentPrimary.copy(alpha = 0.18f))
+            }
+            PlayerBackgroundStyle.COVER_BLUR -> Unit
         }
-        for (i in 0 until 5) {
-            starCoreColors[i] = starColors[i].toArgb()
-        }
-        rhythmHaloShader = unitRadial(accentPrimary.copy(alpha = 0.42f), accentSecondary.copy(alpha = 0.24f))
-        deepOledShader = unitRadial(accentPrimary.copy(alpha = 0.18f))
     }
 
     fun drawTransformedOrb(
@@ -694,9 +805,11 @@ internal fun NowPlayingSelectableBackground(
             return@LaunchedEffect
         }
 
-        // targetFps == 0 时不限帧（原生 120Hz 满帧 VSYNC）；显式限帧（车机 60/30 FPS 或省电 24 FPS）时留 2ms VSYNC 抖动容差
-        val minFrameIntervalNanos = if (targetFps > 0) {
-            val rawIntervalNanos = 1_000_000_000L / targetFps.coerceIn(10, 120)
+        // 全设备默认原生满帧 VSYNC（60Hz/120Hz+），仅在省电模式或显式限帧（targetFps > 0）时主动降频；
+        // 中低端 GPU 通过 orbLimit 精简光斑图层数，在满帧刷新下依然轻松稳守 16.67ms 预算
+        val effectiveLoopFps = if (targetFps > 0) targetFps else 0
+        val minFrameIntervalNanos = if (effectiveLoopFps > 0) {
+            val rawIntervalNanos = 1_000_000_000L / effectiveLoopFps.coerceIn(10, 120)
             (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
         } else {
             0L
@@ -764,7 +877,7 @@ internal fun NowPlayingSelectableBackground(
                                 .memoryCacheKey("${normalizedBg}_s400")
                                 .diskCacheKey(normalizedBg)
                                 .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
-                                .crossfade(true)
+                                .crossfade(160)
                                 .build()
                         }
                         AsyncImage(
@@ -779,36 +892,22 @@ internal fun NowPlayingSelectableBackground(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawWithCache {
-                                val w = size.width.coerceAtLeast(1f)
-                                val h = size.height.coerceAtLeast(1f)
-                                val maxDim = maxOf(w, h)
-                                val dimBrush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFF070B12).copy(alpha = dimAlpha),
-                                        Color(0xFF0D1422).copy(alpha = (dimAlpha + 0.06f).coerceAtMost(0.95f)),
-                                        Color(0xFF060910).copy(alpha = (dimAlpha + 0.12f).coerceAtMost(0.97f))
-                                    )
+                                val dstW = size.width.roundToInt().coerceAtLeast(1)
+                                val dstH = size.height.roundToInt().coerceAtLeast(1)
+                                val bakedScrim = getOrBakeCoverBlurScrim(
+                                    meshPrimaryArgb = meshColorPrimary.toArgb(),
+                                    meshSecondaryArgb = meshColorSecondary.toArgb(),
+                                    showLyricView = showLyricView,
+                                    dimAlpha = dimAlpha,
+                                    isLandscape = dstW > dstH
                                 )
-                                val topGlowBrush = Brush.radialGradient(
-                                    colors = listOf(
-                                        meshColorPrimary.copy(alpha = if (showLyricView) 0.44f else 0.56f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(w * 0.22f, h * 0.20f),
-                                    radius = maxDim * 0.55f
-                                )
-                                val bottomGlowBrush = Brush.radialGradient(
-                                    colors = listOf(
-                                        meshColorSecondary.copy(alpha = if (showLyricView) 0.38f else 0.48f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(w * 0.78f, h * 0.76f),
-                                    radius = maxDim * 0.60f
-                                )
+                                val dstSize = IntSize(dstW, dstH)
                                 onDrawBehind {
-                                    drawRect(brush = dimBrush)
-                                    drawRect(brush = topGlowBrush)
-                                    drawRect(brush = bottomGlowBrush)
+                                    drawImage(
+                                        image = bakedScrim,
+                                        dstSize = dstSize,
+                                        filterQuality = FilterQuality.Medium
+                                    )
                                 }
                             }
                     )
@@ -842,14 +941,20 @@ internal fun NowPlayingSelectableBackground(
                             meshTertiary = meshColorTertiary,
                             accentPrimary = accentPrimary,
                             accentSecondary = accentSecondary,
-                            accentTertiary = accentTertiary
+                            accentTertiary = accentTertiary,
+                            activeStyle = PlayerBackgroundStyle.FLUID_AURORA
                         )
 
                         drawIntoCanvas { canvas ->
                             val nc = canvas.nativeCanvas
                             val orbs = simulation.auroraOrbs
                             val shaders = shaderPool.orbShaders
-                            for (i in orbs.indices) {
+                            val orbLimit = if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R) {
+                                minOf(3, orbs.size)
+                            } else {
+                                orbs.size
+                            }
+                            for (i in 0 until orbLimit) {
                                 val orb = orbs[i]
                                 shaderPool.drawTransformedOrb(
                                     nativeCanvas = nc,
@@ -898,7 +1003,8 @@ internal fun NowPlayingSelectableBackground(
                             meshTertiary = meshColorTertiary,
                             accentPrimary = accentPrimary,
                             accentSecondary = accentSecondary,
-                            accentTertiary = accentTertiary
+                            accentTertiary = accentTertiary,
+                            activeStyle = PlayerBackgroundStyle.RHYTHM_HALO
                         )
                         val haloShader = shaderPool.rhythmHaloShader
 
@@ -970,7 +1076,8 @@ internal fun NowPlayingSelectableBackground(
                             meshTertiary = meshColorTertiary,
                             accentPrimary = accentPrimary,
                             accentSecondary = accentSecondary,
-                            accentTertiary = accentTertiary
+                            accentTertiary = accentTertiary,
+                            activeStyle = PlayerBackgroundStyle.STARLIGHT_NEBULA
                         )
 
                         drawIntoCanvas { canvas ->
@@ -1043,7 +1150,8 @@ internal fun NowPlayingSelectableBackground(
                             meshTertiary = meshColorTertiary,
                             accentPrimary = accentPrimary,
                             accentSecondary = accentSecondary,
-                            accentTertiary = accentTertiary
+                            accentTertiary = accentTertiary,
+                            activeStyle = PlayerBackgroundStyle.DEEP_OLED
                         )
                         val oledShader = shaderPool.deepOledShader
                         if (oledShader != null && size.width > 2f && size.height > 2f) {

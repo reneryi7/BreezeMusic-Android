@@ -148,6 +148,16 @@ class PlaybackService : MediaLibraryService() {
         @Volatile
         var isAppPlaybackActive: Boolean = false
 
+        private val _isAppPlaybackActiveFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val isAppPlaybackActiveFlow: StateFlow<Boolean> = _isAppPlaybackActiveFlow
+
+        internal fun updatePlaybackActiveSignal(active: Boolean) {
+            isAppPlaybackActive = active
+            if (_isAppPlaybackActiveFlow.value != active) {
+                _isAppPlaybackActiveFlow.value = active
+            }
+        }
+
         val sleepTimerState: StateFlow<ServiceSleepTimerState>
             get() = ServiceSleepTimerController.sleepTimerState
 
@@ -908,8 +918,7 @@ class PlaybackService : MediaLibraryService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 平衡快速出声与硬件防欠载的 PCM 缓冲窗口 (250ms~600ms, 3× 乘数)：
-        // 既保持音效调音台滑杆灵敏响应，又为冷启动首屏高负载、蓝牙传输与高码率 FLAC 提供稳定硬件缓冲余量
+        // 防欠载 AudioTrack PCM 缓冲窗口 (250ms~600ms, 3× 乘数)：稳妥守护中老机型高码率 FLAC 与蓝牙链路零爆音不断续
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
             .setMinPcmBufferDurationUs(250_000)
             .setMaxPcmBufferDurationUs(600_000)
@@ -931,16 +940,23 @@ class PlaybackService : MediaLibraryService() {
                     .setEnableAudioTrackPlaybackParams(false)
                     .build()
             }
-        }.setEnableDecoderFallback(true)
-            .forceEnableMediaCodecAsynchronousQueueing()
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+            .apply {
+                // Android 12+ (API 31+) 开启 MediaCodec 异步队列；Android 11 及以下部分厂商 Codec2 (如 c2.android.flac.decoder)
+                // 在强制异步排队模式下存在 Error 0xe / flush IllegalStateException 竞态，保持稳定同步模式并优先交由 FFmpeg 原生高精度软解
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    this.forceEnableMediaCodecAsynchronousQueueing()
+                }
+            }
 
-        // 校准首声起播与二次缓冲甜点护城河（手机/平板 850ms/2200ms，车机 1200ms/2800ms）：
-        // 本地与缓存命中曲目磁盘读取仅需 ~3ms 零感知；在线无损 FLAC 断点 Range Seek 跨过 TCP 慢启动窗口，根除「响半秒立刻掉回缓冲」的吞字断续
+        // 校准首声起播与二次缓冲甜点护城河（手机/平板 450ms/2200ms，车机 800ms/2800ms）：
+        // 显著压低清缓存后在线无损 FLAC 首次起播等待窗口 ~45%，同时保持 2200ms 二次缓冲防吞字断续
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
                 /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
-                /* bufferForPlaybackMs = */ if (isStandaloneCar) 1_200 else 850,
+                /* bufferForPlaybackMs = */ if (isStandaloneCar) 800 else 450,
                 /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_800 else 2_200
             )
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -967,7 +983,7 @@ class PlaybackService : MediaLibraryService() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                isAppPlaybackActive = isPlaying
+                updatePlaybackActiveSignal(isPlaying)
                 if (isPlaying) {
                     carNetworkRetryCount = 0
                     carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
@@ -1014,8 +1030,11 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
-                // 车机休眠唤醒或穿越隧道/地库后 4G 模块尚未就绪时执行指数退避静默重连（1s -> 2.5s -> 5s）
+                // 车机休眠唤醒/地库断网，或手机/平板纯后台无 ViewModel 挂载时遇到瞬时网络断连：执行指数退避静默重连（1s -> 2.5s -> 5s）
+                val isBackgroundDetachedNetworkError = !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
+                    PlaybackCoordinator.onTogglePlayDelegate == null &&
+                    (error.errorCode in 2000..2008)
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR && !isBackgroundDetachedNetworkError) return
                 if (carNetworkRetryCount < 3 && exoPlayer.currentMediaItem != null) {
                     val delayMs = when (carNetworkRetryCount) {
                         0 -> 1_000L
@@ -1835,7 +1854,7 @@ class PlaybackService : MediaLibraryService() {
         headsetButtonController.reset()
         abandonDuckAudioFocusRequest()
         audioFocusDuckGain = 1.0f
-        isAppPlaybackActive = false
+        updatePlaybackActiveSignal(false)
         audioDeviceCallback?.let { cb ->
             runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
         }

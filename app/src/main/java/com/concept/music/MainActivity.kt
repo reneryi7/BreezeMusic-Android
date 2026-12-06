@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
                 .maxByOrNull { it.refreshRate }
                 ?: modes.maxByOrNull { it.refreshRate }
-            if (bestMode != null && bestMode.refreshRate >= 90f) {
+            if (bestMode != null && (modes.size > 1 || bestMode.refreshRate > 65f) && bestMode.refreshRate >= 60f) {
                 val params = window.attributes
                 if (params.preferredDisplayModeId != bestMode.modeId || params.preferredRefreshRate != bestMode.refreshRate) {
                     params.preferredDisplayModeId = bestMode.modeId

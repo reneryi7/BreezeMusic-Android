@@ -119,8 +119,8 @@ class UserFeedbackFixesRegressionTest {
                 serviceCode.contains(".forceEnableMediaCodecAsynchronousQueueing()")
         )
         assertTrue(
-            "PlaybackService 应采用防二次缓冲断流的起播护城河 (手机/平板 850ms/2200ms，车机 1200ms/2800ms)",
-            serviceCode.contains("if (isStandaloneCar) 1_200 else 850") &&
+            "PlaybackService 应采用快速起播与防二次缓冲断流护城河 (手机/平板 450ms/2200ms，车机 800ms/2800ms)",
+            serviceCode.contains("if (isStandaloneCar) 800 else 450") &&
                 serviceCode.contains("if (isStandaloneCar) 2_800 else 2_200")
         )
         assertTrue(
@@ -130,9 +130,9 @@ class UserFeedbackFixesRegressionTest {
 
         val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "MusicPlayerViewModel 应提供 200ms 首帧与音效让路单入口启动续播调度、加载态进度插值冻结与 DSP 样本级防爆音淡入机制",
+            "MusicPlayerViewModel 应提供零人为延迟单入口启动续播调度、加载态进度插值冻结与 DSP 样本级防爆音淡入机制",
             vmCode.contains("internal fun scheduleStartupAutoPlayIfEligible()") &&
-                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 200L") &&
+                vmCode.contains("internal var startupAutoPlayDelayMs: Long = 0L") &&
                 vmCode.contains("if (isWaitingForAudio)") &&
                 vmCode.contains("AudioEffectManager.requestAntiPopFadeIn(") &&
                 vmCode.contains("isStartupAutoResume: Boolean = false")
@@ -579,5 +579,147 @@ class UserFeedbackFixesRegressionTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun testPlaybackStabilityFfmpegAndSelfHealingPipeline() {
+        // 1. 音质阶梯降级顺序验证（绝不死循环）
+        assertEquals(
+            com.concept.music.data.model.AudioQuality.LOSSLESS,
+            com.concept.music.ui.viewmodel.resolveNextFallbackAudioQuality(com.concept.music.data.model.AudioQuality.HI_RES)
+        )
+        assertEquals(
+            com.concept.music.data.model.AudioQuality.HIGH,
+            com.concept.music.ui.viewmodel.resolveNextFallbackAudioQuality(com.concept.music.data.model.AudioQuality.LOSSLESS)
+        )
+        assertEquals(
+            com.concept.music.data.model.AudioQuality.STANDARD,
+            com.concept.music.ui.viewmodel.resolveNextFallbackAudioQuality(com.concept.music.data.model.AudioQuality.HIGH)
+        )
+        assertEquals(
+            null,
+            com.concept.music.ui.viewmodel.resolveNextFallbackAudioQuality(com.concept.music.data.model.AudioQuality.STANDARD)
+        )
+
+        // 2. 原始 MediaCodec/Format 堆栈文本绝对不能透出至用户横幅
+        val codecMsg = com.concept.music.ui.viewmodel.sanitizePlaybackErrorMessage(
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+            "MediaCodecAudioRenderer error, index=1, format=Format(null, null, null, audio/flac, null, -1, null, [-1, -1, -1.0, null], [2, 48000])"
+        )
+        assertFalse("友好文案不应暴露 MediaCodec 原始类名: $codecMsg", codecMsg.contains("MediaCodec", ignoreCase = true))
+        assertFalse("友好文案不应暴露 Format(...) 堆栈: $codecMsg", codecMsg.contains("Format("))
+        assertTrue("友好文案应清晰提示解码异常: $codecMsg", codecMsg.contains("解码异常"))
+
+        val netMsg = com.concept.music.ui.viewmodel.sanitizePlaybackErrorMessage(
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            "Source error"
+        )
+        assertTrue("网络超时应给出明确友好文案: $netMsg", netMsg.contains("网络"))
+
+        // 3. 构建配置、ProGuard 混淆保护与 PlaybackService 优先 FFmpeg 软解回归检查
+        val root = resolveProjectRoot()
+        val gradleCode = File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        assertTrue("build.gradle.kts 应集成 Media3 FFmpeg 解码器扩展", gradleCode.contains("media3-ffmpeg-decoder"))
+
+        val proguardCode = File(root, "app/proguard-rules.pro").readText(Charsets.UTF_8)
+        assertTrue(
+            "ProGuard 应保留 FfmpegAudioRenderer 避免 Release R8 反射剥离",
+            proguardCode.contains("-keep class androidx.media3.decoder.ffmpeg.**")
+        )
+
+        val serviceCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "PlaybackService 应启用 EXTENSION_RENDERER_MODE_PREFER 绕开旧机型损坏的 c2.android.flac.decoder",
+            serviceCode.contains("DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER")
+        )
+
+        val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "播放异常自愈应支持剔除损坏缓存并按音质覆盖参数自动降级重播",
+            vmCode.contains("AudioCacheManager.evictCacheKeyAsync(") &&
+                vmCode.contains("qualityOverride: AudioQuality? = null")
+        )
+    }
+
+    @Test
+    fun testFullVsyncFluidSpringMotionAndZeroLegacyFpsCaps() {
+        val root = resolveProjectRoot()
+        val motionCode = File(root, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MotionTokens 应提供统一 IntOffset 物理弹簧转场且使用 1px 亚像素收敛阈值",
+            motionCode.contains("fun spatialPageOffsetSpring()") &&
+                motionCode.contains("fun spatialPageExitOffsetSpring()") &&
+                motionCode.contains("fun spatialSheetOffsetSpring()") &&
+                motionCode.contains("visibilityThreshold = IntOffset(1, 1)")
+        )
+
+        // 验证所有核心动效循环均已彻底移除 20fps / 25fps / 30fps 人工限帧
+        val miniBarCode = File(root, "app/src/main/java/com/concept/music/ui/components/MiniPlayerBar.kt").readText(Charsets.UTF_8)
+        assertFalse("MiniPlayerBar 不应再存在 20fps (48_000_000L) 限帧", miniBarCode.contains("48_000_000L"))
+
+        val fmCode = File(root, "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readText(Charsets.UTF_8)
+        assertFalse("PersonalFmStageCard 不应再存在 25fps (40_000_000L) 限帧", fmCode.contains("40_000_000L"))
+
+        val turntableCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingTurntableAndCover.kt").readText(Charsets.UTF_8)
+        assertFalse("NowPlayingTurntableAndCover 不应再存在 30fps (31_000_000L) 限帧", turntableCode.contains("31_000_000L"))
+
+        val lyricDedicatedCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingDedicatedLyricPage.kt").readText(Charsets.UTF_8)
+        assertFalse("NowPlayingDedicatedLyricPage 不应再存在 30ms 歌词限帧", lyricDedicatedCode.contains("30L else 0L"))
+
+        val landscapeCode = File(root, "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt").readText(Charsets.UTF_8)
+        assertFalse("LandscapePlayerPage 不应再存在 30ms 歌词限帧", landscapeCode.contains("30L else 0L"))
+
+        val portraitCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingPortraitSections.kt").readText(Charsets.UTF_8)
+        assertFalse("NowPlayingPortraitSections 不应再存在 30ms 歌词限帧或 100ms 进度条低频轮询", portraitCode.contains("30L else 0L") || portraitCode.contains("100L else 66L"))
+    }
+
+    @Test
+    fun testSearchPrefetchSettingsZeroFlashAndSymmetricMotion() {
+        val root = resolveProjectRoot()
+
+        // 1. 搜索单曲栏：后台预取缓冲 + 距底 16 首提前触发 + 增量分组 + 零重组上下文提供器
+        val searchVmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/SearchViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "SearchViewModel 应具备下一页单曲后台预取缓冲与 0ms 消费机制",
+            searchVmCode.contains("scheduleNextSongPagePrefetch(") &&
+                searchVmCode.contains("ensureNextSongPagePrefetched()") &&
+                searchVmCode.contains("prefetchedSongPage")
+        )
+        val searchScreenCode = File(root, "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "SearchScreen 单曲栏应使用高提前量预加载边距(16)与稳定去重键及延迟列表提供器",
+            searchScreenCode.contains("SearchTab.SONG -> 16") &&
+                searchScreenCode.contains("allContextSongsProvider = latestSongResultsProvider")
+        )
+
+        // 2. 设置页 L1 -> L2：整页级不透明舞台 + targetContentZIndex + 左侧投影/微暗景深，杜绝闪屏与文字透底
+        val settingsCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "SettingsScreen 应设置 targetContentZIndex = targetDepth.toFloat() 并对每层级渲染完整不透明舞台与投影",
+            settingsCode.contains("targetContentZIndex = targetDepth.toFloat()") &&
+                settingsCode.contains("settingsSubPageEdgeShadow") &&
+                settingsCode.contains("hasMountedRecPref")
+        )
+
+        // 3. 抽屉进出场对称物理弹簧 + 黄金轻快丝滑帧密度（入场 -10% / 退场 -5.8%，临界阻尼严格保持 1.0f）
+        assertEquals(260f, com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_STIFFNESS, 0.01f)
+        assertEquals(265f, com.concept.music.ui.theme.ConceptMotion.SPATIAL_PAGE_EXIT_STIFFNESS, 0.01f)
+        assertEquals(278f, com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_STIFFNESS, 0.01f)
+        assertEquals(280f, com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_EXIT_STIFFNESS, 0.01f)
+        val motionCode = File(root, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "ConceptAnimatedOverlaySheet 退场应统一采用对称物理弹簧 spatialSheetExitSpring 并承接手势初速度",
+            motionCode.contains("ConceptMotion.spatialSheetExitSpring(") &&
+                motionCode.contains("initialVelocity = initialNormVelocity")
+        )
+
+        // 4. 悬浮播放条景深微沉退避 + 全局抽屉 onDismissStart 1:1 同步复现
+        val scaffoldCode = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MiniPlayerBar 应采用轻盈景深微沉(0.28f + 0.94f 缩放 + 淡出)而非 115% 俯冲撞向抽屉",
+            scaffoldCode.contains("initialOffsetY = { (it * 0.28f).toInt() }") &&
+                scaffoldCode.contains("targetScale = 0.94f") &&
+                scaffoldCode.contains("spatialSheetExitOffsetSpring()")
+        )
     }
 }

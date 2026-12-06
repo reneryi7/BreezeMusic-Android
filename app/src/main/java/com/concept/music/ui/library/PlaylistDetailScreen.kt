@@ -346,18 +346,30 @@ fun PlaylistDetailScreen(
         )
     }
 
-    val filteredAndSortedSongs = remember(songs, searchQuery, sortMode) {
+    // 默认顺序且无搜索词走零拷贝 O(1) 快路径；切换排序（Collator 中文拼音排序）或搜索过滤下沉 Dispatchers.Default 避免大歌单主线程掉帧
+    val filteredAndSortedSongs by produceState(
+        initialValue = songs,
+        key1 = songs,
+        key2 = searchQuery,
+        key3 = sortMode
+    ) {
         val q = searchQuery.trim()
-        val filtered = if (q.isBlank()) {
-            songs
+        if (q.isBlank() && sortMode == PlaylistSortMode.DEFAULT) {
+            value = songs
         } else {
-            songs.filter { s ->
-                s.title.contains(q, ignoreCase = true) ||
-                    s.artist.contains(q, ignoreCase = true) ||
-                    s.album.contains(q, ignoreCase = true)
+            value = withContext(Dispatchers.Default) {
+                val filtered = if (q.isBlank()) {
+                    songs
+                } else {
+                    songs.filter { s ->
+                        s.title.contains(q, ignoreCase = true) ||
+                            s.artist.contains(q, ignoreCase = true) ||
+                            s.album.contains(q, ignoreCase = true)
+                    }
+                }
+                sortPlaylistSongs(filtered, sortMode)
             }
         }
-        sortPlaylistSongs(filtered, sortMode)
     }
 
     val playlistSourceKey = remember(playlistId, searchQuery, sortMode) {

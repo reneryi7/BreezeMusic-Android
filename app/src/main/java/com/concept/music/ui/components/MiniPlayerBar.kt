@@ -14,6 +14,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -108,6 +109,7 @@ fun MiniPlayerBar(
 
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val reducedMotion = LocalReducedMotionEnabled.current
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     // 仅在真正出声（!isLoading）时驱动黑胶旋转，缓冲连接阶段保持静止配合外圈流光弧明确传达「加载缓冲中」
     val effectiveMiniPlaying = isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen && !reducedMotion
     val scope = rememberCoroutineScope()
@@ -120,6 +122,7 @@ fun MiniPlayerBar(
         )
     }
 
+    // 全设备满帧原生 VSYNC 驱动黑胶连续旋转（GPU 纯矩阵 rotationZ 零光栅化开销，起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
     LaunchedEffect(effectiveMiniPlaying, isPlaying, reducedMotion) {
         if (effectiveMiniPlaying) {
             // 从静止起转时先执行 480ms 二次加速（末速度精准匹配 360°/16s = 22.5°/s，C1 角速度连续零顿挫）
@@ -198,7 +201,7 @@ fun MiniPlayerBar(
         Surface(
             shape = capsuleShape,
             color = if (isDark) Color(0xFF141E30) else Color(0xFFF7FAFF),
-            shadowElevation = if (isDark) 14.dp else 7.dp,
+            shadowElevation = if (isLegacyGpu) 0.dp else if (isDark) 14.dp else 7.dp,
             modifier = Modifier
                 .then(
                     if (adaptiveInfo.miniPlayerMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
@@ -207,6 +210,17 @@ fun MiniPlayerBar(
                 )
                 .fillMaxWidth()
                 .height(58.dp)
+                .then(
+                    if (isLegacyGpu) {
+                        Modifier.border(
+                            width = 0.8.dp,
+                            color = if (isDark) Color.White.copy(alpha = 0.09f) else ConceptPrimary.copy(alpha = 0.14f),
+                            shape = capsuleShape
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .pointerInput(currentSong.id, swipeThreshold, maxDragPx) {
                     var rawDx = 0f
                     detectHorizontalDragGestures(
@@ -276,7 +290,10 @@ fun MiniPlayerBar(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .shadow(4.dp, CircleShape, spotColor = ConceptPrimary.copy(alpha = 0.30f))
+                            .then(
+                                if (isLegacyGpu) Modifier
+                                else Modifier.shadow(4.dp, CircleShape, spotColor = ConceptPrimary.copy(alpha = 0.30f))
+                            )
                             .clip(CircleShape)
                             .background(vinylRimBrush)
                             .padding(3.dp),
@@ -294,6 +311,7 @@ fun MiniPlayerBar(
                                     rotationZ = rotationAnim.value % 360f
                                     shape = CircleShape
                                     clip = true
+                                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                                 }
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
@@ -468,10 +486,11 @@ private fun MiniPlayerPlayProgressButton(
     }
     LaunchedEffect(songId, isPlaying, isLoading, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
         sampledPositionMsState.longValue = positionProvider()
+        val pollMs = 200L
         if (isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen) {
             while (isActive) {
                 sampledPositionMsState.longValue = positionProvider()
-                kotlinx.coroutines.delay(200L)
+                kotlinx.coroutines.delay(pollMs)
             }
         }
     }
@@ -498,7 +517,7 @@ private fun MiniPlayerPlayProgressButton(
         derivedStateOf { showLoadingHalo || loadingHaloAlphaState.value > 0.01f }
     }
 
-    // 缓冲态外圈彗星流光旋转角（淡出收尾期间持续旋转直至透明，Draw-phase 直接读取，零重组）
+    // 缓冲态外圈彗星流光旋转角（独立 40dp Offscreen GPU 纹理纯矩阵旋转，0 SW Path Mask 重光栅，全设备原生满帧 60/120Hz）
     val loadingSpinAnim = remember { Animatable(0f) }
     LaunchedEffect(shouldSpinHalo, isLifecycleStarted, isVisibleOnScreen, reducedMotion) {
         if (shouldSpinHalo && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
@@ -539,23 +558,11 @@ private fun MiniPlayerPlayProgressButton(
                 .fillMaxSize()
                 .drawWithCache {
                     val strokeW = 2.2.dp.toPx()
-                    val loadingStrokeW = 2.45.dp.toPx()
                     val trackColor = ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.16f)
                     val trackStroke = Stroke(width = strokeW)
                     val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    val loadingArcStroke = Stroke(width = loadingStrokeW, cap = StrokeCap.Round)
                     val sweepBrush = Brush.sweepGradient(
                         listOf(ConceptPrimary, ConceptCyanAccent, ConceptPrimary)
-                    )
-                    // 避开 0°/360° 接缝的圆周彗星拖尾渐变（20° 尾端透明消融 -> 215° 晶莹亮头）
-                    val cometSweepBrush = Brush.sweepGradient(
-                        0.00f to Color.Transparent,
-                        0.06f to ConceptPrimary.copy(alpha = 0.04f),
-                        0.30f to ConceptPrimary.copy(alpha = 0.48f),
-                        0.52f to ConceptCyanAccent.copy(alpha = 0.94f),
-                        0.60f to Color(0xFFE0FCFF),
-                        0.66f to Color.Transparent,
-                        1.00f to Color.Transparent
                     )
                     onDrawBehind {
                         drawCircle(
@@ -566,34 +573,56 @@ private fun MiniPlayerPlayProgressButton(
                         val progressFraction = if (durationMs > 0L) {
                             (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         } else 0f
-                        // 真实断点进度弧全程常驻不消失（缓冲期间柔和退居半透明底轨，出声瞬间原地丝滑恢复满亮，零闪跳）
+                        // 真实断点进度弧全程常驻不消失（量化至 2° 步长减少 SW Path Mask 碎片，缓冲期柔和降亮）
                         if (progressFraction > 0.005f) {
                             val baseProgressAlpha = (1f - 0.56f * haloAlpha).coerceIn(0.40f, 1f)
+                            val quantizedSweep = (kotlin.math.round(progressFraction * 180f) * 2f).coerceIn(2f, 360f)
                             drawArc(
                                 brush = sweepBrush,
                                 startAngle = -90f,
-                                sweepAngle = 360f * progressFraction,
+                                sweepAngle = quantizedSweep,
                                 useCenter = false,
                                 style = arcStroke,
                                 alpha = baseProgressAlpha
                             )
                         }
-                        if (haloAlpha > 0.005f) {
-                            val headDeg = (loadingSpinAnim.value % 360f) - 90f
-                            rotate(degrees = headDeg - 215f) {
-                                drawArc(
-                                    brush = cometSweepBrush,
-                                    startAngle = 20f,
-                                    sweepAngle = 195f,
-                                    useCenter = false,
-                                    style = loadingArcStroke,
-                                    alpha = haloAlpha
-                                )
-                            }
-                        }
                     }
                 }
         )
+
+        // 独立 40dp 静态彗星弧离屏缓存层：仅在缓冲态挂载，圆头弧形 Path 仅光栅化 1 次并由 GPU 纯矩阵 rotationZ 旋转，彻底根治 250+ SW Path Mask 抖动
+        if (shouldSpinHalo) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        rotationZ = (loadingSpinAnim.value % 360f) - 305f
+                        alpha = loadingHaloAlphaState.value.coerceIn(0f, 1f)
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    }
+                    .drawWithCache {
+                        val loadingArcStroke = Stroke(width = 2.45.dp.toPx(), cap = StrokeCap.Round)
+                        val cometSweepBrush = Brush.sweepGradient(
+                            0.00f to Color.Transparent,
+                            0.06f to ConceptPrimary.copy(alpha = 0.04f),
+                            0.30f to ConceptPrimary.copy(alpha = 0.48f),
+                            0.52f to ConceptCyanAccent.copy(alpha = 0.94f),
+                            0.60f to Color(0xFFE0FCFF),
+                            0.66f to Color.Transparent,
+                            1.00f to Color.Transparent
+                        )
+                        onDrawBehind {
+                            drawArc(
+                                brush = cometSweepBrush,
+                                startAngle = 20f,
+                                sweepAngle = 195f,
+                                useCenter = false,
+                                style = loadingArcStroke
+                            )
+                        }
+                    }
+            )
+        }
 
         Box(
             modifier = Modifier

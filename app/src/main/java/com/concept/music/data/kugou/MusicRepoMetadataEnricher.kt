@@ -41,15 +41,28 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             }
     }
 
-    // 收集所有尚未命中内存缓存的待查 hash，按每批最多 80 个 hash 并发分片请求 /v2/get_res_privilege/lite
-    val allQueryHashes = songs.flatMap { s ->
-        val baseHash = s.hash128.ifBlank { s.hash320.ifBlank { s.hashFlac.ifBlank { s.hash } } }.trim().lowercase()
-        listOf(baseHash, s.hashHiRes.trim().lowercase(), s.hashFlac.trim().lowercase(), s.hash.trim().lowercase())
-    }.filter { isValidHash(it) && !enrichedByHash.containsKey(it) }.distinct()
+    // 每首歌仅需提交 1 个代表性 hash（上游 relate=1 会一次性返回 128/320/flac/high 全档位 relate_goods），
+    // 将载荷与批次数压缩约 75%，同时并发预拉已知 albumId 的 /kmr/v2/albums，折叠 3 阶段串行 RTT 瀑布。
+    val allQueryHashes = songs.mapNotNull { s ->
+        val hashes = listOf(s.hash128, s.hash320, s.hashFlac, s.hashHiRes, s.hash)
+            .map { it.trim().lowercase() }
+            .filter { isValidHash(it) }
+        if (hashes.isEmpty() || hashes.any { enrichedByHash.containsKey(it) }) {
+            null
+        } else {
+            hashes.first()
+        }
+    }.distinct()
 
-    if (allQueryHashes.isNotEmpty()) {
+    val preKnownMissingAlbumIds = songs
+        .filter { (cleanResolvedAlbumName(it.album).isBlank() || it.publishDate.isBlank()) && it.albumId.isNotBlank() && it.albumId != "0" }
+        .map { it.albumId.trim() }
+        .distinct()
+        .filterNot { albumNameCache.containsKey(it) && albumPublishDateCache.containsKey(it) }
+
+    if (allQueryHashes.isNotEmpty() || preKnownMissingAlbumIds.isNotEmpty()) {
         coroutineScope {
-            allQueryHashes.chunked(80).map { hashChunk ->
+            val privJobs = allQueryHashes.chunked(80).map { hashChunk ->
                 async {
                     val resourceArr = JsonArray()
                     for (h in hashChunk) {
@@ -62,7 +75,6 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                             addProperty("album_audio_id", owner?.albumAudioId ?: 0L)
                             addProperty("album_id", owner?.albumId?.toLongOrNull() ?: 0L)
                             addProperty("hash", h)
-                            add("qualities", upstreamQualitiesArr)
                         })
                     }
                     if (resourceArr.size() == 0) return@async
@@ -80,7 +92,6 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         addProperty("relate", 1)
                         add("qualities", upstreamQualitiesArr)
                         add("resource", resourceArr)
-                        add("resources", resourceArr)
                     }
 
                     runCatching {
@@ -95,9 +106,6 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         )
                         val dataArr = resp.body.arr("data") ?: resp.data.arr("data") ?: resp.data.arr("resource")
                         val items = dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
-                        if (privilegeLiteObjCache.size > 2500) {
-                            privilegeLiteObjCache.clear()
-                        }
                         items.forEach { item ->
                             val h = (item.text("hash") ?: "").lowercase()
                             if (h.isNotBlank()) {
@@ -126,7 +134,57 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         }
                     }
                 }
-            }.forEach { it.await() }
+            }
+            val preAlbumJobs = preKnownMissingAlbumIds.chunked(45).map { chunk ->
+                async {
+                    runCatching {
+                        val itemArr = JsonArray().apply {
+                            chunk.forEach { aid ->
+                                add(JsonObject().apply {
+                                    val numId = aid.toLongOrNull()
+                                    if (numId != null) addProperty("album_id", numId)
+                                    else addProperty("album_id", aid)
+                                })
+                            }
+                        }
+                        val body = JsonObject().apply {
+                            add("data", itemArr)
+                            addProperty("is_buy", 0)
+                            addProperty("fields", "album_id,album_name,publish_date,sizable_cover,author_name,publish_company,language")
+                        }
+                        val resp = transport.callAdvanced(
+                            path = "/kmr/v2/albums",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf(
+                                "x-router" to "openapi.kugou.com",
+                                "kg-tid" to "255"
+                            ),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
+                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
+                            val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
+                            val aName = cleanResolvedAlbumName(obj.text("album_name") ?: obj.text("albumname") ?: obj.text("name"))
+                            val pub = normalizePublishDate(
+                                obj.text("publish_date") ?: obj.text("publishtime") ?: obj.text("publish_time")
+                            )
+                            val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
+                            val lang = (obj.text("language") ?: "").trim()
+                            if (aid.isNotBlank() && aid != "0") {
+                                if (aName.isNotBlank()) albumNameCache[aid] = aName
+                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
+                                if (comp.isNotBlank()) albumCompanyCache[aid] = comp
+                                if (lang.isNotBlank()) albumLanguageCache[aid] = lang
+                            }
+                        }
+                    }
+                }
+            }
+            privJobs.forEach { it.await() }
+            preAlbumJobs.forEach { it.await() }
         }
     }
 
@@ -504,94 +562,28 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
 internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: List<Song>): List<Song> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     if (songs.isEmpty()) return@withContext songs
 
-    // 第一阶段：收集所有有 albumId 但缺少 album 名称且尚未命中缓存的 albumId，批量请求 /kmr/v2/albums
+    // 并发执行：有 albumId 缺专辑名的走 /kmr/v2/albums，无 albumId 但有 entityId 的同步走 /kmr/v2/audio
     val missingAlbumIds = songs
         .filter { cleanResolvedAlbumName(it.album).isBlank() && it.albumId.isNotBlank() && it.albumId != "0" }
         .map { it.albumId.trim() }
         .distinct()
         .filterNot { albumNameCache.containsKey(it) }
 
-    if (missingAlbumIds.isNotEmpty()) {
-        val session = accounts.context()?.session
-        coroutineScope {
-            missingAlbumIds.chunked(45).map { chunk ->
-                async {
-                    runCatching {
-                        val itemArr = JsonArray().apply {
-                            chunk.forEach { aid ->
-                                add(JsonObject().apply {
-                                    val numId = aid.toLongOrNull()
-                                    if (numId != null) addProperty("album_id", numId)
-                                    else addProperty("album_id", aid)
-                                })
-                            }
-                        }
-                        val body = JsonObject().apply {
-                            add("data", itemArr)
-                            addProperty("is_buy", 0)
-                            addProperty("fields", "album_id,album_name,publish_date,sizable_cover,author_name,publish_company,language")
-                        }
-                        val resp = transport.callAdvanced(
-                            path = "/kmr/v2/albums",
-                            method = "POST",
-                            session = session,
-                            body = body,
-                            headers = mapOf(
-                                "x-router" to "openapi.kugou.com",
-                                "kg-tid" to "255"
-                            ),
-                            sign = true,
-                            includeDefaultParams = true
-                        )
-                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
-                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
-                            val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
-                            val aName = cleanResolvedAlbumName(obj.text("album_name") ?: obj.text("albumname") ?: obj.text("name"))
-                            val pub = normalizePublishDate(
-                                obj.text("publish_date") ?: obj.text("publishtime") ?: obj.text("publish_time")
-                            )
-                            val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
-                            val lang = (obj.text("language") ?: "").trim()
-                            if (aid.isNotBlank() && aid != "0") {
-                                if (aName.isNotBlank()) albumNameCache[aid] = aName
-                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
-                                if (comp.isNotBlank()) albumCompanyCache[aid] = comp
-                                if (lang.isNotBlank()) albumLanguageCache[aid] = lang
-                            }
-                        }
-                    }
-                }
-            }.forEach { it.await() }
+    val noAlbumIdAudioEntities = songs
+        .filter {
+            cleanResolvedAlbumName(it.album).isBlank() &&
+                (it.albumId.isBlank() || it.albumId == "0") &&
+                (it.albumAudioId > 0L || it.audioId > 0L)
         }
-    }
-
-    val afterAlbumIdPass = songs.map { s ->
-        val aid = s.albumId.trim()
-        val curAlb = cleanResolvedAlbumName(s.album)
-        val resolvedAlb = curAlb.ifBlank { if (aid.isNotBlank()) albumNameCache[aid].orEmpty() else "" }
-        val resolvedPub = s.publishDate.ifBlank { if (aid.isNotBlank()) albumPublishDateCache[aid].orEmpty() else "" }
-        if (resolvedAlb != s.album || resolvedPub != s.publishDate) {
-            if (resolvedAlb.isNotBlank()) {
-                cacheSongTechMeta(
-                    keys = listOf(s.id, s.hash, s.hash128, s.hash320, s.hashFlac, s.hashHiRes),
-                    meta = SongTechMeta(albumName = resolvedAlb, publishDate = resolvedPub)
-                )
-            }
-            s.copy(album = resolvedAlb, publishDate = resolvedPub)
-        } else s
-    }
-
-    // 第二阶段：对仍缺少专辑名称但有有效 albumAudioId / audioId 的歌曲，通过 /kmr/v2/audio 批量查询 base,album_info
-    val missingAudioEntityIds = afterAlbumIdPass
-        .filter { cleanResolvedAlbumName(it.album).isBlank() && (it.albumAudioId > 0L || it.audioId > 0L) }
         .map { if (it.albumAudioId > 0L) it.albumAudioId else it.audioId }
         .distinct()
         .filterNot { albumNameCache.containsKey("aaid_$it") }
 
-    if (missingAudioEntityIds.isNotEmpty()) {
+    suspend fun fetchKmrAudioBatch(entityIds: List<Long>) {
+        if (entityIds.isEmpty()) return
         val session = accounts.context()?.session
         coroutineScope {
-            missingAudioEntityIds.chunked(40).map { chunk ->
+            entityIds.chunked(40).map { chunk ->
                 async {
                     runCatching {
                         val dataArr = JsonArray().apply {
@@ -647,6 +639,93 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
                 }
             }.forEach { it.await() }
         }
+    }
+
+    if (missingAlbumIds.isNotEmpty() || noAlbumIdAudioEntities.isNotEmpty()) {
+        val session = accounts.context()?.session
+        coroutineScope {
+            val albumJobs = missingAlbumIds.chunked(45).map { chunk ->
+                async {
+                    runCatching {
+                        val itemArr = JsonArray().apply {
+                            chunk.forEach { aid ->
+                                add(JsonObject().apply {
+                                    val numId = aid.toLongOrNull()
+                                    if (numId != null) addProperty("album_id", numId)
+                                    else addProperty("album_id", aid)
+                                })
+                            }
+                        }
+                        val body = JsonObject().apply {
+                            add("data", itemArr)
+                            addProperty("is_buy", 0)
+                            addProperty("fields", "album_id,album_name,publish_date,sizable_cover,author_name,publish_company,language")
+                        }
+                        val resp = transport.callAdvanced(
+                            path = "/kmr/v2/albums",
+                            method = "POST",
+                            session = session,
+                            body = body,
+                            headers = mapOf(
+                                "x-router" to "openapi.kugou.com",
+                                "kg-tid" to "255"
+                            ),
+                            sign = true,
+                            includeDefaultParams = true
+                        )
+                        val arr = resp.data.arr("data") ?: resp.body.arr("data")
+                        arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
+                            val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
+                            val aName = cleanResolvedAlbumName(obj.text("album_name") ?: obj.text("albumname") ?: obj.text("name"))
+                            val pub = normalizePublishDate(
+                                obj.text("publish_date") ?: obj.text("publishtime") ?: obj.text("publish_time")
+                            )
+                            val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
+                            val lang = (obj.text("language") ?: "").trim()
+                            if (aid.isNotBlank() && aid != "0") {
+                                if (aName.isNotBlank()) albumNameCache[aid] = aName
+                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
+                                if (comp.isNotBlank()) albumCompanyCache[aid] = comp
+                                if (lang.isNotBlank()) albumLanguageCache[aid] = lang
+                            }
+                        }
+                    }
+                }
+            }
+            val audioJob = if (noAlbumIdAudioEntities.isNotEmpty()) {
+                async { fetchKmrAudioBatch(noAlbumIdAudioEntities) }
+            } else null
+            albumJobs.forEach { it.await() }
+            audioJob?.await()
+        }
+    }
+
+    val afterAlbumIdPass = songs.map { s ->
+        val aid = s.albumId.trim()
+        val curAlb = cleanResolvedAlbumName(s.album)
+        val resolvedAlb = curAlb.ifBlank { if (aid.isNotBlank()) albumNameCache[aid].orEmpty() else "" }
+        val resolvedPub = s.publishDate.ifBlank { if (aid.isNotBlank()) albumPublishDateCache[aid].orEmpty() else "" }
+        if (resolvedAlb != s.album || resolvedPub != s.publishDate) {
+            if (resolvedAlb.isNotBlank()) {
+                cacheSongTechMeta(
+                    keys = listOf(s.id, s.hash, s.hash128, s.hash320, s.hashFlac, s.hashHiRes),
+                    meta = SongTechMeta(albumName = resolvedAlb, publishDate = resolvedPub)
+                )
+            }
+            s.copy(album = resolvedAlb, publishDate = resolvedPub)
+        } else s
+    }
+
+    // 兜底：仅对有 albumId 但 /kmr/v2/albums 未返回名称的极少数歌曲再补查 /kmr/v2/audio
+    val alreadyQueriedEntities = noAlbumIdAudioEntities.toHashSet()
+    val missingAudioEntityIds = afterAlbumIdPass
+        .filter { cleanResolvedAlbumName(it.album).isBlank() && (it.albumAudioId > 0L || it.audioId > 0L) }
+        .map { if (it.albumAudioId > 0L) it.albumAudioId else it.audioId }
+        .distinct()
+        .filterNot { it in alreadyQueriedEntities || albumNameCache.containsKey("aaid_$it") }
+
+    if (missingAudioEntityIds.isNotEmpty()) {
+        fetchKmrAudioBatch(missingAudioEntityIds)
     }
 
     return@withContext afterAlbumIdPass.map { s ->

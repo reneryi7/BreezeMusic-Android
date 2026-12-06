@@ -35,8 +35,13 @@ internal fun MusicPlayerViewModel.setPreferredQualityImpl(quality: AudioQuality)
     persistPlaybackStateAsync()
     if (currentSong == null || currentSong.isLocalSong) return
     val st = mutableState.value
-    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
     VipManager.music.clearSongPlaybackCache(currentSong)
+    // 暂停态修改默认音质仅记录偏好并清缓存，绝不意外打断暂停并触发多余网络流重载；下次播放自动生效
+    if (!st.isPlaying && activePlayer?.isPlaying != true && resolveJob?.isActive != true) {
+        activePlayer?.clearMediaItems()
+        return
+    }
+    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
     val updatedSong = currentSong.copy(playUrl = "")
     playSong(
         song = updatedSong,
@@ -596,8 +601,56 @@ internal fun MusicPlayerViewModel.closeCommentsForTargetSongImpl() {
             commentsPage = 1,
             commentsHasMore = true
         )
-        if (mutableState.value.currentSong != null) {
-            loadComments(isRefresh = true)
+        mutableState.value.currentSong?.let { curSong ->
+            refreshCurrentSongCommentCountImpl(curSong)
+        }
+    }
+}
+
+/**
+ * 切歌时仅以单次轻量 GET (/mcomment/v1/cmt_count) 异步查询评论总数角标，
+ * 避免后台预拉 30 条主评论与多路楼中楼回复（50~125 次 HTTP 请求）抢占切歌起播与歌词带宽；
+ * 完整评论列表按需在用户真正点击打开评论页时加载。
+ */
+internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
+    song: Song?,
+    delayMs: Long = 260L
+) {
+    val target = song ?: return
+    if (target.isLocalSong) {
+        mutableState.update { cur ->
+            if (cur.commentTargetSong == null && cur.currentSong?.id == target.id && cur.commentCount != 0) {
+                cur.copy(commentCount = 0)
+            } else cur
+        }
+        return
+    }
+    val targetId = target.id
+    val targetHash = target.hash
+    commentsJob?.cancel()
+    commentsJob = viewModelScope.launch(Dispatchers.IO) {
+        if (delayMs > 0L) delay(delayMs)
+        val activeBefore = mutableState.value
+        if (activeBefore.commentTargetSong != null) return@launch
+        val activeSongBefore = activeBefore.currentSong
+        if (activeSongBefore == null || (activeSongBefore.id != targetId && activeSongBefore.hash != targetHash)) {
+            return@launch
+        }
+        val count = runCatching { VipManager.music.fetchSongCommentCount(target) }.getOrDefault(0)
+        if (count > 0) {
+            mutableState.update { cur ->
+                val curActive = cur.currentSong
+                if (cur.commentTargetSong != null ||
+                    curActive == null ||
+                    (curActive.id != targetId && curActive.hash != targetHash)
+                ) {
+                    cur
+                } else if (cur.commentCount == maxOf(cur.commentCount, count)) {
+                    cur
+                } else {
+                    cur.copy(commentCount = maxOf(cur.commentCount, count))
+                }
+            }
         }
     }
 }

@@ -41,8 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -730,8 +736,98 @@ fun ConceptMusicTheme(
     }
 }
 
+private val conceptStageBgCache = java.util.concurrent.ConcurrentHashMap<Long, ImageBitmap>()
+
+private fun getOrBakeConceptStageBg(
+    isDark: Boolean,
+    baseBgArgb: Int,
+    isLandscape: Boolean
+): ImageBitmap {
+    val key = ((baseBgArgb.toLong() and 0xFFFFFFFFL) shl 2) or
+        (if (isDark) 2L else 0L) or
+        (if (isLandscape) 1L else 0L)
+    conceptStageBgCache[key]?.let { return it }
+    if (conceptStageBgCache.size > 8) {
+        conceptStageBgCache.clear()
+    }
+    val bmpW = if (isLandscape) 256 else 128
+    val bmpH = if (isLandscape) 128 else 256
+    val w = bmpW.toFloat()
+    val h = bmpH.toFloat()
+    val bitmap = android.graphics.Bitmap.createBitmap(bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.drawColor(baseBgArgb)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
+    if (isDark) {
+        paint.shader = android.graphics.RadialGradient(
+            w * 0.22f,
+            h * 0.10f,
+            (w * 0.90f).coerceAtLeast(1f),
+            intArrayOf(AbyssalBlueGlowPrimary.copy(alpha = 0.50f).toArgb(), 0x00000000),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+
+        paint.shader = android.graphics.RadialGradient(
+            w * 0.82f,
+            h * 0.78f,
+            (w * 1.05f).coerceAtLeast(1f),
+            intArrayOf(AbyssalBlueGlowSecondary.copy(alpha = 0.42f).toArgb(), 0x00000000),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+    } else {
+        paint.shader = android.graphics.RadialGradient(
+            w * 0.18f,
+            h * 0.10f,
+            (w * 0.88f).coerceAtLeast(1f),
+            intArrayOf(WatercolorBlueWash.copy(alpha = 0.18f).toArgb(), 0x00000000),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+
+        paint.shader = android.graphics.RadialGradient(
+            w * 0.88f,
+            h * 0.36f,
+            (w * 0.76f).coerceAtLeast(1f),
+            intArrayOf(WatercolorLavenderAccent.copy(alpha = 0.14f).toArgb(), 0x00000000),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+
+        paint.shader = android.graphics.RadialGradient(
+            w * 0.32f,
+            h * 0.76f,
+            (w * 0.96f).coerceAtLeast(1f),
+            intArrayOf(
+                WatercolorCyanWash.copy(alpha = 0.12f).toArgb(),
+                WatercolorPeachAccent.copy(alpha = 0.08f).toArgb(),
+                0x00000000
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+    }
+    val finalBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        runCatching { bitmap.copy(android.graphics.Bitmap.Config.HARDWARE, false) }
+            .getOrNull()
+            ?.also { bitmap.recycle() }
+            ?: bitmap
+    } else {
+        bitmap
+    }
+    val img = finalBitmap.asImageBitmap()
+    conceptStageBgCache[key] = img
+    return img
+}
+
 /**
- * 全局氛围画布容器（采用 drawWithCache 硬件着色器缓存）
+ * 全局氛围画布容器（预烘焙 128×256 不可变 GPU Hardware Bitmap + 标准 SrcOver 零批处理打断双线性采样）
  */
 @Composable
 fun ConceptStageBackground(
@@ -740,66 +836,25 @@ fun ConceptStageBackground(
 ) {
     val isDark = LocalIsDarkTheme.current
     val baseBg = MaterialTheme.colorScheme.background
+    val baseBgArgb = baseBg.toArgb()
     Box(
         modifier = modifier
             .fillMaxSize()
             .drawWithCache {
-                val w = size.width.coerceAtLeast(1f)
-                val h = size.height.coerceAtLeast(1f)
-                if (isDark) {
-                    val topGlow = Brush.radialGradient(
-                        colors = listOf(
-                            AbyssalBlueGlowPrimary.copy(alpha = 0.50f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.22f, h * 0.10f),
-                        radius = w * 0.90f
+                val dstW = size.width.roundToInt().coerceAtLeast(1)
+                val dstH = size.height.roundToInt().coerceAtLeast(1)
+                val bakedBg = getOrBakeConceptStageBg(
+                    isDark = isDark,
+                    baseBgArgb = baseBgArgb,
+                    isLandscape = dstW > dstH
+                )
+                val dstSize = IntSize(dstW, dstH)
+                onDrawBehind {
+                    drawImage(
+                        image = bakedBg,
+                        dstSize = dstSize,
+                        filterQuality = FilterQuality.Medium
                     )
-                    val bottomGlow = Brush.radialGradient(
-                        colors = listOf(
-                            AbyssalBlueGlowSecondary.copy(alpha = 0.42f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.82f, h * 0.78f),
-                        radius = w * 1.05f
-                    )
-                    onDrawBehind {
-                        drawRect(color = baseBg)
-                        drawRect(brush = topGlow)
-                        drawRect(brush = bottomGlow)
-                    }
-                } else {
-                    val blueWash = Brush.radialGradient(
-                        colors = listOf(
-                            WatercolorBlueWash.copy(alpha = 0.18f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.18f, h * 0.10f),
-                        radius = w * 0.88f
-                    )
-                    val lavenderWash = Brush.radialGradient(
-                        colors = listOf(
-                            WatercolorLavenderAccent.copy(alpha = 0.14f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.88f, h * 0.36f),
-                        radius = w * 0.76f
-                    )
-                    val cyanPeachWash = Brush.radialGradient(
-                        colors = listOf(
-                            WatercolorCyanWash.copy(alpha = 0.12f),
-                            WatercolorPeachAccent.copy(alpha = 0.08f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.32f, h * 0.76f),
-                        radius = w * 0.96f
-                    )
-                    onDrawBehind {
-                        drawRect(color = baseBg)
-                        drawRect(brush = blueWash)
-                        drawRect(brush = lavenderWash)
-                        drawRect(brush = cyanPeachWash)
-                    }
                 }
             },
         content = content

@@ -51,6 +51,7 @@ fun SongActionBottomSheet(
     song: Song,
     isFavorite: Boolean,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     onPlayNow: () -> Unit,
     onPlayNext: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -138,6 +139,7 @@ fun SongActionBottomSheet(
             pendingActionAfterDismiss?.invoke()
             pendingActionAfterDismiss = null
         },
+        onDismissStart = onDismissStart,
         isLandscape = isLandscape || sheetAdaptive.isLargeScreenDevice,
         zIndex = 88f
     ) {

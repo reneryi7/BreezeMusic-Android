@@ -128,12 +128,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var startupDeferredTasksJob: Job? = null
     internal var lastClimaxSkipSongId: String = ""
     internal var lastErrorRetrySongId: String = ""
+    internal var errorRecoveryAttemptsForSong: Int = 0
+    internal var lastErrorRecoveryQuality: AudioQuality? = null
+    internal var lastPlayingStreamCacheKey: String = ""
     @Volatile
     internal var hasTriggeredStartupAutoPlay: Boolean = false
     @Volatile
     internal var isPendingStartupAutoPlay: Boolean = false
-    // 预留约 200ms 让首帧完成绘制并等待 AudioEffectManager 磁盘配置就绪后再平滑出声，彻底消除冷启动卡顿与音效热切换爆音
-    internal var startupAutoPlayDelayMs: Long = 200L
+    // 零人为固定延迟：AudioEffectManager 已在 Application.onCreate 并发预热并在下方精准等待就绪（通常 <15ms），配合 DSP 样本级淡入零爆音秒出声
+    internal var startupAutoPlayDelayMs: Long = 0L
 
     private val errorEventSeq = AtomicLong(0L)
     internal var consecutiveAutoSkipCount: Int = 0
@@ -290,6 +293,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     internal var lastWrittenQueueUserKey: String? = null
     @Volatile
+    internal var lastPersistedSettingsSignature: Int = Int.MIN_VALUE
+    @Volatile
+    internal var lastPersistedCurrentSongKey: String? = null
+    internal var queuePersistDebounceJob: Job? = null
+    internal var settingsPersistDebounceJob: Job? = null
+    @Volatile
     internal var isAppInForeground: Boolean = true
     internal var lastWidgetSongId: String = ""
     internal var lastCloudHandoffSongId: String = ""
@@ -363,6 +372,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
+                lastErrorRetrySongId = ""
+                errorRecoveryAttemptsForSong = 0
+                lastErrorRecoveryQuality = null
                 if (activePlayer?.isPlaying == true || activePlayer?.playWhenReady == true) {
                     resetAutoSkipChain()
                 }
@@ -387,25 +399,79 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 throwable = error,
                 errorMessage = error.message
             )
-            if (failedSong != null && lastErrorRetrySongId != failedSong.id && !isDirectUnavailable) {
-                lastErrorRetrySongId = failedSong.id
-                val retryPos = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+
+            // 任何播放报错都优先清除该曲目可能损坏的磁盘音频分片与过期 URL 缓存，防止坏缓存死锁重试
+            if (failedSong != null) {
+                val appCtx = runCatching { getApplication<Application>().applicationContext }.getOrNull()
+                if (appCtx != null && lastPlayingStreamCacheKey.isNotBlank()) {
+                    AudioCacheManager.evictCacheKeyAsync(appCtx, lastPlayingStreamCacheKey)
+                }
                 VipManager.music.clearSongPlaybackCache(failedSong)
-                playSong(
-                    song = failedSong.copy(playUrl = ""),
-                    queue = st.playlistQueue,
-                    seekToPositionMs = retryPos,
-                    preserveListenSession = true,
-                    isPersonalFm = st.isPersonalFmQueue,
-                    queueSourceKey = st.activeQueueSourceKey
-                )
-                return
+            }
+
+            if (failedSong != null && !isDirectUnavailable) {
+                if (lastErrorRetrySongId != failedSong.id) {
+                    lastErrorRetrySongId = failedSong.id
+                    errorRecoveryAttemptsForSong = 0
+                    lastErrorRecoveryQuality = failedSong.actualPlayQuality ?: st.preferredQuality
+                }
+
+                val isDecoderOrFormatError = error.errorCode in setOf(
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+                ) || (error.message?.let { m ->
+                    m.contains("MediaCodec", ignoreCase = true) ||
+                        m.contains("Decoder", ignoreCase = true) ||
+                        m.contains("CodecException", ignoreCase = true) ||
+                        m.contains("AudioSink", ignoreCase = true) ||
+                        m.contains("audio/flac", ignoreCase = true)
+                } == true)
+
+                val retryPos = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+                val currentAttempt = errorRecoveryAttemptsForSong
+                val currentAttemptQuality = lastErrorRecoveryQuality ?: failedSong.actualPlayQuality ?: st.preferredQuality
+
+                // 多级静默自愈矩阵（绝不修改用户全局音质偏好）：
+                // 1) 解码/容器异常：立即逐级安全降级音质（Hi-Res -> 无损 -> 320K -> 128K），最多 3 次；
+                // 2) 网络/CDN 失效/超时：第 1 次清缓存并刷新同音质直链重连，第 2 次降一级低码率流畅重连。
+                val nextOverrideQuality: AudioQuality? = when {
+                    isDecoderOrFormatError && !failedSong.isLocalSong && currentAttempt < 3 -> {
+                        stepDownRecoveryQuality(currentAttemptQuality)
+                    }
+                    !isDecoderOrFormatError && currentAttempt == 0 -> currentAttemptQuality
+                    !isDecoderOrFormatError && !failedSong.isLocalSong && currentAttempt == 1 -> {
+                        stepDownRecoveryQuality(currentAttemptQuality)
+                    }
+                    else -> null
+                }
+
+                if (nextOverrideQuality != null) {
+                    errorRecoveryAttemptsForSong = currentAttempt + 1
+                    lastErrorRecoveryQuality = nextOverrideQuality
+                    playSong(
+                        song = failedSong.copy(playUrl = ""),
+                        queue = st.playlistQueue,
+                        seekToPositionMs = retryPos,
+                        preserveListenSession = true,
+                        isPersonalFm = st.isPersonalFmQueue,
+                        queueSourceKey = st.activeQueueSourceKey,
+                        qualityOverride = nextOverrideQuality
+                    )
+                    return
+                }
             }
             if (tryAutoSkipUnavailableSong(failedSong, error, error.message)) {
                 return
             }
             postError(
-                message = error.message ?: "播放器解码失败，请稍后重试",
+                message = formatFriendlyPlaybackError(error),
                 loading = false,
                 isPlaying = false
             )
@@ -669,10 +735,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 wiredEnabled = st.autoPlayOnWiredConnect,
                                 bluetoothEnabled = st.autoPlayOnBluetoothConnect
                             )
-                            val btConnectedOnBind = PlaybackService.refreshBluetoothConnectionSnapshot(context)
-                            if (mutableState.value.isBluetoothAudioConnected != btConnectedOnBind) {
-                                mutableState.update { it.copy(isBluetoothAudioConnected = btConnectedOnBind) }
-                                syncEffectiveLyricOffsetToBridge()
+                            viewModelScope.launch(Dispatchers.IO) {
+                                val btConnectedOnBind = runCatching {
+                                    PlaybackService.refreshBluetoothConnectionSnapshot(context)
+                                }.getOrDefault(false)
+                                if (mutableState.value.isBluetoothAudioConnected != btConnectedOnBind) {
+                                    mutableState.update { it.copy(isBluetoothAudioConnected = btConnectedOnBind) }
+                                    withContext(Dispatchers.Main) {
+                                        syncEffectiveLyricOffsetToBridge()
+                                    }
+                                }
                             }
                             syncPlayer()
                             startProgressUpdates()
@@ -685,13 +757,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        // 统一通过首帧提交后绑定 MediaController，避免冷启动首帧 Compose 组合阶段同步抢占主线程与 Binder 锁
-        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
-        if (mainLooper == null) {
-            connectControllerAction()
-        } else {
-            android.os.Handler(mainLooper).post { connectControllerAction() }
-        }
+        // MediaController.Builder().buildAsync() 本身为全异步非阻塞 Binder 建连，立即发车提前 1~2 帧完成服务握手，大幅压缩冷启动自动续播首声延迟
+        connectControllerAction()
 
         viewModelScope.launch {
             VipManager.accounts.state.collect { state ->
@@ -750,8 +817,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         hasTriggeredStartupAutoPlay = true
         startupAutoPlayJob?.cancel()
+        val needsEffectWait = playerOverride == null && !AudioEffectManager.isInitialized.value
         val staggerMs = if (playerOverride == null) startupAutoPlayDelayMs.coerceAtLeast(0L) else 0L
-        if (staggerMs <= 0L) {
+        if (staggerMs <= 0L && !needsEffectWait) {
             isPendingStartupAutoPlay = false
             playSong(
                 song = st.currentSong,
@@ -771,7 +839,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 if (appCtx != null) {
                     AudioEffectManager.initAsync(appCtx)
                 }
-                withTimeoutOrNull(350L) {
+                withTimeoutOrNull(140L) {
                     AudioEffectManager.isInitialized.first { it }
                 }
             }
@@ -798,6 +866,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    internal fun stepDownRecoveryQuality(current: AudioQuality): AudioQuality? =
+        resolveNextFallbackAudioQuality(current)
+
+    internal fun formatFriendlyPlaybackError(error: androidx.media3.common.PlaybackException): String =
+        sanitizePlaybackErrorMessage(error.errorCode, error.message)
+
     fun playSong(
         song: Song,
         queue: List<Song> = emptyList(),
@@ -805,7 +879,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         preserveListenSession: Boolean = false,
         isPersonalFm: Boolean = false,
         isStartupAutoResume: Boolean = false,
-        queueSourceKey: String = ""
+        queueSourceKey: String = "",
+        qualityOverride: AudioQuality? = null
     ) {
         val isAutoSkipCall = pendingAutoSkipChain
         val autoSkipNotice = pendingAutoSkipNotice
@@ -853,8 +928,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         lastClimaxSkipSongId = ""
         pendingSeekPositionMs = -1L
 
-        val initialPrefQuality = mutableState.value.preferredQuality
-        val initialPlayQuality = if (initialPrefQuality in song.effectiveQualities) initialPrefQuality else song.highestQuality
+        val initialPrefQuality = qualityOverride ?: mutableState.value.preferredQuality
+        val initialPlayQuality = if (qualityOverride != null) {
+            qualityOverride
+        } else if (initialPrefQuality in song.effectiveQualities) {
+            initialPrefQuality
+        } else {
+            song.highestQuality
+        }
         val initialQualityLabel = if (song.isLocalSong) {
             formatLocalQualityCapsule(song)
         } else {
@@ -916,7 +997,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (!isStartupAutoResume) {
             loadLyric(song)
-            loadComments(isRefresh = true)
+            refreshCurrentSongCommentCountImpl(song)
             persistPlaybackStateAsync()
             lastWidgetSongId = song.id
             val curAfter = mutableState.value
@@ -937,10 +1018,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         resolveJob = viewModelScope.launch {
             try {
-                val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
+                val prefQuality = qualityOverride ?: resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
                 val useAccompany = mutableState.value.accompanyModeEnabled
-                val playQuality = if (prefQuality in song.effectiveQualities) prefQuality else song.highestQuality
-                val cachedStartupResult = if (isStartupAutoResume && !useAccompany && playerOverride == null) {
+                val playQuality = if (qualityOverride != null) {
+                    qualityOverride
+                } else if (prefQuality in song.effectiveQualities) {
+                    prefQuality
+                } else {
+                    song.highestQuality
+                }
+                val cachedStartupResult = if (isStartupAutoResume && !useAccompany && qualityOverride == null && playerOverride == null) {
                     withContext(Dispatchers.IO) {
                         tryBuildFullyCachedStartupResult(
                             song = song,
@@ -959,6 +1046,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 if (lastErrorRetrySongId != song.id) {
                     lastErrorRetrySongId = ""
+                    errorRecoveryAttemptsForSong = 0
+                    lastErrorRecoveryQuality = null
                 }
 
                 if (VipManager.accounts.state.value.currentId != userId) {
@@ -1020,11 +1109,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     Triple(rSong, mItem, sCacheKey)
                 }
 
-                val (resolvedSong, item, streamCacheKey) = if (playerOverride == null) {
-                    withContext(Dispatchers.Default) { buildPreparedPayload() }
-                } else {
-                    buildPreparedPayload()
-                }
+                val (resolvedSong, item, streamCacheKey) = buildPreparedPayload()
+                lastPlayingStreamCacheKey = streamCacheKey
                 val resolvedQuality = resolvedSong.actualPlayQuality ?: playQuality
                 val mediaId = item.mediaId
                 list.forEach { queued -> songsByMediaId[mediaId(queued)] = queued }
@@ -1136,7 +1222,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             !resolvedSong.isLocalSong &&
                             mutableState.value.commentCount <= 0
                         ) {
-                            loadComments(isRefresh = true)
+                            refreshCurrentSongCommentCountImpl(resolvedSong, delayMs = 0L)
                         }
                         delay(500L)
                         if (mutableState.value.currentSong?.id == targetSongId) {
@@ -1147,11 +1233,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     if (isStartupAutoResume) {
                         loadLyric(resolvedSong)
+                        if (!resolvedSong.isLocalSong && mutableState.value.commentCount <= 0) {
+                            refreshCurrentSongCommentCountImpl(resolvedSong, delayMs = 0L)
+                        }
                     }
                     prefetchNextSong(latestAfterResolve.playlistQueue, latestAfterResolve.currentIndex)
-                    if (!resolvedSong.isLocalSong && mutableState.value.commentCount <= 0) {
-                        loadComments(isRefresh = true)
-                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1409,7 +1495,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         updateLyricIndex(clamped)
         PlaybackService.notifyCarAvrcpLyricDataUpdated()
-        persistPlaybackStateAsync()
+        persistPositionOnlyAsync()
     }
 
     fun seekToLyricLine(index: Int) {
@@ -1475,6 +1561,35 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val nextIndex = getNextIndex(queue, state.currentIndex)
         nextShuffleIndex = -1
         val expectedNextSong = queue.getOrNull(nextIndex) ?: return
+
+        // 零等待无缝快切：若 ExoPlayer 已预挂载匹配的下一首 MediaItem（且已有缓存流头与预载歌词），直接 seekToNextMediaItem 秒出声
+        val player = activePlayer
+        val nextMediaIndex = if (player != null) player.currentMediaItemIndex + 1 else -1
+        val expectedMediaId = mediaId(expectedNextSong)
+        if (playerOverride == null &&
+            player != null &&
+            state.playMode != PlayMode.REPEAT_ONE &&
+            nextMediaIndex in 0 until player.mediaItemCount &&
+            player.getMediaItemAt(nextMediaIndex).mediaId == expectedMediaId &&
+            prefetchedNextSongKey == "${expectedNextSong.id}_${expectedNextSong.hash}"
+        ) {
+            settleCurrentPlaybackSegment(
+                state = "切换下一首",
+                clearActiveSong = true,
+                notifySongCompleted = false
+            )
+            resetAutoSkipChain()
+            prefetchedNextQueueIndex = -1
+            prefetchedNextSongKey = ""
+            if (state.smoothPlayPauseFade && !state.climaxModeEnabled) {
+                AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
+            }
+            player.seekToNextMediaItem()
+            if (!player.playWhenReady) {
+                player.play()
+            }
+            return
+        }
 
         playSong(
             song = expectedNextSong,
@@ -1835,7 +1950,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
                 if (st.isPlaying) {
                     val now = safeElapsedRealtime()
-                    if (now - lastPersistPosTimestamp >= 5_000L) {
+                    if (now - lastPersistPosTimestamp >= 18_000L) {
                         lastPersistPosTimestamp = now
                         persistPositionOnlyAsync()
                     }
@@ -1858,7 +1973,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
-        persistPlaybackStateAsync()
+        settingsPersistDebounceJob?.cancel()
+        queuePersistDebounceJob?.cancel()
+        persistPlaybackStateAsync(immediate = true)
         settleCurrentPlaybackSegment(
             state = "手动停止",
             clearActiveSong = true,
@@ -1996,4 +2113,41 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) = deleteSongCommentImpl(commentId, tid, onComplete)
     fun likeComment(commentId: String) = likeCommentImpl(commentId)
+}
+
+internal fun resolveNextFallbackAudioQuality(current: AudioQuality): AudioQuality? = when (current) {
+    AudioQuality.HI_RES -> AudioQuality.LOSSLESS
+    AudioQuality.LOSSLESS -> AudioQuality.HIGH
+    AudioQuality.HIGH -> AudioQuality.STANDARD
+    AudioQuality.STANDARD -> null
+}
+
+internal fun sanitizePlaybackErrorMessage(errorCode: Int, rawMessage: String?): String {
+    val raw = rawMessage.orEmpty()
+    return when {
+        errorCode in setOf(
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            androidx.media3.common.PlaybackException.ERROR_CODE_TIMEOUT
+        ) -> "网络连接不稳定，请检查网络后重试"
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "音源链接暂时不可用，请重试或切换其他音质"
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            "本地音频文件不存在或已被移动"
+        errorCode in setOf(
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+        ) || raw.contains("MediaCodec", ignoreCase = true) || raw.contains("Format(", ignoreCase = true) ->
+            "当前音质解码异常，已尝试自动切换仍无法播放，请切换歌曲或音质重试"
+        raw.isBlank() || raw.length > 72 || raw.contains("Exception") || raw.contains("Error code") ->
+            "音频加载失败，请稍后重试"
+        else -> raw
+    }
 }

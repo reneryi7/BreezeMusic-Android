@@ -33,25 +33,18 @@ fun rememberProgressiveSongList(
     frameIntervalMs: Long = 96L,
     bottomPreloadThreshold: Int = 24
 ): State<List<Song>> {
-    val latestSource by rememberUpdatedState(sourceSongs)
-    var renderedCount by remember(resetKey) {
-        mutableIntStateOf(sourceSongs.size.coerceAtMost(initialBatchSize))
-    }
-    var lastFirstSongIdentity by remember(resetKey) {
-        mutableIntStateOf(sourceSongs.firstOrNull()?.let { (it.id + "|" + it.hash).hashCode() } ?: 0)
+    // 500 首以内 LazyColumn 原生仅组合与测量可视区 8~12 行，直接透传避免每 96ms 切片触发 5~6 次全页无意义重组；
+    // 仅对超大规模列表（>500 首）启用滑动感知分批挂载。
+    if (sourceSongs.size <= 500) {
+        return rememberUpdatedState(sourceSongs)
     }
 
+    val latestSource by rememberUpdatedState(sourceSongs)
+    val effectiveInitial = maxOf(initialBatchSize, 200)
+    val effectiveBatch = maxOf(microBatchSize, 200)
     val currentFirstIdentity = sourceSongs.firstOrNull()?.let { (it.id + "|" + it.hash).hashCode() } ?: 0
-    if (sourceSongs.isEmpty()) {
-        if (renderedCount != 0) renderedCount = 0
-        lastFirstSongIdentity = 0
-    } else if (currentFirstIdentity != lastFirstSongIdentity) {
-        lastFirstSongIdentity = currentFirstIdentity
-        renderedCount = sourceSongs.size.coerceAtMost(initialBatchSize)
-    } else if (renderedCount == 0) {
-        renderedCount = sourceSongs.size.coerceAtMost(initialBatchSize)
-    } else if (renderedCount > sourceSongs.size) {
-        renderedCount = sourceSongs.size
+    var renderedCount by remember(resetKey, currentFirstIdentity) {
+        mutableIntStateOf(sourceSongs.size.coerceAtMost(effectiveInitial))
     }
 
     LaunchedEffect(resetKey, sourceSongs.size, currentFirstIdentity) {
@@ -60,11 +53,12 @@ fun rememberProgressiveSongList(
             renderedCount = 0
             return@LaunchedEffect
         }
-        if (renderedCount < initialBatchSize && total > renderedCount) {
-            renderedCount = total.coerceAtMost(initialBatchSize)
+        if (renderedCount > total) {
+            renderedCount = total
+        } else if (renderedCount < effectiveInitial && total > renderedCount) {
+            renderedCount = total.coerceAtMost(effectiveInitial)
         }
         while (renderedCount < latestSource.size) {
-            // 若用户正在滑动且距离当前已渲染列表底部还有充足缓冲，则等待滑动停歇或接近底部再发射下一微批次
             if (listState.isScrollInProgress) {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 val currentCap = renderedCount
@@ -78,7 +72,7 @@ fun rememberProgressiveSongList(
             delay(frameIntervalMs)
             val newTotal = latestSource.size
             if (renderedCount < newTotal) {
-                renderedCount = (renderedCount + microBatchSize).coerceAtMost(newTotal)
+                renderedCount = (renderedCount + effectiveBatch).coerceAtMost(newTotal)
             }
         }
     }

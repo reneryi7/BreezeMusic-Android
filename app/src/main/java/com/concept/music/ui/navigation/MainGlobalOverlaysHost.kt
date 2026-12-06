@@ -183,20 +183,20 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         AnimatedVisibility(
             visible = showNowPlaying && currentSong != null,
             enter = if (reducedMotion) {
-                fadeIn(tween(100))
+                fadeIn(tween(90))
             } else {
                 slideInVertically(
                     initialOffsetY = { it },
-                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
-                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+                    animationSpec = ConceptMotion.spatialSheetOffsetSpring()
+                )
             },
             exit = when {
                 nowPlayingDismissedByGesture -> ExitTransition.None
                 reducedMotion -> fadeOut(tween(90))
                 else -> slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
-                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+                    animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
+                )
             }
         ) {
             IsolatedNowPlayingHost(
@@ -228,36 +228,31 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 onOpenAlbum = navigateToSongAlbum,
                 onRegisterInnerBackHandler = { interceptor ->
                     nowPlayingInnerBackInterceptor = interceptor
+                },
+                onVerticalDragActiveChanged = { dragging ->
+                    overlayState.isNowPlayingDraggingState.value = dragging
                 }
             )
         }
 
-        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（与 NavHost 独立页 100% 统一：M3 Expressive 420ms/360ms 轻盈融合推入）
+        // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（零离屏 FBO 纯流体物理弹簧推入）
         AnimatedVisibility(
             visible = showViperEffectOverlay,
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
                 slideInHorizontally(
-                    initialOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
-                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                ) + scaleIn(
-                    initialScale = 0.95f,
-                    transformOrigin = TransformOrigin(0.82f, 0.5f),
-                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                ) + fadeIn(tween(durationMillis = 300, delayMillis = 35, easing = ConceptMotion.EmphasizedDecelerate))
+                    initialOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = ConceptMotion.spatialPageOffsetSpring()
+                )
             },
             exit = if (reducedMotion) {
                 fadeOut(tween(90))
             } else {
                 slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> (fullWidth * 0.34f).toInt() },
-                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                ) + scaleOut(
-                    targetScale = 0.95f,
-                    transformOrigin = TransformOrigin(0.82f, 0.5f),
-                    animationSpec = tween(durationMillis = ConceptMotion.PAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                ) + fadeOut(tween(durationMillis = 210, easing = ConceptMotion.EmphasizedAccelerate))
+                    targetOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = ConceptMotion.spatialPageExitOffsetSpring()
+                )
             }
         ) {
             ViperSoundEffectScreen(
@@ -266,24 +261,24 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
-        // 独立全屏评论浮层（方案 1A L2 统一 380ms/310ms 满屏柔顺滑入滑出，退场期自动释放 BackHandler）
+        // 独立全屏评论浮层（零离屏 FBO 流体物理弹簧垂直滑入滑出，退场期自动释放 BackHandler）
         AnimatedVisibility(
             visible = showCommentsScreen,
             enter = if (reducedMotion) {
-                fadeIn(tween(100))
+                fadeIn(tween(90))
             } else {
                 slideInVertically(
                     initialOffsetY = { it },
-                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
-                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+                    animationSpec = ConceptMotion.spatialSheetOffsetSpring()
+                )
             },
             exit = if (reducedMotion) {
                 fadeOut(tween(90))
             } else {
                 slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
-                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+                    animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
+                )
             }
         ) {
             IsolatedCommentsScreenHost(
@@ -306,20 +301,20 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         AnimatedVisibility(
             visible = activeResourceCommentTarget != null,
             enter = if (reducedMotion) {
-                fadeIn(tween(100))
+                fadeIn(tween(90))
             } else {
                 slideInVertically(
                     initialOffsetY = { it },
-                    animationSpec = tween(durationMillis = 380, easing = ConceptMotion.SpatialSilkDecelerate)
-                ) + fadeIn(tween(durationMillis = 220, easing = ConceptMotion.EmphasizedDecelerate))
+                    animationSpec = ConceptMotion.spatialSheetOffsetSpring()
+                )
             },
             exit = if (reducedMotion) {
                 fadeOut(tween(90))
             } else {
                 slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = tween(durationMillis = 310, easing = ConceptMotion.GentleSpatialExitEasing)
-                ) + fadeOut(tween(durationMillis = 240, easing = ConceptMotion.GentleSpatialExitEasing))
+                    animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
+                )
             }
         ) {
             val target = activeResourceCommentTarget ?: lastResourceCommentTarget
@@ -343,7 +338,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             SongActionBottomSheet(
                 song = targetSong,
                 isFavorite = isTargetLiked,
+                onDismissStart = { isGlobalSheetDismissing = true },
                 onDismiss = {
+                    isGlobalSheetDismissing = false
                     actionSheetSong = null
                     actionSheetRemoveCallback = null
                 },
@@ -524,7 +521,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val shareTarget = songToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 song = shareTarget,
-                onDismiss = { songToShare = null }
+                onDismissStart = { isGlobalSheetDismissing = true },
+                onDismiss = {
+                    isGlobalSheetDismissing = false
+                    songToShare = null
+                }
             )
         }
 
@@ -532,7 +533,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val sharePlaylistTarget = playlistToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 playlist = sharePlaylistTarget,
-                onDismiss = { playlistToShare = null }
+                onDismissStart = { isGlobalSheetDismissing = true },
+                onDismiss = {
+                    isGlobalSheetDismissing = false
+                    playlistToShare = null
+                }
             )
         }
 
@@ -692,15 +697,43 @@ internal fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
     val fmSongsForPrewarm by homeViewModel.personalFmSongs.collectAsState()
     val newSongsForPrewarm by homeViewModel.currentNewSongs.collectAsState()
     LaunchedEffect(dailySongsForPrewarm.firstOrNull()?.coverUrl, fmSongsForPrewarm.firstOrNull()?.coverUrl, newSongsForPrewarm.size) {
+        // 错峰让出冷启动前 750ms 首屏布局与主音频起播通道，并控制预热批量与节奏避免老机解码风暴
+        kotlinx.coroutines.delay(750L)
         withContext(Dispatchers.IO) {
-            val urlsToPrewarm = buildList {
-                dailySongsForPrewarm.take(3).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
-                fmSongsForPrewarm.take(3).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
-                newSongsForPrewarm.take(6).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+            val heroUrls = buildList {
+                dailySongsForPrewarm.firstOrNull()?.coverUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                fmSongsForPrewarm.firstOrNull()?.coverUrl?.takeIf { it.isNotBlank() }?.let(::add)
             }.distinct()
-            if (urlsToPrewarm.isEmpty()) return@withContext
+            val urlsToPrewarm = buildList {
+                dailySongsForPrewarm.take(2).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+                fmSongsForPrewarm.take(2).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+                newSongsForPrewarm.take(4).forEach { if (it.coverUrl.isNotBlank()) add(it.coverUrl) }
+            }.distinct()
+            if (urlsToPrewarm.isEmpty() && heroUrls.isEmpty()) return@withContext
             val imageLoader = coil.Coil.imageLoader(context)
-            urlsToPrewarm.forEach { url ->
+            // 同步对齐发现页 Hero 卡片（240/s240）与列表行缩略图（150/s144）的精确内存缓存 Key，实现首屏零穿透命中
+            heroUrls.forEach { url ->
+                val thumb240 = com.concept.music.ui.components.normalizeKugouThumbUrl(url, "240")
+                if (thumb240.isNotEmpty()) {
+                    runCatching {
+                        imageLoader.enqueue(
+                            coil.request.ImageRequest.Builder(context)
+                                .data(thumb240)
+                                .size(240, 240)
+                                .precision(coil.size.Precision.INEXACT)
+                                .memoryCacheKey("${thumb240}_s240")
+                                .diskCacheKey(thumb240)
+                                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                                .crossfade(false)
+                                .build()
+                        )
+                    }
+                }
+            }
+            urlsToPrewarm.forEachIndexed { idx, url ->
+                if (idx > 0 && idx % 3 == 0) {
+                    kotlinx.coroutines.delay(80L)
+                }
                 val thumb150 = com.concept.music.ui.components.normalizeKugouThumbUrl(url, "150")
                 if (thumb150.isNotEmpty()) {
                     runCatching {
@@ -728,6 +761,8 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(currentSong: Song?) {
     val coverUrl = currentSong?.coverUrl.orEmpty()
     LaunchedEffect(coverUrl) {
         if (coverUrl.isBlank()) return@LaunchedEffect
+        // 让出切歌与冷启动首帧 180ms 黄金窗口，优先保证音频解码与主线程 UI 帧率
+        kotlinx.coroutines.delay(180L)
         withContext(Dispatchers.IO) {
             val imageLoader = coil.Coil.imageLoader(context)
             val thumb480 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "480")
@@ -742,6 +777,25 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(currentSong: Song?) {
                             .precision(coil.size.Precision.INEXACT)
                             .memoryCacheKey("${thumb480}_s640")
                             .diskCacheKey(thumb480)
+                            .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                            .crossfade(false)
+                            .build()
+                    )
+                }
+            }
+            kotlinx.coroutines.delay(120L)
+            val thumb400 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "400")
+            if (thumb400.isNotEmpty()) {
+                val managedLocal400 = com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                    .resolveVerifiedManagedCoverFile(context, thumb400)
+                runCatching {
+                    imageLoader.enqueue(
+                        coil.request.ImageRequest.Builder(context)
+                            .data(managedLocal400 ?: thumb400)
+                            .size(400, 400)
+                            .precision(coil.size.Precision.INEXACT)
+                            .memoryCacheKey("${thumb400}_s400")
+                            .diskCacheKey(thumb400)
                             .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                             .crossfade(false)
                             .build()
@@ -769,13 +823,16 @@ private fun IsolatedNowPlayingHost(
     onOpenArtist: (Song) -> Unit = {},
     onOpenSingleArtist: ((artistName: String, resolvedArtistId: String?) -> Unit)? = null,
     onOpenAlbum: (Song) -> Unit = {},
-    onRegisterInnerBackHandler: (((() -> Boolean))?) -> Unit = {}
+    onRegisterInnerBackHandler: (((() -> Boolean))?) -> Unit = {},
+    onVerticalDragActiveChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val playerUiState by musicPlayerViewModel.uiState.collectAsState()
     val currentSong = playerUiState.currentSong ?: return
     val likedSongs by libraryViewModel.likedSongs.collectAsState()
-    val isCurrentSongLiked = libraryViewModel.isSongLiked(currentSong, likedSongs)
+    val isCurrentSongLiked = remember(currentSong.id, currentSong.hash, likedSongs) {
+        libraryViewModel.isSongLiked(currentSong, likedSongs)
+    }
     val positionProvider = remember(musicPlayerViewModel) { { musicPlayerViewModel.currentSmoothPositionMs() } }
 
     NowPlayingSheet(
@@ -851,6 +908,7 @@ private fun IsolatedNowPlayingHost(
         onSetLyricKeepScreenOn = { musicPlayerViewModel.setLyricKeepScreenOn(it) },
         onOpenComments = onOpenComments,
         onOpenViperEffectPage = onOpenViperEffectPage,
+        onVerticalDragActiveChanged = onVerticalDragActiveChanged,
         onSetPlaybackSpeed = { musicPlayerViewModel.setPlaybackSpeed(it) },
         onSetPlaybackPitch = { musicPlayerViewModel.setPlaybackPitch(it) },
         onSetLinkPitchToSpeed = { musicPlayerViewModel.setLinkPitchToSpeed(it) },

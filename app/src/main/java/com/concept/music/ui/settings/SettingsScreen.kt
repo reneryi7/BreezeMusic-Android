@@ -6,7 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -31,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -55,6 +58,8 @@ import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricAlignment
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -125,7 +130,7 @@ enum class SettingsCategory(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, androidx.compose.animation.ExperimentalAnimationApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: MusicPlayerViewModel,
@@ -135,7 +140,82 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    val uiState by viewModel.uiState.collectAsState()
+    // 精准切片订阅设置相关字段，屏蔽歌词行切换、评论数、播放进度、队列变动以及每秒倒计时的睡眠定时，消除设置顶层无谓重组
+    val uiState by remember(viewModel) {
+        viewModel.uiState.map { st ->
+            SettingsPlayerSlice(
+                preferredQuality = st.preferredQuality,
+                coverStyle = st.coverStyle,
+                playerBackgroundStyle = st.playerBackgroundStyle,
+                dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled,
+                lyricFontSize = st.lyricFontSize,
+                lyricTranslationScale = st.lyricTranslationScale,
+                lyricAlignment = st.lyricAlignment,
+                lyricWordByWord = st.lyricWordByWord,
+                lyricBlurEnabled = st.lyricBlurEnabled,
+                lyricKeepScreenOn = st.lyricKeepScreenOn,
+                playbackSpeed = st.playbackSpeed,
+                playbackPitch = st.playbackPitch,
+                linkPitchToSpeed = st.linkPitchToSpeed,
+                sleepStopAfterCurrentSong = st.sleepStopAfterCurrentSong,
+                sleepPendingStopAtTrackEnd = st.sleepPendingStopAtTrackEnd,
+                climaxModeEnabled = st.climaxModeEnabled,
+                crossfadeSeconds = st.crossfadeSeconds,
+                volumeNormalization = st.volumeNormalization,
+                wifiOnlyLossless = st.wifiOnlyLossless,
+                pauseOnHeadsetDisconnect = st.pauseOnHeadsetDisconnect,
+                audioFocusMode = st.audioFocusMode,
+                wiredHeadsetControlEnabled = st.wiredHeadsetControlEnabled,
+                swapHeadsetDoubleTripleClick = st.swapHeadsetDoubleTripleClick,
+                headsetClickSensitivity = st.headsetClickSensitivity,
+                autoPlayOnHeadsetConnect = st.autoPlayOnHeadsetConnect,
+                autoPlayOnWiredConnect = st.autoPlayOnWiredConnect,
+                autoPlayOnBluetoothConnect = st.autoPlayOnBluetoothConnect,
+                bluetoothLyricOffsetEnabled = st.bluetoothLyricOffsetEnabled,
+                bluetoothLyricOffsetMs = st.bluetoothLyricOffsetMs,
+                isBluetoothAudioConnected = st.isBluetoothAudioConnected,
+                autoPlayOnStartup = st.autoPlayOnStartup,
+                smoothPlayPauseFade = st.smoothPlayPauseFade,
+                motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.uiState.value.let { st ->
+        SettingsPlayerSlice(
+            preferredQuality = st.preferredQuality,
+            coverStyle = st.coverStyle,
+            playerBackgroundStyle = st.playerBackgroundStyle,
+            dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled,
+            lyricFontSize = st.lyricFontSize,
+            lyricTranslationScale = st.lyricTranslationScale,
+            lyricAlignment = st.lyricAlignment,
+            lyricWordByWord = st.lyricWordByWord,
+            lyricBlurEnabled = st.lyricBlurEnabled,
+            lyricKeepScreenOn = st.lyricKeepScreenOn,
+            playbackSpeed = st.playbackSpeed,
+            playbackPitch = st.playbackPitch,
+            linkPitchToSpeed = st.linkPitchToSpeed,
+            sleepStopAfterCurrentSong = st.sleepStopAfterCurrentSong,
+            sleepPendingStopAtTrackEnd = st.sleepPendingStopAtTrackEnd,
+            climaxModeEnabled = st.climaxModeEnabled,
+            crossfadeSeconds = st.crossfadeSeconds,
+            volumeNormalization = st.volumeNormalization,
+            wifiOnlyLossless = st.wifiOnlyLossless,
+            pauseOnHeadsetDisconnect = st.pauseOnHeadsetDisconnect,
+            audioFocusMode = st.audioFocusMode,
+            wiredHeadsetControlEnabled = st.wiredHeadsetControlEnabled,
+            swapHeadsetDoubleTripleClick = st.swapHeadsetDoubleTripleClick,
+            headsetClickSensitivity = st.headsetClickSensitivity,
+            autoPlayOnHeadsetConnect = st.autoPlayOnHeadsetConnect,
+            autoPlayOnWiredConnect = st.autoPlayOnWiredConnect,
+            autoPlayOnBluetoothConnect = st.autoPlayOnBluetoothConnect,
+            bluetoothLyricOffsetEnabled = st.bluetoothLyricOffsetEnabled,
+            bluetoothLyricOffsetMs = st.bluetoothLyricOffsetMs,
+            isBluetoothAudioConnected = st.isBluetoothAudioConnected,
+            autoPlayOnStartup = st.autoPlayOnStartup,
+            smoothPlayPauseFade = st.smoothPlayPauseFade,
+            motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled
+        )
+    })
     val preferredQuality = uiState.preferredQuality
     val coverStyle = uiState.coverStyle
     val playerBackgroundStyle = uiState.playerBackgroundStyle
@@ -149,7 +229,6 @@ fun SettingsScreen(
     val playbackSpeed = uiState.playbackSpeed
     val playbackPitch = uiState.playbackPitch
     val linkPitchToSpeed = uiState.linkPitchToSpeed
-    val sleepTimerRemainingSec = uiState.sleepTimerRemainingSec
     val sleepStopAfterCurrentSong = uiState.sleepStopAfterCurrentSong
     val sleepPendingStopAtTrackEnd = uiState.sleepPendingStopAtTrackEnd
     val climaxModeEnabled = uiState.climaxModeEnabled
@@ -182,28 +261,44 @@ fun SettingsScreen(
     val themeMode by ThemeManager.themeMode.collectAsState()
     val audioEffectState by AudioEffectManager.state.collectAsState()
     val permissionState by AppPermissionManager.state.collectAsState()
-    val recPrefController = rememberRecommendationPreferenceController()
+    // 仅在设置一级页轻订阅推荐偏好摘要，绝不在打开设置首页时提前读取红心/全量历史并计算长期听歌画像！
+    val recPrefSummaryState by com.concept.music.data.vip.VipManager.recommendationPrefs.uiState.collectAsState()
     var recBlacklistTab by rememberSaveable { mutableIntStateOf(0) }
     var recBlacklistExpanded by rememberSaveable { mutableStateOf(false) }
     var showResetImplicitDialog by remember { mutableStateOf(false) }
 
-    var batteryWhitelisted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var batteryWhitelisted by remember { mutableStateOf(false) }
+    var systemAutoRotateEnabled by remember { mutableStateOf(true) }
     var systemPermissionRefreshTick by remember { mutableIntStateOf(0) }
     var wiredAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
-    LaunchedEffect(context) {
-        com.concept.music.widget.BreezeWidgetPrefs.init(context)
-    }
     val widgetConfig by com.concept.music.widget.BreezeWidgetPrefs.config.collectAsState()
-    var activeWidgetCount by remember(context) {
-        mutableIntStateOf(com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context))
+    var activeWidgetCount by remember(context) { mutableIntStateOf(0) }
+
+    // 将 PowerManager / AppWidgetManager / Settings.System / Prefs 跨进程 IPC 全部移至后台 IO 协程，彻底消除打开设置页首帧阻塞
+    LaunchedEffect(context, systemPermissionRefreshTick) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.concept.music.widget.BreezeWidgetPrefs.init(context)
+            val ignored = isIgnoringBatteryOptimizations(context)
+            val widgets = com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context)
+            val autoRotate = runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    0
+                ) == 1
+            }.getOrDefault(true)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                batteryWhitelisted = ignored
+                activeWidgetCount = widgets
+                systemAutoRotateEnabled = autoRotate
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                batteryWhitelisted = isIgnoringBatteryOptimizations(context)
-                activeWidgetCount = com.concept.music.widget.BreezeWidgetManager.countActiveWidgets(context)
                 systemPermissionRefreshTick += 1
             }
         }
@@ -256,80 +351,37 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(activeCategory) {
-        if (activeCategory == null || activeCategory == SettingsCategory.STORAGE) {
-            AudioCacheManager.refreshCacheSize(context)
-        }
+    val isRecPrefPageVisible = if (isMasterDetail) {
+        effectiveMasterDetailCategory == SettingsCategory.RECOMMENDATION_PREFERENCE
+    } else {
+        activeCategory == SettingsCategory.RECOMMENDATION_PREFERENCE
     }
+    // 锁存推荐偏好控制器：首次进入才惰性初始化（0 冷启动开销），退出二级页滑出动画期间持续存活，杜绝退场瞬间内容闪白
+    var hasMountedRecPref by remember { mutableStateOf(false) }
+    if (isRecPrefPageVisible && !hasMountedRecPref) {
+        hasMountedRecPref = true
+    }
+    val recPrefController = if (hasMountedRecPref) rememberRecommendationPreferenceController() else null
 
-    val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
-    val sleepStatusText = when {
-        sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
-        sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
-        else -> "定时未开启"
+    LaunchedEffect(Unit) {
+        // 首次打开设置页按 30s TTL 轻刷一次缓存统计；返回一级菜单不再重复全盘 walkTopDown()
+        AudioCacheManager.refreshCacheSize(context, force = false)
+    }
+    LaunchedEffect(activeCategory) {
+        if (activeCategory == SettingsCategory.STORAGE) {
+            AudioCacheManager.refreshCacheSize(context, force = false)
+        }
     }
 
     val masterListState = rememberLazyListState()
     val detailListState = rememberLazyListState()
-    val isSettingsTopBarScrolled by remember(isMasterDetail, activeCategoryName, showChangelogSubPage, showDownloadHistorySubPage) {
+    val isMasterDetailTopBarScrolled by remember(isMasterDetail) {
         derivedStateOf {
-            if (!isMasterDetail && activeCategoryName == null && !showChangelogSubPage && !showDownloadHistorySubPage) {
-                masterListState.canScrollBackward
-            } else {
-                detailListState.canScrollBackward || (isMasterDetail && masterListState.canScrollBackward)
-            }
+            detailListState.canScrollBackward || masterListState.canScrollBackward
         }
     }
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            topBar = {
-                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                    isScrolled = isSettingsTopBarScrolled
-                ) {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = when {
-                                showChangelogSubPage -> "更新日志"
-                                showDownloadHistorySubPage -> "最近下载记录"
-                                isMasterDetail -> "设置 · ${effectiveMasterDetailCategory.title}"
-                                activeCategory != null -> activeCategory.title
-                                else -> "设置"
-                            },
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 18.sp
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                when {
-                                    showChangelogSubPage -> showChangelogSubPage = false
-                                    showDownloadHistorySubPage -> showDownloadHistorySubPage = false
-                                    !isMasterDetail && activeCategory != null -> activeCategoryName = null
-                                    else -> onBackClick()
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回"
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent
-                    )
-                )
-                }
-            },
-            containerColor = Color.Transparent
-        ) { innerPadding ->
+    Box(modifier = Modifier.fillMaxSize()) {
             val selectCategoryAction: (SettingsCategory) -> Unit = { cat ->
                 showChangelogSubPage = false
                 showDownloadHistorySubPage = false
@@ -343,10 +395,10 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
                 ) {
-                    item {
+                    item(key = "hdr_av", contentType = "settings_group_hdr") {
                         SettingsGroupHeader(title = "视听与显示")
                     }
-                    item {
+                    item(key = "cat_appearance", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.APPEARANCE,
                             icon = Icons.Rounded.Palette,
@@ -356,7 +408,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.APPEARANCE) }
                         )
                     }
-                    item {
+                    item(key = "cat_widgets", contentType = "settings_entry") {
                         val widgetStatusText = if (activeWidgetCount > 0) {
                             "已添${activeWidgetCount}个 · ${widgetConfig.style.label}"
                         } else {
@@ -371,7 +423,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.WIDGETS) }
                         )
                     }
-                    item {
+                    item(key = "cat_lyrics", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.LYRICS,
                             icon = Icons.Rounded.Lyrics,
@@ -382,17 +434,16 @@ fun SettingsScreen(
                         )
                     }
 
-                    item {
+                    item(key = "hdr_playback", contentType = "settings_group_hdr") {
                         Spacer(modifier = Modifier.height(2.dp))
                         SettingsGroupHeader(title = "播放与控制")
                     }
-                    item {
-                        val recPrefState = recPrefController.prefState
-                        val recBlockedCnt = recPrefState.blockedPreferenceCount + recPrefState.totalBlacklistCount
+                    item(key = "cat_rec_pref", contentType = "settings_entry") {
+                        val recBlockedCnt = recPrefSummaryState.blockedPreferenceCount + recPrefSummaryState.totalBlacklistCount
                         val recStatus = if (recBlockedCnt > 0) {
-                            "${recPrefState.preference.mode.label} · 屏蔽$recBlockedCnt"
+                            "${recPrefSummaryState.preference.mode.label} · 屏蔽$recBlockedCnt"
                         } else {
-                            "${recPrefState.preference.mode.label}模式"
+                            "${recPrefSummaryState.preference.mode.label}模式"
                         }
                         SettingsMenuEntryCard(
                             category = SettingsCategory.RECOMMENDATION_PREFERENCE,
@@ -403,7 +454,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.RECOMMENDATION_PREFERENCE) }
                         )
                     }
-                    item {
+                    item(key = "cat_audio_quality", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.AUDIO_QUALITY,
                             icon = Icons.Rounded.HighQuality,
@@ -413,7 +464,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.AUDIO_QUALITY) }
                         )
                     }
-                    item {
+                    item(key = "cat_playback_ctrl", contentType = "settings_entry") {
                         val focusShortStatus = when (audioFocusMode) {
                             AudioFocusMode.EXCLUSIVE -> "独占播放"
                             AudioFocusMode.DUCK -> "柔和降音"
@@ -429,7 +480,7 @@ fun SettingsScreen(
                         )
                     }
                     if (!BuildConfig.IS_TABLET_FLAVOR) {
-                        item {
+                        item(key = "cat_car", contentType = "settings_entry") {
                             val carStatus = when {
                                 carInterconnectState.isCarModeActive -> carInterconnectState.cabinAcousticMode.shortBadge
                                 !carInterconnectState.featureEnabled -> "已关闭"
@@ -446,9 +497,15 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    item {
+                    item(key = "cat_speed_sleep", contentType = "settings_entry") {
+                        // 局部隔离睡眠定时每秒倒计时订阅，杜绝整个 SettingsScreen 每秒重组
+                        val liveSleepSec by remember(viewModel) {
+                            viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
+                        }.collectAsState(initial = viewModel.uiState.value.sleepTimerRemainingSec)
+                        val isSleepActiveLocal = liveSleepSec > 0L || sleepPendingStopAtTrackEnd
                         val speedPitchStatus = when {
-                            isSleepActive -> sleepStatusText
+                            liveSleepSec > 0L -> "剩余 ${liveSleepSec / 60}分${liveSleepSec % 60}秒"
+                            isSleepActiveLocal -> "播完当前歌曲后停止"
                             kotlin.math.abs(playbackPitch - 1.0f) > 0.01f -> String.format(
                                 Locale.getDefault(),
                                 "%.2fx · 调%.2f",
@@ -467,11 +524,11 @@ fun SettingsScreen(
                         )
                     }
 
-                    item {
+                    item(key = "hdr_system", contentType = "settings_group_hdr") {
                         Spacer(modifier = Modifier.height(2.dp))
                         SettingsGroupHeader(title = "系统与信息")
                     }
-                    item {
+                    item(key = "cat_storage", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.STORAGE,
                             icon = Icons.Rounded.Storage,
@@ -482,7 +539,7 @@ fun SettingsScreen(
                         )
                     }
                     if (permissionState.musicDownloadEnabled) {
-                        item {
+                        item(key = "cat_download", contentType = "settings_entry") {
                             SettingsMenuEntryCard(
                                 category = SettingsCategory.DOWNLOAD,
                                 icon = Icons.Rounded.Download,
@@ -493,7 +550,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    item {
+                    item(key = "cat_permissions", contentType = "settings_entry") {
                         val permEnabledCnt = permissionState.enabledCount
                         val permTotalCnt = permissionState.totalCount
                         SettingsMenuEntryCard(
@@ -505,7 +562,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.PERMISSIONS) }
                         )
                     }
-                    item {
+                    item(key = "cat_feedback", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.FEEDBACK,
                             icon = Icons.Rounded.BugReport,
@@ -515,7 +572,7 @@ fun SettingsScreen(
                             onClick = { selectCategoryAction(SettingsCategory.FEEDBACK) }
                         )
                     }
-                    item {
+                    item(key = "cat_about", contentType = "settings_entry") {
                         SettingsMenuEntryCard(
                             category = SettingsCategory.ABOUT,
                             icon = Icons.Rounded.Info,
@@ -528,9 +585,9 @@ fun SettingsScreen(
                 }
             }
 
-            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage ->
+            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean, androidx.compose.foundation.lazy.LazyListState) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage, listState ->
                 LazyColumn(
-                    state = detailListState,
+                    state = listState,
                     modifier = detailMod,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
@@ -693,20 +750,22 @@ fun SettingsScreen(
                             }
 
                             SettingsCategory.RECOMMENDATION_PREFERENCE -> {
-                                recommendationPreferenceDetailItems(
-                                    prefState = recPrefController.prefState,
-                                    tasteSummary = recPrefController.tasteSummary,
-                                    blacklistTab = recBlacklistTab,
-                                    onBlacklistTabChange = { recBlacklistTab = it },
-                                    blacklistExpanded = recBlacklistExpanded,
-                                    onBlacklistExpandedChange = { recBlacklistExpanded = it },
-                                    onRequestResetImplicitDialog = { showResetImplicitDialog = true },
-                                    onSyncCloudNow = recPrefController.onSyncCloudNow,
-                                    onSelectMode = recPrefController.onSelectMode,
-                                    onChangeSongLangWeight = recPrefController.onChangeSongLangWeight,
-                                    onToggleStyleTag = recPrefController.onToggleStyleTag,
-                                    onRemoveBlacklist = recPrefController.onRemoveBlacklist
-                                )
+                                if (recPrefController != null) {
+                                    recommendationPreferenceDetailItems(
+                                        prefState = recPrefController.prefState,
+                                        tasteSummary = recPrefController.tasteSummary,
+                                        blacklistTab = recBlacklistTab,
+                                        onBlacklistTabChange = { recBlacklistTab = it },
+                                        blacklistExpanded = recBlacklistExpanded,
+                                        onBlacklistExpandedChange = { recBlacklistExpanded = it },
+                                        onRequestResetImplicitDialog = { showResetImplicitDialog = true },
+                                        onSyncCloudNow = recPrefController.onSyncCloudNow,
+                                        onSelectMode = recPrefController.onSelectMode,
+                                        onChangeSongLangWeight = recPrefController.onChangeSongLangWeight,
+                                        onToggleStyleTag = recPrefController.onToggleStyleTag,
+                                        onRemoveBlacklist = recPrefController.onRemoveBlacklist
+                                    )
+                                }
                             }
 
                             SettingsCategory.AUDIO_QUALITY -> {
@@ -1121,15 +1180,6 @@ fun SettingsScreen(
 
                                         Spacer(modifier = Modifier.height(10.dp))
 
-                                        val systemAutoRotateEnabled = remember(systemPermissionRefreshTick) {
-                                            runCatching {
-                                                Settings.System.getInt(
-                                                    context.contentResolver,
-                                                    Settings.System.ACCELEROMETER_ROTATION,
-                                                    0
-                                                ) == 1
-                                            }.getOrDefault(true)
-                                        }
                                         SettingToggleRow(
                                             title = "横放手机自动进入横屏播放",
                                             subtitle = if (systemAutoRotateEnabled) {
@@ -1331,7 +1381,17 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                item {
+                                item(key = "sleep_timer_card") {
+                                    // 独立局部订阅每秒倒计时，避免外层 SettingsScreen 重组
+                                    val sleepTimerRemainingSec by remember(viewModel) {
+                                        viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
+                                    }.collectAsState(initial = viewModel.uiState.value.sleepTimerRemainingSec)
+                                    val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
+                                    val sleepStatusText = when {
+                                        sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
+                                        sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
+                                        else -> "定时未开启"
+                                    }
                                     SettingsSectionCard(
                                         title = "睡眠定时关闭",
                                         icon = Icons.Rounded.Bedtime
@@ -1551,144 +1611,295 @@ fun SettingsScreen(
             }
 
             if (isMasterDetail) {
-                // 平板横屏左右并排分栏（Master-Detail）：加宽左栏一级菜单宽度，确保卡片标题单行完整显示不折行
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = 22.dp),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    renderMasterMenuList(
-                        Modifier
-                            .width(if (adaptiveInfo.widthDp >= 960) 372.dp else 336.dp)
-                            .fillMaxHeight(),
-                        effectiveMasterDetailCategory
-                    )
-
-                    val detailTransitionState = Triple(effectiveMasterDetailCategory, showChangelogSubPage, showDownloadHistorySubPage)
-                    val settingsReducedMotion = LocalReducedMotionEnabled.current
-                    AnimatedContent(
-                        targetState = detailTransitionState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        transitionSpec = {
-                            ContentTransform(
-                                targetContentEnter = fadeIn(
-                                    tween(if (settingsReducedMotion) 90 else 190, delayMillis = if (settingsReducedMotion) 0 else 25, easing = ConceptMotion.EmphasizedDecelerate)
-                                ),
-                                initialContentExit = fadeOut(
-                                    tween(if (settingsReducedMotion) 80 else 110, easing = ConceptMotion.EmphasizedAccelerate)
-                                ),
-                                sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
-                            )
+                // 平板横屏左右并排分栏（Master-Detail）：保持统一顶栏与左栏一级菜单、右栏详情淡变切换
+                ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        topBar = {
+                            com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                                isScrolled = isMasterDetailTopBarScrolled
+                            ) {
+                                TopAppBar(
+                                    title = {
+                                        Text(
+                                            text = when {
+                                                showChangelogSubPage -> "更新日志"
+                                                showDownloadHistorySubPage -> "最近下载记录"
+                                                else -> "设置 · ${effectiveMasterDetailCategory.title}"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 18.sp
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    navigationIcon = {
+                                        IconButton(
+                                            onClick = {
+                                                when {
+                                                    showChangelogSubPage -> showChangelogSubPage = false
+                                                    showDownloadHistorySubPage -> showDownloadHistorySubPage = false
+                                                    else -> onBackClick()
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "返回"
+                                            )
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = Color.Transparent
+                                    )
+                                )
+                            }
                         },
-                        label = "MasterDetailRightPaneTransition"
-                    ) { (cat, isChangelogPage, isDownloadHistoryPage) ->
-                        renderDetailCategoryPane(
-                            Modifier.fillMaxSize(),
-                            cat,
-                            isChangelogPage,
-                            isDownloadHistoryPage
-                        )
+                        containerColor = Color.Transparent
+                    ) { innerPadding ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .padding(horizontal = 22.dp),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp)
+                        ) {
+                            renderMasterMenuList(
+                                Modifier
+                                    .width(if (adaptiveInfo.widthDp >= 960) 372.dp else 336.dp)
+                                    .fillMaxHeight(),
+                                effectiveMasterDetailCategory
+                            )
+
+                            val detailTransitionState = Triple(effectiveMasterDetailCategory, showChangelogSubPage, showDownloadHistorySubPage)
+                            val settingsReducedMotion = LocalReducedMotionEnabled.current
+                            AnimatedContent(
+                                targetState = detailTransitionState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                transitionSpec = {
+                                    ContentTransform(
+                                        targetContentEnter = fadeIn(
+                                            tween(if (settingsReducedMotion) 90 else 220, delayMillis = if (settingsReducedMotion) 0 else 25, easing = ConceptMotion.EmphasizedDecelerate)
+                                        ),
+                                        initialContentExit = fadeOut(
+                                            tween(if (settingsReducedMotion) 80 else 140, easing = ConceptMotion.EmphasizedAccelerate)
+                                        ),
+                                        sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
+                                    )
+                                },
+                                label = "MasterDetailRightPaneTransition"
+                            ) { (cat, isChangelogPage, isDownloadHistoryPage) ->
+                                renderDetailCategoryPane(
+                                    Modifier.fillMaxSize(),
+                                    cat,
+                                    isChangelogPage,
+                                    isDownloadHistoryPage,
+                                    detailListState
+                                )
+                            }
+                        }
                     }
                 }
             } else {
+                // 单栏/竖屏整页级空间路由转场（严格对标日推等 NavHost 独立页）：
+                // 每层级自带完整不透明 ConceptStageBackground + TopAppBar + 左侧 12dp 柔和投影 + 底层微暗景深，
+                // 并显式绑定 targetContentZIndex = depth.toFloat()，彻底消除透明文字穿透、标题硬切与返回首帧层级闪屏。
                 val subPageTransitionState = Triple(activeCategory, showChangelogSubPage, showDownloadHistorySubPage)
                 val settingsReducedMotion = LocalReducedMotionEnabled.current
+                val isDarkStage = LocalIsDarkTheme.current
 
                 AnimatedContent(
                     targetState = subPageTransitionState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .background(MaterialTheme.colorScheme.background),
                     transitionSpec = {
                         fun depth(state: Triple<SettingsCategory?, Boolean, Boolean>): Int = when {
                             state.second || state.third -> 2
                             state.first != null -> 1
                             else -> 0
                         }
+                        val targetDepth = depth(targetState)
+                        val initialDepth = depth(initialState)
                         if (settingsReducedMotion) {
                             ContentTransform(
                                 targetContentEnter = fadeIn(tween(90)),
                                 initialContentExit = fadeOut(tween(80)),
+                                targetContentZIndex = targetDepth.toFloat(),
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
-                        } else if (depth(targetState) > depth(initialState)) {
-                            // M3 Expressive 轻盈融合推入（中短距位移 + 0.955→1.0 柔和缩放 + 丝滑交叠淡变）
+                        } else if (targetDepth > initialDepth) {
                             ContentTransform(
                                 targetContentEnter = slideInHorizontally(
-                                    initialOffsetX = { fullWidth -> (fullWidth * 0.30f).toInt() },
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + scaleIn(
-                                    initialScale = 0.955f,
-                                    transformOrigin = TransformOrigin(0.82f, 0.5f),
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + fadeIn(tween(durationMillis = 270, delayMillis = 30, easing = ConceptMotion.EmphasizedDecelerate)),
+                                    initialOffsetX = { fullWidth -> fullWidth },
+                                    animationSpec = ConceptMotion.spatialPageOffsetSpring()
+                                ),
                                 initialContentExit = slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + scaleOut(
-                                    targetScale = 0.965f,
-                                    transformOrigin = TransformOrigin(0.35f, 0.5f),
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_ENTER_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + fadeOut(tween(durationMillis = 190, easing = ConceptMotion.EmphasizedAccelerate)),
+                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
+                                    animationSpec = ConceptMotion.spatialPageOffsetSpring()
+                                ),
+                                targetContentZIndex = targetDepth.toFloat(),
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
                         } else {
                             ContentTransform(
                                 targetContentEnter = slideInHorizontally(
-                                    initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() },
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + scaleIn(
-                                    initialScale = 0.965f,
-                                    transformOrigin = TransformOrigin(0.35f, 0.5f),
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + fadeIn(tween(durationMillis = 240, delayMillis = 25, easing = ConceptMotion.EmphasizedDecelerate)),
+                                    initialOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt() },
+                                    animationSpec = ConceptMotion.spatialPageExitOffsetSpring()
+                                ),
                                 initialContentExit = slideOutHorizontally(
-                                    targetOffsetX = { fullWidth -> (fullWidth * 0.30f).toInt() },
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + scaleOut(
-                                    targetScale = 0.955f,
-                                    transformOrigin = TransformOrigin(0.82f, 0.5f),
-                                    animationSpec = tween(durationMillis = ConceptMotion.SUBPAGE_EXIT_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                ) + fadeOut(tween(durationMillis = 190, easing = ConceptMotion.EmphasizedAccelerate)),
+                                    targetOffsetX = { fullWidth -> fullWidth },
+                                    animationSpec = ConceptMotion.spatialPageExitOffsetSpring()
+                                ),
+                                targetContentZIndex = targetDepth.toFloat(),
                                 sizeTransform = SizeTransform(clip = false) { _, _ -> snap() }
                             )
                         }
                     },
                     label = "SettingsSubPageTransition"
                 ) { (category, isChangelogPage, isDownloadHistoryPage) ->
+                    val pageDepth = when {
+                        isChangelogPage || isDownloadHistoryPage -> 2
+                        category != null -> 1
+                        else -> 0
+                    }
+                    val targetScrim = if (isDarkStage) 0.18f else 0.08f
+                    val scrimAlphaState = transition.animateFloat(
+                        transitionSpec = {
+                            tween(
+                                durationMillis = if (settingsReducedMotion) 80 else ConceptMotion.PAGE_ENTER_DURATION_MS,
+                                easing = ConceptMotion.EmphasizedDecelerate
+                            )
+                        },
+                        label = "settingsSubPageScrim"
+                    ) { state ->
+                        if (state == EnterExitState.PostExit) targetScrim else 0f
+                    }
+                    val edgeShadowAlphaState = transition.animateFloat(
+                        transitionSpec = {
+                            tween(
+                                durationMillis = if (settingsReducedMotion) 70 else ConceptMotion.PAGE_EXIT_DURATION_MS,
+                                easing = ConceptMotion.EmphasizedDecelerate
+                            )
+                        },
+                        label = "settingsSubPageEdgeShadow"
+                    ) { state ->
+                        if (!settingsReducedMotion && pageDepth > 0 && state != EnterExitState.Visible) 1f else 0f
+                    }
+                    val pageListState = if (category == null) masterListState else rememberLazyListState()
+                    val isPageScrolled by remember(pageListState) {
+                        derivedStateOf { pageListState.canScrollBackward }
+                    }
+                    val pageTitle = when {
+                        isChangelogPage -> "更新日志"
+                        isDownloadHistoryPage -> "最近下载记录"
+                        category != null -> category.title
+                        else -> "设置"
+                    }
                     val sidePad = if (adaptiveInfo.isLargeScreenDevice) 24.dp else 16.dp
                     val maxCardW = if (adaptiveInfo.isLargeScreenDevice) 820.dp else androidx.compose.ui.unit.Dp.Unspecified
+
                     Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .drawWithContent {
+                                val edgeAlpha = edgeShadowAlphaState.value
+                                if (edgeAlpha > 0.01f) {
+                                    val shadowW = 12.dp.toPx()
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = (if (isDarkStage) 0.22f else 0.10f) * edgeAlpha)
+                                            ),
+                                            startX = -shadowW,
+                                            endX = 0f
+                                        ),
+                                        topLeft = androidx.compose.ui.geometry.Offset(-shadowW, 0f),
+                                        size = androidx.compose.ui.geometry.Size(shadowW, size.height)
+                                    )
+                                }
+                                drawContent()
+                                val scrim = scrimAlphaState.value
+                                if (scrim > 0.005f) {
+                                    drawRect(color = Color.Black.copy(alpha = scrim))
+                                }
+                            }
                     ) {
-                        if (category == null) {
-                            renderMasterMenuList(
-                                Modifier
-                                    .then(if (maxCardW != androidx.compose.ui.unit.Dp.Unspecified) Modifier.widthIn(max = maxCardW) else Modifier)
-                                    .fillMaxSize()
-                                    .padding(horizontal = sidePad),
-                                null
-                            )
-                        } else {
-                            renderDetailCategoryPane(
-                                Modifier
-                                    .then(if (maxCardW != androidx.compose.ui.unit.Dp.Unspecified) Modifier.widthIn(max = maxCardW) else Modifier)
-                                    .fillMaxSize()
-                                    .padding(horizontal = sidePad),
-                                category,
-                                isChangelogPage,
-                                isDownloadHistoryPage
-                            )
+                        ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+                            Scaffold(
+                                topBar = {
+                                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                                        isScrolled = isPageScrolled
+                                    ) {
+                                        TopAppBar(
+                                            title = {
+                                                Text(
+                                                    text = pageTitle,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 18.sp
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            navigationIcon = {
+                                                IconButton(
+                                                    onClick = {
+                                                        when {
+                                                            isChangelogPage -> showChangelogSubPage = false
+                                                            isDownloadHistoryPage -> showDownloadHistorySubPage = false
+                                                            category != null -> activeCategoryName = null
+                                                            else -> onBackClick()
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                        contentDescription = "返回"
+                                                    )
+                                                }
+                                            },
+                                            colors = TopAppBarDefaults.topAppBarColors(
+                                                containerColor = Color.Transparent
+                                            )
+                                        )
+                                    }
+                                },
+                                containerColor = Color.Transparent
+                            ) { pageInnerPadding ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(pageInnerPadding),
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    val contentMod = Modifier
+                                        .then(if (maxCardW != androidx.compose.ui.unit.Dp.Unspecified) Modifier.widthIn(max = maxCardW) else Modifier)
+                                        .fillMaxSize()
+                                        .padding(horizontal = sidePad)
+                                    if (category == null) {
+                                        renderMasterMenuList(contentMod, null)
+                                    } else {
+                                        renderDetailCategoryPane(
+                                            contentMod,
+                                            category,
+                                            isChangelogPage,
+                                            isDownloadHistoryPage,
+                                            pageListState
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
 
         if (showResetImplicitDialog) {
             AlertDialog(
@@ -1720,7 +1931,7 @@ fun SettingsScreen(
                         accentColor = ConceptCoralAccent,
                         onClick = {
                             showResetImplicitDialog = false
-                            recPrefController.onResetImplicitWeights()
+                            recPrefController?.onResetImplicitWeights?.invoke()
                         }
                     )
                 }
@@ -1728,3 +1939,40 @@ fun SettingsScreen(
         }
     }
 }
+
+@Immutable
+private data class SettingsPlayerSlice(
+    val preferredQuality: AudioQuality,
+    val coverStyle: CoverStyle,
+    val playerBackgroundStyle: PlayerBackgroundStyle,
+    val dynamicCoverAccentEnabled: Boolean,
+    val lyricFontSize: Float,
+    val lyricTranslationScale: Float,
+    val lyricAlignment: LyricAlignment,
+    val lyricWordByWord: Boolean,
+    val lyricBlurEnabled: Boolean,
+    val lyricKeepScreenOn: Boolean,
+    val playbackSpeed: Float,
+    val playbackPitch: Float,
+    val linkPitchToSpeed: Boolean,
+    val sleepStopAfterCurrentSong: Boolean,
+    val sleepPendingStopAtTrackEnd: Boolean,
+    val climaxModeEnabled: Boolean,
+    val crossfadeSeconds: Int,
+    val volumeNormalization: Boolean,
+    val wifiOnlyLossless: Boolean,
+    val pauseOnHeadsetDisconnect: Boolean,
+    val audioFocusMode: AudioFocusMode,
+    val wiredHeadsetControlEnabled: Boolean,
+    val swapHeadsetDoubleTripleClick: Boolean,
+    val headsetClickSensitivity: HeadsetClickSensitivity,
+    val autoPlayOnHeadsetConnect: Boolean,
+    val autoPlayOnWiredConnect: Boolean,
+    val autoPlayOnBluetoothConnect: Boolean,
+    val bluetoothLyricOffsetEnabled: Boolean,
+    val bluetoothLyricOffsetMs: Long,
+    val isBluetoothAudioConnected: Boolean,
+    val autoPlayOnStartup: Boolean,
+    val smoothPlayPauseFade: Boolean,
+    val motionOrientationPermissionEnabled: Boolean
+)

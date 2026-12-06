@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -837,33 +838,8 @@ private fun PlayerControlsSection(
         }
     }
 
-    var sampledPositionMs by remember { mutableLongStateOf(sampleWithSeekHold()) }
-
-    LaunchedEffect(currentPositionMs) {
-        if (!isInteractingWithBar) {
-            sampledPositionMs = sampleWithSeekHold()
-        }
-    }
-    val isScreenVisible = rememberIsScreenActiveAndVisible()
-    // 消除每 8ms 重建 animateFloatAsState 协程的 120Hz 全树重组风暴，仅在播放页前台无遮挡可见时按 66ms 节流采样驱动平滑进度
-    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar, positionProvider) {
-        if (isPlaying && isScreenVisible && isRenderActive && !isInteractingWithBar) {
-            while (isActive) {
-                sampledPositionMs = sampleWithSeekHold()
-                kotlinx.coroutines.delay(66L)
-            }
-        } else if (!isInteractingWithBar) {
-            sampledPositionMs = sampleWithSeekHold()
-        }
-    }
-
-    val livePositionMs = sampledPositionMs
-    val currentFraction = if (durationMs > 0) {
-        (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    val effectiveFraction = if (isInteractingWithBar) dragFraction else currentFraction
-    val displayCurrentMs = if (isInteractingWithBar) (dragFraction * durationMs).toLong() else livePositionMs
+    val readableControlAccent = remember(accentPrimary) { accentPrimary.readableOnDarkSurface(0.45f) }
+    val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
 
     Column(
         modifier = Modifier
@@ -871,22 +847,23 @@ private fun PlayerControlsSection(
             .padding(horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        CometTailProgressBar(
-            fraction = effectiveFraction,
+        // 将 15Hz 进度采样严格隔离在进度条与时间栏子组件内部，底部 5 个播控按钮播放全程 0 次重组
+        IsolatedProgressBarAndTimeRow(
+            currentPositionMs = currentPositionMs,
+            durationMs = durationMs,
+            positionProvider = positionProvider,
             isPlaying = isPlaying,
-            isInteracting = isInteractingWithBar,
-            currentTimeText = formatDuration(displayCurrentMs),
-            totalTimeText = formatDuration(durationMs),
-            climaxStartFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
-                (climaxStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f,
-            climaxEndFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
-                (climaxEndMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f,
+            isRenderActive = isRenderActive,
+            climaxStartMs = climaxStartMs,
+            climaxEndMs = climaxEndMs,
             highlightClimaxRange = highlightClimaxRange,
             accentPrimary = accentPrimary,
             accentSecondary = accentSecondary,
-            animateEffect = isRenderActive,
+            readableControlAccent = readableControlAccent,
+            isLargeScreen = isLargeScreen,
+            isInteractingWithBar = isInteractingWithBar,
+            dragFraction = dragFraction,
+            sampleWithSeekHold = { sampleWithSeekHold() },
             onDragStart = { startFrac ->
                 val clampedFrac = startFrac.coerceIn(0f, 1f)
                 isInteractingWithBar = true
@@ -902,7 +879,6 @@ private fun PlayerControlsSection(
                 val targetMs = (dragFraction * latestDurationMs).toLong().coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                 settledSeekTargetMs = targetMs
                 settledSeekTimestampMs = android.os.SystemClock.elapsedRealtime()
-                sampledPositionMs = targetMs
                 latestOnSeekTo(targetMs)
                 isInteractingWithBar = false
                 latestOnScrubPreviewMsChange?.invoke(null)
@@ -912,34 +888,6 @@ private fun PlayerControlsSection(
                 latestOnScrubPreviewMsChange?.invoke(null)
             }
         )
-
-        val readableControlAccent = remember(accentPrimary) { accentPrimary.readableOnDarkSurface(0.45f) }
-        val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = formatDuration(displayCurrentMs),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = if (isInteractingWithBar) readableControlAccent else Color.White.copy(alpha = 0.60f),
-                    fontSize = if (isLargeScreen) 13.5.sp else 11.5.sp,
-                    fontWeight = if (isInteractingWithBar) FontWeight.Bold else FontWeight.Medium
-                )
-            )
-            Text(
-                text = formatDuration(durationMs),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = Color.White.copy(alpha = 0.60f),
-                    fontSize = if (isLargeScreen) 13.5.sp else 11.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            )
-        }
 
         Spacer(modifier = Modifier.height(if (isLargeScreen) 14.dp else 10.dp))
 
@@ -990,6 +938,124 @@ private fun PlayerControlsSection(
     }
 }
 
+@Composable
+private fun IsolatedProgressBarAndTimeRow(
+    currentPositionMs: Long,
+    durationMs: Long,
+    positionProvider: () -> Long,
+    isPlaying: Boolean,
+    isRenderActive: Boolean,
+    climaxStartMs: Long,
+    climaxEndMs: Long,
+    highlightClimaxRange: Boolean,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    readableControlAccent: Color,
+    isLargeScreen: Boolean,
+    isInteractingWithBar: Boolean,
+    dragFraction: Float,
+    sampleWithSeekHold: () -> Long,
+    onDragStart: (Float) -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
+) {
+    val sampledPositionMsState = remember { mutableLongStateOf(sampleWithSeekHold()) }
+    LaunchedEffect(currentPositionMs) {
+        if (!isInteractingWithBar) {
+            sampledPositionMsState.longValue = sampleWithSeekHold()
+        }
+    }
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    // 原生满帧 VSYNC 进度采样（仅在 Canvas 绘制阶段读取，秒级时间文案通过 derivedStateOf 门控，全程 0 重组却可 60/120fps 逐像素顺滑推进）
+    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar, positionProvider) {
+        if (isPlaying && isScreenVisible && isRenderActive && !isInteractingWithBar) {
+            while (isActive) {
+                withFrameMillis {
+                    sampledPositionMsState.longValue = sampleWithSeekHold()
+                }
+            }
+        } else if (!isInteractingWithBar) {
+            sampledPositionMsState.longValue = sampleWithSeekHold()
+        }
+    }
+
+    val currentSecond by remember(isInteractingWithBar, dragFraction, durationMs) {
+        derivedStateOf {
+            val ms = if (isInteractingWithBar) {
+                (dragFraction * durationMs).toLong()
+            } else {
+                sampledPositionMsState.longValue
+            }
+            ms / 1000L
+        }
+    }
+    val currentTimeText = remember(currentSecond) { formatDuration(currentSecond * 1000L) }
+    val totalTimeText = remember(durationMs / 1000L) { formatDuration(durationMs) }
+    val fractionProvider: () -> Float = remember(isInteractingWithBar, dragFraction, durationMs) {
+        {
+            if (isInteractingWithBar) {
+                dragFraction.coerceIn(0f, 1f)
+            } else if (durationMs > 0L) {
+                (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        }
+    }
+
+    CometTailProgressBar(
+        fraction = if (isInteractingWithBar) dragFraction else 0f,
+        fractionProvider = fractionProvider,
+        isPlaying = isPlaying,
+        isInteracting = isInteractingWithBar,
+        currentTimeText = currentTimeText,
+        totalTimeText = totalTimeText,
+        climaxStartFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
+            (climaxStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f,
+        climaxEndFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
+            (climaxEndMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f,
+        highlightClimaxRange = highlightClimaxRange,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary,
+        animateEffect = isRenderActive,
+        onDragStart = onDragStart,
+        onDrag = onDrag,
+        onDragEnd = {
+            sampledPositionMsState.longValue = (dragFraction * durationMs).toLong().coerceIn(0L, durationMs.coerceAtLeast(0L))
+            onDragEnd()
+        },
+        onDragCancel = onDragCancel
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = currentTimeText,
+            style = MaterialTheme.typography.bodySmall.copy(
+                color = if (isInteractingWithBar) readableControlAccent else Color.White.copy(alpha = 0.60f),
+                fontSize = if (isLargeScreen) 13.5.sp else 11.5.sp,
+                fontWeight = if (isInteractingWithBar) FontWeight.Bold else FontWeight.Medium
+            )
+        )
+        Text(
+            text = totalTimeText,
+            style = MaterialTheme.typography.bodySmall.copy(
+                color = Color.White.copy(alpha = 0.60f),
+                fontSize = if (isLargeScreen) 13.5.sp else 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+        )
+    }
+}
+
 /**
  * 局部隔离的 120Hz 逐字流光预览行：
  * - 将 `withFrameMillis` 高频位置采样圈定在本组件内部，避免外层 3 行预览容器（音译/翻译/副行/容器动效）每帧重组；
@@ -1012,35 +1078,49 @@ private fun IsolatedPreviewKaraokeFlowRow(
     wordTopYMap: MutableMap<Int, Float>,
     onActiveWordIndexChanged: (Int) -> Unit
 ) {
-    var sampledPositionMs by remember(line) { mutableLongStateOf(positionProvider()) }
+    val sampledPositionMsState = remember(line) { mutableLongStateOf(positionProvider()) }
     LaunchedEffect(currentPositionMs, line) {
-        sampledPositionMs = positionProvider()
+        sampledPositionMsState.longValue = positionProvider()
     }
     LaunchedEffect(isPlaying, effectiveRenderActive, line, positionProvider) {
         if (isPlaying && effectiveRenderActive) {
             while (isActive) {
                 withFrameMillis {
-                    sampledPositionMs = positionProvider()
+                    sampledPositionMsState.longValue = positionProvider()
                 }
             }
         } else {
-            sampledPositionMs = positionProvider()
+            sampledPositionMsState.longValue = positionProvider()
         }
     }
-    val livePositionMs = sampledPositionMs
+    val activeSlot by remember(line) {
+        derivedStateOf { resolveActiveKaraokeWordSlot(line.words, sampledPositionMsState.longValue) }
+    }
     if (isSuperLongLyric) {
-        val activeIdx = line.words.indexOfLast { livePositionMs >= it.startTimeMs }.coerceAtLeast(0)
+        val activeIdx = if (activeSlot >= 0) activeSlot else (-activeSlot - 2).coerceAtLeast(0)
         SideEffect {
             onActiveWordIndexChanged(activeIdx)
         }
     }
 
     val dimColor = remember { Color.White.copy(alpha = 0.44f) }
-    val baseStyle = MaterialTheme.typography.headlineSmall.copy(
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = mainFontSp,
-        lineHeight = mainLineHeightSp
-    )
+    val headlineSmall = MaterialTheme.typography.headlineSmall
+    val baseStyle = remember(headlineSmall, mainFontSp, mainLineHeightSp) {
+        headlineSmall.copy(
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = mainFontSp,
+            lineHeight = mainLineHeightSp,
+            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
+        )
+    }
+    val textMeasurer = rememberTextMeasurer(cacheSize = 48)
+    val onWordTopY: ((Int, Float) -> Unit)? = remember(isSuperLongLyric, wordTopYMap) {
+        if (isSuperLongLyric) {
+            { idx, topY -> wordTopYMap[idx] = topY }
+        } else {
+            null
+        }
+    }
 
     FlowRow(
         horizontalArrangement = Arrangement.Start,
@@ -1048,94 +1128,28 @@ private fun IsolatedPreviewKaraokeFlowRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         line.words.forEachIndexed { wordIndex, word ->
-            val wordProgress = when {
-                word.durationMs > 0L -> ((livePositionMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                livePositionMs >= word.startTimeMs -> 1f
-                else -> 0f
+            val posMod = if (onWordTopY != null) {
+                Modifier.onGloballyPositioned { coords ->
+                    onWordTopY(wordIndex, coords.positionInParent().y)
+                }
+            } else {
+                Modifier
             }
-            PreviewKaraokeWordCell(
-                wordIndex = wordIndex,
+            DrawPhaseKaraokeWordCell(
                 text = word.text,
+                wordStartMs = word.startTimeMs,
                 wordDurationMs = word.durationMs,
-                wordProgress = wordProgress,
+                wordState = resolveKaraokeWordState(wordIndex, activeSlot),
+                positionState = sampledPositionMsState,
+                textMeasurer = textMeasurer,
+                baseStyle = baseStyle,
                 activePrimaryColor = activePrimaryColor,
                 activeSecondaryColor = activeSecondaryColor,
                 dimColor = dimColor,
-                baseStyle = baseStyle,
-                wordTopYMap = wordTopYMap
+                liftPx = 2.8f,
+                scaleBoost = 0.034f,
+                modifier = posMod
             )
         }
     }
-}
-
-@Composable
-private fun PreviewKaraokeWordCell(
-    wordIndex: Int,
-    text: String,
-    wordDurationMs: Long,
-    wordProgress: Float,
-    activePrimaryColor: Color,
-    activeSecondaryColor: Color,
-    dimColor: Color,
-    baseStyle: androidx.compose.ui.text.TextStyle,
-    wordTopYMap: MutableMap<Int, Float>
-) {
-    val isSinging = wordProgress in 0.01f..0.99f
-    if (!isSinging) {
-        val solidColor = if (wordProgress >= 1f) activePrimaryColor else dimColor
-        Text(
-            text = text,
-            style = baseStyle.copy(color = solidColor),
-            modifier = Modifier.onGloballyPositioned { coords ->
-                wordTopYMap[wordIndex] = coords.positionInParent().y
-            }
-        )
-        return
-    }
-
-    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
-    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
-    val annotatedWord = buildAnnotatedString {
-        withStyle(
-            SpanStyle(
-                brush = Brush.horizontalGradient(
-                    0.0f to activePrimaryColor,
-                    leftStop to activeSecondaryColor,
-                    rightStop to dimColor,
-                    1.0f to dimColor
-                )
-            )
-        ) {
-            append(text)
-        }
-    }
-
-    val wave = sin(wordProgress * PI.toFloat())
-    val isLongNote = wordDurationMs >= 700L
-    val shimmer = if (isLongNote) 0.86f + 0.14f * sin(wordProgress * PI.toFloat() * 3f) else 1f
-
-    Text(
-        text = annotatedWord,
-        style = if (isLongNote) {
-            baseStyle.copy(
-                shadow = Shadow(
-                    color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
-                    offset = Offset.Zero,
-                    blurRadius = (18f * wave * shimmer + 5f).coerceAtLeast(1f)
-                )
-            )
-        } else {
-            baseStyle
-        },
-        modifier = Modifier
-            .onGloballyPositioned { coords ->
-                wordTopYMap[wordIndex] = coords.positionInParent().y
-            }
-            .graphicsLayer {
-                translationY = -2.8f * wave * shimmer
-                val s = 1f + 0.034f * wave * shimmer
-                scaleX = s
-                scaleY = s
-            }
-    )
 }

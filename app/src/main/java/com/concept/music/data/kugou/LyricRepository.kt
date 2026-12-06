@@ -8,22 +8,74 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class LyricRepository(
     private val transport: KugouTransport,
-    private val device: () -> DeviceIdentity = { DeviceIdentity("00000000-0000-0000-0000-000000000000", "0", "Android") }
+    private val device: () -> DeviceIdentity = { DeviceIdentity("00000000-0000-0000-0000-000000000000", "0", "Android") },
+    private val diskCacheDir: File? = null
 ) {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightLyrics = ConcurrentHashMap<String, Deferred<LyricData>>()
 
-    private val cache = object : LinkedHashMap<String, LyricData>(50, 0.75f, true) {
+    private val cache = object : LinkedHashMap<String, LyricData>(80, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricData>?): Boolean {
-            return size > 50
+            return size > 80
+        }
+    }
+
+    private fun safeDiskFileFor(cacheKey: String): File? {
+        val dir = diskCacheDir ?: return null
+        if (cacheKey.isBlank()) return null
+        val safe = buildString(cacheKey.length) {
+            for (ch in cacheKey) {
+                if (ch.isLetterOrDigit() || ch == '_' || ch == '-') append(ch) else append('_')
+            }
+        }.take(96)
+        if (safe.isBlank()) return null
+        return File(dir, "$safe.json")
+    }
+
+    private fun readDiskLyric(cacheKey: String): LyricData? {
+        val file = safeDiskFileFor(cacheKey) ?: return null
+        if (!file.exists() || file.length() <= 2L) return null
+        return runCatching {
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                KugouSigner.gson.fromJson(reader, LyricData::class.java)
+            }?.takeIf { it.lines.isNotEmpty() }?.also {
+                runCatching { file.setLastModified(System.currentTimeMillis()) }
+            }
+        }.getOrNull()
+    }
+
+    private fun writeDiskLyricAsync(cacheKey: String, data: LyricData) {
+        val dir = diskCacheDir ?: return
+        if (cacheKey.isBlank() || data.lines.isEmpty()) return
+        repoScope.launch {
+            runCatching {
+                if (!dir.exists()) dir.mkdirs()
+                val target = safeDiskFileFor(cacheKey) ?: return@launch
+                val tmp = File(dir, "${target.name}.tmp")
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    KugouSigner.gson.toJson(data, writer)
+                }
+                if (!tmp.renameTo(target)) {
+                    target.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        KugouSigner.gson.toJson(data, writer)
+                    }
+                    runCatching { tmp.delete() }
+                }
+                val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }
+                if (files != null && files.size > 220) {
+                    files.sortedBy { it.lastModified() }.take(files.size - 180).forEach { runCatching { it.delete() } }
+                }
+            }
         }
     }
 
@@ -39,14 +91,27 @@ class LyricRepository(
         synchronized(cache) {
             cache.clear()
         }
+        diskCacheDir?.let { dir ->
+            repoScope.launch {
+                runCatching { dir.listFiles()?.forEach { if (it.isFile) it.delete() } }
+            }
+        }
     }
 
     fun invalidateSongCache(songId: String) {
         if (songId.isBlank()) return
+        val stripped = songId.removePrefix("local_")
         synchronized(cache) {
             cache.remove(songId)
-            cache.remove(songId.removePrefix("local_"))
-            cache.remove("local_${songId.removePrefix("local_")}")
+            cache.remove(stripped)
+            cache.remove("local_$stripped")
+        }
+        if (diskCacheDir != null) {
+            repoScope.launch {
+                listOf(songId, stripped, "local_$stripped").distinct().forEach { key ->
+                    runCatching { safeDiskFileFor(key)?.takeIf { it.exists() }?.delete() }
+                }
+            }
         }
     }
 
@@ -114,6 +179,14 @@ class LyricRepository(
                 }
             }
 
+            // 磁盘 LRU 歌词缓存（跨重启/回听 0 网络秒出逐字与双语歌词）
+            if (!song.isLocalSong && cacheKey.isNotBlank()) {
+                readDiskLyric(cacheKey)?.let { cachedDisk ->
+                    synchronized(cache) { cache[cacheKey] = cachedDisk }
+                    return@withContext cachedDisk
+                }
+            }
+
             val candidates = searchLyricCandidates(song)
             if (candidates.isEmpty()) {
                 return@withContext LyricData()
@@ -175,7 +248,10 @@ class LyricRepository(
             }
 
             if (bestData != null && bestData.lines.isNotEmpty()) {
-                if (cacheKey.isNotBlank()) synchronized(cache) { cache[cacheKey] = bestData }
+                if (cacheKey.isNotBlank()) {
+                    synchronized(cache) { cache[cacheKey] = bestData }
+                    if (!song.isLocalSong) writeDiskLyricAsync(cacheKey, bestData)
+                }
                 return@withContext bestData
             }
 
@@ -184,6 +260,7 @@ class LyricRepository(
             val finalData = lrcData ?: LyricData()
             if (cacheKey.isNotBlank() && finalData.lines.isNotEmpty()) {
                 synchronized(cache) { cache[cacheKey] = finalData }
+                if (!song.isLocalSong) writeDiskLyricAsync(cacheKey, finalData)
             }
             finalData
         }

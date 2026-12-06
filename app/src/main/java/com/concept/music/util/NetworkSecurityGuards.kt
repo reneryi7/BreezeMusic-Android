@@ -45,11 +45,13 @@ internal object NetworkSecurityGuards {
         val expiresAtNanos: Long
     )
 
-    // 短期公网 DNS 内存缓存（45s TTL，最大 256 项）：已通过 isDisallowedNonPublicHost + isNonPublicInetAddress 校验的公网主机直接复用结果，
-    // 消除高并发图片/API 建连时重复跨进程 netd getaddrinfo IPC 与 IP 校验开销
-    private const val PUBLIC_DNS_CACHE_TTL_NANOS = 45_000_000_000L
+    // 短期公网 DNS 内存缓存（120s TTL，最大 256 项）+ 同主机单飞去重锁：
+    // 已通过 isDisallowedNonPublicHost + isNonPublicInetAddress 校验的公网主机直接复用结果，
+    // 且冷启动/并发图片风暴访问同一域名时仅执行 1 次 netd getaddrinfo IPC。
+    private const val PUBLIC_DNS_CACHE_TTL_NANOS = 120_000_000_000L
     private const val MAX_PUBLIC_DNS_CACHE_ENTRIES = 256
     private val publicDnsCache = ConcurrentHashMap<String, CachedPublicDnsEntry>()
+    private val inFlightDnsLocks = ConcurrentHashMap<String, Any>()
 
     val publicOnlyDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -64,19 +66,35 @@ internal object NetworkSecurityGuards {
                 }
                 publicDnsCache.remove(normalizedHost, cached)
             }
-            val resolved = Dns.SYSTEM.lookup(hostname)
-            val safeAddresses = resolved.filter { addr -> !isNonPublicInetAddress(addr) }
-            if (safeAddresses.isEmpty()) {
-                throw UnknownHostException("Blocked private/loopback DNS resolution for host: $hostname")
+            val hostLock = inFlightDnsLocks.computeIfAbsent(normalizedHost) { Any() }
+            return try {
+                synchronized(hostLock) {
+                    val lockedNow = System.nanoTime()
+                    publicDnsCache[normalizedHost]?.let { cached ->
+                        if (cached.expiresAtNanos > lockedNow && cached.addresses.isNotEmpty()) {
+                            return cached.addresses
+                        }
+                        publicDnsCache.remove(normalizedHost, cached)
+                    }
+                    val resolved = Dns.SYSTEM.lookup(hostname)
+                    val safeAddresses = resolved.filter { addr -> !isNonPublicInetAddress(addr) }
+                    if (safeAddresses.isEmpty()) {
+                        throw UnknownHostException("Blocked private/loopback DNS resolution for host: $hostname")
+                    }
+                    if (publicDnsCache.size >= MAX_PUBLIC_DNS_CACHE_ENTRIES) {
+                        publicDnsCache.clear()
+                    }
+                    publicDnsCache[normalizedHost] = CachedPublicDnsEntry(
+                        addresses = safeAddresses,
+                        expiresAtNanos = lockedNow + PUBLIC_DNS_CACHE_TTL_NANOS
+                    )
+                    safeAddresses
+                }
+            } finally {
+                if (inFlightDnsLocks.size > MAX_PUBLIC_DNS_CACHE_ENTRIES) {
+                    inFlightDnsLocks.clear()
+                }
             }
-            if (publicDnsCache.size >= MAX_PUBLIC_DNS_CACHE_ENTRIES) {
-                publicDnsCache.clear()
-            }
-            publicDnsCache[normalizedHost] = CachedPublicDnsEntry(
-                addresses = safeAddresses,
-                expiresAtNanos = now + PUBLIC_DNS_CACHE_TTL_NANOS
-            )
-            return safeAddresses
         }
     }
 

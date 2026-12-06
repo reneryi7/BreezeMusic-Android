@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,10 @@ import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import kotlin.math.abs
 
+private val PlaylistGridScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+)
+
 /**
  * 歌单网格项 (画廊式无外框设计：仅歌单封面为圆角，下方歌单名最多两行超出省略号，去除冗余已收藏按钮)
  */
@@ -45,6 +50,15 @@ fun PlaylistGridItem(
         2 -> ConceptMintAccent
         else -> ConceptCoralAccent
     }
+    val surfaceBg = conceptElevatedSurfaceColor()
+    val coverBgBrush = remember(accentColor, surfaceBg) {
+        Brush.linearGradient(
+            listOf(
+                accentColor.copy(alpha = 0.22f),
+                surfaceBg
+            )
+        )
+    }
 
     Column(
         modifier = modifier
@@ -56,14 +70,7 @@ fun PlaylistGridItem(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(18.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            accentColor.copy(alpha = 0.22f),
-                            conceptElevatedSurfaceColor()
-                        )
-                    )
-                ),
+                .background(coverBgBrush),
             contentAlignment = Alignment.Center
         ) {
             val coverModel = rememberOptimizedAsyncImageModel(rawUrl = playlist.coverUrl, sizePx = 240, targetCdnSize = "240")
@@ -102,11 +109,7 @@ fun PlaylistGridItem(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
-                            )
-                        )
+                        .background(PlaylistGridScrimBrush)
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

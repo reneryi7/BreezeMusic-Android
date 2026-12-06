@@ -248,7 +248,7 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
             val level1Count = cmt.replies.count { isLevel1PreviewCandidate(cmt, it) }
             cmt.replyCount > 0 && level1Count < minOf(cmt.replyCount, 3) && cmt.id.isNotBlank()
         }
-        .take(25)
+        .take(4)
 
     if (candidatesForReplyFetch.isEmpty()) {
         return@coroutineScope mergedRaw
@@ -258,13 +258,14 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
         candidatesForReplyFetch.map { parentCmt ->
             async {
                 val fetchedReplies = runCatching {
-                    songCommentReplies(
+                    songCommentRepliesImpl(
                         song = song,
                         commentId = parentCmt.id,
                         page = 1,
-                        pageSize = 20,
+                        pageSize = 8,
                         resolvedMixSongId = mixSongId,
-                        specialChildId = parentCmt.specialChildId
+                        specialChildId = parentCmt.specialChildId,
+                        fastPreviewOnly = true
                     )
                 }.getOrDefault(emptyList())
                 parentCmt.id to fetchedReplies
@@ -290,7 +291,8 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
     page: Int = 1,
     pageSize: Int = 30,
     resolvedMixSongId: Long = 0L,
-    specialChildId: String = ""
+    specialChildId: String = "",
+    fastPreviewOnly: Boolean = false
 ): List<SongComment> = coroutineScope {
     if (commentId.isBlank()) return@coroutineScope emptyList()
     val mixSongId = resolvedMixSongId.takeIf { it > 0L }
@@ -335,29 +337,57 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
         }
     }
 
-    // 1. 主通道：POST /mcomment/v1/hot_replylist (module/comment_floor.js)
-    val hotReplyListPrimary = runCatching {
-        val response = transport.call(
-            path = "/mcomment/v1/hot_replylist",
-            method = "POST",
-            session = session,
-            query = buildFloorQuery(effectiveChildrenId)
-        )
-        parseReplyItems(response.data, parentCommentId = commentId)
-    }.getOrDefault(emptyList())
-    mergeInto(hotReplyListPrimary)
+    // 1. 主通道与全量通道并发：预览模式单通道优先避免风暴，完整展开模式并发拉取压缩 RTT
+    if (fastPreviewOnly) {
+        val hotReplyListPrimary = runCatching {
+            val response = transport.call(
+                path = "/mcomment/v1/hot_replylist",
+                method = "POST",
+                session = session,
+                query = buildFloorQuery(effectiveChildrenId)
+            )
+            parseReplyItems(response.data, parentCommentId = commentId)
+        }.getOrDefault(emptyList())
+        mergeInto(hotReplyListPrimary)
+        if (collected.isEmpty()) {
+            val v1Replies = runCatching {
+                val response = transport.call(
+                    path = "/mcomment/v1/replylist",
+                    method = "POST",
+                    session = session,
+                    query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
+                )
+                parseReplyItems(response.data, parentCommentId = commentId)
+            }.getOrDefault(emptyList())
+            mergeInto(v1Replies)
+        }
+        return@coroutineScope collected.values.toList()
+    }
 
-    // 2. 分页全量通道：/mcomment/v1/replylist 与 /m.comment.service/v1/replylist（解决 hot_replylist 仅返回热评导致数量不一致的问题）
-    val v1Replies = runCatching {
-        val response = transport.call(
-            path = "/mcomment/v1/replylist",
-            method = "POST",
-            session = session,
-            query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
-        )
-        parseReplyItems(response.data, parentCommentId = commentId)
-    }.getOrDefault(emptyList())
-    mergeInto(v1Replies)
+    val hotReplyDef = async {
+        runCatching {
+            val response = transport.call(
+                path = "/mcomment/v1/hot_replylist",
+                method = "POST",
+                session = session,
+                query = buildFloorQuery(effectiveChildrenId)
+            )
+            parseReplyItems(response.data, parentCommentId = commentId)
+        }.getOrDefault(emptyList())
+    }
+    val v1RepliesDef = async {
+        runCatching {
+            val response = transport.call(
+                path = "/mcomment/v1/replylist",
+                method = "POST",
+                session = session,
+                query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
+            )
+            parseReplyItems(response.data, parentCommentId = commentId)
+        }.getOrDefault(emptyList())
+    }
+    mergeInto(hotReplyDef.await())
+    mergeInto(v1RepliesDef.await())
 
     if (collected.isEmpty() && mixSongId > 0L && effectiveChildrenId != mixSongId.toString()) {
         val fallbackByMixId = runCatching {
@@ -373,27 +403,30 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
     }
 
     if (collected.size < pageSize / 2) {
-        val serviceHotReplyList = runCatching {
-            val response = transport.call(
-                path = "/m.comment.service/v1/hot_replylist",
-                method = "POST",
-                session = session,
-                query = buildFloorQuery(effectiveChildrenId)
-            )
-            parseReplyItems(response.data, parentCommentId = commentId)
-        }.getOrDefault(emptyList())
-        mergeInto(serviceHotReplyList)
-
-        val v2Replies = runCatching {
-            val response = transport.call(
-                path = "/mcomment/v2/replylist",
-                method = "GET",
-                session = session,
-                query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
-            )
-            parseReplyItems(response.data, parentCommentId = commentId)
-        }.getOrDefault(emptyList())
-        mergeInto(v2Replies)
+        val serviceHotDef = async {
+            runCatching {
+                val response = transport.call(
+                    path = "/m.comment.service/v1/hot_replylist",
+                    method = "POST",
+                    session = session,
+                    query = buildFloorQuery(effectiveChildrenId)
+                )
+                parseReplyItems(response.data, parentCommentId = commentId)
+            }.getOrDefault(emptyList())
+        }
+        val v2RepliesDef = async {
+            runCatching {
+                val response = transport.call(
+                    path = "/mcomment/v2/replylist",
+                    method = "GET",
+                    session = session,
+                    query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
+                )
+                parseReplyItems(response.data, parentCommentId = commentId)
+            }.getOrDefault(emptyList())
+        }
+        mergeInto(serviceHotDef.await())
+        mergeInto(v2RepliesDef.await())
     }
 
     collected.values.toList()

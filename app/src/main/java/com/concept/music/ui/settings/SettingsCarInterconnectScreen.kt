@@ -331,7 +331,10 @@ internal fun SettingsCarInterconnectSection(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
 
-                    val pct = (carState.navDuckingTargetGain * 100f).roundToInt()
+                    var draftDuckGain by remember(carState.navDuckingTargetGain) {
+                        mutableFloatStateOf(carState.navDuckingTargetGain)
+                    }
+                    val draftPct = (draftDuckGain * 100f).roundToInt()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -342,7 +345,7 @@ internal fun SettingsCarInterconnectSection(
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "$pct%",
+                            text = "$draftPct%",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp,
                             color = ConceptCoralAccent
@@ -350,8 +353,11 @@ internal fun SettingsCarInterconnectSection(
                     }
 
                     Slider(
-                        value = carState.navDuckingTargetGain,
-                        onValueChange = { CarSessionManager.setNavDuckingTargetGain(it) },
+                        value = draftDuckGain,
+                        onValueChange = { draftDuckGain = it },
+                        onValueChangeFinished = {
+                            CarSessionManager.setNavDuckingTargetGain(draftDuckGain)
+                        },
                         valueRange = 0.15f..0.50f,
                         colors = SliderDefaults.colors(
                             thumbColor = ConceptCoralAccent,
@@ -427,7 +433,10 @@ internal fun SettingsCarInterconnectSection(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     var showCarOffsetInput by remember { mutableStateOf(false) }
-                    val offsetSign = if (carState.carLyricOffsetMs > 0) "+" else ""
+                    var draftCarOffsetMs by remember(carState.carLyricOffsetMs) {
+                        mutableLongStateOf(carState.carLyricOffsetMs)
+                    }
+                    val offsetSign = if (draftCarOffsetMs > 0) "+" else ""
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -451,7 +460,7 @@ internal fun SettingsCarInterconnectSection(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "${offsetSign}${carState.carLyricOffsetMs} ms",
+                                    text = "${offsetSign}${draftCarOffsetMs} ms",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
                                     color = ConceptCyanAccent
@@ -473,16 +482,18 @@ internal fun SettingsCarInterconnectSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Slider(
-                        value = carState.carLyricOffsetMs.toFloat().coerceIn(
+                        value = draftCarOffsetMs.toFloat().coerceIn(
                             CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat(),
                             CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat()
                         ),
                         onValueChange = {
-                            val snapped = ((it / 50f).roundToInt() * 50L).coerceIn(
+                            draftCarOffsetMs = ((it / 50f).roundToInt() * 50L).coerceIn(
                                 CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
                                 CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
                             )
-                            CarSessionManager.setCarLyricOffsetMs(snapped)
+                        },
+                        onValueChangeFinished = {
+                            CarSessionManager.setCarLyricOffsetMs(draftCarOffsetMs)
                             onSyncLyricOffset()
                         },
                         valueRange = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat()..CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat(),

@@ -27,15 +27,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
@@ -59,6 +67,99 @@ import kotlin.math.pow
  * - 大于等于 1000 用 k 为单位保留一位小数（如 1.1k）
  * - 大于等于 10000 用 w 为单位保留一位小数（如 1.2w）
  */
+private val bakedVinylDiscCache = java.util.concurrent.ConcurrentHashMap<Int, ImageBitmap>()
+
+private fun getOrBakeVinylDiscTexture(scaleQuantized: Int): ImageBitmap {
+    bakedVinylDiscCache[scaleQuantized]?.let { return it }
+    if (bakedVinylDiscCache.size > 4) {
+        bakedVinylDiscCache.clear()
+    }
+    val texSize = 384
+    val bitmap = android.graphics.Bitmap.createBitmap(texSize, texSize, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val cx = texSize / 2f
+    val cy = texSize / 2f
+    val radius = texSize / 2f
+
+    val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
+    fillPaint.shader = android.graphics.RadialGradient(
+        cx,
+        cy,
+        radius,
+        intArrayOf(0xFF1E222B.toInt(), 0xFF101217.toInt(), 0xFF08090C.toInt()),
+        floatArrayOf(0f, 0.55f, 1f),
+        android.graphics.Shader.TileMode.CLAMP
+    )
+    canvas.drawCircle(cx, cy, radius, fillPaint)
+
+    val sheenPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    sheenPaint.shader = android.graphics.SweepGradient(
+        cx,
+        cy,
+        intArrayOf(
+            Color.White.copy(alpha = 0.01f).toArgb(),
+            Color.White.copy(alpha = 0.11f).toArgb(),
+            Color.White.copy(alpha = 0.01f).toArgb(),
+            Color.White.copy(alpha = 0.01f).toArgb(),
+            Color.White.copy(alpha = 0.11f).toArgb(),
+            Color.White.copy(alpha = 0.01f).toArgb(),
+            Color.White.copy(alpha = 0.01f).toArgb()
+        ),
+        floatArrayOf(0.00f, 0.08f, 0.16f, 0.50f, 0.58f, 0.66f, 1.00f)
+    )
+    canvas.drawCircle(cx, cy, radius * 0.98f, sheenPaint)
+
+    val groovePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+    }
+    val innerR = radius * 0.64f
+    val outerR = radius * 0.95f
+    val step = (outerR - innerR) / 14f
+    val pxScale = texSize / 266f
+    for (i in 0..13) {
+        val r = innerR + i * step
+        val alpha = when {
+            i == 0 || i == 13 -> 0.12f
+            i % 4 == 0 -> 0.09f
+            else -> 0.035f
+        }
+        groovePaint.color = Color.White.copy(alpha = alpha).toArgb()
+        groovePaint.strokeWidth = (if (i % 4 == 0) 1.1f else 0.6f) * pxScale
+        canvas.drawCircle(cx, cy, r, groovePaint)
+    }
+
+    val rimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 2.0f * pxScale
+        shader = android.graphics.LinearGradient(
+            0f,
+            0f,
+            texSize.toFloat(),
+            texSize.toFloat(),
+            intArrayOf(
+                VipGold.copy(alpha = 0.65f).toArgb(),
+                ConceptPrimary.copy(alpha = 0.45f).toArgb(),
+                VipGold.copy(alpha = 0.65f).toArgb()
+            ),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawCircle(cx, cy, radius * 0.625f, rimPaint)
+
+    val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        runCatching { bitmap.copy(android.graphics.Bitmap.Config.HARDWARE, false) }
+            .getOrNull()
+            ?.also { bitmap.recycle() }
+            ?: bitmap
+    } else {
+        bitmap
+    }
+    val img = finalBitmap.asImageBitmap()
+    bakedVinylDiscCache[scaleQuantized] = img
+    return img
+}
+
 @Composable
 internal fun MasterVinylTurntableView(
     coverUrl: String,
@@ -107,24 +208,39 @@ internal fun MasterVinylTurntableView(
         contentAlignment = Alignment.Center
     ) {
         // 黑胶主盘体略微左偏 (-8.dp * s)，为右侧精密液压唱臂与驻停托架留出黄金机械空间
+        // 使用 2D 径向柔光阴影替代 28dp 硬件 3D Shadow，消除 834px 级高开销 HWUI 阴影网格，视觉同样深邃通透
         Box(
             modifier = Modifier
                 .offset(x = (-8f * s).dp)
                 .size((278f * s).dp)
-                .shadow(
-                    elevation = (28f * s).dp,
-                    shape = CircleShape,
-                    spotColor = accentColor.copy(alpha = 0.55f)
-                )
+                .drawWithCache {
+                    val c = Offset(size.width * 0.5f, size.height * 0.54f)
+                    val r = (size.minDimension * 0.62f).coerceAtLeast(1f)
+                    val ambientHalo = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to accentColor.copy(alpha = 0.34f),
+                            0.72f to Color.Black.copy(alpha = 0.44f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = c,
+                        radius = r
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = ambientHalo, radius = r, center = c)
+                    }
+                }
                 .clip(CircleShape)
                 .background(outerGlowBrush)
         )
+
+        val bakedVinylBitmap = remember((s * 10f).roundToInt()) {
+            getOrBakeVinylDiscTexture((s * 10f).roundToInt())
+        }
 
         Box(
             modifier = Modifier
                 .offset(x = (-8f * s).dp)
                 .size((266f * s).dp)
-                .clip(CircleShape)
                 .graphicsLayer { rotationZ = rotationProvider() },
             contentAlignment = Alignment.Center
         ) {
@@ -132,59 +248,16 @@ internal fun MasterVinylTurntableView(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
-                        val radius = (size.minDimension / 2f).coerceAtLeast(1f)
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val vinylBaseBrush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF1E222B), Color(0xFF101217), Color(0xFF08090C)),
-                            center = center,
-                            radius = radius
+                        val dstSize = IntSize(
+                            size.width.roundToInt().coerceAtLeast(1),
+                            size.height.roundToInt().coerceAtLeast(1)
                         )
-                        val vinylSheenBrush = Brush.sweepGradient(
-                            0.00f to Color.White.copy(alpha = 0.01f),
-                            0.08f to Color.White.copy(alpha = 0.11f),
-                            0.16f to Color.White.copy(alpha = 0.01f),
-                            0.50f to Color.White.copy(alpha = 0.01f),
-                            0.58f to Color.White.copy(alpha = 0.11f),
-                            0.66f to Color.White.copy(alpha = 0.01f),
-                            1.00f to Color.White.copy(alpha = 0.01f),
-                            center = center
-                        )
-                        val labelRimBrush = Brush.linearGradient(
-                            listOf(
-                                VipGold.copy(alpha = 0.65f),
-                                ConceptPrimary.copy(alpha = 0.45f),
-                                VipGold.copy(alpha = 0.65f)
-                            )
-                        )
-                        val thickGrooveStroke = Stroke(width = (1.1f * s).dp.toPx())
-                        val thinGrooveStroke = Stroke(width = (0.6f * s).dp.toPx())
-                        val rimStroke = Stroke(width = (2f * s).dp.toPx())
                         onDrawBehind {
                             if (size.minDimension <= 2f) return@onDrawBehind
-                            drawCircle(brush = vinylBaseBrush, radius = radius, center = center)
-                            drawCircle(brush = vinylSheenBrush, radius = radius * 0.98f, center = center)
-                            val innerR = radius * 0.64f
-                            val outerR = radius * 0.95f
-                            val step = (outerR - innerR) / 14f
-                            for (i in 0..13) {
-                                val r = innerR + i * step
-                                val alpha = when {
-                                    i == 0 || i == 13 -> 0.12f
-                                    i % 4 == 0 -> 0.09f
-                                    else -> 0.035f
-                                }
-                                drawCircle(
-                                    color = Color.White.copy(alpha = alpha),
-                                    radius = r,
-                                    center = center,
-                                    style = if (i % 4 == 0) thickGrooveStroke else thinGrooveStroke
-                                )
-                            }
-                            drawCircle(
-                                brush = labelRimBrush,
-                                radius = radius * 0.625f,
-                                center = center,
-                                style = rimStroke
+                            drawImage(
+                                image = bakedVinylBitmap,
+                                dstSize = dstSize,
+                                filterQuality = FilterQuality.Medium
                             )
                         }
                     }
@@ -229,27 +302,23 @@ internal fun MasterVinylTurntableView(
                     }
                 }
 
-                Box(
+                Spacer(
                     modifier = Modifier
                         .size((28f * s).dp)
-                        .clip(CircleShape)
-                        .background(Color(0xAA0A0D14)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size((10f * s).dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF07090E))
-                    )
-                }
+                        .drawBehind {
+                            val r = size.minDimension * 0.5f
+                            drawCircle(color = Color(0xAA0A0D14), radius = r)
+                            drawCircle(color = Color(0xFF07090E), radius = r * (10f / 28f))
+                        }
+                )
             }
         }
 
-        // 右上精密液压平衡唱臂组件（drawWithCache 预缓存几何/路径/渐变，动画期 0 重组、0 对象分配）
+        // 右上精密液压平衡唱臂组件（独立 graphicsLayer RenderNode 隔离静态唱臂 + 仅在 stylusLift 变动时重建阴影路径，播放期 0 贝塞尔重构）
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { }
                 .drawWithCache {
                     fun Float.sdp(): Float = (this * s).dp.toPx()
                     val pivot = Offset(size.width - 24f.sdp(), 34f.sdp())
@@ -293,6 +362,8 @@ internal fun MasterVinylTurntableView(
                         listOf(Color(0xFFF1F5F9), Color(0xFF64748B))
                     )
                     val unitPx = s.dp.toPx()
+                    var cachedLift = Float.NaN
+                    var cachedShadowStroke = Stroke(width = 5.8f * unitPx, cap = StrokeCap.Round)
 
                     onDrawBehind {
                         if (size.minDimension <= 2f) return@onDrawBehind
@@ -332,19 +403,26 @@ internal fun MasterVinylTurntableView(
                                 cornerRadius = weightCorner
                             )
 
-                            val shadowDx = (-2f - 2.5f * stylusLift) * unitPx
-                            val shadowDy = (4f + 3.5f * stylusLift) * unitPx
-                            shadowPath.reset()
-                            shadowPath.moveTo(pivot.x + shadowDx * 0.3f, pivot.y + shadowDy * 0.3f)
-                            shadowPath.cubicTo(
-                                pivot.x + 5f * unitPx + shadowDx, pivot.y + 34f * unitPx + shadowDy,
-                                pivot.x - 8f * unitPx + shadowDx, pivot.y + 68f * unitPx + shadowDy,
-                                armEnd.x + shadowDx, armEnd.y + shadowDy
-                            )
+                            if (cachedLift != stylusLift) {
+                                cachedLift = stylusLift
+                                val shadowDx = (-2f - 2.5f * stylusLift) * unitPx
+                                val shadowDy = (4f + 3.5f * stylusLift) * unitPx
+                                shadowPath.reset()
+                                shadowPath.moveTo(pivot.x + shadowDx * 0.3f, pivot.y + shadowDy * 0.3f)
+                                shadowPath.cubicTo(
+                                    pivot.x + 5f * unitPx + shadowDx, pivot.y + 34f * unitPx + shadowDy,
+                                    pivot.x - 8f * unitPx + shadowDx, pivot.y + 68f * unitPx + shadowDy,
+                                    armEnd.x + shadowDx, armEnd.y + shadowDy
+                                )
+                                cachedShadowStroke = Stroke(
+                                    width = (5.8f + 1.5f * stylusLift) * unitPx,
+                                    cap = StrokeCap.Round
+                                )
+                            }
                             drawPath(
                                 path = shadowPath,
                                 color = Color.Black.copy(alpha = 0.42f - 0.14f * stylusLift),
-                                style = Stroke(width = (5.8f + 1.5f * stylusLift) * unitPx, cap = StrokeCap.Round)
+                                style = cachedShadowStroke
                             )
 
                             drawPath(path = sCurvePath, brush = armMetalBrush, style = armStroke)
@@ -432,6 +510,9 @@ internal class RoundedCoverMotionState private constructor(
             val bp = breathPhaseState?.floatValue ?: 0f
             return 0.94f + pt * (0.065f + 0.055f * sin(bp))
         }
+
+    // 惰性零分配原生 Shader 缓存：仅在真正进入 Android DrawScope 绘制时初始化，纯 JVM 单元测试零副作用
+    internal val shaderCache: RoundedCoverShaderCache by lazy { RoundedCoverShaderCache() }
 }
 
 /**
@@ -550,7 +631,7 @@ internal fun rememberRoundedCoverMotionState(
                     val dt = if (lastFrameNanos < 0L) {
                         0f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
                     }
                     lastFrameNanos = frameNanos
                     elapsedSec += dt
@@ -615,11 +696,202 @@ internal fun rememberRoundedCoverMotionState(
 }
 
 /**
+ * 圆角封面零分配原生 Shader/Paint 缓存池：
+ * - 彻底根治 60/120Hz 播放态下每帧分配 4 个 JNI Shader（240~480 次/秒）以及旋转描边圆角矩形触发 Skia CPU
+ *   SW Path Mask 疯狂光栅化（3 秒 458 个 1.10MB 掩码）的问题；
+ * - 仅在切歌主题色或封面尺寸变更时重建一次 Shader；旋转光效通过 `SweepGradient.setLocalMatrix(Matrix.setRotate)`
+ *   与分析型实心 `FILL` 圆角矩形硬件路径实现，0 SW Path Mask 增长、0 每帧 JNI 分配。
+ */
+internal class RoundedCoverShaderCache {
+    private var lastPrimaryArgb: Int = 0
+    private var lastSecondaryArgb: Int = 0
+    private var lastWidth: Float = -1f
+    private var lastHeight: Float = -1f
+    private var lastDensity: Float = -1f
+
+    private var shadowShader: android.graphics.RadialGradient? = null
+    private var haloSweepShader: android.graphics.SweepGradient? = null
+    private var surfaceSheenShader: android.graphics.LinearGradient? = null
+    private var rimSweepShader: android.graphics.SweepGradient? = null
+    private var innerRimShader: android.graphics.LinearGradient? = null
+
+    val shadowPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val shellFillPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val haloRingPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val surfaceSheenPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val outerRimPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val innerRimPaint: android.graphics.Paint by lazy {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val rotMatrix: android.graphics.Matrix by lazy { android.graphics.Matrix() }
+    val rectF: android.graphics.RectF by lazy { android.graphics.RectF() }
+
+    var prismCyanArgb: Int = 0
+        private set
+    var prismMagentaArgb: Int = 0
+        private set
+    var prismVioletArgb: Int = 0
+        private set
+
+    fun ensurePrepared(
+        w: Float,
+        h: Float,
+        density: Float,
+        accentPrimary: Color,
+        accentSecondary: Color
+    ) {
+        val pArgb = accentPrimary.toArgb()
+        val sArgb = accentSecondary.toArgb()
+        if (shadowShader != null &&
+            pArgb == lastPrimaryArgb &&
+            sArgb == lastSecondaryArgb &&
+            kotlin.math.abs(w - lastWidth) < 0.5f &&
+            kotlin.math.abs(h - lastHeight) < 0.5f &&
+            kotlin.math.abs(density - lastDensity) < 0.01f
+        ) {
+            return
+        }
+        lastPrimaryArgb = pArgb
+        lastSecondaryArgb = sArgb
+        lastWidth = w
+        lastHeight = h
+        lastDensity = density
+
+        val prismCyan = lerp(lerp(accentSecondary, Color(0xFF00F0FF), 0.62f), Color.White, 0.22f)
+        val prismMagenta = lerp(lerp(accentPrimary, Color(0xFFFF3E8E), 0.56f), Color.White, 0.20f)
+        val prismViolet = lerp(lerp(lerp(accentPrimary, accentSecondary, 0.5f), Color(0xFFA29BFE), 0.58f), Color.White, 0.22f)
+        val prismGold = lerp(lerp(accentPrimary, Color(0xFFFFD166), 0.48f), Color.White, 0.20f)
+        val deepShadowColor = lerp(accentPrimary, Color.Black, 0.68f)
+
+        prismCyanArgb = prismCyan.toArgb()
+        prismMagentaArgb = prismMagenta.toArgb()
+        prismVioletArgb = prismViolet.toArgb()
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val shadowRadius = (w * 0.68f).coerceAtLeast(1f)
+        shadowShader = android.graphics.RadialGradient(
+            cx,
+            h * 0.58f,
+            shadowRadius,
+            intArrayOf(
+                deepShadowColor.copy(alpha = 0.62f).toArgb(),
+                deepShadowColor.copy(alpha = 0.28f).toArgb(),
+                android.graphics.Color.TRANSPARENT
+            ),
+            floatArrayOf(0.0f, 0.64f, 1.0f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        shadowPaint.shader = shadowShader
+
+        haloSweepShader = android.graphics.SweepGradient(
+            cx,
+            cy,
+            intArrayOf(
+                prismCyan.toArgb(),
+                lerp(accentPrimary, Color.White, 0.18f).toArgb(),
+                prismMagenta.toArgb(),
+                prismGold.toArgb(),
+                prismViolet.toArgb(),
+                lerp(accentSecondary, Color.White, 0.18f).toArgb(),
+                Color.White.copy(alpha = 0.94f).toArgb(),
+                prismCyan.toArgb()
+            ),
+            floatArrayOf(0.00f, 0.16f, 0.33f, 0.50f, 0.66f, 0.83f, 0.92f, 1.00f)
+        )
+        haloRingPaint.shader = haloSweepShader
+        haloRingPaint.strokeWidth = 3.2f * density
+
+        surfaceSheenShader = android.graphics.LinearGradient(
+            0f,
+            0f,
+            w,
+            h,
+            intArrayOf(
+                Color.White.copy(alpha = 0.13f).toArgb(),
+                android.graphics.Color.TRANSPARENT,
+                Color.Black.copy(alpha = 0.22f).toArgb()
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        surfaceSheenPaint.shader = surfaceSheenShader
+
+        val rimCyan = lerp(accentSecondary, Color(0xFF00F0FF), 0.58f)
+        val rimMagenta = lerp(accentPrimary, Color(0xFFFF3E8E), 0.52f)
+        val rimViolet = lerp(accentPrimary, Color(0xFFA29BFE), 0.50f)
+        rimSweepShader = android.graphics.SweepGradient(
+            cx,
+            cy,
+            intArrayOf(
+                Color.White.copy(alpha = 0.72f).toArgb(),
+                rimCyan.copy(alpha = 0.68f).toArgb(),
+                rimMagenta.copy(alpha = 0.62f).toArgb(),
+                rimViolet.copy(alpha = 0.66f).toArgb(),
+                Color.White.copy(alpha = 0.54f).toArgb(),
+                Color.White.copy(alpha = 0.72f).toArgb()
+            ),
+            floatArrayOf(0.00f, 0.22f, 0.45f, 0.68f, 0.88f, 1.00f)
+        )
+        outerRimPaint.shader = rimSweepShader
+        outerRimPaint.strokeWidth = 1.8f * density
+
+        innerRimShader = android.graphics.LinearGradient(
+            0f,
+            0f,
+            w,
+            h,
+            intArrayOf(
+                rimCyan.copy(alpha = 0.26f).toArgb(),
+                Color.White.copy(alpha = 0.16f).toArgb(),
+                rimMagenta.copy(alpha = 0.22f).toArgb()
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        innerRimPaint.shader = innerRimShader
+        innerRimPaint.strokeWidth = 0.85f * density
+    }
+
+    fun applyHaloRotation(deg: Float, cx: Float, cy: Float) {
+        rotMatrix.setRotate(deg, cx, cy)
+        haloSweepShader?.setLocalMatrix(rotMatrix)
+    }
+
+    fun applyRimRotation(deg: Float, cx: Float, cy: Float) {
+        rotMatrix.setRotate(deg, cx, cy)
+        rimSweepShader?.setLocalMatrix(rotMatrix)
+    }
+}
+
+private val SharedFallbackCoverShaderCache by lazy { RoundedCoverShaderCache() }
+
+/**
  * 圆角封面多光谱棱镜边缘色散光晕绘制引擎 (Chromatic Dispersion Edge Halo):
- * - 同时赋能竖屏与横屏圆角封面；
- * - 将歌曲主题色分解为「青蓝短波 (Cyan-Blue)」「玫瑰品红长波 (Rose-Magenta)」「电光紫中波 (Electric-Violet)」三大色散通道；
- * - 采用满足离屏图层 Alpha 结合律的高明度预乘羽化混合 (BlendMode.SrcOver)，
- *   确保在 AnimatedContent 进出歌词页离屏透明层切换 (alpha < 1 <-> alpha == 1) 时光晕亮度 100% 连续零闪烁。
+ * - 100% 硬件分析型 GPU 路径（实心圆角色散壳 + 轴对齐固定描边 + SweepGradient LocalMatrix 矩阵旋转），
+ *   0 每帧 JNI Shader 分配、0 SW Path Mask 软件路径光栅化增长，60Hz/120Hz 全速丝滑零掉帧。
  */
 internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
     cornerPx: Float,
@@ -628,112 +900,85 @@ internal fun DrawScope.drawRoundedCoverEdgeDispersionHalo(
     dispersionPhase: Float,
     haloPulse: Float,
     isPlaying: Boolean,
-    playTransition: Float = if (isPlaying) 1f else 0f
+    playTransition: Float = if (isPlaying) 1f else 0f,
+    shaderCache: RoundedCoverShaderCache = SharedFallbackCoverShaderCache
 ) {
     val w = size.width
     val h = size.height
     if (w <= 4f || h <= 4f) return
     val p = playTransition.coerceIn(0f, 1f)
-
-    // 三原色高明度棱镜色散光谱通道（向高明度霓虹色偏置，保障在 SrcOver 预乘混合下通透鲜亮且不受离屏透明层突变影响）
-    val prismCyan = lerp(lerp(accentSecondary, Color(0xFF00F0FF), 0.62f), Color.White, 0.22f)
-    val prismMagenta = lerp(lerp(accentPrimary, Color(0xFFFF3E8E), 0.56f), Color.White, 0.20f)
-    val prismViolet = lerp(lerp(lerp(accentPrimary, accentSecondary, 0.5f), Color(0xFFA29BFE), 0.58f), Color.White, 0.22f)
-    val prismGold = lerp(lerp(accentPrimary, Color(0xFFFFD166), 0.48f), Color.White, 0.20f)
-    val deepShadowColor = lerp(accentPrimary, Color.Black, 0.68f)
-
-    // 1. 底部深邃悬浮立体暗影（随 playTransition 平滑过渡）
-    val shadowCenter = Offset(w * 0.5f, h * 0.58f)
-    val shadowRadius = (w * 0.68f).coerceAtLeast(1f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0.00f to deepShadowColor.copy(alpha = 0.42f + 0.20f * p),
-                0.64f to deepShadowColor.copy(alpha = 0.16f + 0.12f * p),
-                1.00f to Color.Transparent
-            ),
-            center = shadowCenter,
-            radius = shadowRadius
-        ),
-        radius = shadowRadius,
-        center = shadowCenter
-    )
-
-    // 2. 沿圆角矩形边缘展开的三通道色散错位光场 (Chromatic Aberration Rounded-Rect Shells)
-    val dispAmp = (3.8f + 2.7f * p).dp.toPx() * haloPulse
-    val cyanShift = Offset(cos(dispersionPhase) * dispAmp, sin(dispersionPhase) * dispAmp)
-    val magentaShift = Offset(cos(dispersionPhase + 2.094f) * dispAmp, sin(dispersionPhase + 2.094f) * dispAmp)
-    val violetShift = Offset(cos(dispersionPhase + 4.188f) * dispAmp, sin(dispersionPhase + 4.188f) * dispAmp)
-
-    val maxSpreadPx = 28.dp.toPx() * haloPulse
-    // 精简为 3 阶高光能量守恒色散壳（9 层替代原 21 层大面积圆角 Overdraw，GPU 填充率直降 57%+ 且光学羽化更通透）
-    val shellCount = 3
+    val cx = w * 0.5f
+    val cy = h * 0.5f
     val activityBoost = 0.66f + 0.34f * p
 
-    for (i in shellCount downTo 1) {
-        val t = i.toFloat() / shellCount.toFloat()
-        val outset = maxSpreadPx * t
-        val shellAlpha = ((1f - t * 0.68f) * (1f - t * 0.68f) * 0.28f * activityBoost).coerceIn(0.018f, 0.30f)
-        val shellSize = Size(w + outset * 2f, h + outset * 2f)
-        val shellCorner = CornerRadius(cornerPx + outset, cornerPx + outset)
+    shaderCache.ensurePrepared(
+        w = w,
+        h = h,
+        density = density,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary
+    )
 
-        drawRoundRect(
-            color = prismCyan.copy(alpha = shellAlpha),
-            topLeft = Offset(-outset + cyanShift.x * t, -outset + cyanShift.y * t),
-            size = shellSize,
-            cornerRadius = shellCorner,
-            blendMode = BlendMode.SrcOver
-        )
-        drawRoundRect(
-            color = prismMagenta.copy(alpha = shellAlpha * 0.95f),
-            topLeft = Offset(-outset + magentaShift.x * t, -outset + magentaShift.y * t),
-            size = shellSize,
-            cornerRadius = shellCorner,
-            blendMode = BlendMode.SrcOver
-        )
-        drawRoundRect(
-            color = prismViolet.copy(alpha = shellAlpha * 0.92f),
-            topLeft = Offset(-outset + violetShift.x * t, -outset + violetShift.y * t),
-            size = shellSize,
-            cornerRadius = shellCorner,
-            blendMode = BlendMode.SrcOver
-        )
-    }
+    val dispAmp = (4.2f + 3.0f * p).dp.toPx() * haloPulse
+    val cyanDx = cos(dispersionPhase) * dispAmp
+    val cyanDy = sin(dispersionPhase) * dispAmp
+    val magentaDx = cos(dispersionPhase + 2.094f) * dispAmp
+    val magentaDy = sin(dispersionPhase + 2.094f) * dispAmp
+    val violetDx = cos(dispersionPhase + 4.188f) * dispAmp
+    val violetDy = sin(dispersionPhase + 4.188f) * dispAmp
 
-    // 3. 贴合圆角边缘的旋转棱镜光谱色散流光环（精简为 2 环高能流光描边）
-    val center = Offset(w * 0.5f, h * 0.5f)
     val deg = ((dispersionPhase * 180f / PI.toFloat()) % 360f + 360f) % 360f
-    rotate(degrees = deg, pivot = center) {
-        val sweepBrush = Brush.sweepGradient(
-            0.00f to prismCyan,
-            0.16f to lerp(accentPrimary, Color.White, 0.18f),
-            0.33f to prismMagenta,
-            0.50f to prismGold,
-            0.66f to prismViolet,
-            0.83f to lerp(accentSecondary, Color.White, 0.18f),
-            0.92f to Color.White.copy(alpha = 0.94f),
-            1.00f to prismCyan,
-            center = center
-        )
-        for (ring in 1..2) {
-            val ringOutset = (1.6f + ring * 3.0f).dp.toPx() * haloPulse
-            val ringAlpha = ((0.52f / ring) * activityBoost).coerceIn(0.08f, 0.52f)
-            val strokeW = ((4.8f - ring * 1.4f).coerceAtLeast(1.4f)).dp.toPx()
-            drawRoundRect(
-                brush = sweepBrush,
-                topLeft = Offset(-ringOutset, -ringOutset),
-                size = Size(w + ringOutset * 2f, h + ringOutset * 2f),
-                cornerRadius = CornerRadius(cornerPx + ringOutset, cornerPx + ringOutset),
-                alpha = ringAlpha,
-                style = Stroke(width = strokeW),
-                blendMode = BlendMode.SrcOver
-            )
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
+    val shellCount = if (isLegacyGpu) 1 else 2
+    val baseMaxSpreadPx = 18.dp.toPx()
+    val fixedRingOutset = 4.2.dp.toPx()
+    val fixedRingCorner = cornerPx + fixedRingOutset
+
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        val rect = shaderCache.rectF
+
+        // 1. 缓存径向深邃暗影（0 每帧 Shader 分配）
+        val shadowPaint = shaderCache.shadowPaint
+        shadowPaint.alpha = ((0.68f + 0.32f * p) * 255f).roundToInt().coerceIn(0, 255)
+        nc.drawCircle(cx, h * 0.58f, (w * 0.68f).coerceAtLeast(1f), shadowPaint)
+
+        // 2. 硬件分析型实心 (FILL) 三通道色散壳：走 Skia GrFillRRectOp GPU 着色器，0 SW Path Mask 光栅化
+        val fillPaint = shaderCache.shellFillPaint
+        for (i in shellCount downTo 1) {
+            val t = i.toFloat() / shellCount.toFloat()
+            val outset = baseMaxSpreadPx * t * haloPulse
+            val rCorner = (cornerPx + outset).coerceAtLeast(4f)
+            val baseAlpha = ((1f - t * 0.55f) * 0.20f * activityBoost).coerceIn(0.03f, 0.24f)
+
+            fillPaint.color = shaderCache.prismCyanArgb
+            fillPaint.alpha = (baseAlpha * 255f).roundToInt().coerceIn(0, 255)
+            rect.set(-outset + cyanDx * t, -outset + cyanDy * t, w + outset + cyanDx * t, h + outset + cyanDy * t)
+            nc.drawRoundRect(rect, rCorner, rCorner, fillPaint)
+
+            fillPaint.color = shaderCache.prismMagentaArgb
+            fillPaint.alpha = (baseAlpha * 0.94f * 255f).roundToInt().coerceIn(0, 255)
+            rect.set(-outset + magentaDx * t, -outset + magentaDy * t, w + outset + magentaDx * t, h + outset + magentaDy * t)
+            nc.drawRoundRect(rect, rCorner, rCorner, fillPaint)
+
+            fillPaint.color = shaderCache.prismVioletArgb
+            fillPaint.alpha = (baseAlpha * 0.90f * 255f).roundToInt().coerceIn(0, 255)
+            rect.set(-outset + violetDx * t, -outset + violetDy * t, w + outset + violetDx * t, h + outset + violetDy * t)
+            nc.drawRoundRect(rect, rCorner, rCorner, fillPaint)
         }
+
+        // 3. 贴合圆角边框的棱镜流光环：几何完全固定轴对齐（永不旋转路径），仅旋转 SweepGradient LocalMatrix
+        shaderCache.applyHaloRotation(deg, cx, cy)
+        val ringPaint = shaderCache.haloRingPaint
+        ringPaint.alpha = ((0.54f * activityBoost * (0.90f + 0.10f * haloPulse)).coerceIn(0.12f, 0.62f) * 255f).roundToInt()
+        rect.set(-fixedRingOutset, -fixedRingOutset, w + fixedRingOutset, h + fixedRingOutset)
+        nc.drawRoundRect(rect, fixedRingCorner, fixedRingCorner, ringPaint)
     }
 }
 
 /**
  * 圆角封面表层 2.5D 棱镜色散折射倒角高光边 (Prismatic Chamfered Bevel Rim)
+ * 全链路复用预编译 Shader + LocalMatrix 旋转，0 JNI 分配、0 SW Path Mask 增长。
  */
 internal fun DrawScope.drawRoundedCoverPrismaticRim(
     cornerPx: Float,
@@ -741,78 +986,48 @@ internal fun DrawScope.drawRoundedCoverPrismaticRim(
     accentSecondary: Color,
     dispersionPhase: Float,
     isPlaying: Boolean,
-    playTransition: Float = if (isPlaying) 1f else 0f
+    playTransition: Float = if (isPlaying) 1f else 0f,
+    shaderCache: RoundedCoverShaderCache = SharedFallbackCoverShaderCache
 ) {
     val w = size.width
     val h = size.height
     if (w <= 4f || h <= 4f) return
     val p = playTransition.coerceIn(0f, 1f)
+    val cx = w * 0.5f
+    val cy = h * 0.5f
 
-    val prismCyan = lerp(accentSecondary, Color(0xFF00F0FF), 0.58f)
-    val prismMagenta = lerp(accentPrimary, Color(0xFFFF3E8E), 0.52f)
-    val prismViolet = lerp(accentPrimary, Color(0xFFA29BFE), 0.50f)
-
-    // 1. 表层微受光柔面与暗角
-    drawRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.13f),
-                Color.Transparent,
-                Color.Black.copy(alpha = 0.22f)
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(w, h)
-        )
+    shaderCache.ensurePrepared(
+        w = w,
+        h = h,
+        density = density,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary
     )
 
-    // 2. 外沿多光谱棱镜色散折射高光边框
-    val strokePx = 1.8.dp.toPx()
-    val halfStroke = strokePx / 2f
-    val phaseCos = cos(dispersionPhase)
-    val phaseSin = sin(dispersionPhase)
-    val gradStart = Offset(
-        w * (0.5f - 0.5f * phaseCos),
-        h * (0.5f - 0.5f * phaseSin)
-    )
-    val gradEnd = Offset(
-        w * (0.5f + 0.5f * phaseCos),
-        h * (0.5f + 0.5f * phaseSin)
-    )
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.48f + 0.24f * p),
-                prismCyan.copy(alpha = 0.42f + 0.26f * p),
-                prismMagenta.copy(alpha = 0.36f + 0.26f * p),
-                prismViolet.copy(alpha = 0.40f + 0.26f * p),
-                Color.White.copy(alpha = 0.32f + 0.22f * p)
-            ),
-            start = gradStart,
-            end = gradEnd
-        ),
-        topLeft = Offset(halfStroke, halfStroke),
-        size = Size(w - strokePx, h - strokePx),
-        cornerRadius = CornerRadius(cornerPx - halfStroke, cornerPx - halfStroke),
-        style = Stroke(width = strokePx)
-    )
+    val deg = ((dispersionPhase * 180f / PI.toFloat()) % 360f + 360f) % 360f
+    val halfStroke = 0.9f * density
+    val innerInset = 2.4f * density
 
-    // 3. 内侧晶莹次级折射细线
-    val innerInset = 2.4.dp.toPx()
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                prismCyan.copy(alpha = 0.26f),
-                Color.White.copy(alpha = 0.16f),
-                prismMagenta.copy(alpha = 0.22f)
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(w, h)
-        ),
-        topLeft = Offset(innerInset, innerInset),
-        size = Size(w - innerInset * 2f, h - innerInset * 2f),
-        cornerRadius = CornerRadius(cornerPx - innerInset, cornerPx - innerInset),
-        style = Stroke(width = 0.85.dp.toPx())
-    )
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        val rect = shaderCache.rectF
+
+        // 1. 表层微受光柔面与暗角
+        nc.drawRect(0f, 0f, w, h, shaderCache.surfaceSheenPaint)
+
+        // 2. 外沿多光谱棱镜色散折射高光边框（固定几何 + SweepGradient 矩阵旋转）
+        shaderCache.applyRimRotation(deg, cx, cy)
+        val outerPaint = shaderCache.outerRimPaint
+        outerPaint.alpha = ((0.64f + 0.36f * p) * 255f).roundToInt().coerceIn(0, 255)
+        rect.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
+        val outerR = (cornerPx - halfStroke).coerceAtLeast(2f)
+        nc.drawRoundRect(rect, outerR, outerR, outerPaint)
+
+        // 3. 内侧晶莹次级折射细线
+        rect.set(innerInset, innerInset, w - innerInset, h - innerInset)
+        val innerR = (cornerPx - innerInset).coerceAtLeast(2f)
+        nc.drawRoundRect(rect, innerR, innerR, shaderCache.innerRimPaint)
+    }
 }
 
 @Composable
@@ -848,7 +1063,8 @@ internal fun StaticRoundedSquareCoverView(
                     dispersionPhase = resolvedMotionState.dispersionPhase,
                     haloPulse = resolvedMotionState.haloPulse,
                     isPlaying = isPlaying,
-                    playTransition = resolvedMotionState.playTransition
+                    playTransition = resolvedMotionState.playTransition,
+                    shaderCache = resolvedMotionState.shaderCache
                 )
             }
             .clip(RoundedCornerShape(cornerRadius))
@@ -861,7 +1077,8 @@ internal fun StaticRoundedSquareCoverView(
                     accentSecondary = secondaryAccentColor,
                     dispersionPhase = resolvedMotionState.dispersionPhase,
                     isPlaying = isPlaying,
-                    playTransition = resolvedMotionState.playTransition
+                    playTransition = resolvedMotionState.playTransition,
+                    shaderCache = resolvedMotionState.shaderCache
                 )
             },
         contentAlignment = Alignment.Center

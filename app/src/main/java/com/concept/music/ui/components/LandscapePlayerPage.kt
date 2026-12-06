@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -411,7 +412,8 @@ internal fun LandscapePlayerPage(
                                             dispersionPhase = coverMotionState.dispersionPhase,
                                             haloPulse = coverMotionState.haloPulse,
                                             isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition
+                                            playTransition = coverMotionState.playTransition,
+                                            shaderCache = coverMotionState.shaderCache
                                         )
                                     }
                                     .clip(RoundedCornerShape(cornerRadiusDp))
@@ -424,7 +426,8 @@ internal fun LandscapePlayerPage(
                                             accentSecondary = accentSecondary,
                                             dispersionPhase = coverMotionState.dispersionPhase,
                                             isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition
+                                            playTransition = coverMotionState.playTransition,
+                                            shaderCache = coverMotionState.shaderCache
                                         )
                                     },
                                 contentAlignment = Alignment.Center
@@ -712,14 +715,8 @@ internal fun LandscapePlayerPage(
                         }
                     }
 
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                start = alignLayout.listStartPaddingDp.dp,
-                                end = alignLayout.listEndPaddingDp.dp
-                            )
+                    val landscapeEdgeFadeMod = if (Build.VERSION.SDK_INT > 30) {
+                        Modifier
                             .graphicsLayer {
                                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                             }
@@ -752,7 +749,20 @@ internal fun LandscapePlayerPage(
                                         blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
                                     )
                                 }
-                            },
+                            }
+                    } else {
+                        Modifier
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = alignLayout.listStartPaddingDp.dp,
+                                end = alignLayout.listEndPaddingDp.dp
+                            )
+                            .then(landscapeEdgeFadeMod),
                         contentPadding = PaddingValues(vertical = dynamicVerticalPadDp),
                         horizontalAlignment = alignLayout.columnAlignment
                     ) {
@@ -790,30 +800,25 @@ internal fun LandscapePlayerPage(
                                     else -> 2.40f * lyricBlurIntensity
                                 }.coerceIn(0f, 5f)
                             } else 0f
-                            val depthBlurState = animateFloatAsState(
-                                targetValue = targetDepthBlurVal,
-                                animationSpec = tween(durationMillis = 360, easing = ConceptMotion.LyricSmoothScrollEasing),
-                                label = "landLyricDepthBlur"
-                            )
+                            val depthBlurState = if (supportsHardwareBlur) {
+                                animateFloatAsState(
+                                    targetValue = targetDepthBlurVal,
+                                    animationSpec = tween(durationMillis = 360, easing = ConceptMotion.LyricSmoothScrollEasing),
+                                    label = "landLyricDepthBlur"
+                                )
+                            } else null
                             val targetDistanceAlpha = when {
                                 isCurrent -> 1.0f
                                 isScrubTarget -> 0.92f
-                                distance == 1 -> 0.56f
-                                distance == 2 -> 0.34f
-                                else -> 0.16f
+                                distance == 1 -> if (supportsHardwareBlur) 0.56f else 0.50f
+                                distance == 2 -> if (supportsHardwareBlur) 0.34f else 0.28f
+                                else -> if (supportsHardwareBlur) 0.16f else 0.12f
                             }
                             val distanceAlphaState = animateFloatAsState(
                                 targetValue = targetDistanceAlpha,
                                 animationSpec = tween(durationMillis = 360, easing = ConceptMotion.LyricSmoothScrollEasing),
                                 label = "landLyricDistanceAlpha"
                             )
-                            val fallbackBlurShadow = if (!supportsHardwareBlur && targetDepthBlurVal >= 0.05f) {
-                                Shadow(
-                                    color = Color.White.copy(alpha = 0.65f),
-                                    offset = Offset.Zero,
-                                    blurRadius = (targetDepthBlurVal * 4.2f).coerceIn(2f, 18f)
-                                )
-                            } else null
 
                             Box(
                                 modifier = Modifier
@@ -823,8 +828,11 @@ internal fun LandscapePlayerPage(
                                         scaleX = s
                                         scaleY = s
                                         alpha = if (isCurrent) 1f else distanceAlphaState.value
+                                        if (!supportsHardwareBlur) {
+                                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                        }
                                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(alignLayout.transformOriginX, 0.5f)
-                                        if (supportsHardwareBlur) {
+                                        if (supportsHardwareBlur && depthBlurState != null) {
                                             applyQuantizedSymmetricalBlur(depthBlurState.value)
                                         }
                                     }
@@ -876,15 +884,11 @@ internal fun LandscapePlayerPage(
                                                     text = phoneticText,
                                                     textAlign = alignLayout.textAlign,
                                                     style = MaterialTheme.typography.labelSmall.copy(
-                                                        color = when {
-                                                            isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
-                                                            fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White.copy(alpha = 0.72f)
-                                                        },
+                                                        color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.72f),
                                                         fontSize = phoneticFontSize.sp,
                                                         lineHeight = (phoneticFontSize * 1.38f).sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                        textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                     ),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -908,14 +912,10 @@ internal fun LandscapePlayerPage(
                                                     textAlign = alignLayout.textAlign,
                                                     style = MaterialTheme.typography.bodyLarge.copy(
                                                         fontWeight = FontWeight.ExtraBold,
-                                                        color = when {
-                                                            isCurrent -> activePrimaryColor
-                                                            fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White
-                                                        },
+                                                        color = if (isCurrent) activePrimaryColor else Color.White,
                                                         fontSize = effectiveLyricFontSize.sp,
                                                         lineHeight = (effectiveLyricFontSize + 8f).sp,
-                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                        textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                     ),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -929,15 +929,11 @@ internal fun LandscapePlayerPage(
                                                     text = trans,
                                                     textAlign = alignLayout.textAlign,
                                                     style = MaterialTheme.typography.bodyMedium.copy(
-                                                        color = when {
-                                                            isCurrent -> activePrimaryColor.copy(alpha = 0.88f)
-                                                            fallbackBlurShadow != null -> Color.Transparent
-                                                            else -> Color.White.copy(alpha = 0.82f)
-                                                        },
+                                                        color = if (isCurrent) activePrimaryColor.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.82f),
                                                         fontSize = transFontSize.sp,
                                                         lineHeight = (transFontSize * 1.42f).sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        shadow = if (isCurrent) null else fallbackBlurShadow
+                                                        textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                     ),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -1195,7 +1191,7 @@ internal fun LandscapePlayerPage(
 }
 
 /**
- * 横屏激活行局部 120fps 逐字流光渲染器
+ * 横屏激活行局部零重组 Draw-Phase 逐字流光渲染器
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1210,74 +1206,51 @@ private fun LandscapeActiveKaraokeWords(
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start
 ) {
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    var sampledPosMs by remember(line) { mutableLongStateOf(lyricPositionProvider()) }
+    val sampledPosMsState = remember(line) { mutableLongStateOf(lyricPositionProvider()) }
     LaunchedEffect(line, isPlaying, isScreenVisible, isRenderActive) {
-        sampledPosMs = lyricPositionProvider()
+        sampledPosMsState.longValue = lyricPositionProvider()
         if (isPlaying && isScreenVisible && isRenderActive) {
             while (isActive) {
                 withFrameMillis {
-                    sampledPosMs = lyricPositionProvider()
+                    sampledPosMsState.longValue = lyricPositionProvider()
                 }
             }
         }
     }
+    val activeSlot by remember(line) {
+        derivedStateOf { resolveActiveKaraokeWordSlot(line.words, sampledPosMsState.longValue) }
+    }
 
-    val dimColor = Color.White.copy(alpha = 0.40f)
+    val dimColor = remember { Color.White.copy(alpha = 0.40f) }
+    val headlineSmall = MaterialTheme.typography.headlineSmall
+    val baseStyle = remember(headlineSmall, lyricFontSize) {
+        headlineSmall.copy(
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = lyricFontSize.sp,
+            lineHeight = (lyricFontSize + 8f).sp,
+            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
+        )
+    }
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     FlowRow(
         horizontalArrangement = horizontalArrangement,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.fillMaxWidth()
     ) {
-        line.words.forEach { word ->
-            val wordProgress = when {
-                word.durationMs > 0L -> ((sampledPosMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                sampledPosMs >= word.startTimeMs -> 1f
-                else -> 0f
-            }
-            val isSinging = wordProgress in 0.01f..0.99f
-            val annotatedWord = buildAnnotatedString {
-                if (wordProgress <= 0f) {
-                    withStyle(SpanStyle(color = dimColor)) { append(word.text) }
-                } else if (wordProgress >= 1f) {
-                    withStyle(SpanStyle(color = activePrimaryColor)) { append(word.text) }
-                } else {
-                    val leftStop = (wordProgress - 0.14f).coerceAtLeast(0f)
-                    val rightStop = (wordProgress + 0.14f).coerceAtMost(1f)
-                    withStyle(
-                        SpanStyle(
-                            brush = Brush.horizontalGradient(
-                                0.0f to activePrimaryColor,
-                                leftStop to activeSecondaryColor,
-                                rightStop to dimColor,
-                                1.0f to dimColor
-                            )
-                        )
-                    ) { append(word.text) }
-                }
-            }
-            val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-            val isLongNote = word.durationMs >= 700L && isSinging
-            val shimmer = if (isLongNote) 0.85f + 0.15f * sin(wordProgress * PI.toFloat() * 3f) else 1f
-            Text(
-                text = annotatedWord,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = lyricFontSize.sp,
-                    lineHeight = (lyricFontSize + 8f).sp,
-                    shadow = if (isLongNote) {
-                        Shadow(
-                            color = activePrimaryColor.copy(alpha = (0.82f * wave * shimmer).coerceIn(0f, 1f)),
-                            offset = Offset.Zero,
-                            blurRadius = (20f * wave * shimmer + 6f).coerceAtLeast(1f)
-                        )
-                    } else null
-                ),
-                modifier = Modifier.graphicsLayer {
-                    translationY = -3.0f * wave * shimmer
-                    val s = 1f + 0.035f * wave * shimmer
-                    scaleX = s
-                    scaleY = s
-                }
+        line.words.forEachIndexed { index, word ->
+            DrawPhaseKaraokeWordCell(
+                text = word.text,
+                wordStartMs = word.startTimeMs,
+                wordDurationMs = word.durationMs,
+                wordState = resolveKaraokeWordState(index, activeSlot),
+                positionState = sampledPosMsState,
+                textMeasurer = textMeasurer,
+                baseStyle = baseStyle,
+                activePrimaryColor = activePrimaryColor,
+                activeSecondaryColor = activeSecondaryColor,
+                dimColor = dimColor,
+                liftPx = 3.0f,
+                scaleBoost = 0.035f
             )
         }
     }

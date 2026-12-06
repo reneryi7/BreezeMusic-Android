@@ -125,6 +125,7 @@ private fun Modifier.newSongCollapsibleRow(
             alpha = 1f
             scaleX = 1f
             scaleY = 1f
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
         } else {
             val effectiveP = computeCollapsibleRowProgress(
                 groupProgress = rawP,
@@ -133,9 +134,9 @@ private fun Modifier.newSongCollapsibleRow(
                 reducedMotion = reducedMotion
             )
             alpha = if (reducedMotion) effectiveP else ((effectiveP - 0.16f) / 0.84f).coerceIn(0f, 1f)
-            val microScale = if (reducedMotion) 1f else (0.985f + 0.015f * effectiveP)
-            scaleX = microScale
-            scaleY = microScale
+            scaleX = 1f
+            scaleY = 1f
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
             transformOrigin = TransformOrigin(0.5f, 0f)
         }
     }

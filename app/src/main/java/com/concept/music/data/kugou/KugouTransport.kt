@@ -22,11 +22,16 @@ import kotlin.coroutines.resumeWithException
  * 全局共享的 OkHttp 客户端连接池与调度器提供者（避免多实例连接池分裂与 SSL 握手重复开销）
  */
 object NetworkClientProvider {
-    val sharedConnectionPool = ConnectionPool(20, 5, TimeUnit.MINUTES)
+    val sharedConnectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
+    // 交互/起播高优先级调度器：严格保持单主机 8 并发防网关 429 限流，并借助独立后台调度器保障起播与首屏 0ms 直通
     val sharedDispatcher = Dispatcher().apply {
-        // 多主机总并发提升至 64；单主机上限严格维持 8 防止酷狗网关瞬时 429/20028 限流
         maxRequests = 64
         maxRequestsPerHost = 8
+    }
+    // 后台低优先级调度器：隔离元数据补全、评论、历史日推与上报请求，共享同一 TLS ConnectionPool 零重握手开销
+    val backgroundDispatcher = Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 4
     }
 
     private val SENSITIVE_QUERY_KEYS = setOf(
@@ -157,6 +162,16 @@ object NetworkClientProvider {
     }
 
     /**
+     * 后台低优先级派生客户端：共享同一连接池与安全策略，独立受限 Dispatcher (maxPerHost=4)，
+     * 彻底杜绝元数据批量补全、评论与静默同步堵塞 gateway.kugou.com 核心起播与首屏通道。
+     */
+    val backgroundClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .dispatcher(backgroundDispatcher)
+            .build()
+    }
+
+    /**
      * 云盘大文件分片上传专用派生客户端：
      * 共享连接池、DNS 安全解析与凭据防泄漏拦截器，仅针对 1MB 弱网分片适当延长写/总超时，避免上传中途被 25s 默认超时中断。
      */
@@ -196,11 +211,26 @@ interface KugouTransport {
 
 class DirectKugouTransport(
     private val identity: () -> DeviceIdentity,
-    client: OkHttpClient? = null,
+    private val client: OkHttpClient? = null,
     private val clock: Clock = Clock.systemUTC()
 ) : KugouTransport {
     // 延迟获取共享 OkHttpClient，彻底避免 Application.onCreate 主线程构造 DirectKugouTransport 时触发 SSLContext / 线程池同步初始化
     private val httpClient: OkHttpClient by lazy { client ?: NetworkClientProvider.baseClient }
+    private val backgroundHttpClient: OkHttpClient by lazy { client ?: NetworkClientProvider.backgroundClient }
+
+    private fun selectClientForPath(path: String): OkHttpClient {
+        if (client != null) return httpClient
+        val lower = path.lowercase(Locale.ROOT)
+        val isBackgroundBulk = lower.contains("/get_res_privilege/lite") ||
+            lower.contains("/kmr/v2/albums") ||
+            lower.contains("/kmr/v2/audio") ||
+            lower.contains("/mcomment/") ||
+            lower.contains("/r_get_cmt") ||
+            lower.contains("history_recommend") ||
+            lower.contains("playhistory") ||
+            lower.contains("/cscc")
+        return if (isBackgroundBulk) backgroundHttpClient else httpClient
+    }
 
     companion object {
         // 仅允许无敏感凭证的纯公开多级音频/资源 CDN 保留明文回退，严禁包含任何登录、账号或用户信息子域
@@ -559,7 +589,7 @@ class DirectKugouTransport(
             .method(method, if (isBodylessMethod) null else payload.toRequestBody(
                 (effectiveHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "application/json; charset=utf-8").toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
-            val call = httpClient.newCall(request)
+            val call = selectClientForPath(path).newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {

@@ -296,15 +296,33 @@ open class PersonalTasteProfileRepository(
 
     private fun persistAsync(userId: String?, profile: PersistedTasteProfile) {
         val key = userKey(userId)
-        val json = KugouSigner.gson.toJson(profile)
         _profileVersion.value = _profileVersion.value + 1L
         val f = fileFor(key) ?: return
+        // 在锁内仅做 O(N) 浅快照拷贝，将耗时的 Gson 序列化移出 @Synchronized 锁并直接流式落盘
+        val snapshot = PersistedTasteProfile(
+            version = profile.version,
+            artistSignals = LinkedHashMap(profile.artistSignals),
+            probeRejectStreaks = LinkedHashMap(profile.probeRejectStreaks),
+            probeAcceptCounts = LinkedHashMap(profile.probeAcceptCounts),
+            songCooldownUntilMs = LinkedHashMap(profile.songCooldownUntilMs),
+            fmQuickSkipTotal = profile.fmQuickSkipTotal,
+            fmPositiveTotal = profile.fmPositiveTotal,
+            timeSlotFeatureScores = LinkedHashMap<String, MutableMap<String, Double>>().apply {
+                profile.timeSlotFeatureScores.forEach { (k, v) -> put(k, LinkedHashMap(v)) }
+            },
+            timeSlotEventCounts = LinkedHashMap(profile.timeSlotEventCounts),
+            recentFmPositives = ArrayList(profile.recentFmPositives)
+        )
         ioScope.launch {
             runCatching {
                 val tmp = File(f.parentFile, "${f.name}.tmp")
-                tmp.writeText(json, Charsets.UTF_8)
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    KugouSigner.gson.toJson(snapshot, writer)
+                }
                 if (!tmp.renameTo(f)) {
-                    f.writeText(json, Charsets.UTF_8)
+                    f.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        KugouSigner.gson.toJson(snapshot, writer)
+                    }
                     runCatching { tmp.delete() }
                 }
             }

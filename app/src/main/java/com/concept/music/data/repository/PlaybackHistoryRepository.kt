@@ -183,10 +183,13 @@ open class PlaybackHistoryRepository(private val context: Context?) {
                 val file = historyFileFor(key)
                 if (file != null) {
                     file.writeText(json, Charsets.UTF_8)
-                    prefs?.edit()?.remove(key)?.apply()
+                    if (prefs?.contains(key) == true) {
+                        prefs?.edit()?.remove(key)?.apply()
+                    }
                 } else {
                     prefs?.edit()?.putString(key, json)?.apply()
                 }
+                Unit
             }
         }
     }
@@ -266,13 +269,13 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryCloudDiskSummary = ConcurrentHashMap<String, CloudDiskSummary>()
     private val memoryDailyHistoryIndex = ConcurrentHashMap<String, List<String>>()
 
-    private val songListType = object : TypeToken<List<Song>>() {}.type
-    private val stringListType = object : TypeToken<List<String>>() {}.type
-    private val rankListType = object : TypeToken<List<RankItem>>() {}.type
-    private val fmChannelListType = object : TypeToken<List<FmChannel>>() {}.type
-    private val playlistListType = object : TypeToken<List<Playlist>>() {}.type
-    private val purchasedAlbumListType = object : TypeToken<List<PurchasedAlbumItem>>() {}.type
-    private val purchasedSongListType = object : TypeToken<List<PurchasedSongItem>>() {}.type
+    private val songListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Song>>() {}.type }
+    private val stringListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<String>>() {}.type }
+    private val rankListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<RankItem>>() {}.type }
+    private val fmChannelListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<FmChannel>>() {}.type }
+    private val playlistListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Playlist>>() {}.type }
+    private val purchasedAlbumListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedAlbumItem>>() {}.type }
+    private val purchasedSongListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedSongItem>>() {}.type }
 
     private fun sanitizeCachedSong(rawSong: Song): Song {
         val s = rawSong.sanitizeFromJson()
@@ -301,16 +304,55 @@ class DiscoverLocalCache(context: Context? = null) {
         return File(dir, "$safeName.json")
     }
 
-    private fun getSongList(key: String, useDedicatedFile: Boolean = false): List<Song> {
+    private fun <T> readDedicatedJson(key: String, type: java.lang.reflect.Type): T? {
+        val f = playlistFileFor(key)
+        if (f != null && f.exists()) {
+            val fromFile = runCatching {
+                f.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson<T>(reader, type)
+                }
+            }.getOrNull()
+            if (fromFile != null) return fromFile
+        }
+        val legacyRaw = prefs?.getString(key, null) ?: return null
+        return runCatching { KugouSigner.gson.fromJson<T>(legacyRaw, type) }.getOrNull()
+    }
+
+    private fun writeDedicatedJsonAsync(key: String, payload: Any) {
+        cacheIoScope.launch {
+            runCatching {
+                val f = playlistFileFor(key)
+                if (f != null) {
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        KugouSigner.gson.toJson(payload, writer)
+                    }
+                    if (!tmp.renameTo(f)) {
+                        f.bufferedWriter(Charsets.UTF_8).use { writer ->
+                            KugouSigner.gson.toJson(payload, writer)
+                        }
+                        runCatching { tmp.delete() }
+                    }
+                    if (prefs?.contains(key) == true) {
+                        prefs?.edit()?.remove(key)?.apply()
+                    }
+                } else {
+                    prefs?.edit()?.putString(key, KugouSigner.gson.toJson(payload))?.apply()
+                }
+                Unit
+            }
+        }
+    }
+
+    private fun getSongList(key: String, useDedicatedFile: Boolean = true): List<Song> {
         memorySongListMap[key]?.let { return it }
         return runCatching {
-            val raw = if (useDedicatedFile && playlistCacheDir != null) {
-                val f = playlistFileFor(key)
-                if (f != null && f.exists()) f.readText(Charsets.UTF_8) else prefs?.getString(key, null)
+            val rawList: List<Song> = if (useDedicatedFile && playlistCacheDir != null) {
+                readDedicatedJson<List<Song>>(key, songListType) ?: return emptyList()
             } else {
-                prefs?.getString(key, null)
-            } ?: return emptyList()
-            val rawList: List<Song> = KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
+                val raw = prefs?.getString(key, null) ?: return emptyList()
+                KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
+            }
             val list = rawList.map { sanitizeCachedSong(it) }
             memorySongListMap[key] = list
             list
@@ -322,24 +364,18 @@ class DiscoverLocalCache(context: Context? = null) {
         songs: List<Song>,
         maxPersistCount: Int = Int.MAX_VALUE,
         allowEmpty: Boolean = false,
-        useDedicatedFile: Boolean = false
+        useDedicatedFile: Boolean = true
     ) {
         if (songs.isEmpty() && !allowEmpty) return
         val persisted = if (maxPersistCount < songs.size) songs.take(maxPersistCount) else songs
         memorySongListMap[key] = persisted
-        cacheIoScope.launch {
-            runCatching {
-                val json = KugouSigner.gson.toJson(persisted)
-                if (useDedicatedFile && playlistCacheDir != null) {
-                    val f = playlistFileFor(key)
-                    if (f != null) {
-                        f.writeText(json, Charsets.UTF_8)
-                        prefs?.edit()?.remove(key)?.apply()
-                    }
-                } else {
-                    prefs?.edit()?.putString(key, json)?.apply()
+        if (useDedicatedFile && playlistCacheDir != null) {
+            writeDedicatedJsonAsync(key, persisted)
+        } else {
+            cacheIoScope.launch {
+                runCatching {
+                    prefs?.edit()?.putString(key, KugouSigner.gson.toJson(persisted))?.apply()
                 }
-                Unit
             }
         }
     }
@@ -449,9 +485,7 @@ class DiscoverLocalCache(context: Context? = null) {
     fun getRanks(): List<RankItem> {
         memoryRankList["ranks_all"]?.takeIf { it.isNotEmpty() }?.let { return it }
         return runCatching {
-            val sp = prefs ?: return emptyList()
-            val raw = sp.getString("ranks_all", null) ?: return emptyList()
-            val list: List<RankItem> = KugouSigner.gson.fromJson(raw, rankListType) ?: emptyList()
+            val list: List<RankItem> = readDedicatedJson("ranks_all", rankListType) ?: emptyList()
             if (list.isNotEmpty()) {
                 memoryRankList["ranks_all"] = list
             }
@@ -462,19 +496,13 @@ class DiscoverLocalCache(context: Context? = null) {
     fun saveRanks(ranks: List<RankItem>) {
         if (ranks.isEmpty()) return
         memoryRankList["ranks_all"] = ranks
-        cacheIoScope.launch {
-            runCatching {
-                prefs?.edit()?.putString("ranks_all", KugouSigner.gson.toJson(ranks))?.apply()
-            }
-        }
+        writeDedicatedJsonAsync("ranks_all", ranks)
     }
 
     fun getFmChannels(): List<FmChannel> {
         memoryFmChannelList["fm_channels_all"]?.takeIf { it.isNotEmpty() }?.let { return it }
         return runCatching {
-            val sp = prefs ?: return emptyList()
-            val raw = sp.getString("fm_channels_all", null) ?: return emptyList()
-            val list: List<FmChannel> = KugouSigner.gson.fromJson(raw, fmChannelListType) ?: emptyList()
+            val list: List<FmChannel> = readDedicatedJson("fm_channels_all", fmChannelListType) ?: emptyList()
             if (list.isNotEmpty()) {
                 memoryFmChannelList["fm_channels_all"] = list
             }
@@ -485,11 +513,7 @@ class DiscoverLocalCache(context: Context? = null) {
     fun saveFmChannels(channels: List<FmChannel>) {
         if (channels.isEmpty()) return
         memoryFmChannelList["fm_channels_all"] = channels
-        cacheIoScope.launch {
-            runCatching {
-                prefs?.edit()?.putString("fm_channels_all", KugouSigner.gson.toJson(channels))?.apply()
-            }
-        }
+        writeDedicatedJsonAsync("fm_channels_all", channels)
     }
 
     fun getRankSongs(rankId: Int): List<Song> =
@@ -514,9 +538,7 @@ class DiscoverLocalCache(context: Context? = null) {
         val key = "user_playlists_${userId ?: "guest"}"
         memoryPlaylistList[key]?.let { list -> return list.filterNot { it.isDefaultCollect } }
         return runCatching {
-            val sp = prefs ?: return emptyList()
-            val raw = sp.getString(key, null) ?: return emptyList()
-            val list: List<Playlist> = (KugouSigner.gson.fromJson(raw, playlistListType) ?: emptyList<Playlist>()).filterNot { it.isDefaultCollect }
+            val list: List<Playlist> = (readDedicatedJson<List<Playlist>>(key, playlistListType) ?: emptyList()).filterNot { it.isDefaultCollect }
             memoryPlaylistList[key] = list
             list
         }.getOrDefault(emptyList())
@@ -526,11 +548,7 @@ class DiscoverLocalCache(context: Context? = null) {
         if (playlists.isEmpty() && !allowEmpty) return
         val key = "user_playlists_${userId ?: "guest"}"
         val cleaned = playlists.filterNot { it.isDefaultCollect }; memoryPlaylistList[key] = cleaned
-        cacheIoScope.launch {
-            runCatching {
-                prefs?.edit()?.putString(key, KugouSigner.gson.toJson(cleaned))?.apply()
-            }
-        }
+        writeDedicatedJsonAsync(key, cleaned)
     }
 
     fun getLikedSongs(userId: String?): List<Song> =
@@ -543,9 +561,7 @@ class DiscoverLocalCache(context: Context? = null) {
         val key = "purchased_albums_${userId ?: "guest"}"
         memoryPurchasedAlbumList[key]?.let { return it }
         return runCatching {
-            val sp = prefs ?: return emptyList()
-            val raw = sp.getString(key, null) ?: return emptyList()
-            val list: List<PurchasedAlbumItem> = KugouSigner.gson.fromJson(raw, purchasedAlbumListType) ?: emptyList()
+            val list: List<PurchasedAlbumItem> = readDedicatedJson(key, purchasedAlbumListType) ?: emptyList()
             memoryPurchasedAlbumList[key] = list
             list
         }.getOrDefault(emptyList())
@@ -555,20 +571,14 @@ class DiscoverLocalCache(context: Context? = null) {
         if (albums.isEmpty() && !allowEmpty) return
         val key = "purchased_albums_${userId ?: "guest"}"
         memoryPurchasedAlbumList[key] = albums
-        cacheIoScope.launch {
-            runCatching {
-                prefs?.edit()?.putString(key, KugouSigner.gson.toJson(albums))?.apply()
-            }
-        }
+        writeDedicatedJsonAsync(key, albums)
     }
 
     fun getPurchasedSongs(userId: String?): List<PurchasedSongItem> {
         val key = "purchased_songs_${userId ?: "guest"}"
         memoryPurchasedSongList[key]?.let { return it }
         return runCatching {
-            val sp = prefs ?: return emptyList()
-            val raw = sp.getString(key, null) ?: return emptyList()
-            val list: List<PurchasedSongItem> = KugouSigner.gson.fromJson(raw, purchasedSongListType) ?: emptyList()
+            val list: List<PurchasedSongItem> = readDedicatedJson(key, purchasedSongListType) ?: emptyList()
             memoryPurchasedSongList[key] = list
             list
         }.getOrDefault(emptyList())
@@ -578,11 +588,7 @@ class DiscoverLocalCache(context: Context? = null) {
         if (songs.isEmpty() && !allowEmpty) return
         val key = "purchased_songs_${userId ?: "guest"}"
         memoryPurchasedSongList[key] = songs
-        cacheIoScope.launch {
-            runCatching {
-                prefs?.edit()?.putString(key, KugouSigner.gson.toJson(songs))?.apply()
-            }
-        }
+        writeDedicatedJsonAsync(key, songs)
     }
 
     fun clearAll() {

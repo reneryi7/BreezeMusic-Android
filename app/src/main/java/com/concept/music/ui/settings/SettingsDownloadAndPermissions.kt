@@ -49,11 +49,23 @@ internal fun DownloadSettingsSectionContent(
     val config by MusicDownloadManager.config.collectAsState()
     val tasks by MusicDownloadManager.tasks.collectAsState()
 
-    val storageGrantStatus = remember(refreshTick) {
-        AppPermissionManager.querySystemGrantStatus(context, AppPermissionType.STORAGE_EXPORT)
+    var storageGrantStatus by remember {
+        mutableStateOf(
+            com.concept.music.service.SystemPermissionGrantStatus(
+                statusLabel = "检测中",
+                isSystemGranted = true
+            )
+        )
     }
-    val allFilesGranted = remember(refreshTick) {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+    var allFilesGranted by remember { mutableStateOf(false) }
+    LaunchedEffect(context, refreshTick) {
+        val (grant, allFiles) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val s = AppPermissionManager.querySystemGrantStatus(context, AppPermissionType.STORAGE_EXPORT)
+            val af = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+            s to af
+        }
+        storageGrantStatus = grant
+        allFilesGranted = allFiles
     }
 
     var showCustomDownloadPathDialog by remember { mutableStateOf(false) }

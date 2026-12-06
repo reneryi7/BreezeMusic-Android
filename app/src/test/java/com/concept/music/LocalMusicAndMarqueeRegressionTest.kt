@@ -406,10 +406,10 @@ class LocalMusicAndMarqueeRegressionTest {
             localComponentsSrc.contains("ConceptAnchoredPopup(")
         )
         assertTrue(
-            "LocalMusicTabContent.kt 应使用 AnimatedContent 为二级钻取页提供 M3 Expressive 过渡动画",
+            "LocalMusicTabContent.kt 应使用 AnimatedContent 与物理位移弹簧为二级钻取页提供丝滑过渡动画",
             localTabSrc.contains("AnimatedContent(") &&
-                localTabSrc.contains("ConceptMotion.ExpressivePageEasing") &&
-                localTabSrc.contains("ConceptMotion.SUBPAGE_ENTER_DURATION_MS")
+                localTabSrc.contains("ConceptMotion.spatialPageOffsetSpring()") &&
+                localTabSrc.contains("ConceptMotion.spatialPageExitOffsetSpring()")
         )
 
         // 4. 歌曲列表项取消每行独立胶囊外框，统一无框沉浸式设计

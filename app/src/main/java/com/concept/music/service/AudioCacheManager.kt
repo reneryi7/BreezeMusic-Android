@@ -675,6 +675,27 @@ object AudioCacheManager {
         }.getOrDefault(false)
     }
 
+    private val APP_MANAGED_TEMP_CACHE_NAMES = setOf(
+        "lyric_cache_v1",
+        "music_downloads_staging",
+        "share_posters",
+        "cover_crop",
+        "audio_recognize",
+        "okhttp_cache"
+    )
+
+    @Volatile
+    private var lastCacheStatsComputedAtMs: Long = 0L
+    private const val CACHE_STATS_TTL_MS = 30_000L
+
+    private fun isAppManagedTempCacheEntry(child: File): Boolean {
+        val name = child.name
+        if (name in APP_MANAGED_TEMP_CACHE_NAMES) return true
+        // 严格保护 Android 系统 Skia/OpenGL/Vulkan 着色器缓存、code_cache、WebView 及推荐标签库，绝不黑名单核平 cacheDir
+        return name.startsWith("breeze_tmp_", ignoreCase = true) ||
+            name.startsWith("concept_tmp_", ignoreCase = true)
+    }
+
     private fun computeDetailedStats(appCtx: Context): DetailedCacheStats {
         val cache = getCache(appCtx)
         val audioBytes = (cache.cacheSpace.takeIf { it > 0L } ?: calculateDirSize(cacheDir)).coerceAtLeast(0L)
@@ -699,15 +720,13 @@ object AudioCacheManager {
         var otherTempBytes = 0L
         runCatching {
             appCtx.cacheDir.listFiles()?.forEach { child ->
-                if (child.name != CACHE_DIR_NAME &&
-                    child.name != IMAGE_CACHE_DIR_NAME &&
-                    child.name != SWR_CACHE_DIR_NAME
-                ) {
+                if (isAppManagedTempCacheEntry(child)) {
                     otherTempBytes += if (child.isDirectory) calculateDirSize(child) else child.length()
                 }
             }
         }
 
+        lastCacheStatsComputedAtMs = System.currentTimeMillis()
         return DetailedCacheStats(
             audioBytes = audioBytes,
             audioTrackCount = audioTrackCount,
@@ -739,7 +758,11 @@ object AudioCacheManager {
         }
     }
 
-    fun refreshCacheSize(context: Context) {
+    fun refreshCacheSize(context: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && lastCacheStatsComputedAtMs > 0L && now - lastCacheStatsComputedAtMs < CACHE_STATS_TTL_MS) {
+            return
+        }
         val appCtx = context.applicationContext
         deferredRefreshJob?.cancel()
         deferredRefreshJob = null
@@ -754,6 +777,20 @@ object AudioCacheManager {
     /**
      * 单独清理流媒体音频缓存 (`concept_audio_stream_cache`)
      */
+    /**
+     * 精准剔除指定业务缓存键对应的音频磁盘分片（用于解码/容器异常或半截损坏缓存自愈重试）
+     */
+    fun evictCacheKeyAsync(context: Context, cacheKey: String) {
+        val safeKey = cacheKey.trim()
+        if (safeKey.isBlank()) return
+        val appCtx = context.applicationContext
+        scope.launch {
+            runCatching {
+                getCache(appCtx).removeResource(safeKey)
+            }
+        }
+    }
+
     fun clearAudioCacheOnly(context: Context, onComplete: (Boolean) -> Unit = {}) {
         val appCtx = context.applicationContext
         scope.launch {
@@ -764,9 +801,10 @@ object AudioCacheManager {
                 }
                 true
             }.getOrDefault(false)
-            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
-            _detailedStats.value = stats
-            _cacheSizeBytes.value = stats.totalBytes
+            val updated = _detailedStats.value.copy(audioBytes = 0L, audioTrackCount = 0)
+            lastCacheStatsComputedAtMs = System.currentTimeMillis()
+            _detailedStats.value = updated
+            _cacheSizeBytes.value = updated.totalBytes
             withContext(Dispatchers.Main) { onComplete(ok) }
         }
     }
@@ -783,9 +821,10 @@ object AudioCacheManager {
                 runCatching { appCtx.imageLoader.diskCache?.clear() }
                 true
             }.getOrDefault(false)
-            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
-            _detailedStats.value = stats
-            _cacheSizeBytes.value = stats.totalBytes
+            val updated = _detailedStats.value.copy(imageDiskBytes = 0L, imageMemoryBytes = 0L)
+            lastCacheStatsComputedAtMs = System.currentTimeMillis()
+            _detailedStats.value = updated
+            _cacheSizeBytes.value = updated.totalBytes
             withContext(Dispatchers.Main) { onComplete(ok) }
         }
     }
@@ -804,15 +843,16 @@ object AudioCacheManager {
                 }
                 true
             }.getOrDefault(false)
-            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
-            _detailedStats.value = stats
-            _cacheSizeBytes.value = stats.totalBytes
+            val updated = _detailedStats.value.copy(swrMetadataBytes = 0L, swrSnapshotCount = 0)
+            lastCacheStatsComputedAtMs = System.currentTimeMillis()
+            _detailedStats.value = updated
+            _cacheSizeBytes.value = updated.totalBytes
             withContext(Dispatchers.Main) { onComplete(ok) }
         }
     }
 
     /**
-     * 单独清理 KRC 歌词内存缓存、音源解析缓存与 WebView 临时缓存
+     * 单独清理 KRC 歌词缓存、音源解析缓存与应用专属临时缓存（严格白名单，绝不误删系统 GPU/Skia 着色器缓存）
      */
     fun clearLyricAndTempCacheOnly(context: Context, onComplete: (Boolean) -> Unit = {}) {
         val appCtx = context.applicationContext
@@ -821,24 +861,23 @@ object AudioCacheManager {
                 runCatching { VipManager.lyric.clearCache() }
                 runCatching { VipManager.music.clearRuntimeMetadataCache() }
                 appCtx.cacheDir.listFiles()?.forEach { child ->
-                    if (child.name != CACHE_DIR_NAME &&
-                        child.name != IMAGE_CACHE_DIR_NAME &&
-                        child.name != SWR_CACHE_DIR_NAME
-                    ) {
+                    if (isAppManagedTempCacheEntry(child)) {
                         runCatching { child.deleteRecursively() }
                     }
                 }
                 true
             }.getOrDefault(false)
-            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
-            _detailedStats.value = stats
-            _cacheSizeBytes.value = stats.totalBytes
+            val updated = _detailedStats.value.copy(lyricMemoryCount = 0, runtimeMetaCount = 0, otherTempBytes = 0L)
+            lastCacheStatsComputedAtMs = System.currentTimeMillis()
+            _detailedStats.value = updated
+            _cacheSizeBytes.value = updated.totalBytes
             withContext(Dispatchers.Main) { onComplete(ok) }
         }
     }
 
     /**
-     * 一键全量安全清理流媒体音频缓存、图片缓存、歌单 SWR 快照、歌词与临时缓存
+     * 一键全量安全清理流媒体音频缓存、图片缓存、歌单 SWR 快照、歌词与应用临时缓存
+     * （严格白名单机制：完整保留 Android HWUI/Skia/OpenGL 着色器缓存与推荐标签索引，杜绝清缓存后重启重新编译 Shader 掉帧）
      */
     @kotlin.OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearCache(context: Context, onComplete: (Boolean) -> Unit = {}) {
@@ -862,18 +901,16 @@ object AudioCacheManager {
                     }
                 }
                 appCtx.cacheDir.listFiles()?.forEach { child ->
-                    if (child.name != CACHE_DIR_NAME &&
-                        child.name != IMAGE_CACHE_DIR_NAME &&
-                        child.name != SWR_CACHE_DIR_NAME
-                    ) {
+                    if (isAppManagedTempCacheEntry(child)) {
                         runCatching { child.deleteRecursively() }
                     }
                 }
                 true
             }.getOrDefault(false)
-            val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
-            _detailedStats.value = stats
-            _cacheSizeBytes.value = stats.totalBytes
+            val emptyStats = DetailedCacheStats()
+            lastCacheStatsComputedAtMs = System.currentTimeMillis()
+            _detailedStats.value = emptyStats
+            _cacheSizeBytes.value = 0L
             withContext(Dispatchers.Main) {
                 onComplete(ok)
             }

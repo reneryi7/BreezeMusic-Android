@@ -320,15 +320,14 @@ class LibraryViewModel(
                             refreshLocalStatsAndHistoryInternal(state.currentId)
                         }
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
-                        if (hasCached) {
-                            // 错峰让出冷启动前段带宽给发现页首屏与起播解析
-                            delay(320L)
-                        }
+                        // 无论是否有本地缓存，冷启动阶段均错峰让出前段网络与 CPU 给发现页首屏与自动续播，
+                        // 彻底杜绝清缓存重启后 0ms 抢跑造成 gateway.kugou.com 拥堵与 GC 尖峰
+                        delay(if (hasCached) 1_900L else 850L)
                         if (!isActive || !viewModelScope.isActive) return@collect
                         loadMusicLibrary()
                         if (!isActive || !viewModelScope.isActive) return@collect
                         if (state.auth == AuthState.READY) {
-                            delay(900L)
+                            delay(2_200L)
                             if (isActive && viewModelScope.isActive && accountState.value.currentId == state.currentId) {
                                 preloadCloudDiskSummarySilently()
                             }
@@ -1180,31 +1179,21 @@ class LibraryViewModel(
     internal fun scheduleStaggeredLibrarySilentPreload(userId: String, playlists: List<Playlist>) {
         librarySilentPreloadJob?.cancel()
         librarySilentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(1_800L)
+            // 推迟至冷启动首屏稳态 5.5s 后，仅静默同步轻量的听歌等级与最近 50 首云端播放记录；
+            // 关注歌手、已购专辑/单曲与各歌单曲目全部按需在用户切至对应 Tab/详情页时加载，
+            // 彻底消除冷启动后台 N+1 请求雪崩与数千首歌曲全量 enrichSongsPrivilegeLite 制造的 450MB 堆垃圾。
+            delay(5_500L)
             if (accounts.state.value.currentId != userId || accountState.value.auth != AuthState.READY) return@launch
 
             // 1. 静默同步听歌等级
             runCatching { ListeningGradeManager.syncGrade(forceRefresh = false) }
-            delay(220L)
+            delay(600L)
             if (accounts.state.value.currentId != userId) return@launch
 
-            // 2. 静默刷新关注歌手列表
-            val artists = runCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
-            if (accounts.state.value.currentId == userId) {
-                _followedArtists.value = artists
-            }
-            delay(220L)
-            if (accounts.state.value.currentId != userId) return@launch
-
-            // 3. 静默刷新已购单曲与已购专辑
-            refreshPurchasedAssets()
-            delay(260L)
-            if (accounts.state.value.currentId != userId) return@launch
-
-            // 4. 静默刷新「最近播放」板块（合并本地与云端最新播放记录）
+            // 2. 轻量静默同步云端最近 50 首播放记录（合并本地历史）
             runCatching {
                 val localHistory = VipManager.history.get(userId)
-                val cloudLatest = VipManager.music.latestListenSongs(pageSize = 200)
+                val cloudLatest = VipManager.music.latestListenSongs(pageSize = 50)
                 if (cloudLatest.isNotEmpty() && accounts.state.value.currentId == userId) {
                     val merged = deduplicateAndMergeSongs(localHistory + cloudLatest)
                     VipManager.history.saveAll(userId, merged)
@@ -1213,27 +1202,6 @@ class LibraryViewModel(
                         _librarySongs.value = merged
                     }
                 }
-            }
-            delay(260L)
-
-            // 5. 逐个静默预热用户前排自建/收藏歌单曲目，并为历史无封面的非自定义自建歌单自动回填并同步云端封面
-            for (pl in playlists.filter { !it.isLiked }.take(6)) {
-                if (accounts.state.value.currentId != userId) break
-                runCatching {
-                    val tracks = VipManager.music.playlistSongs(pl)
-                    if (tracks.isNotEmpty() && accounts.state.value.currentId == userId) {
-                        VipManager.discoverCache.savePlaylistSongs(pl.id, tracks, allowEmpty = false)
-                        if (pl.isCreatedByMe && !pl.isPureLocalPlaylist && pl.coverUrl.isBlank()) {
-                            syncCloudPlaylistAutoCoverIfNeeded(
-                                uid = userId,
-                                targetPlaylist = pl,
-                                candidateSongs = tracks,
-                                onlyWhenBlank = true
-                            )
-                        }
-                    }
-                }
-                delay(240L)
             }
         }
     }

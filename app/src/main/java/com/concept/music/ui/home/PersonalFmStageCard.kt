@@ -6,6 +6,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -168,7 +169,8 @@ private fun FmSleeveVinylStage(
         isSwapping = false
     }
 
-    // 连续相位旋转积分器（9.5s/圈 = 37.8947°/s），暂停、退后台、全屏浮层遮挡或减弱动态效果时自动停转零耗电
+    // 全设备满帧原生 VSYNC 连续相位旋转积分器（9.5s/圈 = 37.8947°/s），暂停、退后台、全屏浮层遮挡或减弱动态效果时自动停转零耗电
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
     val shouldSpinFmVinyl = isPlaying && !isSwapping && !reducedMotion && isLifecycleStarted && !isCoveredByOverlay
     LaunchedEffect(shouldSpinFmVinyl) {
@@ -177,7 +179,7 @@ private fun FmSleeveVinylStage(
         while (true) {
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
-                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
                     vinylRotationDeg = (vinylRotationDeg + deltaSec * (360f / 9.5f)) % 360f
                 }
                 lastNanos = frameNanos
@@ -185,20 +187,19 @@ private fun FmSleeveVinylStage(
         }
     }
 
-    val swapEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
     val vinylSlideOffsetDpState = animateFloatAsState(
         targetValue = if (isSwapping) 16f else 44f,
-        animationSpec = tween(durationMillis = 360, easing = swapEasing),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 260f),
         label = "fmVinylSlideX"
     )
     val vinylSlideScaleState = animateFloatAsState(
         targetValue = if (isSwapping) 0.92f else 1f,
-        animationSpec = tween(durationMillis = 360, easing = swapEasing),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 260f),
         label = "fmVinylSlideScale"
     )
     val vinylSlideAlphaState = animateFloatAsState(
         targetValue = if (isSwapping) 0.38f else 1f,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "fmVinylSlideAlpha"
     )
 
@@ -229,14 +230,21 @@ private fun FmSleeveVinylStage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .shadow(
-                        elevation = if (isDark) 10.dp else 7.dp,
-                        shape = CircleShape,
-                        ambientColor = Color.Black.copy(alpha = 0.5f),
-                        spotColor = Color.Black.copy(alpha = 0.5f)
+                    .then(
+                        if (isLegacyGpu) Modifier
+                        else Modifier.shadow(
+                            elevation = if (isDark) 10.dp else 7.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = 0.5f),
+                            spotColor = Color.Black.copy(alpha = 0.5f)
+                        )
                     )
-                    .clip(CircleShape)
-                    .graphicsLayer { rotationZ = vinylRotationDeg },
+                    .graphicsLayer {
+                        rotationZ = vinylRotationDeg
+                        shape = CircleShape
+                        clip = true
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -292,7 +300,7 @@ private fun FmSleeveVinylStage(
                 Box(
                     modifier = Modifier
                         .size(28.5.dp)
-                        .shadow(3.dp, CircleShape)
+                        .then(if (isLegacyGpu) Modifier else Modifier.shadow(3.dp, CircleShape))
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark))),
                     contentAlignment = Alignment.Center
@@ -312,7 +320,7 @@ private fun FmSleeveVinylStage(
                 Box(
                     modifier = Modifier
                         .size(7.dp)
-                        .shadow(1.5.dp, CircleShape)
+                        .then(if (isLegacyGpu) Modifier else Modifier.shadow(1.5.dp, CircleShape))
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -330,13 +338,13 @@ private fun FmSleeveVinylStage(
                 if (reducedMotion) {
                     fadeIn(tween(120)) togetherWith fadeOut(tween(120))
                 } else {
-                    (slideInHorizontally(tween(340, easing = swapEasing)) { it / 5 } +
-                        fadeIn(tween(260)) +
-                        scaleIn(tween(340, easing = swapEasing), initialScale = 0.92f))
+                    (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 280f)) { it / 5 } +
+                        fadeIn(tween(280)) +
+                        scaleIn(spring(dampingRatio = 0.88f, stiffness = 280f), initialScale = 0.92f))
                         .togetherWith(
-                            slideOutHorizontally(tween(210, easing = FastOutSlowInEasing)) { -it / 6 } +
-                                fadeOut(tween(190)) +
-                                scaleOut(tween(210), targetScale = 0.94f)
+                            slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 6 } +
+                                fadeOut(tween(210)) +
+                                scaleOut(tween(240), targetScale = 0.94f)
                         )
                 }
             },
@@ -350,11 +358,14 @@ private fun FmSleeveVinylStage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .shadow(
-                        elevation = if (isDark) 10.dp else 7.dp,
-                        shape = sleeveShape,
-                        ambientColor = if (isDark) Color.Black.copy(alpha = 0.55f) else accentColor.copy(alpha = 0.28f),
-                        spotColor = if (isDark) Color.Black.copy(alpha = 0.55f) else accentColor.copy(alpha = 0.24f)
+                    .then(
+                        if (isLegacyGpu) Modifier
+                        else Modifier.shadow(
+                            elevation = if (isDark) 10.dp else 7.dp,
+                            shape = sleeveShape,
+                            ambientColor = if (isDark) Color.Black.copy(alpha = 0.55f) else accentColor.copy(alpha = 0.28f),
+                            spotColor = if (isDark) Color.Black.copy(alpha = 0.55f) else accentColor.copy(alpha = 0.24f)
+                        )
                     )
                     .clip(sleeveShape)
                     .background(Brush.linearGradient(listOf(accentColor.copy(alpha = 0.72f), ConceptPrimaryDark))),
@@ -523,10 +534,11 @@ internal fun PersonalFmPlayerCard(
         activeSong?.artist?.split("、", "/", ",", "&")?.firstOrNull()?.trim().orEmpty()
     }
 
+    val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = conceptFloatingCardColor(),
-        shadowElevation = if (isDark) 0.dp else 5.dp,
+        shadowElevation = if (isDark || isLegacyGpu) 0.dp else 5.dp,
         modifier = Modifier
             .fillMaxWidth()
             .softCardClickable(

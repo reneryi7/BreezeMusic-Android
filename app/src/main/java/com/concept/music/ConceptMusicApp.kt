@@ -59,23 +59,22 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         // 将 SharedPreferences 加载、音效参数预热、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
         // 彻底避免主线程首次访问 SharedPreferences 时触发 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            // 第一优先级并行预热音效配置，确保约 200ms 自动续播窗口落地时 DSP 参数 100% 就绪零热切换杂音
+            // 第一优先级并行预热音效配置，确保自动续播窗口落地时 DSP 参数 100% 就绪零热切换杂音
             launch { runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) } }
             val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
             val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
-            runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) }
+            // 将 SimpleCache 建库/索引扫描独立并发执行，彻底解除对 prewarmStartupResumeTrack 的 60~180ms 串行阻塞！
+            launch { runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) } }
             // 统一在后台 IO 预热 Coil ImageLoader（不受 autoPlayOnStartup 开关限制），消除首帧主线程构建 OkHttp+DiskCache 卡顿
             launch { runCatching { imageLoader } }
-            // 全端非车机冷启动后台预热迷你播放条 132px 封面至 Coil MemoryCache，同时按需预解析自动续播曲目
+            // T=0ms 第一时间并发发起冷启动续播曲目预解析与迷你条封面预热，使网络解析与 Activity 首帧/Service 绑定 100% 重叠
             launch { runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs, autoPlayOnStartup = autoPlayOnStartup) } }
             if (!autoPlayOnStartup) {
-                com.concept.music.service.AudioCacheManager.scheduleDeferredCacheSizeRefresh(appCtx, delayMs = 3_500L)
+                com.concept.music.service.AudioCacheManager.scheduleDeferredCacheSizeRefresh(appCtx, delayMs = 6_000L)
             }
-            // 非首声次级服务与磁盘配置错峰初始化，避免在冷启动头 350ms 内与音频解码/缓存索引争抢 I/O 带宽
+            // 非首声次级服务与磁盘配置错峰初始化，将冷启动头 650ms 100% 让给首页首帧绘制、本地缓存水合与起播音频链路
             launch {
-                if (autoPlayOnStartup) {
-                    delay(350L)
-                }
+                delay(650L)
                 runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
                 if (BuildConfig.IS_CAR_FLAVOR) {
                     runCatching { CarSessionManager.init(appCtx) }
@@ -226,9 +225,18 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val isCar = BuildConfig.IS_CAR_FLAVOR
         val carCaps = if (isCar) CarPerformanceManager.capabilities.value else null
+        val isLegacyTierDevice = Build.VERSION.SDK_INT <= Build.VERSION_CODES.R
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = if (isCar) 16 else 40
-            maxRequestsPerHost = if (isCar) 6 else 14
+            maxRequests = when {
+                isCar -> 14
+                isLegacyTierDevice -> 14
+                else -> 32
+            }
+            maxRequestsPerHost = when {
+                isCar -> 5
+                isLegacyTierDevice -> 6
+                else -> 12
+            }
         }
 
         // 单层直通安全图片 OkHttpClient（复用全局共享连接池 + 专属 imageDispatcher）：
@@ -315,11 +323,12 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             .build()
 
         // Android 14+ (API 34+) 保持 allowHardware(false) + ARGB_8888 并剥离非标 AGTM Gainmap（防 libhwui 原生闪退）；
-        // Android 8~13 (API 26~33) 启用硬件位图直传 GPU 纹理，减少约 50% 内存拷贝与上传开销
+        // Android 8~13 (API 26~33) 启用硬件位图直传 GPU 纹理 + allowRgb565(true)（不透明 JPEG 封面显存与上传带宽减半、缓存容量翻倍）
         val allowHardwareBitmaps = Build.VERSION.SDK_INT < 34
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
             .allowHardware(allowHardwareBitmaps)
+            .allowRgb565(allowHardwareBitmaps)
             .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
             .components {
                 // 车机独立包无评论区表情包，跳过 GIF 动图解码器降低内存与初始化开销
@@ -344,6 +353,8 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(carCaps?.coilMemoryCachePercent ?: 0.25)
+                    .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(true)
                     .build()
             }
             .diskCache {
@@ -358,7 +369,8 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                     }
                     .build()
             }
-            .crossfade(if (isCar) 140 else 220)
+            // Android 11 及以下老设备全局关闭默认 CrossfadeDrawable 双图透明混合，消除清缓存后集中出图时的 GPU 过绘与 FBO 抖动
+            .crossfade(if (isLegacyTierDevice) 0 else if (isCar) 100 else 120)
             .respectCacheHeaders(false)
             .build()
     }

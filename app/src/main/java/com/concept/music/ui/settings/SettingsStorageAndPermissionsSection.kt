@@ -220,7 +220,7 @@ internal fun StorageAndCacheSectionContent(
                         .heightIn(min = 40.dp)
                         .softCardClickable(shape = RoundedCornerShape(12.dp)) {
                             cacheRefreshSpin += 1
-                            AudioCacheManager.refreshCacheSize(context)
+                            AudioCacheManager.refreshCacheSize(context, force = true)
                             Toast.makeText(context, "已刷新各项缓存统计", Toast.LENGTH_SHORT).show()
                         }
                 ) {
@@ -660,17 +660,32 @@ internal fun PermissionsSectionContent(
             }
         }
 
-        // 2. 逐项权限公开说明与独立开关卡片（平板端自动隐藏手机专属车载蓝牙项，保持大屏界面纯净）
+        // 2. 逐项权限公开说明与独立开关卡片（批量在后台 IO 异步查询 12 项系统权限状态，彻底消除进页首帧主线程同步 Binder IPC 卡顿）
         val visiblePermissionTypes = remember {
             AppPermissionType.entries.filter { perm ->
                 !(BuildConfig.IS_TABLET_FLAVOR && perm == AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)
             }
         }
+        var systemGrantMap by remember {
+            mutableStateOf<Map<AppPermissionType, com.concept.music.service.SystemPermissionGrantStatus>>(emptyMap())
+        }
+        LaunchedEffect(context, refreshTick, permissionState) {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                visiblePermissionTypes.associateWith { permType ->
+                    AppPermissionManager.querySystemGrantStatus(context, permType)
+                }
+            }
+            systemGrantMap = loaded
+        }
+        val fallbackGrant = remember {
+            com.concept.music.service.SystemPermissionGrantStatus(
+                statusLabel = "检测中",
+                isSystemGranted = true
+            )
+        }
         visiblePermissionTypes.forEach { permType ->
             val isEnabled = permissionState.isEnabled(permType)
-            val systemGrant = remember(permType, refreshTick, isEnabled) {
-                AppPermissionManager.querySystemGrantStatus(context, permType)
-            }
+            val systemGrant = systemGrantMap[permType] ?: fallbackGrant
             PermissionDisclosureCard(
                 type = permType,
                 enabled = isEnabled,

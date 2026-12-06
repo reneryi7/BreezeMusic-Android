@@ -228,9 +228,10 @@ fun RadioScreen(
         return "FM $major.$minor"
     }
 
-    // 电台黑胶唱盘按需旋转：仅在前台且音乐处于播放状态时驱动旋转，暂停或切后台时零空跑帧循环
+    // 电台黑胶唱盘按需旋转：仅在前台、未被全屏浮层（播放页/评论/音效等）遮挡且播放时驱动旋转，遮挡或暂停时彻底 0 FPS
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    val isTunerPlaying = isPlaying && currentSong != null && isLifecycleStarted
+    val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
+    val isTunerPlaying = isPlaying && currentSong != null && isLifecycleStarted && !isCoveredByOverlay
     val vinylRotationAnim = remember { Animatable(0f) }
     var wasTunerPlaying by remember { mutableStateOf(isTunerPlaying) }
     LaunchedEffect(isTunerPlaying) {
@@ -396,21 +397,28 @@ fun RadioScreen(
             ) {
                 // 1. 顶部沉浸式 FM 调频广播舱（唯一操作中心：播放全部 + 换一批 + +20首）
                 item(key = "radio_tuner_hero", contentType = "radio_tuner_hero") {
-                    val tunerBrush = if (isDark) {
-                        Brush.linearGradient(
-                            listOf(
-                                currentCategoryAccent.copy(alpha = 0.28f),
-                                Color(0xFF132238),
-                                Color(0xFF121928)
+                    val tunerBrush = remember(isDark, currentCategoryAccent) {
+                        if (isDark) {
+                            Brush.linearGradient(
+                                listOf(
+                                    currentCategoryAccent.copy(alpha = 0.28f),
+                                    Color(0xFF132238),
+                                    Color(0xFF121928)
+                                )
                             )
-                        )
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                currentCategoryAccent.copy(alpha = 0.18f),
-                                Color(0xFFEAF4FF),
-                                Color(0xFFF6F3FF)
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    currentCategoryAccent.copy(alpha = 0.18f),
+                                    Color(0xFFEAF4FF),
+                                    Color(0xFFF6F3FF)
+                                )
                             )
+                        }
+                    }
+                    val vinylDiscBrush = remember {
+                        Brush.radialGradient(
+                            listOf(Color(0xFF2B3548), Color(0xFF111622), Color(0xFF242D3F))
                         )
                     }
                     val titleColor = if (isDark) Color.White else Color(0xFF0E1B2E)
@@ -435,24 +443,20 @@ fun RadioScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // 旋转电台黑胶唱盘
+                                // 旋转电台黑胶唱盘（合并为单个外层 graphicsLayer，减少 50% 旋转图层裁剪开销）
                                 Box(
-                                    modifier = Modifier.size(82.dp),
+                                    modifier = Modifier
+                                        .size(82.dp)
+                                        .graphicsLayer {
+                                            rotationZ = vinylRotationAnim.value % 360f
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer {
-                                                rotationZ = vinylRotationAnim.value % 360f
-                                                shape = CircleShape
-                                                clip = true
-                                            }
-                                            .background(
-                                                Brush.radialGradient(
-                                                    listOf(Color(0xFF2B3548), Color(0xFF111622), Color(0xFF242D3F))
-                                                )
-                                            )
+                                            .clip(CircleShape)
+                                            .background(vinylDiscBrush)
                                     )
                                     val cover = currentChannel.coverUrl.ifBlank { stationSongs.firstOrNull()?.coverUrl.orEmpty() }
                                     val tunerCoverModel = rememberOptimizedAsyncImageModel(rawUrl = cover, sizePx = 200, targetCdnSize = "240")
@@ -464,11 +468,7 @@ fun RadioScreen(
                                             filterQuality = FilterQuality.Low,
                                             modifier = Modifier
                                                 .size(60.dp)
-                                                .graphicsLayer {
-                                                    rotationZ = vinylRotationAnim.value % 360f
-                                                    shape = CircleShape
-                                                    clip = true
-                                                }
+                                                .clip(CircleShape)
                                         )
                                     } else {
                                         Icon(

@@ -19,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -86,110 +87,101 @@ internal fun MultiLevelClusterReplyNode(
     val stepIndentDp = if (maxInlineLevel > 4) 16.dp else 20.dp
     val canvasWidth = 30.dp + stepIndentDp * (level - 1)
 
-    Row(
+    // 零 IntrinsicSize.Min 二次测量 + drawWithCache 缓存 Path/Brush：直接将树形分支线绘在内容区左侧背景层，消除评论列表滚动双重 Measure 卡顿
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        verticalAlignment = Alignment.Top
-    ) {
-        Canvas(
-            modifier = Modifier
-                .width(canvasWidth)
-                .fillMaxHeight()
-        ) {
-            val strokeWidthPx = 1.6.dp.toPx()
-            val baseStartX = 8.dp.toPx()
-            val stepPx = stepIndentDp.toPx()
-            val curveRadius = 8.dp.toPx()
-            val branchY = 20.dp.toPx()
-
-            // 1. 绘制外层各祖先集群 (1 .. level-1) 仍在向下延续的垂直主分支线
-            for (d in 1 until level) {
-                val keepDrawing = item.activeParentTrunks.getOrNull(d - 1) ?: false
-                if (keepDrawing) {
-                    val parentX = baseStartX + (d - 1) * stepPx
-                    val parentColor = levelColors[(d - 1).coerceIn(0, levelColors.lastIndex)].copy(alpha = 0.30f)
+            .drawWithCache {
+                val strokeWidthPx = 1.6.dp.toPx()
+                val baseStartX = 8.dp.toPx()
+                val stepPx = stepIndentDp.toPx()
+                val curveRadius = 8.dp.toPx()
+                val branchY = 20.dp.toPx()
+                val canvasWidthPx = canvasWidth.toPx()
+                val curTrunkX = baseStartX + (level - 1) * stepPx
+                val dotX = canvasWidthPx - 5.dp.toPx()
+                val spineColor = branchAccent.copy(alpha = 0.42f)
+                val continueOwnSpine = !item.isLastSibling
+                val branchPath = Path().apply {
+                    moveTo(curTrunkX, branchY - curveRadius)
+                    quadraticBezierTo(curTrunkX, branchY, curTrunkX + curveRadius, branchY)
+                    lineTo(dotX, branchY)
+                }
+                val branchBrush = Brush.horizontalGradient(
+                    colors = listOf(spineColor, branchAccent.copy(alpha = 0.82f)),
+                    startX = curTrunkX,
+                    endX = dotX
+                )
+                val branchStroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                onDrawBehind {
+                    for (d in 1 until level) {
+                        val keepDrawing = item.activeParentTrunks.getOrNull(d - 1) ?: false
+                        if (keepDrawing) {
+                            val parentX = baseStartX + (d - 1) * stepPx
+                            val parentColor = levelColors[(d - 1).coerceIn(0, levelColors.lastIndex)].copy(alpha = 0.30f)
+                            drawLine(
+                                color = parentColor,
+                                start = Offset(parentX, 0f),
+                                end = Offset(parentX, size.height),
+                                strokeWidth = strokeWidthPx,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
                     drawLine(
-                        color = parentColor,
-                        start = Offset(parentX, 0f),
-                        end = Offset(parentX, size.height),
+                        color = spineColor,
+                        start = Offset(curTrunkX, 0f),
+                        end = Offset(curTrunkX, if (continueOwnSpine) size.height else branchY - curveRadius),
                         strokeWidth = strokeWidthPx,
                         cap = StrokeCap.Round
                     )
+                    if (level == 1 && item.isFirstInSubBranch) {
+                        drawCircle(
+                            color = branchAccent.copy(alpha = 0.6f),
+                            radius = 2.4.dp.toPx(),
+                            center = Offset(curTrunkX, 2.dp.toPx())
+                        )
+                    }
+                    drawPath(
+                        path = branchPath,
+                        brush = branchBrush,
+                        style = branchStroke
+                    )
+                    drawCircle(
+                        color = branchAccent.copy(alpha = 0.22f),
+                        radius = 5.2.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                    drawCircle(
+                        color = branchAccent,
+                        radius = 3.2.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                    drawCircle(
+                        color = cardBg,
+                        radius = 1.4.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                    if (item.hasChildBranchBelow && level < maxInlineLevel) {
+                        val childTrunkX = baseStartX + level * stepPx
+                        val childColor = levelColors[level.coerceIn(0, levelColors.lastIndex)].copy(alpha = 0.40f)
+                        drawLine(
+                            color = childColor,
+                            start = Offset(childTrunkX, branchY + 4.dp.toPx()),
+                            end = Offset(childTrunkX, size.height),
+                            strokeWidth = strokeWidthPx,
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
             }
-
-            // 2. 绘制当前层级 (level) 的分支线与贝塞尔弯钩
-            val curTrunkX = baseStartX + (level - 1) * stepPx
-            val dotX = size.width - 5.dp.toPx()
-            val spineColor = branchAccent.copy(alpha = 0.42f)
-            val continueOwnSpine = !item.isLastSibling
-
-            drawLine(
-                color = spineColor,
-                start = Offset(curTrunkX, 0f),
-                end = Offset(curTrunkX, if (continueOwnSpine) size.height else branchY - curveRadius),
-                strokeWidth = strokeWidthPx,
-                cap = StrokeCap.Round
-            )
-
-            if (level == 1 && item.isFirstInSubBranch) {
-                drawCircle(
-                    color = branchAccent.copy(alpha = 0.6f),
-                    radius = 2.4.dp.toPx(),
-                    center = Offset(curTrunkX, 2.dp.toPx())
-                )
-            }
-
-            val branchPath = Path().apply {
-                moveTo(curTrunkX, branchY - curveRadius)
-                quadraticBezierTo(curTrunkX, branchY, curTrunkX + curveRadius, branchY)
-                lineTo(dotX, branchY)
-            }
-            drawPath(
-                path = branchPath,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(spineColor, branchAccent.copy(alpha = 0.82f))
-                ),
-                style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
-            )
-
-            // 3. 分支发光节点
-            drawCircle(
-                color = branchAccent.copy(alpha = 0.22f),
-                radius = 5.2.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-            drawCircle(
-                color = branchAccent,
-                radius = 3.2.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-            drawCircle(
-                color = cardBg,
-                radius = 1.4.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-
-            // 4. 若当前节点下方挂载了子集群分支（level + 1），从当前分支点下方引出子集群起始竖线连接到底部
-            if (item.hasChildBranchBelow && level < maxInlineLevel) {
-                val childTrunkX = baseStartX + level * stepPx
-                val childColor = levelColors[level.coerceIn(0, levelColors.lastIndex)].copy(alpha = 0.40f)
-                drawLine(
-                    color = childColor,
-                    start = Offset(childTrunkX, branchY + 4.dp.toPx()),
-                    end = Offset(childTrunkX, size.height),
-                    strokeWidth = strokeWidthPx,
-                    cap = StrokeCap.Round
-                )
-            }
-        }
-
+            .padding(start = canvasWidth)
+    ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = elevatedColor,
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .padding(top = 3.dp, bottom = 5.dp)
                 .border(
                     width = 0.6.dp,
@@ -287,10 +279,14 @@ internal fun MultiLevelClusterReplyNode(
                             tint = if (reply.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.6f),
                             modifier = Modifier
                                 .size(13.dp)
-                                .graphicsLayer {
-                                    scaleX = replyLikeScale
-                                    scaleY = replyLikeScale
-                                }
+                                .then(
+                                    if (replyLikeScale != 1f) {
+                                        Modifier.graphicsLayer {
+                                            scaleX = replyLikeScale
+                                            scaleY = replyLikeScale
+                                        }
+                                    } else Modifier
+                                )
                         )
                         if (reply.likeCount > 0) {
                             Spacer(modifier = Modifier.width(2.dp))
@@ -307,16 +303,18 @@ internal fun MultiLevelClusterReplyNode(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                val cleanBodyText = KugouCommentEmojiParser.formatContent(reply.content)
-                val annotatedContent = buildAnnotatedString {
-                    if (level >= 2 && !item.replyToUser.isNullOrBlank()) {
-                        append("回复 ")
-                        withStyle(SpanStyle(color = branchAccent, fontWeight = FontWeight.SemiBold)) {
-                            append("@${item.replyToUser}")
+                val cleanBodyText = remember(reply.content) { KugouCommentEmojiParser.formatContent(reply.content) }
+                val annotatedContent = remember(cleanBodyText, level, item.replyToUser, branchAccent) {
+                    buildAnnotatedString {
+                        if (level >= 2 && !item.replyToUser.isNullOrBlank()) {
+                            append("回复 ")
+                            withStyle(SpanStyle(color = branchAccent, fontWeight = FontWeight.SemiBold)) {
+                                append("@${item.replyToUser}")
+                            }
+                            append("：")
                         }
-                        append("：")
+                        append(cleanBodyText)
                     }
-                    append(cleanBodyText)
                 }
 
                 Text(
@@ -393,9 +391,7 @@ internal fun MultiLevelDeepDialogueEntryNode(
     val badgeAccent = Color(0xFFFBBF24)
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Canvas(
@@ -517,8 +513,11 @@ internal fun RootCommentCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val formattedRootContent = remember(comment.content) {
+                KugouCommentEmojiParser.formatContent(comment.content)
+            }
             Text(
-                text = KugouCommentEmojiParser.formatContent(comment.content),
+                text = formattedRootContent,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     color = primaryText.copy(alpha = 0.93f),
                     fontSize = 14.sp,
@@ -589,10 +588,10 @@ internal fun RootCommentCard(
                         visibleReplies.forEachIndexed { index, reply ->
                             val isFirst = index == 0
                             val isLast = index == visibleReplies.lastIndex
-                            // 1 级评论直接回复层主，统一剥离 replyUserName，不加任何 "回复 @某某"
-                            val displayReply = reply.copy(replyUserName = null)
+                            // 1 级评论直接回复层主，通过 hideReplyToPrefix 跳过前缀，避免滚动期间每帧 reply.copy() 对象分配
                             TreeBranchReplyNode(
-                                reply = displayReply,
+                                reply = reply,
+                                hideReplyToPrefix = true,
                                 isFirstNode = isFirst,
                                 isLastNode = isLast,
                                 hasMoreNodesBelow = isLast && hasMoreReplies,
@@ -792,10 +791,14 @@ internal fun CommentUserHeaderRow(
                         tint = likeTint,
                         modifier = Modifier
                             .size(16.dp)
-                            .graphicsLayer {
-                                scaleX = likeScale
-                                scaleY = likeScale
-                            }
+                            .then(
+                                if (likeScale != 1f) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = likeScale
+                                        scaleY = likeScale
+                                    }
+                                } else Modifier
+                            )
                     )
                     if (comment.likeCount > 0) {
                         Spacer(modifier = Modifier.width(4.dp))
@@ -829,6 +832,7 @@ internal fun CommentUserHeaderRow(
 @Composable
 private fun TreeBranchReplyNode(
     reply: SongComment,
+    hideReplyToPrefix: Boolean = false,
     isFirstNode: Boolean = false,
     isLastNode: Boolean,
     hasMoreNodesBelow: Boolean = false,
@@ -844,78 +848,76 @@ private fun TreeBranchReplyNode(
     val cardBg = conceptFloatingCardColor()
     val branchAccent = ConceptPrimary
 
-    Row(
+    // 零 IntrinsicSize.Min 二次测量 + drawWithCache 缓存分支曲线与渐变画刷
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Canvas(
-            modifier = Modifier
-                .width(34.dp)
-                .fillMaxHeight()
-        ) {
-            val spineColor = branchAccent.copy(alpha = 0.36f)
-            val strokeWidthPx = 1.6.dp.toPx()
-            val startX = 8.dp.toPx()
-            val curveRadius = 9.dp.toPx()
-            val branchY = 20.dp.toPx()
-            val dotX = size.width - 5.dp.toPx()
-            val topY = if (isFirstNode) -4.dp.toPx() else 0f
-            val continueSpine = !isLastNode || hasMoreNodesBelow
-
-            drawLine(
-                color = spineColor,
-                start = Offset(startX, topY),
-                end = Offset(startX, if (continueSpine) size.height + 4.dp.toPx() else branchY - curveRadius),
-                strokeWidth = strokeWidthPx,
-                cap = StrokeCap.Round
-            )
-
-            if (isFirstNode) {
-                drawCircle(
-                    color = branchAccent.copy(alpha = 0.55f),
-                    radius = 2.4.dp.toPx(),
-                    center = Offset(startX, 0f)
+            .padding(vertical = 2.dp)
+            .drawWithCache {
+                val spineColor = branchAccent.copy(alpha = 0.36f)
+                val strokeWidthPx = 1.6.dp.toPx()
+                val startX = 8.dp.toPx()
+                val curveRadius = 9.dp.toPx()
+                val branchY = 20.dp.toPx()
+                val canvasW = 34.dp.toPx()
+                val dotX = canvasW - 5.dp.toPx()
+                val topY = if (isFirstNode) -4.dp.toPx() else 0f
+                val continueSpine = !isLastNode || hasMoreNodesBelow
+                val branchPath = Path().apply {
+                    moveTo(startX, branchY - curveRadius)
+                    quadraticBezierTo(startX, branchY, startX + curveRadius, branchY)
+                    lineTo(dotX, branchY)
+                }
+                val branchBrush = Brush.horizontalGradient(
+                    colors = listOf(spineColor, branchAccent.copy(alpha = 0.75f)),
+                    startX = startX,
+                    endX = dotX
                 )
+                val branchStroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                onDrawBehind {
+                    drawLine(
+                        color = spineColor,
+                        start = Offset(startX, topY),
+                        end = Offset(startX, if (continueSpine) size.height + 4.dp.toPx() else branchY - curveRadius),
+                        strokeWidth = strokeWidthPx,
+                        cap = StrokeCap.Round
+                    )
+                    if (isFirstNode) {
+                        drawCircle(
+                            color = branchAccent.copy(alpha = 0.55f),
+                            radius = 2.4.dp.toPx(),
+                            center = Offset(startX, 0f)
+                        )
+                    }
+                    drawPath(
+                        path = branchPath,
+                        brush = branchBrush,
+                        style = branchStroke
+                    )
+                    drawCircle(
+                        color = branchAccent.copy(alpha = 0.22f),
+                        radius = 5.5.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                    drawCircle(
+                        color = branchAccent,
+                        radius = 3.4.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                    drawCircle(
+                        color = cardBg,
+                        radius = 1.5.dp.toPx(),
+                        center = Offset(dotX, branchY)
+                    )
+                }
             }
-
-            val branchPath = Path().apply {
-                moveTo(startX, branchY - curveRadius)
-                quadraticBezierTo(startX, branchY, startX + curveRadius, branchY)
-                lineTo(dotX, branchY)
-            }
-            drawPath(
-                path = branchPath,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(spineColor, branchAccent.copy(alpha = 0.75f))
-                ),
-                style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
-            )
-
-            drawCircle(
-                color = branchAccent.copy(alpha = 0.22f),
-                radius = 5.5.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-            drawCircle(
-                color = branchAccent,
-                radius = 3.4.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-            drawCircle(
-                color = cardBg,
-                radius = 1.5.dp.toPx(),
-                center = Offset(dotX, branchY)
-            )
-        }
-
+            .padding(start = 34.dp)
+    ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = elevatedColor,
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .padding(bottom = 6.dp)
                 .softCardClickable(shape = RoundedCornerShape(14.dp), onClick = onReplyClick)
         ) {
@@ -1006,10 +1008,14 @@ private fun TreeBranchReplyNode(
                             tint = if (reply.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.6f),
                             modifier = Modifier
                                 .size(13.dp)
-                                .graphicsLayer {
-                                    scaleX = replyLikeScale
-                                    scaleY = replyLikeScale
-                                }
+                                .then(
+                                    if (replyLikeScale != 1f) {
+                                        Modifier.graphicsLayer {
+                                            scaleX = replyLikeScale
+                                            scaleY = replyLikeScale
+                                        }
+                                    } else Modifier
+                                )
                         )
                         if (reply.likeCount > 0) {
                             Spacer(modifier = Modifier.width(2.dp))
@@ -1026,16 +1032,19 @@ private fun TreeBranchReplyNode(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                val formattedReplyText = KugouCommentEmojiParser.formatContent(reply.content)
-                val annotatedContent = buildAnnotatedString {
-                    if (!reply.replyUserName.isNullOrBlank()) {
-                        append("回复 ")
-                        withStyle(SpanStyle(color = ConceptPrimary, fontWeight = FontWeight.SemiBold)) {
-                            append("@${reply.replyUserName}")
+                val formattedReplyText = remember(reply.content) { KugouCommentEmojiParser.formatContent(reply.content) }
+                val effectiveReplyUser = if (hideReplyToPrefix) null else reply.replyUserName
+                val annotatedContent = remember(formattedReplyText, effectiveReplyUser) {
+                    buildAnnotatedString {
+                        if (!effectiveReplyUser.isNullOrBlank()) {
+                            append("回复 ")
+                            withStyle(SpanStyle(color = ConceptPrimary, fontWeight = FontWeight.SemiBold)) {
+                                append("@$effectiveReplyUser")
+                            }
+                            append("：")
                         }
-                        append("：")
+                        append(formattedReplyText)
                     }
-                    append(formattedReplyText)
                 }
 
                 Text(
@@ -1069,9 +1078,7 @@ private fun TreeBranchViewAllNode(
 ) {
     val branchAccent = ConceptPrimary
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Canvas(
