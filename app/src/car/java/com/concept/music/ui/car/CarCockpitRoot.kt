@@ -116,15 +116,29 @@ fun CarCockpitRoot(
         }
     }
 
-    // 绑定私人 FM 队列余量 <= 3 首无限续杯回调
+    // 绑定私人 FM 队列余量 <= 3 首预补拉与队尾耗尽无缝续播回调
     DisposableEffect(musicPlayerViewModel, homeViewModel) {
         musicPlayerViewModel.onPersonalFmQueueNeedsRefill = { currentQueue ->
-            homeViewModel.refillMorePersonalFmSongs(currentQueue) { moreSongs ->
-                musicPlayerViewModel.appendPersonalFmQueueSongs(moreSongs)
-            }
+            homeViewModel.refillMorePersonalFmSongs(
+                existingQueue = currentQueue,
+                contextAnchorSong = currentQueue.lastOrNull(),
+                onAppended = { moreSongs ->
+                    musicPlayerViewModel.appendPersonalFmQueueSongs(moreSongs)
+                }
+            )
+        }
+        musicPlayerViewModel.onPersonalFmTailExhaustedRefill = { currentQueue, onResult ->
+            homeViewModel.refillMorePersonalFmSongs(
+                existingQueue = currentQueue,
+                contextAnchorSong = currentQueue.lastOrNull(),
+                onFinished = { moreSongs ->
+                    onResult(moreSongs)
+                }
+            )
         }
         onDispose {
             musicPlayerViewModel.onPersonalFmQueueNeedsRefill = null
+            musicPlayerViewModel.onPersonalFmTailExhaustedRefill = null
         }
     }
 

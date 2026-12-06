@@ -3064,4 +3064,132 @@ class UiAlignmentRegressionTest {
             assertTrue("$relPath 应提供 onSongClickWithSource 与 onSyncActiveQueue 实时追加活跃队列", code.contains("onSongClickWithSource") && code.contains("onSyncActiveQueue"))
         }
     }
+
+    @Test
+    fun testPersonalFmSheetHeaderRedesignAutoAppendToggleAndDirectPreferenceRouteContracts() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+
+        // 1. PersonalFmStageCard 新增内联三模式弹性滑块与巧思自动续播微开关，严守无边框与无 Sync 图标约束
+        val fmStageCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "PersonalFmStageCard 应定义内联三模式滑块 PersonalFmInlineModeSelector 与自动续播微开关 PersonalFmAutoAppendMiniToggle",
+            fmStageCode.contains("internal fun PersonalFmInlineModeSelector(") &&
+                fmStageCode.contains("internal fun PersonalFmAutoAppendMiniToggle(")
+        )
+        assertTrue(
+            "内联三模式滑块与微开关应接入 expressiveSpring、减弱动画与轻触觉反馈",
+            fmStageCode.contains("ConceptMotion.expressiveSpring") &&
+                fmStageCode.contains("LocalReducedMotionEnabled") &&
+                fmStageCode.contains("HapticFeedbackType.TextHandleMove") &&
+                fmStageCode.contains("Icons.Rounded.AllInclusive") &&
+                fmStageCode.contains("\"自动续播\"")
+        )
+        assertFalse("PersonalFmStageCard 严禁使用 .border(", fmStageCode.contains(".border("))
+        assertFalse("PersonalFmStageCard 严禁使用 BorderStroke", fmStageCode.contains("BorderStroke"))
+        assertFalse("PersonalFmStageCard 严禁使用 FilterChip(", fmStageCode.contains("FilterChip("))
+        assertFalse("PersonalFmStageCard 严禁使用 OutlinedButton(", fmStageCode.contains("OutlinedButton("))
+        assertFalse("PersonalFmStageCard 严禁出现 Icons.Rounded.Sync", fmStageCode.contains("Icons.Rounded.Sync"))
+
+        // 2. HomeScreen 猜你喜欢抽屉重设计：零二级小弹窗、无边框、接入内联滑块/微开关/偏好直达，切模式与换一批绝不打断播放
+        val homeCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("HomeScreen 严禁使用 .border(", homeCode.contains(".border("))
+        assertFalse("HomeScreen 严禁使用 BorderStroke", homeCode.contains("BorderStroke"))
+        assertFalse("HomeScreen 严禁使用 FilterChip(", homeCode.contains("FilterChip("))
+        assertFalse("HomeScreen 严禁使用 OutlinedButton(", homeCode.contains("OutlinedButton("))
+        assertFalse("HomeScreen 严禁出现 Icons.Rounded.Sync", homeCode.contains("Icons.Rounded.Sync"))
+        assertFalse("HomeScreen 应移除导致切换模式/关续播暗中污染队列的 personal_fm 自动同步竞态", homeCode.contains("onSyncActiveQueue?.invoke(\"personal_fm\""))
+        assertTrue(
+            "HomeScreen 两处卡片切歌均应透传 autoAppendEnabled = personalFmAutoAppendEnabled",
+            Regex("""skipToNextPersonalFm\s*\(\s*autoAppendEnabled\s*=\s*personalFmAutoAppendEnabled\s*\)""").findAll(homeCode).count() >= 2
+        )
+
+        val fmSheetStart = homeCode.indexOf("if (showPersonalFmSheet && !isOverlayOpen)")
+        val fmSheetEnd = homeCode.indexOf("if (quickFmStation != null && !isOverlayOpen)")
+        assertTrue("应能在 HomeScreen 中定位猜你喜欢抽屉代码块", fmSheetStart > 0 && fmSheetEnd > fmSheetStart)
+        val fmSheetCode = homeCode.substring(fmSheetStart, fmSheetEnd)
+        assertTrue(
+            "猜你喜欢抽屉应接入 PersonalFmInlineModeSelector、PersonalFmAutoAppendMiniToggle 与偏好快捷直达按钮",
+            fmSheetCode.contains("PersonalFmInlineModeSelector(") &&
+                fmSheetCode.contains("PersonalFmAutoAppendMiniToggle(") &&
+                fmSheetCode.contains("onOpenRecommendationPreference()") &&
+                fmSheetCode.contains("Icons.Rounded.Tune") &&
+                fmSheetCode.contains("\"偏好\"") &&
+                fmSheetCode.contains("\"全部播放\"") &&
+                fmSheetCode.contains("\"换一批\"") &&
+                fmSheetCode.contains("fontFeatureSettings = \"tnum\"")
+        )
+        assertFalse("猜你喜欢抽屉内严禁再嵌套 ConceptAnchoredPopup", fmSheetCode.contains("ConceptAnchoredPopup"))
+        assertFalse("猜你喜欢抽屉内严禁使用原生 DropdownMenu", fmSheetCode.contains("DropdownMenu("))
+        assertFalse("猜你喜欢抽屉内严禁使用原生 ModalBottomSheet", fmSheetCode.contains("ModalBottomSheet("))
+        assertTrue(
+            "猜你喜欢抽屉顶部手柄与流光头卡均应挂载 sheetVerticalDragGesture()",
+            Regex("""\.sheetVerticalDragGesture\(\)""").findAll(fmSheetCode).count() >= 2
+        )
+
+        val modeSelectorIdx = fmSheetCode.indexOf("PersonalFmInlineModeSelector(")
+        val modeHintIdx = fmSheetCode.indexOf("fmSheetModeHintTransition")
+        assertTrue(modeSelectorIdx > 0 && modeHintIdx > modeSelectorIdx)
+        val modeSelectorCallBlock = fmSheetCode.substring(modeSelectorIdx, modeHintIdx)
+        assertTrue("抽屉内切换模式应调用 viewModel.switchPersonalFmPool", modeSelectorCallBlock.contains("viewModel.switchPersonalFmPool("))
+        assertFalse("抽屉内切换模式仅刷新列表，绝不可调用 onPlayPersonalFm 打断当前播放", modeSelectorCallBlock.contains("onPlayPersonalFm("))
+
+        // 3. MainAppScaffold 直达「设置 → 推荐偏好」路由、队尾续播接线与无参 "settings" 兼容校验
+        val scaffoldCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "MainAppScaffold 应绑定 onPersonalFmTailExhaustedRefill 并传递 contextAnchorSong",
+            scaffoldCode.contains("onPersonalFmTailExhaustedRefill") &&
+                scaffoldCode.contains("contextAnchorSong = currentQueue.lastOrNull()")
+        )
+        assertTrue(
+            "MainAppScaffold 应派生 personalFmAutoAppendEnabled 并注入推荐偏好直达路由",
+            scaffoldCode.contains("playerStateHolder.value.personalFmAutoAppendEnabled") &&
+                scaffoldCode.contains("setPersonalFmAutoAppendEnabled(") &&
+                scaffoldCode.contains("SettingsCategory.RECOMMENDATION_PREFERENCE.name") &&
+                scaffoldCode.contains("settings?category={category}&direct={direct}") &&
+                scaffoldCode.contains("navArgument(\"category\")") &&
+                scaffoldCode.contains("navArgument(\"direct\")")
+        )
+        assertTrue(
+            "MainAppScaffold 的 isSubDetail 与 showFloatingMiniBar 应使用 startsWith(\"settings\") 兼容带参路由",
+            scaffoldCode.contains("currentRoute.startsWith(\"settings\")") &&
+                scaffoldCode.contains("!currentRoute.startsWith(\"settings\")")
+        )
+
+        // 4. SettingsScreen 与 SettingsRecommendationPreferenceScreen 直达返回与「猜你喜欢播完自动续播」开关校验
+        val settingsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SettingsScreen 应支持 initialCategory 直达与 returnDirectlyFromInitialCategory 直接返回",
+            settingsCode.contains("initialCategory: SettingsCategory? = null") &&
+                settingsCode.contains("returnDirectlyFromInitialCategory: Boolean = false") &&
+                settingsCode.contains("personalFmAutoAppendEnabled") &&
+                settingsCode.contains("setPersonalFmAutoAppendEnabled(")
+        )
+
+        val recPrefCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "推荐偏好设置页应提供「猜你喜欢播完自动续播」开关",
+            recPrefCode.contains("autoAppendEnabled: Boolean = true") &&
+                recPrefCode.contains("onSetAutoAppendEnabled: (Boolean) -> Unit = {}") &&
+                recPrefCode.contains("title = \"猜你喜欢播完自动续播\"")
+        )
+        assertFalse("推荐偏好设置页严禁使用 .border(", recPrefCode.contains(".border("))
+        assertFalse("推荐偏好设置页严禁使用 BorderStroke", recPrefCode.contains("BorderStroke"))
+    }
 }

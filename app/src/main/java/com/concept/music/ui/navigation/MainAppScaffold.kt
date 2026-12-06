@@ -49,12 +49,15 @@ import kotlin.math.abs
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.concept.music.MainActivity
 import com.concept.music.data.kugou.AuthState
 import com.concept.music.data.model.CommentTargetType
@@ -81,6 +84,7 @@ import com.concept.music.ui.library.LocalAndCloudMusicScreen
 import com.concept.music.ui.library.PlaylistDetailScreen
 import com.concept.music.ui.search.AudioRecognizeScreen
 import com.concept.music.ui.search.SearchScreen
+import com.concept.music.ui.settings.SettingsCategory
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
@@ -306,10 +310,11 @@ private fun AnimatedContentScope.ConceptSpatialPageFrame(
 
 private fun NavGraphBuilder.spatialComposable(
     route: String,
+    arguments: List<NamedNavArgument> = emptyList(),
     enableEdgeShadow: Boolean = true,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
 ) {
-    composable(route = route) { backStackEntry ->
+    composable(route = route, arguments = arguments) { backStackEntry ->
         ConceptSpatialPageFrame(enableEdgeShadow = enableEdgeShadow) {
             content(backStackEntry)
         }
@@ -394,15 +399,27 @@ internal fun MainAppScaffold(
         libraryViewModel.onLoginRoute(currentRoute == "login")
     }
 
-    // 绑定猜你喜欢无限续播回调：当私人 FM 播放队列剩余 <= 3 首时静默追加下一批 20 首
+    // 绑定猜你喜欢无限续播回调：当私人 FM 播放队列剩余 <= 3 首或播至队尾时静默追加下一批 20 首
     DisposableEffect(musicPlayerViewModel, homeViewModel) {
         musicPlayerViewModel.onPersonalFmQueueNeedsRefill = { currentQueue ->
-            homeViewModel.refillMorePersonalFmSongs(currentQueue) { moreSongs ->
-                musicPlayerViewModel.appendPersonalFmQueueSongs(moreSongs)
-            }
+            homeViewModel.refillMorePersonalFmSongs(
+                existingQueue = currentQueue,
+                contextAnchorSong = currentQueue.lastOrNull(),
+                onAppended = { moreSongs ->
+                    musicPlayerViewModel.appendPersonalFmQueueSongs(moreSongs)
+                }
+            )
+        }
+        musicPlayerViewModel.onPersonalFmTailExhaustedRefill = { currentQueue, onResult ->
+            homeViewModel.refillMorePersonalFmSongs(
+                existingQueue = currentQueue,
+                contextAnchorSong = currentQueue.lastOrNull(),
+                onFinished = onResult
+            )
         }
         onDispose {
             musicPlayerViewModel.onPersonalFmQueueNeedsRefill = null
+            musicPlayerViewModel.onPersonalFmTailExhaustedRefill = null
         }
     }
 
@@ -418,6 +435,9 @@ internal fun MainAppScaffold(
     }
     val isPlaying by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.isPlaying }
+    }
+    val personalFmAutoAppendEnabled by remember(playerStateHolder) {
+        derivedStateOf { playerStateHolder.value.personalFmAutoAppendEnabled }
     }
 
     // Android 13+ (API 33+) 首次真正起播音乐时轻量申请 POST_NOTIFICATIONS 运行时权限，
@@ -886,14 +906,14 @@ internal fun MainAppScaffold(
         currentRoute.startsWith("radio_station") ||
         currentRoute == "search" ||
         currentRoute == "audio_recognize" ||
-        currentRoute == "settings" ||
+        currentRoute.startsWith("settings") ||
         currentRoute == "download_queue" ||
         currentRoute == "vip_center" ||
         currentRoute == "viper_effect"
 
     val showFloatingMiniBar = currentRoute != "login" &&
         currentRoute != "accounts" &&
-        currentRoute != "settings" &&
+        !currentRoute.startsWith("settings") &&
         currentRoute != "vip_center" &&
         currentRoute != "viper_effect" &&
         currentRoute != "audio_recognize"
@@ -955,6 +975,13 @@ internal fun MainAppScaffold(
             },
             isOverlayOpen = baseHomeOverlayOpen || !isTabActive,
             onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
+            personalFmAutoAppendEnabled = personalFmAutoAppendEnabled,
+            onSetPersonalFmAutoAppendEnabled = { musicPlayerViewModel.setPersonalFmAutoAppendEnabled(it) },
+            onOpenRecommendationPreference = {
+                navController.navigate("settings?category=${SettingsCategory.RECOMMENDATION_PREFERENCE.name}&direct=true") {
+                    launchSingleTop = true
+                }
+            },
             modifier = paneModifier
         )
     }
@@ -1346,14 +1373,34 @@ internal fun MainAppScaffold(
                     )
                 }
 
-                // 设置与播放偏好中心
-                spatialComposable("settings") { backStackEntry ->
+                // 设置与播放偏好中心（支持可选 category 与 direct 参数一步直达二级设置，100% 兼容无参 "settings"）
+                spatialComposable(
+                    route = "settings?category={category}&direct={direct}",
+                    arguments = listOf(
+                        navArgument("category") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("direct") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { backStackEntry ->
+                    val rawCategory = backStackEntry.arguments?.getString("category")
+                    val initialCategory = remember(rawCategory) {
+                        rawCategory?.let { name -> runCatching { SettingsCategory.valueOf(name) }.getOrNull() }
+                    }
+                    val directReturn = backStackEntry.arguments?.getBoolean("direct") ?: false
                     SettingsScreen(
                         viewModel = musicPlayerViewModel,
                         onBackClick = { safePopForEntry(backStackEntry.id) },
                         onOpenViperEffect = {
                             navController.navigate("viper_effect") { launchSingleTop = true }
-                        }
+                        },
+                        initialCategory = initialCategory,
+                        returnDirectlyFromInitialCategory = directReturn
                     )
                 }
 

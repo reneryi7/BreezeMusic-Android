@@ -6,6 +6,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,9 +35,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -50,8 +59,10 @@ import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptMintAccent
+import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
@@ -436,6 +447,229 @@ internal val PERSONAL_FM_MODE_OPTIONS = listOf(
         lightAccent = Color(0xFF6848E8)
     )
 )
+
+/**
+ * 猜你喜欢抽屉专用内联弹性三模式滑块（平衡 / 熟悉 / 尝鲜）：
+ * - 全宽无边框柔和圆角底槽 + 底层弹性水平滑动高亮胶囊（120Hz 绘制阶段延迟读取位移，零重组）；
+ * - 零二次弹窗嵌套，一步直切推荐模式并附带克制轻触觉反馈，完整响应减弱动画与深浅双主题。
+ */
+@Composable
+internal fun PersonalFmInlineModeSelector(
+    selectedPoolId: Int,
+    isDark: Boolean,
+    onSelectPool: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val haptic = LocalHapticFeedback.current
+    val selectedIndex = remember(selectedPoolId) {
+        PERSONAL_FM_MODE_OPTIONS.indexOfFirst { it.poolId == selectedPoolId }.coerceAtLeast(0)
+    }
+    val selectedOption = PERSONAL_FM_MODE_OPTIONS.getOrElse(selectedIndex) { PERSONAL_FM_MODE_OPTIONS.first() }
+    val targetAccent = if (isDark) selectedOption.darkAccent else selectedOption.lightAccent
+    val highlightColor by animateColorAsState(
+        targetValue = targetAccent.copy(alpha = if (isDark) 0.24f else 0.16f),
+        animationSpec = if (reducedMotion) tween(90) else tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "fmInlineModeHighlightColor"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f),
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.5.dp)
+        ) {
+            val segmentCount = PERSONAL_FM_MODE_OPTIONS.size.coerceAtLeast(1)
+            val segmentWidth = maxWidth / segmentCount
+            val indicatorOffsetXState = animateDpAsState(
+                targetValue = segmentWidth * selectedIndex,
+                animationSpec = if (reducedMotion) snap<Dp>() else ConceptMotion.expressiveSpring<Dp>(),
+                label = "fmInlineModeIndicatorOffsetX"
+            )
+
+            // 底层弹性滑动高亮胶囊（绘制期延迟读取平移量，120Hz 滑动零重组）
+            Box(
+                modifier = Modifier
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = indicatorOffsetXState.value.toPx()
+                    }
+                    .clip(RoundedCornerShape(12.5.dp))
+                    .background(highlightColor)
+            )
+
+            // 前景三段等宽模式项
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PERSONAL_FM_MODE_OPTIONS.forEach { option ->
+                    val isSelected = option.poolId == selectedPoolId
+                    val optionAccent = if (isDark) option.darkAccent else option.lightAccent
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) optionAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
+                        label = "fmInlineModeLabelColor_${option.poolId}"
+                    )
+                    val dotColor by animateColorAsState(
+                        targetValue = if (isSelected) optionAccent else optionAccent.copy(alpha = if (isDark) 0.58f else 0.48f),
+                        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
+                        label = "fmInlineModeDotColor_${option.poolId}"
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(12.5.dp))
+                            .softClickable(
+                                pressScale = 0.94f,
+                                onClick = {
+                                    if (!isSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectPool(option.poolId)
+                                    }
+                                }
+                            )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = option.label,
+                                color = textColor,
+                                fontSize = 12.8.sp,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 猜你喜欢抽屉头部「自动续播」巧思微开关胶囊：
+ * - 无边框柔和胶囊内嵌无限符号、清晰标签与 24×13.5dp 定制迷你滑动开关；
+ * - 一眼可辨识为可点击状态开关，既优雅克制又绝不挤压窄屏头部空间。
+ */
+@Composable
+internal fun PersonalFmAutoAppendMiniToggle(
+    enabled: Boolean,
+    accentColor: Color,
+    isDark: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val haptic = LocalHapticFeedback.current
+    val capsuleColor by animateColorAsState(
+        targetValue = if (enabled) {
+            accentColor.copy(alpha = if (isDark) 0.16f else 0.11f)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f)
+        },
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
+        label = "fmAutoAppendCapsuleBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
+        label = "fmAutoAppendContentColor"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (enabled) {
+            accentColor
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+        },
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
+        label = "fmAutoAppendTrackColor"
+    )
+    val thumbOffsetXState = animateDpAsState(
+        targetValue = if (enabled) 12.5.dp else 2.dp,
+        animationSpec = if (reducedMotion) snap<Dp>() else ConceptMotion.expressiveSpring<Dp>(),
+        label = "fmAutoAppendThumbOffsetX"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = capsuleColor,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = if (enabled) ToggleableState.On else ToggleableState.Off
+            }
+            .softClickable(
+                pressScale = 0.94f,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                }
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AllInclusive,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "自动续播",
+                color = contentColor,
+                fontSize = 11.5.sp,
+                fontWeight = if (enabled) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+            Box(
+                modifier = Modifier
+                    .size(width = 24.dp, height = 13.5.dp)
+                    .clip(CircleShape)
+                    .background(trackColor),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.5.dp)
+                        .graphicsLayer {
+                            translationX = thumbOffsetXState.value.toPx()
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            if (enabled) Color.White
+                            else Color.White.copy(alpha = if (isDark) 0.85f else 0.96f)
+                        )
+                )
+            }
+        }
+    }
+}
 
 /**
  * 猜你喜欢顶栏极简单胶囊（模式色点 + 当前模式名 + 下拉小箭头 ▾）：

@@ -477,11 +477,11 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
     val albumIds = songs.map { it.albumId.trim() }
         .filter { it.isNotBlank() && it != "0" }
         .distinct()
-        .take(90)
+        .take(180)
     val audioIds = songs.map { it.albumAudioId }
         .filter { it > 0L }
         .distinct()
-        .take(80)
+        .take(160)
 
     val albumJob = async {
         if (albumIds.isEmpty()) return@async

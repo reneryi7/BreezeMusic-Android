@@ -24,6 +24,7 @@ import com.concept.music.service.EffectPreset
 import com.concept.music.service.PlaybackCoordinator
 import com.concept.music.service.PlaybackService
 import com.concept.music.ui.viewmodel.LibraryViewModel
+import com.concept.music.ui.viewmodel.MAX_PERSONAL_FM_QUEUE_SIZE
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
 import com.concept.music.ui.viewmodel.PlayMode
 import com.concept.music.ui.viewmodel.SavedPlayQueue
@@ -606,6 +607,287 @@ class PlaybackCoreOptimizationRegressionTest {
         assertFalse(parsed.first().isPersonalFm)
     }
 
+    @Test
+    fun testPersonalFmAutoAppendDisabledBlocksRefillAcrossPlaySongShuffleAndTailLoop() = runTest(testDispatcher) {
+        val fmSongs = (61..65).map { makeSong(it, title = "开关FM曲$it").also(::seedPlayable) }
+        var refillRequests = 0
+        var tailRefillRequests = 0
+        viewModel.onPersonalFmQueueNeedsRefill = { refillRequests++ }
+        viewModel.onPersonalFmTailExhaustedRefill = { _, onResult ->
+            tailRefillRequests++
+            onResult(emptyList())
+        }
+
+        assertTrue("猜你喜欢自动续播默认应为开启状态", viewModel.uiState.value.personalFmAutoAppendEnabled)
+        viewModel.setPersonalFmAutoAppendEnabled(false)
+        assertFalse(viewModel.uiState.value.personalFmAutoAppendEnabled)
+
+        // 1. 关闭开关后 playSong 直落 FM 队尾不得触发预补拉
+        viewModel.playSong(fmSongs.last(), fmSongs, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        assertEquals("关闭自动续播后 playSong 不应触发预补拉", 0, refillRequests)
+
+        // 2. 关闭开关后显式调用 maybeTriggerPersonalFmInfiniteRefill(forceAtTail=true) 也不得触发
+        viewModel.lastPersonalFmRefillRequestAtMs = 0L
+        viewModel.maybeTriggerPersonalFmInfiniteRefill(
+            queue = fmSongs,
+            currentIndex = fmSongs.lastIndex,
+            isPersonalFm = true,
+            forceAtTail = true
+        )
+        assertEquals("关闭自动续播后 forceAtTail 也不应触发预补拉", 0, refillRequests)
+
+        // 3. 关闭开关后在队尾 onTrackEnded 与 skipToNext 均不触发队尾续拉，直接循环回第 0 首
+        viewModel.onTrackEnded()
+        testScheduler.advanceUntilIdle()
+        assertEquals("关闭自动续播后 onTrackEnded 不应触发队尾续拉", 0, tailRefillRequests)
+        assertEquals("关闭自动续播后播完队尾应回到第 0 首循环", fmSongs.first().id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(0, viewModel.uiState.value.currentIndex)
+
+        viewModel.playSong(fmSongs.last(), fmSongs, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        assertEquals("关闭自动续播后 skipToNext 不应触发队尾续拉", 0, tailRefillRequests)
+        assertEquals("关闭自动续播后队尾切下一首应回到第 0 首循环", fmSongs.first().id, viewModel.uiState.value.currentSong?.id)
+
+        // 4. 关闭开关后随机播放耗尽未播曲目也不触发续播
+        viewModel.cyclePlayMode() // REPEAT_ONE
+        viewModel.cyclePlayMode() // SHUFFLE
+        assertEquals(PlayMode.SHUFFLE, viewModel.uiState.value.playMode)
+        viewModel.lastPersonalFmRefillRequestAtMs = 0L
+        viewModel.playedFmSongIdsInSession.addAll(fmSongs.map { it.id })
+        viewModel.maybeTriggerPersonalFmInfiniteRefill(fmSongs, currentIndex = 0, isPersonalFm = true)
+        assertEquals("关闭自动续播后 SHUFFLE 耗尽也不应触发预补拉", 0, refillRequests)
+
+        // 5. 由 false -> true 且处于活跃 FM 队列（非单曲循环）时立即触发一次补拉
+        viewModel.lastPersonalFmRefillRequestAtMs = 0L
+        viewModel.setPersonalFmAutoAppendEnabled(true)
+        assertEquals("重新开启自动续播应立即为活跃 FM 队列触发补拉", 1, refillRequests)
+    }
+
+    @Test
+    fun testPersonalFmRefillSkippedInRepeatOneMode() = runTest(testDispatcher) {
+        val fmSongs = (71..74).map { makeSong(it, title = "单曲循环FM$it").also(::seedPlayable) }
+        var refillRequests = 0
+        var tailRefillRequests = 0
+        viewModel.onPersonalFmQueueNeedsRefill = { refillRequests++ }
+        viewModel.onPersonalFmTailExhaustedRefill = { _, onResult ->
+            tailRefillRequests++
+            onResult(emptyList())
+        }
+
+        viewModel.cyclePlayMode() // REPEAT_ONE
+        assertEquals(PlayMode.REPEAT_ONE, viewModel.uiState.value.playMode)
+
+        viewModel.playSong(fmSongs.last(), fmSongs, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.lastPersonalFmRefillRequestAtMs = 0L
+        viewModel.maybeTriggerPersonalFmInfiniteRefill(
+            queue = fmSongs,
+            currentIndex = fmSongs.lastIndex,
+            isPersonalFm = true,
+            forceAtTail = true
+        )
+        viewModel.onTrackEnded()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("单曲循环模式下不应误触发 FM 预补拉", 0, refillRequests)
+        assertEquals("单曲循环模式下不应误触发 FM 队尾续拉", 0, tailRefillRequests)
+        assertEquals(fmSongs.last().id, viewModel.uiState.value.currentSong?.id)
+    }
+
+    @Test
+    fun testPersonalFmTailExhaustedRefillsAndPlaysNewlyAppendedTrackOnEndAndSkipNext() = runTest(testDispatcher) {
+        val initialFm = (81..83).map { makeSong(it, title = "初始FM$it").also(::seedPlayable) }
+        val batch1 = (84..85).map { makeSong(it, title = "续播甲$it").also(::seedPlayable) }
+        val batch2 = (86..87).map { makeSong(it, title = "续播乙$it").also(::seedPlayable) }
+
+        var tailRefillCalls = 0
+        viewModel.onPersonalFmTailExhaustedRefill = { _, onResult ->
+            tailRefillCalls++
+            when (tailRefillCalls) {
+                1 -> onResult(batch1)
+                2 -> onResult(batch2)
+                else -> onResult(emptyList())
+            }
+        }
+
+        // 1. 播放初始 FM 队尾曲目后自然播完：应触发队尾兜底续拉并直接续播 batch1 首曲
+        viewModel.playSong(initialFm.last(), initialFm, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.currentIndex)
+
+        viewModel.onTrackEnded()
+        testScheduler.advanceUntilIdle()
+        val afterFirstRefill = viewModel.uiState.value
+        assertEquals("onTrackEnded 在 FM 队尾应触发 1 次队尾续拉", 1, tailRefillCalls)
+        assertEquals(5, afterFirstRefill.playlistQueue.size)
+        assertEquals("队尾续拉成功后应无缝续播新追加的第一首", batch1.first().id, afterFirstRefill.currentSong?.id)
+        assertEquals(3, afterFirstRefill.currentIndex)
+        assertTrue(afterFirstRefill.isPersonalFmQueue)
+        assertEquals("personal_fm", afterFirstRefill.activeQueueSourceKey)
+
+        // 2. 切到 batch1 末首（非队尾切歌不触发队尾续拉），到达新队尾后再 skipToNext 触发第 2 次续拉
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        assertEquals(batch1.last().id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(4, viewModel.uiState.value.currentIndex)
+        assertEquals("非队尾切下一首不应提前触发队尾续拉", 1, tailRefillCalls)
+
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        val afterSecondRefill = viewModel.uiState.value
+        assertEquals("skipToNext 在 FM 队尾应触发第 2 次队尾续拉", 2, tailRefillCalls)
+        assertEquals(7, afterSecondRefill.playlistQueue.size)
+        assertEquals("skipToNext 队尾续拉应直接播放 batch2 第一首而非绕回第 0 首", batch2.first().id, afterSecondRefill.currentSong?.id)
+        assertEquals(5, afterSecondRefill.currentIndex)
+        assertTrue(afterSecondRefill.isPersonalFmQueue)
+    }
+
+    @Test
+    fun testPersonalFmTailExhaustedGracefullyFallsBackToIndexZeroOnEmptyOrTimeout() = runTest(testDispatcher) {
+        val fmSongs = (91..93).map { makeSong(it, title = "降级FM$it").also(::seedPlayable) }
+
+        // 1. 队尾续拉返回空列表：静默降级循环回第 0 首且不弹错
+        var emptyCalls = 0
+        viewModel.onPersonalFmTailExhaustedRefill = { _, onResult ->
+            emptyCalls++
+            onResult(emptyList())
+        }
+        viewModel.playSong(fmSongs.last(), fmSongs, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+
+        viewModel.onTrackEnded()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, emptyCalls)
+        assertEquals("续拉返回空时应优雅降级循环回第 0 首", fmSongs.first().id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(0, viewModel.uiState.value.currentIndex)
+        assertNull("降级循环不得向用户弹出错误提示", viewModel.uiState.value.error)
+        assertTrue(viewModel.uiState.value.isPersonalFmQueue)
+
+        // 2. 队尾续拉网络挂死超时（>6s）：自动超时保护并静默降级循环回第 0 首
+        var timeoutCalls = 0
+        viewModel.onPersonalFmTailExhaustedRefill = { _, _ ->
+            timeoutCalls++
+            // 故意不调用 onResult 模拟弱网挂死
+        }
+        viewModel.playSong(fmSongs.last(), fmSongs, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+
+        viewModel.skipToNext()
+        testScheduler.runCurrent()
+        assertEquals(1, timeoutCalls)
+        assertTrue("挂起等待期间 personalFmTailRefillJob 应处于活跃态", viewModel.personalFmTailRefillJob?.isActive == true)
+
+        testScheduler.advanceTimeBy(6_100L)
+        testScheduler.advanceUntilIdle()
+        assertNull("超时完成后 personalFmTailRefillJob 应自动清理", viewModel.personalFmTailRefillJob)
+        assertEquals("超时降级后应循环回第 0 首", fmSongs.first().id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(0, viewModel.uiState.value.currentIndex)
+        assertNull("超时降级不得弹错中断用户", viewModel.uiState.value.error)
+    }
+
+    @Test
+    fun testPersonalFmAutoAppendSwitchPersistsAcrossRestoreAndSurvivesClearQueue() = runTest(testDispatcher) {
+        val fmSong = makeSong(98, title = "持久化FM").also(::seedPlayable)
+        assertTrue(viewModel.uiState.value.personalFmAutoAppendEnabled)
+
+        viewModel.setPersonalFmAutoAppendEnabled(false)
+        var waitLoops = 0
+        while (waitLoops < 40 && inMemoryPrefs.getBoolean("personal_fm_auto_append_enabled", true)) {
+            Thread.sleep(20)
+            waitLoops++
+        }
+        assertFalse("开关关闭状态必须持久化到 personal_fm_auto_append_enabled", inMemoryPrefs.getBoolean("personal_fm_auto_append_enabled", true))
+
+        // 清空队列后开关值必须完整保留
+        viewModel.playSong(fmSong, listOf(fmSong), isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.clearQueue()
+        testScheduler.advanceUntilIdle()
+        assertFalse("clearQueue() 重建状态时必须保留 personalFmAutoAppendEnabled", viewModel.uiState.value.personalFmAutoAppendEnabled)
+
+        // 冷启动新建 ViewModel 应从 SharedPreferences 恢复为 false
+        val restoredVmFalse = MusicPlayerViewModel(TestApplication(inMemoryPrefs))
+        try {
+            assertFalse("重建 ViewModel 应恢复持久化的关闭状态", restoredVmFalse.uiState.value.personalFmAutoAppendEnabled)
+        } finally {
+            runCatching {
+                androidx.lifecycle.ViewModel::class.java.declaredMethods
+                    .firstOrNull { it.name.startsWith("clear") }
+                    ?.apply { isAccessible = true }
+                    ?.invoke(restoredVmFalse)
+            }
+        }
+
+        // 重新打开开关后也应持久化并可恢复
+        viewModel.setPersonalFmAutoAppendEnabled(true)
+        waitLoops = 0
+        while (waitLoops < 40 && !inMemoryPrefs.getBoolean("personal_fm_auto_append_enabled", false)) {
+            Thread.sleep(20)
+            waitLoops++
+        }
+        assertTrue(inMemoryPrefs.getBoolean("personal_fm_auto_append_enabled", false))
+        val restoredVmTrue = MusicPlayerViewModel(TestApplication(inMemoryPrefs))
+        try {
+            assertTrue("重建 ViewModel 应恢复持久化的开启状态", restoredVmTrue.uiState.value.personalFmAutoAppendEnabled)
+        } finally {
+            runCatching {
+                androidx.lifecycle.ViewModel::class.java.declaredMethods
+                    .firstOrNull { it.name.startsWith("clear") }
+                    ?.apply { isAccessible = true }
+                    ?.invoke(restoredVmTrue)
+            }
+        }
+    }
+
+    @Test
+    fun testPersonalFmQueueRollingTrimEnforces160CapWhilePreservingCurrentTrackAndHistory() = runTest(testDispatcher) {
+        val base150 = (101..250).map { makeSong(it, title = "滚动FM$it").also(::seedPlayable) }
+        val extra20A = (251..270).map { makeSong(it, title = "追加A$it").also(::seedPlayable) }
+        val extra20B = (271..290).map { makeSong(it, title = "追加B$it").also(::seedPlayable) }
+        val extra20C = (291..310).map { makeSong(it, title = "追加C$it").also(::seedPlayable) }
+
+        // 1. 当前播放靠近队尾（index = 148 > 40）：追加 20 首后精确裁剪队首 10 首保持 160 上限，且 currentIndex 同步减 10
+        val tailAnchor = base150[148]
+        viewModel.playSong(tailAnchor, base150, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.appendPersonalFmQueueSongs(extra20A)
+
+        val trimmedState = viewModel.uiState.value
+        assertEquals("FM 队列超限时应滚动裁剪至 MAX_PERSONAL_FM_QUEUE_SIZE", MAX_PERSONAL_FM_QUEUE_SIZE, trimmedState.playlistQueue.size)
+        assertEquals("裁剪后 currentSong 必须保持不变", tailAnchor.id, trimmedState.currentSong?.id)
+        assertEquals("裁剪 10 首后 currentIndex 应同步递减为 138", 138, trimmedState.currentIndex)
+        assertEquals(tailAnchor.id, trimmedState.playlistQueue[trimmedState.currentIndex].id)
+        assertEquals("队首应从原第 11 首（index 10）开始", base150[10].id, trimmedState.playlistQueue.first().id)
+        assertEquals("队尾应包含最新追加曲目", extra20A.last().id, trimmedState.playlistQueue.last().id)
+
+        // 2. 当前播放处于前 40 首内（index = 19 <= 40）：不允许裁剪队首，完整保护回溯历史与当前曲
+        val headAnchor = base150[19]
+        viewModel.playSong(headAnchor, base150, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.appendPersonalFmQueueSongs(extra20B)
+
+        val protectedState = viewModel.uiState.value
+        assertEquals("safeIdx <= 40 时不得裁剪队首", 170, protectedState.playlistQueue.size)
+        assertEquals(headAnchor.id, protectedState.currentSong?.id)
+        assertEquals(19, protectedState.currentIndex)
+        assertEquals(headAnchor.id, protectedState.playlistQueue[protectedState.currentIndex].id)
+
+        // 3. 当前播放处于 index = 45：最多只能裁剪 safeIdx - 40 = 5 首，保证保留至少 40 首历史
+        val midAnchor = base150[45]
+        viewModel.playSong(midAnchor, base150, isPersonalFm = true)
+        testScheduler.advanceUntilIdle()
+        viewModel.appendPersonalFmQueueSongs(extra20C)
+
+        val midState = viewModel.uiState.value
+        assertEquals("safeIdx = 45 时最多裁剪 5 首，队列长度应为 165", 165, midState.playlistQueue.size)
+        assertEquals(midAnchor.id, midState.currentSong?.id)
+        assertEquals("裁剪后必须保留 40 首前置历史", 40, midState.currentIndex)
+        assertEquals(midAnchor.id, midState.playlistQueue[midState.currentIndex].id)
+    }
+
     // ==================== 6. LibraryViewModel 异步最近历史与累计播放次数契约 ====================
 
     @Test
@@ -652,17 +934,17 @@ class PlaybackCoreOptimizationRegressionTest {
     }
 
     private class InMemorySharedPreferences : SharedPreferences {
-        private val map = linkedMapOf<String, Any?>()
+        private val map = java.util.concurrent.ConcurrentHashMap<String, Any>()
         override fun getAll(): MutableMap<String, *> = map.toMutableMap()
-        override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+        override fun getString(key: String?, defValue: String?): String? = (key?.let { map[it] } as? String) ?: defValue
         @Suppress("UNCHECKED_CAST")
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
-            (map[key] as? Set<String>)?.toMutableSet() ?: defValues
-        override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
-        override fun contains(key: String?): Boolean = map.containsKey(key)
+            (key?.let { map[it] } as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = (key?.let { map[it] } as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (key?.let { map[it] } as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (key?.let { map[it] } as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (key?.let { map[it] } as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = key != null && map.containsKey(key)
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {

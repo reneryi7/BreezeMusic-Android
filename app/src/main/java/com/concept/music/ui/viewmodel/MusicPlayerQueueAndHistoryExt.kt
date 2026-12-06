@@ -88,6 +88,9 @@ internal fun MusicPlayerViewModel.startNewPlaybackSegment(song: Song, mediaIdVal
     }
 }
 
+internal const val MAX_PERSONAL_FM_QUEUE_SIZE = 160
+private const val MIN_PERSONAL_FM_HISTORY_BEFORE_CURRENT = 40
+
 internal fun MusicPlayerViewModel.appendPersonalFmQueueSongsImpl(moreSongs: List<Song>) {
     syncOrAppendSourceQueueImpl(sourceKey = "personal_fm", songs = moreSongs)
 }
@@ -107,6 +110,7 @@ internal fun MusicPlayerViewModel.syncOrAppendSourceQueueImpl(sourceKey: String,
     var updatedCurrentIdx = 0
     var updatedPlayMode = PlayMode.REPEAT_ALL
     var prevQueueSize = 0
+    var didTrimHead = false
 
     mutableState.update { cur ->
         val matchesActiveSource = cur.activeQueueSourceKey == normalizedKey ||
@@ -137,11 +141,25 @@ internal fun MusicPlayerViewModel.syncOrAppendSourceQueueImpl(sourceKey: String,
             return@update cur
         }
         prevQueueSize = cur.playlistQueue.size
-        val mergedQueue = cur.playlistQueue + fresh
-        val safeIdx = cur.currentSong?.id?.let { cid ->
-            mergedQueue.indexOfFirst { it.id == cid }.takeIf { it >= 0 }
-        } ?: cur.currentIndex.coerceIn(0, (mergedQueue.size - 1).coerceAtLeast(0))
+        val rawMergedQueue = cur.playlistQueue + fresh
+        val rawSafeIdx = cur.currentSong?.id?.let { cid ->
+            rawMergedQueue.indexOfFirst { it.id == cid }.takeIf { it >= 0 }
+        } ?: cur.currentIndex.coerceIn(0, (rawMergedQueue.size - 1).coerceAtLeast(0))
         val effectiveSource = cur.activeQueueSourceKey.ifBlank { normalizedKey }
+        val isPersonalFmTarget = effectiveSource == "personal_fm" || cur.isPersonalFmQueue
+        val trimCount = if (isPersonalFmTarget &&
+            rawMergedQueue.size > MAX_PERSONAL_FM_QUEUE_SIZE &&
+            rawSafeIdx > MIN_PERSONAL_FM_HISTORY_BEFORE_CURRENT
+        ) {
+            minOf(
+                rawMergedQueue.size - MAX_PERSONAL_FM_QUEUE_SIZE,
+                rawSafeIdx - MIN_PERSONAL_FM_HISTORY_BEFORE_CURRENT
+            )
+        } else {
+            0
+        }
+        val mergedQueue = if (trimCount > 0) rawMergedQueue.drop(trimCount) else rawMergedQueue
+        val safeIdx = (rawSafeIdx - trimCount).coerceIn(0, (mergedQueue.size - 1).coerceAtLeast(0))
         val (updatedRecent, activeId) = syncActiveQueueInRecent(
             queue = mergedQueue,
             currentIndex = safeIdx,
@@ -154,6 +172,7 @@ internal fun MusicPlayerViewModel.syncOrAppendSourceQueueImpl(sourceKey: String,
         mergedSnapshot = mergedQueue
         updatedCurrentIdx = safeIdx
         updatedPlayMode = cur.playMode
+        didTrimHead = trimCount > 0
         cur.copy(
             playlistQueue = mergedQueue,
             currentIndex = safeIdx,
@@ -170,7 +189,11 @@ internal fun MusicPlayerViewModel.syncOrAppendSourceQueueImpl(sourceKey: String,
     PlaybackCoordinator.syncQueueSnapshot(mergedSnapshot, updatedCurrentIdx, updatedPlayMode.name)
     persistPlaybackStateAsync()
 
-    val needsNextPrefetch = prevQueueSize <= 1 ||
+    if (didTrimHead) {
+        clearPrefetchedPlayerItems()
+    }
+    val needsNextPrefetch = didTrimHead ||
+        prevQueueSize <= 1 ||
         updatedCurrentIdx >= prevQueueSize - 1 ||
         prefetchedNextQueueIndex !in mergedSnapshot.indices ||
         prefetchedNextQueueIndex == 0
@@ -179,18 +202,26 @@ internal fun MusicPlayerViewModel.syncOrAppendSourceQueueImpl(sourceKey: String,
     }
 }
 
-internal fun MusicPlayerViewModel.maybeTriggerPersonalFmInfiniteRefill(queue: List<Song>, currentIndex: Int, isPersonalFm: Boolean) {
-    if (!isPersonalFm || queue.isEmpty()) return
+internal fun MusicPlayerViewModel.maybeTriggerPersonalFmInfiniteRefill(
+    queue: List<Song>,
+    currentIndex: Int,
+    isPersonalFm: Boolean,
+    forceAtTail: Boolean = false
+) {
+    val st = mutableState.value
+    if (!isPersonalFm || !st.personalFmAutoAppendEnabled || queue.isEmpty()) return
+    if (st.playMode == PlayMode.REPEAT_ONE) return
     val remaining = (queue.size - 1 - currentIndex).coerceAtLeast(0)
-    val isShuffle = mutableState.value.playMode == PlayMode.SHUFFLE
+    val isShuffle = st.playMode == PlayMode.SHUFFLE
     val unplayedInShuffle = if (isShuffle) {
         queue.count { it.id !in playedFmSongIdsInSession }
     } else {
         Int.MAX_VALUE
     }
-    val shouldRefill = remaining <= 3 || (isShuffle && unplayedInShuffle <= 3)
+    val shouldRefill = forceAtTail || remaining <= 3 || (isShuffle && unplayedInShuffle <= 3)
+    val throttleMs = if (forceAtTail) 1_500L else 5_000L
     val now = System.currentTimeMillis()
-    if (shouldRefill && now - lastPersonalFmRefillRequestAtMs >= 5_000L) {
+    if (shouldRefill && now - lastPersonalFmRefillRequestAtMs >= throttleMs) {
         lastPersonalFmRefillRequestAtMs = now
         onPersonalFmQueueNeedsRefill?.invoke(queue)
     }
@@ -394,7 +425,12 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     loadLyric(resolvedSong)
     refreshCurrentSongCommentCountImpl(resolvedSong)
     prefetchNextSong(finalQueue, finalIdx)
-    maybeTriggerPersonalFmInfiniteRefill(finalQueue, finalIdx, finalIsPersonalFm)
+    maybeTriggerPersonalFmInfiniteRefill(
+        queue = finalQueue,
+        currentIndex = finalIdx,
+        isPersonalFm = finalIsPersonalFm,
+        forceAtTail = finalIdx >= finalQueue.lastIndex
+    )
 }
 
 internal fun MusicPlayerViewModel.buildQueueTitle(songs: List<Song>): String {
@@ -434,8 +470,16 @@ internal fun MusicPlayerViewModel.syncActiveQueueInRecent(
     } else {
         queue.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") }
     }
-    val matchedExisting = existingRecent.find { it.id == currentActiveId && isSameQueueLineage(it.songs, cleanSongs) }
-        ?: existingRecent.find { isSameQueueLineage(it.songs, cleanSongs) }
+    val isPersonalFmSource = isPersonalFm || sourceKey.trim() == "personal_fm"
+    val matchedExisting = existingRecent.find {
+        it.id == currentActiveId && (
+            isSameQueueLineage(it.songs, cleanSongs) ||
+                (isPersonalFmSource && (it.isPersonalFm || it.sourceKey == "personal_fm"))
+            )
+    } ?: existingRecent.find {
+        isSameQueueLineage(it.songs, cleanSongs) ||
+            (isPersonalFmSource && (it.isPersonalFm || it.sourceKey == "personal_fm"))
+    }
 
     val now = System.currentTimeMillis()
     val targetId = matchedExisting?.id ?: "q_$now"
@@ -625,6 +669,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         bluetoothEnabled = savedAutoPlayBt
     )
     val savedAutoPlay = prefs.getBoolean("auto_play_on_startup", com.concept.music.BuildConfig.IS_CAR_FLAVOR)
+    val savedPersonalFmAutoAppend = prefs.getBoolean("personal_fm_auto_append_enabled", true)
 
     val userScopeKey = currentUser ?: "guest"
     val savedActiveQueueId = prefs.getString("saved_active_queue_id", "").orEmpty()
@@ -684,6 +729,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             bluetoothLyricOffsetMs = savedBtLyricOffsetMs,
             isBluetoothAudioConnected = PlaybackService.isBluetoothAudioOutputConnected,
             autoPlayOnStartup = savedAutoPlay,
+            personalFmAutoAppendEnabled = savedPersonalFmAutoAppend,
             activeQueueId = savedActiveQueueId,
             activeQueueSourceKey = savedQueueSourceKey,
             isPersonalFmQueue = savedIsPersonalFm
@@ -1118,6 +1164,7 @@ private fun computeSettingsSignature(snapshot: PlayerUiState): Int {
     h = 31 * h + snapshot.bluetoothLyricOffsetEnabled.hashCode()
     h = 31 * h + snapshot.bluetoothLyricOffsetMs.hashCode()
     h = 31 * h + snapshot.autoPlayOnStartup.hashCode()
+    h = 31 * h + snapshot.personalFmAutoAppendEnabled.hashCode()
     return h
 }
 
@@ -1178,6 +1225,7 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
                 putBoolean("bluetooth_lyric_offset_enabled", snap.bluetoothLyricOffsetEnabled)
                 putLong("bluetooth_lyric_offset_ms", snap.bluetoothLyricOffsetMs)
                 putBoolean("auto_play_on_startup", snap.autoPlayOnStartup)
+                putBoolean("personal_fm_auto_append_enabled", snap.personalFmAutoAppendEnabled)
                 lastPersistedSettingsSignature = snapSig
             }
             if (snapWriteCurSong) {
@@ -1433,6 +1481,8 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
 
 internal fun MusicPlayerViewModel.clearQueueImpl() {
     isPendingStartupAutoPlay = false
+    personalFmTailRefillJob?.cancel()
+    personalFmTailRefillJob = null
     resetAutoSkipChain()
     playedFmSongIdsInSession.clear()
     settleCurrentPlaybackSegment(
@@ -1492,6 +1542,7 @@ internal fun MusicPlayerViewModel.clearQueueImpl() {
         bluetoothLyricOffsetMs = st.bluetoothLyricOffsetMs,
         isBluetoothAudioConnected = st.isBluetoothAudioConnected,
         autoPlayOnStartup = st.autoPlayOnStartup,
+        personalFmAutoAppendEnabled = st.personalFmAutoAppendEnabled,
         recentQueues = remainingRecent,
         activeQueueId = "",
         activeQueueSourceKey = "",
@@ -1626,7 +1677,16 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
     prefetchJob?.cancel()
     carPrecacheJob?.cancel()
     if (queue.isEmpty()) return
-    if (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) return
+    val st = mutableState.value
+    if (st.sleepPendingStopAtTrackEnd && st.sleepTimerRemainingSec <= 0L) return
+    val isPersonalFmTailAwaitingAppend = st.isPersonalFmQueue &&
+        st.personalFmAutoAppendEnabled &&
+        st.playMode == PlayMode.REPEAT_ALL &&
+        currentIndex >= queue.lastIndex
+    if (isPersonalFmTailAwaitingAppend) {
+        clearPrefetchedPlayerItems()
+        return
+    }
     val nextIndex = getNextIndex(queue, currentIndex)
     if (nextIndex in queue.indices && nextIndex != currentIndex) {
         val nextSong = queue[nextIndex]

@@ -50,7 +50,7 @@ object PersonalFmFeedbackBridge {
             isReducedLanguageProbe = isReducedProbe
         )
 
-        if (!isFromPersonalFm || !isLoggedIn || playedMs < 1_000L) return
+        if (!isFromPersonalFm || !isLoggedIn || playedMs < PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS) return
         val effectiveDur = durationMs.takeIf { it > 0L } ?: song.durationMs.takeIf { it > 0L } ?: 180_000L
         val overplay = isNaturalComplete || (playedMs.toDouble() / effectiveDur.toDouble() >= 0.80)
         val playSec = (playedMs / 1000L).toInt().coerceIn(1, 3600)

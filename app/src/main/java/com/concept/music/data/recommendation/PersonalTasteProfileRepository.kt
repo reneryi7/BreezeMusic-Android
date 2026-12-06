@@ -74,7 +74,7 @@ data class TasteScoringSnapshot(
 /**
  * 微风本地长期听歌画像与隐式反馈仓库（按 userId 隔离持久化）：
  * - 全站正向底色：融合本机周/月/总听歌统计 + 红心收藏 + FM 完播/循环，遵循半衰期 45 天衰减公式 `w(t) = 0.25 + 0.75 * 2^(-Δd/45)`；
- * - FM 专属隐式负反馈：仅在「猜你喜欢」播放队列内采集秒切（<15s）信号，触发 30 天单曲冷却、温和歌手降权与尝鲜探针指数收敛 `0.45^streak`；
+ * - FM 专属隐式负反馈：仅在「猜你喜欢」播放队列内采集秒切（2.5s~15s，过滤 <2.5s 误触/快速翻歌）信号，触发 30 天单曲冷却、温和歌手降权与尝鲜探针指数收敛 `0.45^streak`；
  * - 4 时段轻度感知：单时段累计有效收听 >= 15 首后启用，精排微调严格封顶 ±10%；
  * - 久违熟歌池：自动沉淀红心/高完播且距今 >= 7 天未听的珍藏曲目，供「熟悉 / 平衡」模式自然回味；
  * - 支持一键「重置本地隐式权重」（仅清空秒切惩罚、探针收敛与冷却，不动统计/红心/黑名单）。
@@ -89,6 +89,7 @@ open class PersonalTasteProfileRepository(
         const val FM_SHOWN_COOLDOWN_MS = 72L * 3_600_000L
         const val FM_QUICK_SKIP_COOLDOWN_MS = 30L * DAY_MS
         const val RECENTLY_PLAYED_COOLDOWN_MS = 7L * DAY_MS
+        const val QUICK_SKIP_MIN_MS = 2_500L
         const val QUICK_SKIP_THRESHOLD_MS = 15_000L
         const val TIME_SLOT_ACTIVATION_MIN_EVENTS = 15
         const val TIME_SLOT_MAX_DELTA = 0.10
@@ -388,11 +389,11 @@ open class PersonalTasteProfileRepository(
         val completionRatio = (playedMs.toDouble() / effectiveDur.toDouble()).coerceIn(0.0, 1.5)
         val artists = splitNormalizedArtists(song.artist)
 
-        // 1. 猜你喜欢专属隐式「秒切」负反馈：播放 < 15s 且用户主动切歌
+        // 1. 猜你喜欢专属隐式「秒切」负反馈：播放 2.5s~15s 且用户主动切歌（<2.5s 视为误触/快速翻歌，不触发冷却与歌手惩罚）
         val isQuickSkip = isFromPersonalFm &&
             isManualSkip &&
             !isNaturalComplete &&
-            playedMs in 1L until QUICK_SKIP_THRESHOLD_MS &&
+            playedMs in QUICK_SKIP_MIN_MS until QUICK_SKIP_THRESHOLD_MS &&
             completionRatio < 0.25
 
         if (isQuickSkip) {

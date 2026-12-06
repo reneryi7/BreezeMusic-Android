@@ -340,6 +340,30 @@ internal fun MusicPlayerViewModel.setAutoPlayOnStartupImpl(enabled: Boolean) {
     persistPlaybackStateAsync()
 }
 
+internal fun MusicPlayerViewModel.setPersonalFmAutoAppendEnabledImpl(enabled: Boolean) {
+    val prev = mutableState.value.personalFmAutoAppendEnabled
+    mutableState.update { it.copy(personalFmAutoAppendEnabled = enabled) }
+    persistPlaybackStateAsync()
+    val st = mutableState.value
+    if (!enabled) {
+        personalFmTailRefillJob?.cancel()
+        personalFmTailRefillJob = null
+        if (prev && st.isPersonalFmQueue && st.playlistQueue.isNotEmpty()) {
+            prefetchNextSong(st.playlistQueue, st.currentIndex)
+        }
+    } else if (!prev && st.isPersonalFmQueue && st.playMode != PlayMode.REPEAT_ONE && st.playlistQueue.isNotEmpty()) {
+        if (st.playMode == PlayMode.REPEAT_ALL && st.currentIndex >= st.playlistQueue.lastIndex) {
+            clearPrefetchedPlayerItems()
+        }
+        maybeTriggerPersonalFmInfiniteRefill(
+            queue = st.playlistQueue,
+            currentIndex = st.currentIndex,
+            isPersonalFm = true,
+            forceAtTail = st.currentIndex >= st.playlistQueue.lastIndex
+        )
+    }
+}
+
 internal fun MusicPlayerViewModel.setPlaybackSpeedImpl(speed: Float) {
     val clampedSpeed = ((speed * 20).toInt() / 20f).coerceIn(0.5f, 2.0f)
     val current = mutableState.value

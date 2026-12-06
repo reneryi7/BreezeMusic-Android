@@ -2,6 +2,12 @@ package com.concept.music.ui.home
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -50,6 +56,7 @@ import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
@@ -96,6 +103,9 @@ fun HomeScreen(
     onSongMoreClick: (Song) -> Unit = {},
     isOverlayOpen: Boolean = false,
     onSubSheetOpenChanged: (Boolean) -> Unit = {},
+    personalFmAutoAppendEnabled: Boolean = true,
+    onSetPersonalFmAutoAppendEnabled: (Boolean) -> Unit = {},
+    onOpenRecommendationPreference: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dailySongs by viewModel.dailyRecommendSongs.collectAsState()
@@ -150,15 +160,6 @@ fun HomeScreen(
         val stationId = quickFmStation?.id
         if (!stationId.isNullOrBlank() && quickFmSongs.isNotEmpty()) {
             onSyncActiveQueue?.invoke("radio:$stationId", quickFmSongs)
-        }
-    }
-
-    var lastSyncedFmPoolId by remember { mutableIntStateOf(fmSongPoolId) }
-    LaunchedEffect(personalFmSongs, fmSongPoolId) {
-        if (fmSongPoolId != lastSyncedFmPoolId) {
-            lastSyncedFmPoolId = fmSongPoolId
-        } else if (personalFmSongs.isNotEmpty()) {
-            onSyncActiveQueue?.invoke("personal_fm", personalFmSongs)
         }
     }
 
@@ -346,7 +347,7 @@ fun HomeScreen(
                                     }
                                 },
                                 onSkipNext = {
-                                    viewModel.skipToNextPersonalFm { nextSong, list ->
+                                    viewModel.skipToNextPersonalFm(autoAppendEnabled = personalFmAutoAppendEnabled) { nextSong, list ->
                                         onPlayPersonalFm(nextSong, list)
                                     }
                                 },
@@ -447,7 +448,7 @@ fun HomeScreen(
                             }
                         },
                         onSkipNext = {
-                            viewModel.skipToNextPersonalFm { nextSong, list ->
+                            viewModel.skipToNextPersonalFm(autoAppendEnabled = personalFmAutoAppendEnabled) { nextSong, list ->
                                 onPlayPersonalFm(nextSong, list)
                             }
                         },
@@ -843,6 +844,7 @@ fun HomeScreen(
         val mintAccent = fmPalette.accent
         val sheetBgColor = fmPalette.sheetBg
         val headerBannerBrush = Brush.linearGradient(listOf(fmPalette.gradStart, fmPalette.gradMid, fmPalette.sheetBg))
+        val reducedMotion = LocalReducedMotionEnabled.current
         var pfmSheetSpin by remember { mutableIntStateOf(0) }
         val pfmShape = if (useCenteredFmPanel) RoundedCornerShape(26.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
@@ -896,125 +898,266 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
                     ) {}
                 }
+
+                // 顶部流光模式头卡（三层呼吸感布局 + 全宽下滑拖拽关闭热区）
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = Color.Transparent,
                     shadowElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetVerticalDragGesture()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(headerBannerBrush)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 15.dp, vertical = 14.dp)
                     ) {
-                        val coverUrl = fmPool.getOrNull(personalFmIndex)?.coverUrl ?: fmPool.firstOrNull()?.coverUrl.orEmpty()
-                        val fmHeaderModel = rememberOptimizedAsyncImageModel(rawUrl = coverUrl, sizePx = 144, targetCdnSize = "150")
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Brush.linearGradient(listOf(ConceptMintAccent, ConceptPrimaryDark))),
-                            contentAlignment = Alignment.Center
+                        // 第 1 层：左 48dp 封面 + 中标题/计数与巧思自动续播微开关 + 右无边框「偏好」直达胶囊
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (fmHeaderModel != null) {
-                                AsyncImage(
-                                    model = fmHeaderModel,
-                                    contentDescription = "猜你喜欢·随心听",
-                                    contentScale = ContentScale.Crop,
-                                    filterQuality = FilterQuality.Low,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(26.dp)
+                            val coverUrl = fmPool.getOrNull(personalFmIndex)?.coverUrl ?: fmPool.firstOrNull()?.coverUrl.orEmpty()
+                            val fmHeaderModel = rememberOptimizedAsyncImageModel(rawUrl = coverUrl, sizePx = 144, targetCdnSize = "150")
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Brush.linearGradient(listOf(mintAccent, ConceptPrimaryDark))),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (fmHeaderModel != null) {
+                                    AsyncImage(
+                                        model = fmHeaderModel,
+                                        contentDescription = "猜你喜欢·随心听",
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.Low,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(11.dp))
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "猜你喜欢",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 17.5.sp
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (fmPool.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Text(
+                                            text = "${fmPool.size} 首",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 12.sp,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                PersonalFmAutoAppendMiniToggle(
+                                    enabled = personalFmAutoAppendEnabled,
+                                    accentColor = mintAccent,
+                                    isDark = isDark,
+                                    onToggle = {
+                                        val next = !personalFmAutoAppendEnabled
+                                        onSetPersonalFmAutoAppendEnabled(next)
+                                        Toast.makeText(
+                                            context,
+                                            if (next) "已开启猜你喜欢播完自动续播" else "已关闭自动续播，仅在当前曲目内循环",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 )
                             }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    text = "猜你喜欢",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 16.5.sp
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = " · ${fmPalette.modeLabel}模式",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = mintAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                shadowElevation = 0.dp,
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .softClickable(
+                                        pressScale = 0.93f,
+                                        onClick = {
+                                            isHomeSubSheetDismissing = true
+                                            showPersonalFmSheet = false
+                                            onOpenRecommendationPreference()
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "打开推荐偏好设置",
+                                        tint = mintAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "偏好",
                                         color = mintAccent,
-                                        fontSize = 11.5.sp
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(13.dp))
+
+                        // 第 2 层：全宽内联弹性三模式滑块（切换模式仅刷新抽屉曲目列表，绝不打断当前播放）
+                        PersonalFmInlineModeSelector(
+                            selectedPoolId = fmSongPoolId,
+                            isDark = isDark,
+                            onSelectPool = { targetPool ->
+                                if (targetPool != fmSongPoolId) {
+                                    val optionLabel = PERSONAL_FM_MODE_OPTIONS
+                                        .firstOrNull { it.poolId == targetPool }
+                                        ?.label
+                                        ?: "平衡"
+                                    viewModel.switchPersonalFmPool(targetPool) { _ ->
+                                        Toast.makeText(context, "已切换至「${optionLabel}」模式", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // 第 3 层：全宽动态模式说明文案条
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.5.dp)
+                                    .clip(CircleShape)
+                                    .background(mintAccent)
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            AnimatedContent(
+                                targetState = fmPalette.hintText,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        fadeIn(tween(90)) togetherWith fadeOut(tween(90))
+                                    } else {
+                                        (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 })
+                                            .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                label = "fmSheetModeHintTransition"
+                            ) { hint ->
+                                Text(
+                                    text = hint,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.5.sp
                                     ),
-                                    modifier = Modifier.padding(bottom = 1.5.dp),
-                                    maxLines = 1
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = fmPalette.hintText,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.5.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        FilledTonalIconButton(
-                            onClick = {
-                                pfmSheetSpin += 1
-                                viewModel.refreshPersonalFm { loaded ->
-                                    Toast.makeText(context, "已焕新 ${loaded.size} 首随心听曲目", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = !personalFmRefreshing,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = mintAccent.copy(alpha = 0.16f),
-                                contentColor = mintAccent
-                            ),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            ConceptFluidRefreshIcon(
-                                tint = mintAccent,
-                                isRefreshing = personalFmRefreshing,
-                                spinTrigger = pfmSheetSpin,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Button(
-                            onClick = {
-                                if (fmPool.isNotEmpty()) {
-                                    onPlayPersonalFm(fmPool.first(), fmPool)
-                                    requestDismiss()
-                                }
-                            },
-                            enabled = fmPool.isNotEmpty(),
-                            shape = RoundedCornerShape(18.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = mintAccent,
-                                contentColor = if (isDark) Color(0xFF06201B) else Color.White
-                            )
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("全部播放", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                // 独立双按钮操作条：主播放全部 + 同色系柔和「换一批」（仅焕新列表，不打断当前播放）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            if (fmPool.isNotEmpty()) {
+                                onPlayPersonalFm(fmPool.first(), fmPool)
+                                requestDismiss()
+                            }
+                        },
+                        enabled = fmPool.isNotEmpty(),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = mintAccent,
+                            contentColor = fmPalette.onAccent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("全部播放", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            pfmSheetSpin += 1
+                            viewModel.refreshPersonalFm { loaded ->
+                                Toast.makeText(context, "已焕新 ${loaded.size} 首随心听曲目", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !personalFmRefreshing,
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = mintAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
+                            contentColor = mintAccent
+                        ),
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        ConceptFluidRefreshIcon(
+                            tint = mintAccent,
+                            isRefreshing = personalFmRefreshing,
+                            spinTrigger = pfmSheetSpin,
+                            modifier = Modifier.size(15.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("换一批", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 if (personalFmRefreshing) {
                     LinearProgressIndicator(
@@ -1034,7 +1177,7 @@ fun HomeScreen(
                             .padding(vertical = 36.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("暂无曲目数据，请点击右上角刷新", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("暂无曲目数据，请点击「换一批」刷新", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     val pfmListState = rememberLazyListState()
@@ -1050,7 +1193,7 @@ fun HomeScreen(
                     val curHash = currentSong?.hash.orEmpty()
                     LazyColumn(
                         state = pfmListState,
-                        modifier = Modifier.heightIn(min = 280.dp, max = 460.dp)
+                        modifier = Modifier.heightIn(min = 260.dp, max = 420.dp)
                     ) {
                         itemsIndexed(
                             items = displayedPfmSongs,

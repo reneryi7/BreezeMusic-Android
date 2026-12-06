@@ -441,7 +441,7 @@ internal fun CarMinimalSettingsOverlay(
                         }
                     }
 
-                    // 4. 点火续播、仪表盘歌词、缓存与检查更新（E12 + D9 + E6 + E11）
+                    // 4. 点火续播、猜你喜欢自动续播、仪表盘歌词、缓存与检查更新（E12 + D9 + E6 + E11）
                     CarSettingsGlassBlock {
                         CarSettingSwitchRow(
                             title = "启动与车辆点火自动续播",
@@ -449,6 +449,17 @@ internal fun CarMinimalSettingsOverlay(
                             checked = playerState.autoPlayOnStartup,
                             accent = ConceptCyanAccent,
                             onCheckedChange = { playerViewModel.setAutoPlayOnStartup(it) }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            color = Color.White.copy(alpha = 0.08f)
+                        )
+                        CarSettingSwitchRow(
+                            title = "猜你喜欢播完自动续播",
+                            subtitle = "猜你喜欢队列即将播完时自动追加下一批 20 首新歌，关闭后仅在当前 20 首内循环",
+                            checked = playerState.personalFmAutoAppendEnabled,
+                            accent = ConceptCyanAccent,
+                            onCheckedChange = { playerViewModel.setPersonalFmAutoAppendEnabled(it) }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 12.dp),

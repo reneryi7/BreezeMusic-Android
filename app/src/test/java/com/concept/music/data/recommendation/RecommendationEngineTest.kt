@@ -441,4 +441,520 @@ class RecommendationEngineTest {
         assertTrue("MusicRepository.dailyRecommend 应具备 platform=ios 备选通道", musicRepoCode.contains("\"platform\" to \"ios\""))
         assertTrue("MusicRepository.dailyRecommend 应具备 everyday_style_recommend 容灾通道", musicRepoCode.contains("/everydayrec.service/everyday_style_recommend"))
     }
+
+    @Test
+    fun multiChannelConsensusBoostAndLocalChannelRankNormalizationWorkTogether() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val engine = PersonalRecommendationEngine()
+        val pref = StructuredListeningPreference(mode = RecommendationMode.DISCOVERY)
+        val snap = tasteRepo.buildScoringSnapshot("u_r1", statsRepo, emptyList(), emptyList(), tagCache, pref)
+
+        // 1. 通道内局部相对排名归一化：后合并通道的第 0 首不受前通道长度（40 首）压制
+        assertEquals(1.0, PersonalRecommendationEngine.computeSourceRankRatio(0, 1), 1e-6)
+        assertEquals(1.0, PersonalRecommendationEngine.computeSourceRankRatio(0, 30), 1e-6)
+        assertTrue(PersonalRecommendationEngine.computeSourceRankRatio(29, 30) >= 0.30)
+
+        val localRankCandidates = mutableListOf<Pair<Song, PersonalRecommendationEngine.CandidateSource>>()
+        for (i in 0 until 40) {
+            val s = Song(
+                id = "yd_$i",
+                hash = String.format("%032x", 11000 + i),
+                title = "前置通道曲_$i",
+                artist = "前置歌手_$i"
+            )
+            localRankCandidates.add(s to PersonalRecommendationEngine.CandidateSource.YOUTH_DISCOVERY)
+        }
+        val lateChannelTop = Song(
+            id = "style_top",
+            hash = String.format("%032x", 11999),
+            title = "风格通道榜首",
+            artist = "风格歌手"
+        )
+        localRankCandidates.add(lateChannelTop to PersonalRecommendationEngine.CandidateSource.STYLE_REC)
+
+        val localPicked = engine.rankAndSelectCandidates(
+            candidates = localRankCandidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.DISCOVERY,
+            size = 15,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = snap,
+            random = Random(11)
+        )
+        assertTrue(
+            "后合并 STYLE_REC 通道首曲按通道局部排名归一化后应进入 Top 15，不被前 40 首长度压制",
+            localPicked.any { it.id == "style_top" }
+        )
+
+        // 2. 多路共识加权：被 3 个通道共同命中的低先验曲目应获得 +0.36 共识加分并稳压单路高先验曲目，且去重只出现 1 次
+        val soloHighPrior = Song(
+            id = "solo_pfm",
+            hash = String.format("%032x", 12001),
+            title = "单路高先验",
+            artist = "单路歌手"
+        )
+        val multiChannelHit = Song(
+            id = "multi_hit",
+            hash = String.format("%032x", 12002),
+            title = "多路共识好歌",
+            artist = "共识歌手"
+        )
+        val consensusCandidates = listOf(
+            soloHighPrior to PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+            multiChannelHit to PersonalRecommendationEngine.CandidateSource.STYLE_REC,
+            multiChannelHit to PersonalRecommendationEngine.CandidateSource.SINGLE_CARD,
+            multiChannelHit to PersonalRecommendationEngine.CandidateSource.CONCEPT_AI
+        )
+        val top1 = engine.rankAndSelectCandidates(
+            candidates = consensusCandidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.DISCOVERY,
+            size = 1,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = snap,
+            random = Random(99)
+        )
+        assertEquals("3 路共识加权应使多路命中曲稳居第 1 位", listOf("multi_hit"), top1.map { it.id })
+
+        val topAll = engine.rankAndSelectCandidates(
+            candidates = consensusCandidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.DISCOVERY,
+            size = 5,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = snap,
+            random = Random(99)
+        )
+        assertEquals("多路共识曲目去重后只能出现 1 次", 1, topAll.count { it.id == "multi_hit" })
+        assertEquals(2, topAll.size)
+    }
+
+    @Test
+    fun sameTrackDifferentHashDedupeAndUnplayableCopyrightFilteringHold() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val engine = PersonalRecommendationEngine()
+        val pref = StructuredListeningPreference(mode = RecommendationMode.BALANCED)
+        val snap = tasteRepo.buildScoringSnapshot("u_r3", statsRepo, emptyList(), emptyList(), tagCache, pref)
+
+        // 1. 同曲异版（不同 hash / 精选集括号修饰 / 破折号版本修饰 / Live 版）仅保留 1 首，且不误伤不同歌手同名歌与同歌手不同歌
+        val studioOrig = Song(
+            id = "qt_orig",
+            hash = String.format("%032x", 13001),
+            title = "晴天",
+            artist = "周杰伦",
+            album = "叶惠美"
+        )
+        val remasterDup = Song(
+            id = "qt_remaster",
+            hash = String.format("%032x", 13002),
+            title = "晴天 (Remastered)",
+            artist = "周杰伦",
+            album = "周杰伦精选集"
+        )
+        val dashDup = Song(
+            id = "qt_dash",
+            hash = String.format("%032x", 13003),
+            title = "晴天 - 精选版",
+            artist = "周杰伦 / 特邀嘉宾",
+            album = "十年精选"
+        )
+        val liveDup = Song(
+            id = "qt_live",
+            hash = String.format("%032x", 13004),
+            title = "晴天 (Live)",
+            artist = "周杰伦",
+            album = "地表最强演唱会"
+        )
+        val diffArtistSameTitle = Song(
+            id = "qt_other",
+            hash = String.format("%032x", 13005),
+            title = "晴天",
+            artist = "另一位独立歌手",
+            album = "独立单曲"
+        )
+        val sameArtistDiffSong = Song(
+            id = "yq_orig",
+            hash = String.format("%032x", 13006),
+            title = "夜曲",
+            artist = "周杰伦",
+            album = "十一月的萧邦"
+        )
+        val copyrightBlocked = Song(
+            id = "no_cr",
+            hash = String.format("%032x", 13007),
+            title = "无版权灰度曲",
+            artist = "版权受限歌手",
+            copyrightUnavailable = true
+        )
+        val emptyHashOnline = Song(
+            id = "empty_hash",
+            hash = "",
+            title = "缺哈希不可播曲",
+            artist = "空源歌手",
+            playUrl = ""
+        )
+        val localPlayable = Song(
+            id = "local_ok",
+            hash = "",
+            title = "本地珍藏曲",
+            artist = "本地歌手",
+            localUri = "content://media/external/audio/media/999"
+        )
+
+        val candidates = listOf(
+            studioOrig to PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+            remasterDup to PersonalRecommendationEngine.CandidateSource.AI_CF_SEED,
+            dashDup to PersonalRecommendationEngine.CandidateSource.STYLE_REC,
+            liveDup to PersonalRecommendationEngine.CandidateSource.CONCEPT_AI,
+            diffArtistSameTitle to PersonalRecommendationEngine.CandidateSource.YOUTH_PERSONAL,
+            sameArtistDiffSong to PersonalRecommendationEngine.CandidateSource.YOUTH_PERSONAL,
+            copyrightBlocked to PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+            emptyHashOnline to PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+            localPlayable to PersonalRecommendationEngine.CandidateSource.YOUTH_PERSONAL
+        )
+
+        val picked = engine.rankAndSelectCandidates(
+            candidates = candidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.BALANCED,
+            size = 10,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = snap,
+            random = Random(3)
+        )
+
+        val jayQtCount = picked.count {
+            it.artist.startsWith("周杰伦") && PersonalRecommendationEngine.normalizeTrackTitleForDedupe(it.title) == "晴天"
+        }
+        assertEquals("同曲异版（不同 hash/括号/精选版/Live）应严格去重为 1 首", 1, jayQtCount)
+        assertTrue("不同歌手同名曲不应被误杀", picked.any { it.id == "qt_other" })
+        assertTrue("同歌手不同曲目不应被误杀", picked.any { it.id == "yq_orig" })
+        assertTrue("无版权曲目应被过滤", picked.none { it.id == "no_cr" })
+        assertTrue("非本地且无可用 hash/playUrl 曲目应被过滤", picked.none { it.id == "empty_hash" })
+        assertTrue("本地有效音频曲目应被保留", picked.any { it.id == "local_ok" })
+
+        // 2. 开启 Live 硬屏蔽时，先到场的 Live 版不得在去重阶段覆盖误杀后到场的录音室原版
+        val prefBlockLive = pref.copy(songLangWeights = mapOf(SongLangTag.LIVE.code to 0))
+        val liveFirstPicked = engine.rankAndSelectCandidates(
+            candidates = listOf(
+                liveDup to PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+                studioOrig to PersonalRecommendationEngine.CandidateSource.STYLE_REC
+            ),
+            metaResolver = { s ->
+                if (s.id == "qt_live") SongTagMeta(languageCode = "L1", contentFlags = setOf(SongLangTag.LIVE.code))
+                else SongTagMeta(languageCode = "L1")
+            },
+            mode = RecommendationMode.BALANCED,
+            size = 5,
+            preference = prefBlockLive,
+            preferenceRepo = prefRepo,
+            snapshot = snap,
+            random = Random(5)
+        )
+        assertEquals("屏蔽 Live 时应过滤 Live 并保留同曲录音室原版", listOf("qt_orig"), liveFirstPicked.map { it.id })
+
+        // 3. enrich 后二次过滤无版权/不可播条目，并支持安全备选补位与全不可播非空兜底
+        val backupOk1 = Song(id = "bak_1", hash = String.format("%032x", 13011), title = "补位好歌1", artist = "补位歌手1")
+        val backupOk2 = Song(id = "bak_2", hash = String.format("%032x", 13012), title = "补位好歌2", artist = "补位歌手2")
+        val enrichedResult = PersonalRecommendationEngine.filterSafePlayableSongs(
+            enriched = listOf(studioOrig, copyrightBlocked, emptyHashOnline, diffArtistSameTitle),
+            backupEnriched = listOf(remasterDup, backupOk1, backupOk2),
+            targetSize = 4,
+            isHardBlockedFn = { false },
+            fallbackIfEmpty = true
+        )
+        assertEquals(
+            "应过滤无版权/无源条目，跳过同曲异版并从备选补足至 4 首",
+            listOf("qt_orig", "qt_other", "bak_1", "bak_2"),
+            enrichedResult.map { it.id }
+        )
+
+        val allUnplayableFallback = PersonalRecommendationEngine.filterSafePlayableSongs(
+            enriched = listOf(copyrightBlocked, emptyHashOnline),
+            backupEnriched = emptyList(),
+            targetSize = 2,
+            isHardBlockedFn = { false },
+            fallbackIfEmpty = true
+        )
+        assertEquals("极端全不可播时应触发 ifEmpty 非空兜底", 2, allUnplayableFallback.size)
+    }
+
+    @Test
+    fun diversitySpacingScattersConsecutiveStyleAndSourceAndDiscoveryAvoidsHabitualStyles() {
+        val engine = PersonalRecommendationEngine()
+
+        // 1. 轻量流派/来源 MMR 打散：8 首按分数扎堆的同流派/同盲盒源候选应自动交错
+        val rockMeta = SongTagMeta(languageCode = "L1", styleIds = setOf(StylePrefTag.ROCK.id))
+        val jazzMeta = SongTagMeta(languageCode = "L1", styleIds = setOf(StylePrefTag.JAZZ.id))
+        val clustered = buildList {
+            for (i in 1..4) {
+                val s = Song(
+                    id = "rock_$i",
+                    hash = String.format("%032x", 14000 + i),
+                    title = "摇滚曲_$i",
+                    artist = "摇滚乐队_$i",
+                    coverUrl = "https://img.example.com/rock_$i.jpg"
+                )
+                add(
+                    PersonalRecommendationEngine.ScoredCandidate(
+                        song = s,
+                        songKey = PersonalTasteProfileRepository.normalizeSongKey(s),
+                        meta = rockMeta,
+                        source = PersonalRecommendationEngine.CandidateSource.YOUTH_TAG_BLIND_BOX,
+                        score = 2.0 - i * 0.1,
+                        isFamiliarRediscovery = false,
+                        isReducedLanguageProbe = false,
+                        isHabitualArtist = false,
+                        artistsLower = listOf("摇滚乐队_$i"),
+                        trackDedupeKey = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+                    )
+                )
+            }
+            for (i in 1..4) {
+                val s = Song(
+                    id = "jazz_$i",
+                    hash = String.format("%032x", 14100 + i),
+                    title = "爵士曲_$i",
+                    artist = "爵士乐手_$i",
+                    coverUrl = "https://img.example.com/jazz_$i.jpg"
+                )
+                add(
+                    PersonalRecommendationEngine.ScoredCandidate(
+                        song = s,
+                        songKey = PersonalTasteProfileRepository.normalizeSongKey(s),
+                        meta = jazzMeta,
+                        source = PersonalRecommendationEngine.CandidateSource.YOUTH_DISCOVERY,
+                        score = 1.5 - i * 0.1,
+                        isFamiliarRediscovery = false,
+                        isReducedLanguageProbe = false,
+                        isHabitualArtist = false,
+                        artistsLower = listOf("爵士乐手_$i"),
+                        trackDedupeKey = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+                    )
+                )
+            }
+        }
+        val scattered = engine.enforceDiversitySpacing(clustered, minGap = 5)
+        assertEquals(8, scattered.size)
+        for (i in 0 until scattered.size - 1) {
+            val prevIsRock = scattered[i].id.startsWith("rock_")
+            val nextIsRock = scattered[i + 1].id.startsWith("rock_")
+            assertNotEquals("相邻两首不应连续出现同流派且同盲盒源曲目 (idx=$i)", prevIsRock, nextIsRock)
+        }
+
+        // 1b. 同源降级校验：全部同源但不同流派时，降级允许同源但仍打散连续同流派
+        val sameSourceTwoStyles = clustered.map {
+            it.copy(source = PersonalRecommendationEngine.CandidateSource.YOUTH_TAG_BLIND_BOX)
+        }
+        val scatteredSameSource = engine.enforceDiversitySpacing(sameSourceTwoStyles, minGap = 5)
+        for (i in 0 until scatteredSameSource.size - 1) {
+            assertNotEquals(
+                "同源场景应逐级降级并保持相邻曲风打散 (idx=$i)",
+                scatteredSameSource[i].id.startsWith("rock_"),
+                scatteredSameSource[i + 1].id.startsWith("rock_")
+            )
+        }
+
+        // 2. 画像驱动曲风召回：平衡/熟悉回退画像 Top2；尝鲜模式排除常听高频 Top2 曲风组并保留 >= 3 组
+        val snapshotWithHabitualStyles = TasteScoringSnapshot(
+            userId = "u_r4",
+            artistAffinity = emptyMap(),
+            languageAffinity = mapOf("L1" to 1.0),
+            // Top 2 高频：摇滚(2 -> everydayTagId 13)、民谣(10 -> everydayTagId 12)，次高频爵士(7 -> 14)
+            styleAffinity = mapOf(
+                StylePrefTag.ROCK.id to 1.0,
+                StylePrefTag.FOLK.id to 0.85,
+                StylePrefTag.JAZZ.id to 0.30
+            ),
+            currentSlot = ListenTimeSlot.EVENING,
+            timeSlotEnabled = false,
+            timeSlotDeltaByFeature = emptyMap(),
+            artistPenalty = emptyMap(),
+            probeRejectStreaks = emptyMap(),
+            cooldownSongKeys = emptySet(),
+            recentlyPlayed7dKeys = emptySet(),
+            familiarRediscoveryCandidates = emptyList(),
+            topTasteSeeds = emptyList(),
+            habitualTopArtistsLower = emptySet(),
+            summary = TasteProfileSummary()
+        )
+
+        // 2a. 平衡模式：显式勾选优先
+        val explicitPref = StructuredListeningPreference(
+            mode = RecommendationMode.BALANCED,
+            enabledStyleIds = setOf(StylePrefTag.RNB.id)
+        )
+        assertEquals(
+            "平衡模式应优先使用显式勾选曲风映射的 everydayTagId",
+            StylePrefTag.RNB.everydayTagId,
+            engine.resolveEverydayStyleTagArg(RecommendationMode.BALANCED, explicitPref, snapshotWithHabitualStyles, 0)
+        )
+
+        // 2b. 平衡/熟悉模式未显式勾选时，回退取 snapshot.styleAffinity Top 2
+        val emptyStylePref = StructuredListeningPreference(mode = RecommendationMode.BALANCED)
+        assertEquals(
+            "未显式勾选曲风时应回退到画像 Top 2 曲风对应的 everydayTagId",
+            "13,12",
+            engine.resolveEverydayStyleTagArg(RecommendationMode.BALANCED, emptyStylePref, snapshotWithHabitualStyles, 0)
+        )
+        assertEquals(
+            "熟悉模式未显式勾选曲风时同样应回退到画像 Top 2",
+            "13,12",
+            engine.resolveEverydayStyleTagArg(RecommendationMode.FAMILIAR, emptyStylePref, snapshotWithHabitualStyles, 0)
+        )
+
+        // 2c. 尝鲜模式避开常听高频 Top 2 组（13=摇滚, 12=民谣），并遵守纯音乐/DJ 屏蔽
+        val discoveryPref = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf(
+                SongLangTag.INSTRUMENTAL.code to 0,
+                SongLangTag.DJ.code to 0
+            )
+        )
+        val seenDiscoveryTags = LinkedHashSet<String>()
+        for (batch in 0 until 20) {
+            val tagArg = engine.resolveEverydayStyleTagArg(
+                RecommendationMode.DISCOVERY,
+                discoveryPref,
+                snapshotWithHabitualStyles,
+                batch
+            )
+            val parts = tagArg.split(",").filter { it.isNotBlank() }
+            assertTrue("尝鲜曲风参数不应为空", parts.isNotEmpty())
+            assertFalse("尝鲜模式应避开用户常听 Top 1 高频摇滚组(13)，batch=$batch arg=$tagArg", "13" in parts)
+            assertFalse("尝鲜模式应避开用户常听 Top 2 高频民谣组(12)，batch=$batch arg=$tagArg", "12" in parts)
+            assertFalse("屏蔽纯音乐时不得召回纯音乐组(26)", "26" in parts)
+            assertFalse("屏蔽 DJ 时不得召回电音/DJ组(15)", "15" in parts)
+            seenDiscoveryTags.addAll(parts)
+        }
+        assertTrue("剔除高频舒适区与硬屏蔽后应保留至少 3 个跨流派探索组，实际=$seenDiscoveryTags", seenDiscoveryTags.size >= 3)
+    }
+
+    @Test
+    fun quickSkipMinThreshold2500MsIgnoresAccidentalTapAnd4000MsTriggersPenaltyAndCooldown() {
+        assertEquals(2_500L, PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS)
+
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val pref = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf(SongLangTag.ENGLISH.code to 25)
+        )
+        val nowMs = 1_850_000_000_000L
+
+        // 1. 1_500ms 误触/快速翻歌：绝不触发秒切计数、歌手惩罚、30 天单曲冷却与探针拒绝收敛
+        val accidentalSong = Song(
+            id = "tap_skip",
+            hash = String.format("%032x", 15001),
+            title = "Accidental Tap",
+            artist = "误触歌手",
+            durationMs = 200_000L
+        )
+        repeat(3) {
+            tasteRepo.recordListenSignal(
+                userId = "u_r5",
+                song = accidentalSong,
+                meta = SongTagMeta(languageCode = SongLangTag.ENGLISH.code, isInferredLanguage = false),
+                playedMs = 1_500L,
+                durationMs = 200_000L,
+                isFromPersonalFm = true,
+                isNaturalComplete = false,
+                isRepeat = false,
+                isManualSkip = true,
+                isReducedLanguageProbe = true,
+                nowMs = nowMs
+            )
+        }
+
+        val afterAccidentalSnap = tasteRepo.buildScoringSnapshot("u_r5", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = nowMs)
+        assertEquals("1.5s 误触切歌不应记入秒切次数", 0, afterAccidentalSnap.summary.quickSkipCount)
+        assertFalse("1.5s 误触切歌不应触发歌手惩罚", afterAccidentalSnap.artistPenalty.containsKey("误触歌手"))
+        assertFalse(
+            "1.5s 误触切歌不应触发 30 天单曲冷却",
+            PersonalTasteProfileRepository.normalizeSongKey(accidentalSong) in afterAccidentalSnap.cooldownSongKeys
+        )
+        assertEquals(0, afterAccidentalSnap.probeRejectStreaks[SongLangTag.ENGLISH.code] ?: 0)
+
+        // 2. 4_000ms 真实主动秒切：正常触发秒切计数、歌手降权、30 天单曲冷却与探针拒绝收敛
+        val realSkipSong = Song(
+            id = "real_skip",
+            hash = String.format("%032x", 15002),
+            title = "Real Quick Skip",
+            artist = "真实秒切歌手",
+            durationMs = 200_000L
+        )
+        tasteRepo.recordListenSignal(
+            userId = "u_r5",
+            song = realSkipSong,
+            meta = SongTagMeta(languageCode = SongLangTag.ENGLISH.code, isInferredLanguage = false),
+            playedMs = 4_000L,
+            durationMs = 200_000L,
+            isFromPersonalFm = true,
+            isNaturalComplete = false,
+            isRepeat = false,
+            isManualSkip = true,
+            isReducedLanguageProbe = true,
+            nowMs = nowMs
+        )
+
+        val afterRealSkipSnap = tasteRepo.buildScoringSnapshot("u_r5", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = nowMs)
+        assertEquals("4s 主动秒切应正常记入秒切次数", 1, afterRealSkipSnap.summary.quickSkipCount)
+        assertTrue("4s 主动秒切应触发歌手惩罚", (afterRealSkipSnap.artistPenalty["真实秒切歌手"] ?: 0.0) > 0.0)
+        assertTrue(
+            "4s 主动秒切应触发 30 天单曲冷却",
+            PersonalTasteProfileRepository.normalizeSongKey(realSkipSong) in afterRealSkipSnap.cooldownSongKeys
+        )
+        assertEquals(1, afterRealSkipSnap.probeRejectStreaks[SongLangTag.ENGLISH.code] ?: 0)
+
+        // 3. 校验云端桥接门槛与 2.5s 下限对齐
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val bridgeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/recommendation/PersonalFmFeedbackBridge.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "PersonalFmFeedbackBridge 云端回传门槛应与 PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS 对齐",
+            bridgeCode.contains("PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS")
+        )
+    }
+
+    @Test
+    fun contextAnchorSongAppliesToNonDiscoveryModesAndRespectsBlacklist() {
+        val engine = PersonalRecommendationEngine()
+        val seedSong = Song(id = "seed_1", hash = String.format("%032x", 16001), title = "长期种子", artist = "常听歌手")
+        val contextSong = Song(id = "ctx_1", hash = String.format("%032x", 16002), title = "当前续播曲", artist = "上下文歌手")
+
+        assertEquals(
+            "平衡模式应优先使用未拉黑的上下文续播锚点",
+            contextSong,
+            engine.resolvePersonalFmPrimaryAnchor(RecommendationMode.BALANCED, contextSong, listOf(seedSong))
+        )
+        assertEquals(
+            "熟悉模式应优先使用未拉黑的上下文续播锚点",
+            contextSong,
+            engine.resolvePersonalFmPrimaryAnchor(RecommendationMode.FAMILIAR, contextSong, listOf(seedSong))
+        )
+        assertNull(
+            "尝鲜模式不应注入上下文锚点",
+            engine.resolvePersonalFmPrimaryAnchor(RecommendationMode.DISCOVERY, contextSong, listOf(seedSong))
+        )
+
+        LocalBlacklistFilter.addSong(contextSong)
+        assertEquals(
+            "上下文锚点被拉黑时应自动回退至长期种子首曲",
+            seedSong,
+            engine.resolvePersonalFmPrimaryAnchor(RecommendationMode.BALANCED, contextSong, listOf(seedSong))
+        )
+    }
 }

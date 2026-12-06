@@ -81,6 +81,12 @@ class HomeViewModel : ViewModel() {
     private var fmPoolJob: Job? = null
     private var fmPreferenceSyncJob: Job? = null
     private var fmRefillJob: Job? = null
+    private var fmTailSkipJob: Job? = null
+    private val fmRefillLock = Any()
+    private var fmRefillSeq: Long = 0L
+    private var activeFmRefillToken: Long = 0L
+    private val pendingFmRefillAppendedCallbacks = mutableListOf<(List<Song>) -> Unit>()
+    private val pendingFmRefillFinishedCallbacks = mutableListOf<(List<Song>) -> Unit>()
     private var lastObservedPrefSignature: String = ""
 
     // 新歌速递（独立刷新边界）
@@ -173,7 +179,18 @@ class HomeViewModel : ViewModel() {
                         dailyHistoryJob?.cancel()
                         fmPoolJob?.cancel()
                         fmPreferenceSyncJob?.cancel()
+                        val orphanedFinishedCallbacks = synchronized(fmRefillLock) {
+                            activeFmRefillToken = 0L
+                            pendingFmRefillAppendedCallbacks.clear()
+                            pendingFmRefillFinishedCallbacks.toList().also { pendingFmRefillFinishedCallbacks.clear() }
+                        }
                         fmRefillJob?.cancel()
+                        fmTailSkipJob?.cancel()
+                        if (orphanedFinishedCallbacks.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                orphanedFinishedCallbacks.forEach { cb -> runCatching { cb(emptyList()) } }
+                            }
+                        }
                         LocalBlacklistFilter.clear()
                         _selectedDailyHistory.value = null
                         _dailyHistoryEntries.value = emptyList()
@@ -230,7 +247,8 @@ class HomeViewModel : ViewModel() {
         userId: String?,
         modeCode: Int,
         size: Int = 20,
-        extraExcludeKeys: Set<String> = emptySet()
+        extraExcludeKeys: Set<String> = emptySet(),
+        contextAnchorSong: Song? = null
     ): List<Song> {
         val mode = RecommendationMode.fromCode(modeCode)
         val liked = VipManager.discoverCache.getLikedSongs(userId)
@@ -247,12 +265,21 @@ class HomeViewModel : ViewModel() {
                 listenStats = VipManager.listenStats,
                 likedSongs = liked,
                 recentHistory = recent,
-                extraExcludeKeys = extraExcludeKeys
+                extraExcludeKeys = extraExcludeKeys,
+                contextAnchorSong = contextAnchorSong
             )
         }.getOrDefault(emptyList()).ifEmpty {
-            suspendRunCatching {
+            val fallbackRaw = suspendRunCatching {
                 VipManager.music.personalFm(size = size, poolId = mode.code)
             }.getOrDefault(emptyList())
+            if (fallbackRaw.isEmpty()) {
+                emptyList()
+            } else {
+                val pref = VipManager.recommendationPrefs.currentPreference(userId)
+                fallbackRaw.filterNot { s ->
+                    VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+                }.ifEmpty { fallbackRaw }
+            }
         }
     }
 
@@ -473,13 +500,21 @@ class HomeViewModel : ViewModel() {
                     modeCode = activePool,
                     size = 20
                 ).ifEmpty {
-                    suspendRunCatching {
+                    val fallbackPoolRaw = suspendRunCatching {
                         VipManager.music.sendPersonalFmFeedback(
                             action = "change_song_pool",
                             song = null,
                             songPoolId = activePool
                         )
                     }.getOrDefault(emptyList())
+                    if (fallbackPoolRaw.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val pref = VipManager.recommendationPrefs.currentPreference(currentUserId)
+                        fallbackPoolRaw.filterNot { s ->
+                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+                        }.ifEmpty { fallbackPoolRaw }
+                    }
                 }
                 if (accountState.value.currentId == currentUserId && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
@@ -497,44 +532,91 @@ class HomeViewModel : ViewModel() {
     }
 
     /**
-     * 无限续播：当「猜你喜欢」播放队列剩余 <= 3 首时，静默按当前模式补拉 20 首去重新曲追加到队列末尾
+     * 无限续播：当「猜你喜欢」播放队列剩余 <= 3 首或到达队尾时，静默按当前模式补拉 20 首去重新曲追加到队列末尾。
+     * - 支持 `contextAnchorSong`（默认队列末首）增强续播上下文连贯性；
+     * - 若已有进行中补拉任务，自动复用并挂载 `onAppended` / `onFinished`，保证队尾兜底永不假挂起超时；
+     * - 无论成功追加、去重为空还是网络异常，最终均在 `Dispatchers.Main` 调用 `onFinished`。
      */
     fun refillMorePersonalFmSongs(
         existingQueue: List<Song>,
-        onAppended: (List<Song>) -> Unit
+        contextAnchorSong: Song? = existingQueue.lastOrNull(),
+        onAppended: (List<Song>) -> Unit = {},
+        onFinished: ((List<Song>) -> Unit)? = null
     ) {
-        if (fmRefillJob?.isActive == true) return
         val uid = accountState.value.currentId
         val activePool = _fmSongPoolId.value
         val combinedPool = existingQueue + _personalFmSongs.value
         val excludeKeys = combinedPool.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
-        VipManager.music.seedSeenPersonalFmHashes(combinedPool.mapNotNull { it.hash.takeIf(String::isNotBlank) })
-        fmRefillJob = viewModelScope.launch(Dispatchers.IO) {
-            val fresh = fetchPersonalizedFmBatch(
-                userId = uid,
-                modeCode = activePool,
-                size = 20,
-                extraExcludeKeys = excludeKeys
-            )
-            if (fresh.isNotEmpty() && accountState.value.currentId == uid) {
-                val cur = _personalFmSongs.value
-                val curKeys = cur.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
-                val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curKeys }
-                if (uniqueNew.isNotEmpty()) {
-                    val rawMerged = cur + uniqueNew
-                    val maxRetained = 120
-                    val dropCount = (rawMerged.size - maxRetained).coerceAtLeast(0)
-                    val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
-                    _personalFmSongs.value = merged
-                    if (dropCount > 0) {
-                        _personalFmIndex.value = (_personalFmIndex.value - dropCount).coerceIn(0, (merged.size - 1).coerceAtLeast(0))
+        synchronized(fmRefillLock) {
+            pendingFmRefillAppendedCallbacks.add(onAppended)
+            if (onFinished != null) {
+                pendingFmRefillFinishedCallbacks.add(onFinished)
+            }
+            if (activeFmRefillToken != 0L && fmRefillJob?.isActive == true) {
+                return
+            }
+            val launchToken = ++fmRefillSeq
+            activeFmRefillToken = launchToken
+            VipManager.music.seedSeenPersonalFmHashes(combinedPool.mapNotNull { it.hash.takeIf(String::isNotBlank) })
+            fmRefillJob = viewModelScope.launch(Dispatchers.IO) {
+                var appendedResult: List<Song> = emptyList()
+                try {
+                    val fresh = fetchPersonalizedFmBatch(
+                        userId = uid,
+                        modeCode = activePool,
+                        size = 20,
+                        extraExcludeKeys = excludeKeys,
+                        contextAnchorSong = contextAnchorSong
+                    )
+                    if (fresh.isNotEmpty() && accountState.value.currentId == uid) {
+                        val cur = _personalFmSongs.value
+                        val curAndQueueKeys = (cur + existingQueue)
+                            .map { PersonalTasteProfileRepository.normalizeSongKey(it) }
+                            .toHashSet()
+                        val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curAndQueueKeys }
+                        if (uniqueNew.isNotEmpty()) {
+                            val rawMerged = cur + uniqueNew
+                            val maxRetained = 120
+                            val dropCount = (rawMerged.size - maxRetained).coerceAtLeast(0)
+                            val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
+                            _personalFmSongs.value = merged
+                            if (dropCount > 0) {
+                                _personalFmIndex.value = (_personalFmIndex.value - dropCount).coerceIn(0, (merged.size - 1).coerceAtLeast(0))
+                            }
+                            VipManager.music.seedSeenPersonalFmHashes(uniqueNew.mapNotNull { it.hash.takeIf(String::isNotBlank) })
+                            VipManager.discoverCache.savePersonalFm(uid, merged)
+                            appendedResult = uniqueNew
+                        }
                     }
-                    VipManager.music.seedSeenPersonalFmHashes(uniqueNew.mapNotNull { it.hash.takeIf(String::isNotBlank) })
-                    VipManager.discoverCache.savePersonalFm(uid, merged)
-                    withContext(Dispatchers.Main) {
-                        onAppended(uniqueNew)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    appendedResult = emptyList()
+                } finally {
+                    val (appendedCallbacks, finishedCallbacks) = synchronized(fmRefillLock) {
+                        if (activeFmRefillToken == launchToken) {
+                            activeFmRefillToken = 0L
+                            val a = pendingFmRefillAppendedCallbacks.toList()
+                            val f = pendingFmRefillFinishedCallbacks.toList()
+                            pendingFmRefillAppendedCallbacks.clear()
+                            pendingFmRefillFinishedCallbacks.clear()
+                            a to f
+                        } else {
+                            emptyList<(List<Song>) -> Unit>() to emptyList<(List<Song>) -> Unit>()
+                        }
+                    }
+                    if (appendedCallbacks.isNotEmpty() || finishedCallbacks.isNotEmpty()) {
+                        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                            if (appendedResult.isNotEmpty()) {
+                                appendedCallbacks.forEach { cb -> runCatching { cb(appendedResult) } }
+                            }
+                            finishedCallbacks.forEach { cb -> runCatching { cb(appendedResult) } }
+                        }
                     }
                 }
+            }
+            if (fmRefillJob?.isCancelled == true && activeFmRefillToken == launchToken) {
+                activeFmRefillToken = 0L
             }
         }
     }
@@ -546,7 +628,10 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    fun skipToNextPersonalFm(onPlay: (Song, List<Song>) -> Unit) {
+    fun skipToNextPersonalFm(
+        autoAppendEnabled: Boolean = true,
+        onPlay: (Song, List<Song>) -> Unit
+    ) {
         val list = _personalFmSongs.value
         if (list.isEmpty()) {
             refreshPersonalFm { loaded ->
@@ -561,17 +646,23 @@ class HomeViewModel : ViewModel() {
         if (nextIdx < list.size) {
             _personalFmIndex.value = nextIdx
             onPlay(list[nextIdx], list)
-            if (list.size - 1 - nextIdx <= 3) {
-                refillMorePersonalFmSongs(existingQueue = list) { _ -> }
+            if (autoAppendEnabled && list.size - 1 - nextIdx <= 3) {
+                refillMorePersonalFmSongs(
+                    existingQueue = list,
+                    contextAnchorSong = list.lastOrNull()
+                )
             }
+        } else if (!autoAppendEnabled) {
+            _personalFmIndex.value = 0
+            onPlay(list.first(), list)
         } else {
             // 到达猜你喜欢队尾时改为去重增量追加而非整批覆写，保持 FM 队列血缘连续与去重池同步
             val uid = accountState.value.currentId
             val activePool = _fmSongPoolId.value
             val excludeKeys = list.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
             VipManager.music.seedSeenPersonalFmHashes(list.mapNotNull { it.hash.takeIf(String::isNotBlank) })
-            fmRefillJob?.cancel()
-            fmRefillJob = viewModelScope.launch(Dispatchers.IO) {
+            fmTailSkipJob?.cancel()
+            fmTailSkipJob = viewModelScope.launch(Dispatchers.IO) {
                 _personalFmRefreshing.value = true
                 var playTarget: Pair<Song, List<Song>>? = null
                 try {
@@ -579,7 +670,8 @@ class HomeViewModel : ViewModel() {
                         userId = uid,
                         modeCode = activePool,
                         size = 20,
-                        extraExcludeKeys = excludeKeys
+                        extraExcludeKeys = excludeKeys,
+                        contextAnchorSong = list.lastOrNull()
                     )
                     if (accountState.value.currentId == uid) {
                         val cur = _personalFmSongs.value

@@ -58,7 +58,9 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
     onSelectMode: (RecommendationMode) -> Unit,
     onChangeSongLangWeight: (SongLangTag, Int) -> Unit,
     onToggleStyleTag: (StylePrefTag) -> Unit,
-    onRemoveBlacklist: (BlacklistEntry) -> Unit
+    onRemoveBlacklist: (BlacklistEntry) -> Unit,
+    autoAppendEnabled: Boolean = true,
+    onSetAutoAppendEnabled: (Boolean) -> Unit = {}
 ) {
     val pref = prefState.preference
 
@@ -123,6 +125,18 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                 )
             }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+            )
+
+            SettingToggleRow(
+                title = "猜你喜欢播完自动续播",
+                subtitle = "在猜你喜欢队列即将播完时，自动按当前模式追加下一批 20 首新歌；关闭后仅在当前 20 首内循环",
+                checked = autoAppendEnabled,
+                onCheckedChange = onSetAutoAppendEnabled
+            )
         }
     }
 

@@ -135,7 +135,9 @@ enum class SettingsCategory(
 fun SettingsScreen(
     viewModel: MusicPlayerViewModel,
     onBackClick: () -> Unit,
-    onOpenViperEffect: () -> Unit = {}
+    onOpenViperEffect: () -> Unit = {},
+    initialCategory: SettingsCategory? = null,
+    returnDirectlyFromInitialCategory: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -176,7 +178,8 @@ fun SettingsScreen(
                 isBluetoothAudioConnected = st.isBluetoothAudioConnected,
                 autoPlayOnStartup = st.autoPlayOnStartup,
                 smoothPlayPauseFade = st.smoothPlayPauseFade,
-                motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled
+                motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled,
+                personalFmAutoAppendEnabled = st.personalFmAutoAppendEnabled
             )
         }.distinctUntilChanged()
     }.collectAsState(initial = viewModel.uiState.value.let { st ->
@@ -213,7 +216,8 @@ fun SettingsScreen(
             isBluetoothAudioConnected = st.isBluetoothAudioConnected,
             autoPlayOnStartup = st.autoPlayOnStartup,
             smoothPlayPauseFade = st.smoothPlayPauseFade,
-            motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled
+            motionOrientationPermissionEnabled = st.motionOrientationPermissionEnabled,
+            personalFmAutoAppendEnabled = st.personalFmAutoAppendEnabled
         )
     })
     val preferredQuality = uiState.preferredQuality
@@ -249,6 +253,7 @@ fun SettingsScreen(
     val autoPlayOnStartup = uiState.autoPlayOnStartup
     val smoothPlayPauseFade = uiState.smoothPlayPauseFade
     val motionOrientationPermissionEnabled = uiState.motionOrientationPermissionEnabled
+    val personalFmAutoAppendEnabled = uiState.personalFmAutoAppendEnabled
 
     val cacheSizeBytes by AudioCacheManager.cacheSizeBytes.collectAsState()
     val detailedCacheStats by AudioCacheManager.detailedStats.collectAsState()
@@ -309,7 +314,7 @@ fun SettingsScreen(
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val isMasterDetail = adaptiveInfo.useMasterDetailSettings
 
-    var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeCategoryName by rememberSaveable(initialCategory) { mutableStateOf(initialCategory?.name) }
     var showChangelogSubPage by rememberSaveable { mutableStateOf(false) }
     var showDownloadHistorySubPage by rememberSaveable { mutableStateOf(false) }
     var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -326,6 +331,11 @@ fun SettingsScreen(
         activeCategoryName?.let { name -> runCatching { SettingsCategory.valueOf(name) }.getOrNull() }
     }
     val effectiveMasterDetailCategory = activeCategory ?: SettingsCategory.APPEARANCE
+    val shouldReturnDirectlyOnBack = returnDirectlyFromInitialCategory &&
+        initialCategory != null &&
+        activeCategory == initialCategory &&
+        !showChangelogSubPage &&
+        !showDownloadHistorySubPage
 
     // 若权限管理中关闭了「音乐下载与歌词保存」，自动退出并隐藏「下载」设置项
     LaunchedEffect(permissionState.musicDownloadEnabled, activeCategory) {
@@ -335,13 +345,13 @@ fun SettingsScreen(
         }
     }
 
-    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（平板左右分栏模式下仅对三级子页拦截返回，且受全局浮层门控）
+    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（直达入口且未进入更深子页时不拦截，直接交由 NavHost 出栈回发现页；平板左右分栏模式下仅对三级子页拦截返回，且受全局浮层门控）
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(
         enabled = !isCoveredByGlobalOverlay && if (isMasterDetail) {
             showChangelogSubPage || showDownloadHistorySubPage
         } else {
-            activeCategory != null || showChangelogSubPage || showDownloadHistorySubPage
+            !shouldReturnDirectlyOnBack && (activeCategory != null || showChangelogSubPage || showDownloadHistorySubPage)
         }
     ) {
         when {
@@ -763,7 +773,9 @@ fun SettingsScreen(
                                         onSelectMode = recPrefController.onSelectMode,
                                         onChangeSongLangWeight = recPrefController.onChangeSongLangWeight,
                                         onToggleStyleTag = recPrefController.onToggleStyleTag,
-                                        onRemoveBlacklist = recPrefController.onRemoveBlacklist
+                                        onRemoveBlacklist = recPrefController.onRemoveBlacklist,
+                                        autoAppendEnabled = personalFmAutoAppendEnabled,
+                                        onSetAutoAppendEnabled = { viewModel.setPersonalFmAutoAppendEnabled(it) }
                                     )
                                 }
                             }
@@ -1854,6 +1866,7 @@ fun SettingsScreen(
                                                         when {
                                                             isChangelogPage -> showChangelogSubPage = false
                                                             isDownloadHistoryPage -> showDownloadHistorySubPage = false
+                                                            returnDirectlyFromInitialCategory && initialCategory != null && category == initialCategory -> onBackClick()
                                                             category != null -> activeCategoryName = null
                                                             else -> onBackClick()
                                                         }
@@ -1974,5 +1987,6 @@ private data class SettingsPlayerSlice(
     val isBluetoothAudioConnected: Boolean,
     val autoPlayOnStartup: Boolean,
     val smoothPlayPauseFade: Boolean,
-    val motionOrientationPermissionEnabled: Boolean
+    val motionOrientationPermissionEnabled: Boolean,
+    val personalFmAutoAppendEnabled: Boolean
 )

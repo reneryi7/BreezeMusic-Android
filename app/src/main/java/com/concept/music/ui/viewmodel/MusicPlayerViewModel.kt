@@ -38,9 +38,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 import kotlin.random.Random
 
 class MusicPlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -485,6 +488,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     internal var isPlayerSheetExpanded: Boolean = com.concept.music.BuildConfig.IS_CAR_FLAVOR
     internal var onPersonalFmQueueNeedsRefill: ((currentQueue: List<Song>) -> Unit)? = null
+    internal var onPersonalFmTailExhaustedRefill: ((currentQueue: List<Song>, onResult: (List<Song>) -> Unit) -> Unit)? = null
+    internal var personalFmTailRefillJob: Job? = null
     internal var lastPersonalFmRefillRequestAtMs: Long = 0L
     internal var queueReorderCommitJob: Job? = null
 
@@ -593,7 +598,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             persistPlaybackStateAsync()
             prefetchNextSong(list, safeIdx)
             if (isPersonalFm) {
-                maybeTriggerPersonalFmInfiniteRefill(list, safeIdx, true)
+                maybeTriggerPersonalFmInfiniteRefill(
+                    queue = list,
+                    currentIndex = safeIdx,
+                    isPersonalFm = true,
+                    forceAtTail = safeIdx >= list.lastIndex
+                )
             }
         }
 
@@ -776,6 +786,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         resolveJob?.cancel()
                         lyricJob?.cancel()
                         prefetchJob?.cancel()
+                        personalFmTailRefillJob?.cancel()
+                        personalFmTailRefillJob = null
                         startupAutoPlayJob?.cancel()
                         startupDeferredTasksJob?.cancel()
                         isPendingStartupAutoPlay = false
@@ -923,6 +935,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         resolveJob?.cancel()
         prefetchJob?.cancel()
+        personalFmTailRefillJob?.cancel()
+        personalFmTailRefillJob = null
         playPauseFadeJob?.cancel()
         isPausingWithFade = false
         lastClimaxSkipSongId = ""
@@ -993,7 +1007,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         startProgressUpdates()
         if (effectiveIsPersonalFm) {
-            maybeTriggerPersonalFmInfiniteRefill(list, index, true)
+            maybeTriggerPersonalFmInfiniteRefill(
+                queue = list,
+                currentIndex = index,
+                isPersonalFm = true,
+                forceAtTail = index >= list.lastIndex
+            )
         }
         if (!isStartupAutoResume) {
             loadLyric(song)
@@ -1553,7 +1572,105 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    internal fun tryHandlePersonalFmTailExhausted(onFallbackLoop: () -> Unit): Boolean {
+        val st = mutableState.value
+        val refillHandler = onPersonalFmTailExhaustedRefill ?: return false
+        val eligible = st.isPersonalFmQueue &&
+            st.personalFmAutoAppendEnabled &&
+            st.playMode == PlayMode.REPEAT_ALL &&
+            st.playlistQueue.isNotEmpty() &&
+            st.currentIndex >= st.playlistQueue.lastIndex
+        if (!eligible) return false
+        if (personalFmTailRefillJob?.isActive == true) return true
+
+        val queueSnapshot = st.playlistQueue
+        lastPersonalFmRefillRequestAtMs = System.currentTimeMillis()
+        val job = viewModelScope.launch {
+            val selfJob = coroutineContext[Job]
+            val moreSongs = try {
+                withTimeoutOrNull(6_000L) {
+                    suspendCancellableCoroutine<List<Song>> { cont ->
+                        val resumed = AtomicBoolean(false)
+                        val safeComplete: (List<Song>) -> Unit = { songs ->
+                            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resume(songs)
+                            }
+                        }
+                        try {
+                            refillHandler.invoke(queueSnapshot, safeComplete)
+                        } catch (_: Throwable) {
+                            safeComplete(emptyList())
+                        }
+                    }
+                }.orEmpty()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (personalFmTailRefillJob === selfJob) {
+                    personalFmTailRefillJob = null
+                }
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (personalFmTailRefillJob === selfJob) {
+                personalFmTailRefillJob = null
+            }
+
+            val latest = mutableState.value
+            if (!latest.isPersonalFmQueue || latest.playlistQueue.isEmpty()) {
+                return@launch
+            }
+            if (moreSongs.isNotEmpty() && latest.personalFmAutoAppendEnabled) {
+                appendPersonalFmQueueSongs(moreSongs)
+                val updatedState = mutableState.value
+                val updatedQueue = updatedState.playlistQueue
+                val currentSongId = updatedState.currentSong?.id
+                val firstNew = updatedQueue.firstOrNull { it.id == moreSongs.first().id && it.id != currentSongId }
+                    ?: moreSongs.firstNotNullOfOrNull { cand ->
+                        updatedQueue.firstOrNull { it.id == cand.id && it.id != currentSongId }
+                    }
+                    ?: updatedQueue.getOrNull(updatedState.currentIndex + 1)
+                if (firstNew != null && updatedState.isPersonalFmQueue) {
+                    playSong(
+                        song = firstNew,
+                        queue = updatedQueue,
+                        isPersonalFm = true,
+                        queueSourceKey = "personal_fm"
+                    )
+                    return@launch
+                }
+            }
+            onFallbackLoop()
+        }
+        if (job.isActive) {
+            personalFmTailRefillJob = job
+        }
+        return true
+    }
+
     fun skipToNext() {
+        val state = mutableState.value
+        val queue = state.playlistQueue
+        if (queue.isEmpty()) return
+
+        val atPersonalFmTail = state.isPersonalFmQueue &&
+            state.personalFmAutoAppendEnabled &&
+            state.playMode == PlayMode.REPEAT_ALL &&
+            state.currentIndex >= queue.lastIndex
+        if (atPersonalFmTail && tryHandlePersonalFmTailExhausted(onFallbackLoop = { skipToNextInternal(allowPrefetchedFastSwitch = false) })) {
+            return
+        }
+        if (atPersonalFmTail) {
+            maybeTriggerPersonalFmInfiniteRefill(
+                queue = queue,
+                currentIndex = state.currentIndex,
+                isPersonalFm = true,
+                forceAtTail = true
+            )
+        }
+        skipToNextInternal(allowPrefetchedFastSwitch = !atPersonalFmTail)
+    }
+
+    private fun skipToNextInternal(allowPrefetchedFastSwitch: Boolean) {
         val state = mutableState.value
         val queue = state.playlistQueue
         if (queue.isEmpty()) return
@@ -1566,7 +1683,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val player = activePlayer
         val nextMediaIndex = if (player != null) player.currentMediaItemIndex + 1 else -1
         val expectedMediaId = mediaId(expectedNextSong)
-        if (playerOverride == null &&
+        if (allowPrefetchedFastSwitch &&
+            playerOverride == null &&
             player != null &&
             state.playMode != PlayMode.REPEAT_ONE &&
             nextMediaIndex in 0 until player.mediaItemCount &&
@@ -1655,7 +1773,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     startNewPlaybackSegment(current, activePlayer?.currentMediaItem?.mediaId ?: mediaId(current), recordHistory = false)
                 }
             }
-            PlayMode.REPEAT_ALL, PlayMode.SHUFFLE -> {
+            PlayMode.REPEAT_ALL -> {
+                val st = mutableState.value
+                val atPersonalFmTail = st.isPersonalFmQueue &&
+                    st.personalFmAutoAppendEnabled &&
+                    st.playlistQueue.isNotEmpty() &&
+                    st.currentIndex >= st.playlistQueue.lastIndex
+                if (atPersonalFmTail && tryHandlePersonalFmTailExhausted(onFallbackLoop = { skipToNextInternal(allowPrefetchedFastSwitch = false) })) {
+                    return
+                }
+                skipToNext()
+            }
+            PlayMode.SHUFFLE -> {
                 skipToNext()
             }
         }
@@ -1986,6 +2115,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         commentsJob?.cancel()
         progressJob?.cancel()
         prefetchJob?.cancel()
+        personalFmTailRefillJob?.cancel()
+        personalFmTailRefillJob = null
         sleepTimerJob?.cancel()
         climaxFadeInJob?.cancel()
         playPauseFadeJob?.cancel()
@@ -2082,6 +2213,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setBluetoothLyricOffsetEnabled(enabled: Boolean) = setBluetoothLyricOffsetEnabledImpl(enabled)
     fun setBluetoothLyricOffsetMs(offsetMs: Long) = setBluetoothLyricOffsetMsImpl(offsetMs)
     fun setAutoPlayOnStartup(enabled: Boolean) = setAutoPlayOnStartupImpl(enabled)
+    fun setPersonalFmAutoAppendEnabled(enabled: Boolean) = setPersonalFmAutoAppendEnabledImpl(enabled)
     fun setPlaybackSpeed(speed: Float) = setPlaybackSpeedImpl(speed)
     fun setPlaybackPitch(pitch: Float) = setPlaybackPitchImpl(pitch)
     fun setLinkPitchToSpeed(linked: Boolean) = setLinkPitchToSpeedImpl(linked)

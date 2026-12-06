@@ -152,6 +152,7 @@ data class PlayerUiState(
     val isCarModeActive: Boolean = false,
     val carLyricOffsetMs: Long = -250L,
     val autoPlayOnStartup: Boolean = false,
+    val personalFmAutoAppendEnabled: Boolean = true,
     val commentTargetSong: Song? = null,
     val comments: List<SongComment> = emptyList(),
     val commentsLoading: Boolean = false,
