@@ -12,12 +12,15 @@ import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.kugou.updateUserListeningPreference
 import com.concept.music.data.model.BlacklistEntry
 import com.concept.music.data.model.Song
+import com.concept.music.util.AtomicFilePersistence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +42,35 @@ internal data class PersistedPreferenceRecord(
     val blacklistedSongs: List<BlacklistEntry> = emptyList(),
     val blacklistedSingers: List<BlacklistEntry> = emptyList(),
     val syncedFromCloudAtMs: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PersistedPreferenceRecord {
+        fun cleanIntMap(raw: Any?): Map<String, Int> {
+            val map = raw as? Map<*, *> ?: return emptyMap()
+            val out = LinkedHashMap<String, Int>(map.size)
+            for ((k, v) in map) {
+                val key = k as? String ?: continue
+                val num = (v as? Number)?.toInt() ?: continue
+                if (key.isNotBlank()) out[key] = num
+            }
+            return out
+        }
+        return PersistedPreferenceRecord(
+            version = version.coerceAtLeast(1),
+            modeCode = modeCode,
+            songLangWeights = cleanIntMap(songLangWeights as Any?),
+            enabledStyleIds = ((enabledStyleIds as Any?) as? Iterable<*>)?.filterIsInstance<String>() ?: emptyList(),
+            extraStyleEntries = cleanIntMap(extraStyleEntries as Any?),
+            langRaw = ((langRaw as Any?) as? String) ?: "",
+            gender = ((gender as Any?) as? String) ?: "",
+            age = ((age as Any?) as? String) ?: "",
+            inactiveSingers = ((inactiveSingers as Any?) as? Iterable<*>)?.filterIsInstance<String>() ?: emptyList(),
+            blacklistedSongs = ((blacklistedSongs as Any?) as? Iterable<*>)?.filterIsInstance<BlacklistEntry>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            blacklistedSingers = ((blacklistedSingers as Any?) as? Iterable<*>)?.filterIsInstance<BlacklistEntry>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            syncedFromCloudAtMs = syncedFromCloudAtMs
+        )
+    }
+}
 
 /**
  * 推荐偏好与内容屏蔽统一仓库（按账号 userId 隔离持久化 + 酷狗云端双向同步）：
@@ -63,6 +94,7 @@ open class RecommendationPreferenceRepository(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
+    private val recordLock = Any()
     private val memoryRecords = ConcurrentHashMap<String, PersistedPreferenceRecord>()
 
     private val _uiState = MutableStateFlow(RecommendationPreferenceUiState())
@@ -85,31 +117,39 @@ open class RecommendationPreferenceRepository(
         return File(dir, "$safe.json")
     }
 
-    @Synchronized
-    private fun loadRecord(userId: String?): PersistedPreferenceRecord {
+    private fun loadRecordLocked(userId: String?): PersistedPreferenceRecord {
         val key = userKey(userId)
         memoryRecords[key]?.let { return it }
-        val loaded = runCatching {
-            val f = fileFor(key)
-            if (f != null && f.exists()) {
-                KugouSigner.gson.fromJson(f.readText(Charsets.UTF_8), PersistedPreferenceRecord::class.java)
-                    ?: PersistedPreferenceRecord()
-            } else {
+        val f = fileFor(key)
+        val loaded = if (f != null && f.exists()) {
+            try {
+                val parsed = f.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, PersistedPreferenceRecord::class.java)
+                }?.sanitizeFromJson()
+                if (parsed == null) {
+                    AtomicFilePersistence.backupCorruptFileIfNeeded(f)
+                    PersistedPreferenceRecord()
+                } else {
+                    parsed
+                }
+            } catch (_: Throwable) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(f)
                 PersistedPreferenceRecord()
             }
-        }.getOrDefault(PersistedPreferenceRecord())
+        } else {
+            PersistedPreferenceRecord()
+        }
         memoryRecords[key] = loaded
         return loaded
     }
 
-    @Synchronized
-    private fun saveRecord(userId: String?, record: PersistedPreferenceRecord, isLoggedIn: Boolean? = null) {
+    private fun saveRecordLocked(userId: String?, record: PersistedPreferenceRecord, isLoggedIn: Boolean? = null) {
         val key = userKey(userId)
         memoryRecords[key] = record
         val json = KugouSigner.gson.toJson(record)
         persistJsonAsync(key, json)
-        if (activeUserId == userId || _uiState.value.userId == userId) {
-            publishState(userId, record, isLoggedIn = isLoggedIn ?: _uiState.value.isLoggedIn)
+        if (activeUserId == userId) {
+            publishStateLocked(userId, record, isLoggedIn = isLoggedIn ?: _uiState.value.isLoggedIn)
         }
     }
 
@@ -117,11 +157,8 @@ open class RecommendationPreferenceRepository(
         val f = fileFor(key) ?: return
         ioScope.launch {
             runCatching {
-                val tmp = File(f.parentFile, "${f.name}.tmp")
-                tmp.writeText(json, Charsets.UTF_8)
-                if (!tmp.renameTo(f)) {
-                    f.writeText(json, Charsets.UTF_8)
-                    runCatching { tmp.delete() }
+                AtomicFilePersistence.writeJsonAtomically(f) { writer ->
+                    writer.write(json)
                 }
             }
         }
@@ -140,7 +177,7 @@ open class RecommendationPreferenceRepository(
             syncedFromCloudAtMs = syncedFromCloudAtMs
         )
 
-    private fun publishState(
+    private fun publishStateLocked(
         userId: String?,
         record: PersistedPreferenceRecord,
         isLoggedIn: Boolean,
@@ -160,16 +197,16 @@ open class RecommendationPreferenceRepository(
     /**
      * 切换账号或冷启动时立即从本地磁盘水合偏好与黑名单（0ms 同步返回，无网络阻塞）
      */
-    @Synchronized
-    fun activateUser(userId: String?, isLoggedIn: Boolean): StructuredListeningPreference {
+    fun activateUser(userId: String?, isLoggedIn: Boolean): StructuredListeningPreference = synchronized(recordLock) {
         activeUserId = userId
-        val rec = loadRecord(userId)
-        publishState(userId, rec, isLoggedIn = isLoggedIn, isSyncing = false)
-        return rec.toStructured()
+        val rec = loadRecordLocked(userId)
+        publishStateLocked(userId, rec, isLoggedIn = isLoggedIn, isSyncing = false)
+        rec.toStructured()
     }
 
-    fun currentPreference(userId: String? = activeUserId): StructuredListeningPreference =
-        loadRecord(userId).toStructured()
+    fun currentPreference(userId: String? = activeUserId): StructuredListeningPreference = synchronized(recordLock) {
+        loadRecordLocked(userId).toStructured()
+    }
 
     /**
      * 从酷狗云端同步官方听歌偏好（mode / song_lang / style / inactive_singerlist）与内容黑名单（歌曲 + 歌手）。
@@ -180,22 +217,43 @@ open class RecommendationPreferenceRepository(
         musicRepo: MusicApiRepository
     ): Pair<Boolean, Boolean> {
         if (userId.isNullOrBlank()) return false to false
-        val beforeRec = loadRecord(userId)
-        if (activeUserId == userId) {
-            _uiState.value = _uiState.value.copy(isSyncing = true, isLoggedIn = true)
+        val accountCtx = musicRepo.accounts.context()
+        if (accountCtx == null || accountCtx.session.userId != userId) {
+            return false to false
+        }
+        fun isStillTargetAccount(): Boolean =
+            musicRepo.accounts.isCurrent(accountCtx) &&
+                (activeUserId == null || activeUserId == userId)
+
+        synchronized(recordLock) {
+            if (activeUserId == userId) {
+                _uiState.value = _uiState.value.copy(isSyncing = true, isLoggedIn = true)
+            }
         }
         return try {
             suspend fun fetchAllBlacklist(label: String): List<BlacklistEntry>? {
                 val pageSize = 500
                 val collected = mutableListOf<BlacklistEntry>()
                 val seenKeys = HashSet<String>()
-                var anyPageSucceeded = false
+                var completedNormally = false
                 for (page in 1..20) {
-                    val batch = suspendRunCatching {
-                        musicRepo.fetchContentBlacklist(label, page = page, pageSize = pageSize)
-                    }.getOrNull() ?: break
-                    anyPageSucceeded = true
-                    if (batch.isEmpty()) break
+                    currentCoroutineContext().ensureActive()
+                    if (!isStillTargetAccount()) return null
+                    val batchResult = suspendRunCatching {
+                        musicRepo.fetchContentBlacklist(
+                            label = label,
+                            page = page,
+                            pageSize = pageSize,
+                            expectedContext = accountCtx
+                        )
+                    }
+                    // 任一分页失败或异常中断即整体放弃覆写，绝不用前序截断分页覆写本地全量黑名单
+                    if (batchResult.isFailure) return null
+                    val batch = batchResult.getOrNull() ?: return null
+                    if (batch.isEmpty()) {
+                        completedNormally = true
+                        break
+                    }
                     var added = 0
                     for (entry in batch) {
                         if (seenKeys.add(entry.key)) {
@@ -203,47 +261,68 @@ open class RecommendationPreferenceRepository(
                             added++
                         }
                     }
-                    if (added == 0 || batch.size < pageSize) break
+                    if (added == 0 || batch.size < pageSize) {
+                        completedNormally = true
+                        break
+                    }
                 }
-                return if (anyPageSucceeded) collected else null
+                return if (completedNormally) collected else null
             }
 
             val (cloudPref, cloudSongs, cloudSingers) = coroutineScope {
-                val pDef = async { suspendRunCatching { musicRepo.fetchUserListeningPreference() }.getOrNull() }
+                val pDef = async {
+                    suspendRunCatching {
+                        musicRepo.fetchUserListeningPreference(expectedContext = accountCtx)
+                    }.getOrNull()
+                }
                 val sDef = async { fetchAllBlacklist("song") }
                 val aDef = async { fetchAllBlacklist("singer") }
                 Triple(pDef.await(), sDef.await(), aDef.await())
+            }
+            if (!isStillTargetAccount()) {
+                return false to false
             }
             if (cloudPref == null && cloudSongs == null && cloudSingers == null) {
                 return false to false
             }
             val parsedCloud = cloudPref?.let { StructuredListeningPreference.fromRaw(it) }
-            val mergedSongs = cloudSongs ?: beforeRec.blacklistedSongs
-            val mergedSingers = cloudSingers ?: beforeRec.blacklistedSingers
-            val nextRec = PersistedPreferenceRecord(
-                version = 1,
-                modeCode = parsedCloud?.mode?.code ?: beforeRec.modeCode,
-                songLangWeights = parsedCloud?.songLangWeights ?: beforeRec.songLangWeights,
-                enabledStyleIds = parsedCloud?.enabledStyleIds?.toList() ?: beforeRec.enabledStyleIds,
-                extraStyleEntries = parsedCloud?.extraStyleEntries ?: beforeRec.extraStyleEntries,
-                langRaw = parsedCloud?.langRaw ?: beforeRec.langRaw,
-                gender = parsedCloud?.gender ?: beforeRec.gender,
-                age = parsedCloud?.age ?: beforeRec.age,
-                inactiveSingers = parsedCloud?.inactiveSingers ?: beforeRec.inactiveSingers,
-                blacklistedSongs = mergedSongs,
-                blacklistedSingers = mergedSingers,
-                syncedFromCloudAtMs = System.currentTimeMillis()
-            )
-            val changed = nextRec.modeCode != beforeRec.modeCode ||
-                nextRec.songLangWeights != beforeRec.songLangWeights ||
-                nextRec.enabledStyleIds != beforeRec.enabledStyleIds ||
-                nextRec.blacklistedSongs.size != beforeRec.blacklistedSongs.size ||
-                nextRec.blacklistedSingers.size != beforeRec.blacklistedSingers.size
-            saveRecord(userId, nextRec, isLoggedIn = true)
-            true to changed
+            synchronized(recordLock) {
+                if (!isStillTargetAccount()) {
+                    return false to false
+                }
+                val beforeRec = loadRecordLocked(userId)
+                val mergedSongs = cloudSongs ?: beforeRec.blacklistedSongs
+                val mergedSingers = cloudSingers ?: beforeRec.blacklistedSingers
+                val nextRec = PersistedPreferenceRecord(
+                    version = 1,
+                    modeCode = parsedCloud?.mode?.code ?: beforeRec.modeCode,
+                    songLangWeights = parsedCloud?.songLangWeights ?: beforeRec.songLangWeights,
+                    enabledStyleIds = parsedCloud?.enabledStyleIds?.toList() ?: beforeRec.enabledStyleIds,
+                    extraStyleEntries = parsedCloud?.extraStyleEntries ?: beforeRec.extraStyleEntries,
+                    langRaw = parsedCloud?.langRaw ?: beforeRec.langRaw,
+                    gender = parsedCloud?.gender ?: beforeRec.gender,
+                    age = parsedCloud?.age ?: beforeRec.age,
+                    inactiveSingers = parsedCloud?.inactiveSingers ?: beforeRec.inactiveSingers,
+                    blacklistedSongs = mergedSongs,
+                    blacklistedSingers = mergedSingers,
+                    syncedFromCloudAtMs = System.currentTimeMillis()
+                )
+                val changed = nextRec.modeCode != beforeRec.modeCode ||
+                    nextRec.songLangWeights != beforeRec.songLangWeights ||
+                    nextRec.enabledStyleIds != beforeRec.enabledStyleIds ||
+                    nextRec.inactiveSingers != beforeRec.inactiveSingers ||
+                    nextRec.blacklistedSongs.map { it.key.lowercase(Locale.ROOT) }.toSet() !=
+                        beforeRec.blacklistedSongs.map { it.key.lowercase(Locale.ROOT) }.toSet() ||
+                    nextRec.blacklistedSingers.map { it.key }.toSet() !=
+                        beforeRec.blacklistedSingers.map { it.key }.toSet()
+                saveRecordLocked(userId, nextRec, isLoggedIn = true)
+                true to changed
+            }
         } finally {
-            if (activeUserId == userId) {
-                _uiState.value = _uiState.value.copy(isSyncing = false)
+            synchronized(recordLock) {
+                if (activeUserId == userId && _uiState.value.userId == userId) {
+                    _uiState.value = _uiState.value.copy(isSyncing = false)
+                }
             }
         }
     }
@@ -257,19 +336,28 @@ open class RecommendationPreferenceRepository(
         musicRepo: MusicApiRepository?,
         isLoggedIn: Boolean
     ): Boolean {
-        val prev = loadRecord(userId)
-        val updated = prev.copy(modeCode = mode.code)
-        saveRecord(userId, updated, isLoggedIn = isLoggedIn)
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
+        synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val updated = prev.copy(modeCode = mode.code)
+            saveRecordLocked(userId, updated, isLoggedIn = isLoggedIn)
+        }
         if (!isLoggedIn || musicRepo == null) return true
+        if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         val prefOk = suspendRunCatching {
-            musicRepo.updateUserListeningPreference(mode = mode.code)
+            musicRepo.updateUserListeningPreference(mode = mode.code, expectedContext = accountCtx)
         }.getOrDefault(false)
-        suspendRunCatching {
-            musicRepo.sendPersonalFmFeedback(
-                action = "change_song_pool",
-                song = null,
-                songPoolId = mode.code
-            )
+        if (musicRepo.accounts.isCurrent(accountCtx)) {
+            suspendRunCatching {
+                musicRepo.sendPersonalFmFeedback(
+                    action = "change_song_pool",
+                    song = null,
+                    songPoolId = mode.code,
+                    expectedContext = accountCtx
+                )
+            }
         }
         return prefOk
     }
@@ -284,19 +372,27 @@ open class RecommendationPreferenceRepository(
         musicRepo: MusicApiRepository?,
         isLoggedIn: Boolean
     ): PreferenceValidationResult {
-        val prev = loadRecord(userId)
-        val nextWeights = LinkedHashMap(prev.songLangWeights)
-        nextWeights[tag.code] = weight.coerceIn(0, 100)
-        val validation = StructuredListeningPreference.validateSongLangWeights(nextWeights)
-        if (!validation.valid) return validation
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
+        val updated: PersistedPreferenceRecord = synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val nextWeights = LinkedHashMap(prev.songLangWeights)
+            nextWeights[tag.code] = weight.coerceIn(0, 100)
+            val validation = StructuredListeningPreference.validateSongLangWeights(nextWeights)
+            if (!validation.valid) return validation
+            val nextRec = prev.copy(songLangWeights = nextWeights)
+            saveRecordLocked(userId, nextRec, isLoggedIn = isLoggedIn)
+            nextRec
+        }
 
-        val updated = prev.copy(songLangWeights = nextWeights)
-        saveRecord(userId, updated, isLoggedIn = isLoggedIn)
-
-        if (isLoggedIn && musicRepo != null) {
+        if (isLoggedIn && musicRepo != null && accountCtx != null && musicRepo.accounts.isCurrent(accountCtx)) {
             val payload = updated.toStructured().toSongLangJson()
             suspendRunCatching {
-                musicRepo.updateUserListeningPreference(songLangRaw = payload)
+                musicRepo.updateUserListeningPreference(
+                    songLangRaw = payload,
+                    expectedContext = accountCtx
+                )
             }
         }
         return PreferenceValidationResult(true)
@@ -311,28 +407,38 @@ open class RecommendationPreferenceRepository(
         musicRepo: MusicApiRepository?,
         isLoggedIn: Boolean
     ): Boolean {
-        val prev = loadRecord(userId)
-        val nextEnabled = prev.enabledStyleIds.toMutableSet()
-        if (styleTag.id in nextEnabled) {
-            nextEnabled.remove(styleTag.id)
-        } else {
-            nextEnabled.add(styleTag.id)
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
+        val updated: PersistedPreferenceRecord = synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val nextEnabled = prev.enabledStyleIds.toMutableSet()
+            if (styleTag.id in nextEnabled) {
+                nextEnabled.remove(styleTag.id)
+            } else {
+                nextEnabled.add(styleTag.id)
+            }
+            val nextExtra = LinkedHashMap(prev.extraStyleEntries)
+            if (styleTag.id in nextEnabled) {
+                nextExtra[styleTag.id] = 100
+            } else {
+                nextExtra.remove(styleTag.id)
+            }
+            val nextRec = prev.copy(
+                enabledStyleIds = nextEnabled.toList(),
+                extraStyleEntries = nextExtra
+            )
+            saveRecordLocked(userId, nextRec, isLoggedIn = isLoggedIn)
+            nextRec
         }
-        val nextExtra = LinkedHashMap(prev.extraStyleEntries)
-        if (styleTag.id in nextEnabled) {
-            nextExtra[styleTag.id] = 100
-        } else {
-            nextExtra.remove(styleTag.id)
-        }
-        val updated = prev.copy(
-            enabledStyleIds = nextEnabled.toList(),
-            extraStyleEntries = nextExtra
-        )
-        saveRecord(userId, updated, isLoggedIn = isLoggedIn)
         if (!isLoggedIn || musicRepo == null) return true
+        if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         val stylePayload = updated.toStructured().toStyleJson()
         return suspendRunCatching {
-            musicRepo.updateUserListeningPreference(styleRaw = stylePayload)
+            musicRepo.updateUserListeningPreference(
+                styleRaw = stylePayload,
+                expectedContext = accountCtx
+            )
         }.getOrDefault(false)
     }
 
@@ -348,6 +454,9 @@ open class RecommendationPreferenceRepository(
     ): Boolean {
         val songKey = song.hash.ifBlank { song.mixSongId }.trim().lowercase(Locale.ROOT)
         if (songKey.isBlank()) return false
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
         val entry = BlacklistEntry(
             key = songKey,
             name = "${song.artist} - ${song.title}",
@@ -355,12 +464,17 @@ open class RecommendationPreferenceRepository(
             mixSongId = song.mixSongId,
             addedAtSec = System.currentTimeMillis() / 1000L
         )
-        val prev = loadRecord(userId)
-        val merged = (listOf(entry) + prev.blacklistedSongs).distinctBy { it.key.lowercase(Locale.ROOT) }
-        saveRecord(userId, prev.copy(blacklistedSongs = merged), isLoggedIn = isLoggedIn)
-        LocalBlacklistFilter.addSong(song)
+        synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val merged = (listOf(entry) + prev.blacklistedSongs).distinctBy { it.key.lowercase(Locale.ROOT) }
+            saveRecordLocked(userId, prev.copy(blacklistedSongs = merged), isLoggedIn = isLoggedIn)
+            if (activeUserId == userId) {
+                LocalBlacklistFilter.addSong(song)
+            }
+        }
 
         if (!isLoggedIn || musicRepo == null) return true
+        if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         return suspendRunCatching {
             musicRepo.editContentBlacklist(
                 label = "song",
@@ -368,7 +482,8 @@ open class RecommendationPreferenceRepository(
                 name = entry.name,
                 mixSongId = song.mixSongId,
                 isDelete = false,
-                moduleId = moduleId
+                moduleId = moduleId,
+                expectedContext = accountCtx
             )
         }.getOrDefault(false)
     }
@@ -388,6 +503,9 @@ open class RecommendationPreferenceRepository(
         val primaryName = artistName.split("、", "/", ",", "&").firstOrNull()?.trim().orEmpty().ifBlank { artistName.trim() }
         val cleanKey = artistId.trim().takeIf { it.isNotBlank() && it != "0" } ?: primaryName
         if (cleanKey.isBlank()) return false
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
 
         val entry = BlacklistEntry(
             key = cleanKey,
@@ -395,41 +513,52 @@ open class RecommendationPreferenceRepository(
             label = "singer",
             addedAtSec = System.currentTimeMillis() / 1000L
         )
-        val prev = loadRecord(userId)
-        val mergedSingers = (listOf(entry) + prev.blacklistedSingers).distinctBy { it.key }
-        val mergedInactive = (prev.inactiveSingers + listOfNotNull(primaryName.takeIf { it.isNotBlank() }))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-        val updated = prev.copy(
-            blacklistedSingers = mergedSingers,
-            inactiveSingers = mergedInactive
-        )
-        saveRecord(userId, updated, isLoggedIn = isLoggedIn)
-        LocalBlacklistFilter.addArtist(artistId = cleanKey, artistName = primaryName)
+        val updated: PersistedPreferenceRecord = synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val mergedSingers = (listOf(entry) + prev.blacklistedSingers).distinctBy { it.key }
+            val mergedInactive = (prev.inactiveSingers + listOfNotNull(primaryName.takeIf { it.isNotBlank() }))
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val nextRec = prev.copy(
+                blacklistedSingers = mergedSingers,
+                inactiveSingers = mergedInactive
+            )
+            saveRecordLocked(userId, nextRec, isLoggedIn = isLoggedIn)
+            if (activeUserId == userId) {
+                LocalBlacklistFilter.addArtist(artistId = cleanKey, artistName = primaryName)
+            }
+            nextRec
+        }
 
         if (!isLoggedIn || musicRepo == null) return true
+        if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         val ok = suspendRunCatching {
             musicRepo.editContentBlacklist(
                 label = "singer",
                 key = cleanKey,
                 name = entry.name,
                 isDelete = false,
-                moduleId = moduleId
+                moduleId = moduleId,
+                expectedContext = accountCtx
             )
         }.getOrDefault(false)
         // 追加合并已有 inactive_singerlist，不再覆盖历史数据
-        suspendRunCatching {
-            musicRepo.updateUserListeningPreference(
-                inactiveSingerList = updated.toStructured().toInactiveSingerListString()
-            )
+        if (musicRepo.accounts.isCurrent(accountCtx)) {
+            suspendRunCatching {
+                musicRepo.updateUserListeningPreference(
+                    inactiveSingerList = updated.toStructured().toInactiveSingerListString(),
+                    expectedContext = accountCtx
+                )
+            }
         }
-        if (sampleSong != null) {
+        if (sampleSong != null && musicRepo.accounts.isCurrent(accountCtx)) {
             suspendRunCatching {
                 musicRepo.sendPersonalFmFeedback(
                     action = "black_singer",
                     song = sampleSong,
-                    songPoolId = updated.modeCode
+                    songPoolId = updated.modeCode,
+                    expectedContext = accountCtx
                 )
             }
         }
@@ -447,26 +576,31 @@ open class RecommendationPreferenceRepository(
         isLoggedIn: Boolean,
         moduleId: Int = 474
     ): Boolean {
-        val prev = loadRecord(userId)
-        val updated = if (entry.label == "singer") {
-            LocalBlacklistFilter.removeArtistEntry(entry)
-            val nextSingers = prev.blacklistedSingers.filterNot {
-                it.key == entry.key || it.name.equals(entry.name, ignoreCase = true)
+        val accountCtx = if (isLoggedIn && musicRepo != null) {
+            musicRepo.accounts.context()?.takeIf { userId.isNullOrBlank() || it.session.userId == userId }
+        } else null
+        val updated: PersistedPreferenceRecord = synchronized(recordLock) {
+            val prev = loadRecordLocked(userId)
+            val nextRec = if (entry.label == "singer") {
+                val nextSingers = prev.blacklistedSingers.filterNot {
+                    it.key == entry.key || it.name.equals(entry.name, ignoreCase = true)
+                }
+                val nextInactive = prev.inactiveSingers.filterNot {
+                    it.equals(entry.name, ignoreCase = true) || it.equals(entry.key, ignoreCase = true)
+                }
+                prev.copy(blacklistedSingers = nextSingers, inactiveSingers = nextInactive)
+            } else {
+                val nextSongs = prev.blacklistedSongs.filterNot {
+                    it.key.equals(entry.key, ignoreCase = true)
+                }
+                prev.copy(blacklistedSongs = nextSongs)
             }
-            val nextInactive = prev.inactiveSingers.filterNot {
-                it.equals(entry.name, ignoreCase = true) || it.equals(entry.key, ignoreCase = true)
-            }
-            prev.copy(blacklistedSingers = nextSingers, inactiveSingers = nextInactive)
-        } else {
-            LocalBlacklistFilter.removeSongEntry(entry)
-            val nextSongs = prev.blacklistedSongs.filterNot {
-                it.key.equals(entry.key, ignoreCase = true)
-            }
-            prev.copy(blacklistedSongs = nextSongs)
+            saveRecordLocked(userId, nextRec, isLoggedIn = isLoggedIn)
+            nextRec
         }
-        saveRecord(userId, updated, isLoggedIn = isLoggedIn)
 
         if (!isLoggedIn || musicRepo == null) return true
+        if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         val ok = suspendRunCatching {
             musicRepo.editContentBlacklist(
                 label = entry.label,
@@ -474,22 +608,26 @@ open class RecommendationPreferenceRepository(
                 name = entry.name,
                 mixSongId = entry.mixSongId,
                 isDelete = true,
-                moduleId = moduleId
+                moduleId = moduleId,
+                expectedContext = accountCtx
             )
         }.getOrDefault(false)
 
+        if (!musicRepo.accounts.isCurrent(accountCtx)) return ok
         if (entry.label == "singer") {
             suspendRunCatching {
                 musicRepo.updateUserListeningPreference(
-                    inactiveSingerList = updated.toStructured().toInactiveSingerListString()
+                    inactiveSingerList = updated.toStructured().toInactiveSingerListString(),
+                    expectedContext = accountCtx
                 )
             }
-            if (sampleSong != null) {
+            if (sampleSong != null && musicRepo.accounts.isCurrent(accountCtx)) {
                 suspendRunCatching {
                     musicRepo.sendPersonalFmFeedback(
                         action = "cancel_black_singer",
                         song = sampleSong,
-                        songPoolId = updated.modeCode
+                        songPoolId = updated.modeCode,
+                        expectedContext = accountCtx
                     )
                 }
             }
@@ -498,7 +636,8 @@ open class RecommendationPreferenceRepository(
                 musicRepo.sendPersonalFmFeedback(
                     action = "cancel_garbage",
                     song = sampleSong,
-                    songPoolId = updated.modeCode
+                    songPoolId = updated.modeCode,
+                    expectedContext = accountCtx
                 )
             }
         }

@@ -15,7 +15,22 @@ data class RankItem(
     val rankType: Int = 1,
     val category: String = "官方热榜",
     val totalSongs: Int = 100
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): RankItem {
+        val rawPreview = (topSongsPreview as Any?) as? Iterable<*>
+        return RankItem(
+            rankId = rankId,
+            rankName = ((rankName as Any?) as? String) ?: "",
+            coverUrl = ((coverUrl as Any?) as? String) ?: "",
+            updateFrequency = ((updateFrequency as Any?) as? String) ?: "每日更新",
+            topSongsPreview = rawPreview?.filterIsInstance<String>() ?: emptyList(),
+            rankType = rankType,
+            category = ((category as Any?) as? String) ?: "官方热榜",
+            totalSongs = totalSongs
+        )
+    }
+}
 
 /**
  * 酷狗官方电台频道模型
@@ -31,6 +46,17 @@ data class FmChannel(
     val listenerCountText: String = "2.6w 人正在听"
 ) {
     val description: String get() = desc
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): FmChannel = FmChannel(
+        id = ((id as Any?) as? String) ?: "",
+        name = ((name as Any?) as? String) ?: "",
+        coverUrl = ((coverUrl as Any?) as? String) ?: "",
+        desc = ((desc as Any?) as? String) ?: "",
+        category = ((category as Any?) as? String) ?: "推荐电台",
+        fmType = fmType,
+        listenerCountText = ((listenerCountText as Any?) as? String) ?: "2.6w 人正在听"
+    )
 }
 
 /**

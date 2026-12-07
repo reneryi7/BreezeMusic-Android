@@ -303,14 +303,31 @@ internal object FileAndImageSecurityGuards {
         return null
     }
 
+    private fun decodeImageBoundsViaBitmapFactory(bytes: ByteArray): Pair<Int, Int>? {
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                boundsOpts.outWidth to boundsOpts.outHeight
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     fun isSafeImagePayload(
         bytes: ByteArray,
         maxBytes: Int = SecurityGuards.MAX_COVER_IMAGE_BYTES,
         maxDimensionPx: Int = SecurityGuards.MAX_IMAGE_DIMENSION_PX,
         maxTotalPixels: Long = SecurityGuards.MAX_IMAGE_TOTAL_PIXELS
     ): Boolean {
+        if (maxBytes <= 0 || maxDimensionPx <= 0 || maxTotalPixels <= 0L) return false
         if (bytes.isEmpty() || bytes.size > maxBytes) return false
-        val dims = peekImageDimensions(bytes) ?: return true
+        // Fail-Closed：快速头解析器无法识别格式（如 HEIF/AVIF/畸形或未知二进制）时，
+        // 回退至 BitmapFactory.inJustDecodeBounds 验证尺寸；仍无法解析出正维度时严格返回 false。
+        val dims = peekImageDimensions(bytes) ?: decodeImageBoundsViaBitmapFactory(bytes) ?: return false
         val (w, h) = dims
         if (w <= 0 || h <= 0) return false
         if (w > maxDimensionPx || h > maxDimensionPx) return false
@@ -325,8 +342,11 @@ internal object FileAndImageSecurityGuards {
         hardMaxDimensionPx: Int = SecurityGuards.MAX_IMAGE_DIMENSION_PX,
         hardMaxTotalPixels: Long = SecurityGuards.MAX_IMAGE_TOTAL_PIXELS
     ): Bitmap? {
-        if (bytes.isEmpty() || bytes.size > maxBytes) return null
-        val hardMaxEdge = hardMaxDimensionPx.coerceAtLeast(1).toLong() * 2L
+        if (maxBytes <= 0 || bytes.isEmpty() || bytes.size > maxBytes) return null
+        val safeTargetMaxDimensionPx = targetMaxDimensionPx.coerceAtLeast(1)
+        val safeHardMaxDimensionPx = hardMaxDimensionPx.coerceAtLeast(1)
+        val safeHardMaxTotalPixels = hardMaxTotalPixels.coerceAtLeast(1L)
+        val hardMaxEdge = safeHardMaxDimensionPx.toLong() * 2L
         val headerDims = peekImageDimensions(bytes)
         if (headerDims != null) {
             val (hw, hh) = headerDims
@@ -335,26 +355,25 @@ internal object FileAndImageSecurityGuards {
             }
         }
 
-        val boundsOpts = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-        val width = if (boundsOpts.outWidth > 0) boundsOpts.outWidth else headerDims?.first ?: 0
-        val height = if (boundsOpts.outHeight > 0) boundsOpts.outHeight else headerDims?.second ?: 0
+        val factoryDims = decodeImageBoundsViaBitmapFactory(bytes)
+        val width = factoryDims?.first ?: headerDims?.first ?: 0
+        val height = factoryDims?.second ?: headerDims?.second ?: 0
         if (width <= 0 || height <= 0) return null
         if (width.toLong() > hardMaxEdge || height.toLong() > hardMaxEdge) return null
 
         var sampleSize = 1
-        while ((width / sampleSize) > targetMaxDimensionPx ||
-            (height / sampleSize) > targetMaxDimensionPx ||
-            ((width.toLong() / sampleSize) * (height.toLong() / sampleSize)) > hardMaxTotalPixels
+        while (sampleSize > 0 && sampleSize < (1 shl 30) && (
+                (width / sampleSize) > safeTargetMaxDimensionPx ||
+                (height / sampleSize) > safeTargetMaxDimensionPx ||
+                ((width.toLong() / sampleSize) * (height.toLong() / sampleSize)) > safeHardMaxTotalPixels
+            )
         ) {
             sampleSize *= 2
         }
 
         val decodeOpts = BitmapFactory.Options().apply {
             inJustDecodeBounds = false
-            inSampleSize = sampleSize
+            inSampleSize = sampleSize.coerceAtLeast(1)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return runCatching {

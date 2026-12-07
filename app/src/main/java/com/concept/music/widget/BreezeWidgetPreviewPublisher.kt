@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.widget.RemoteViews
+import java.lang.reflect.Method
 
 /**
  * Android 15+ (API 35/36) 系统组件选择器动态预览推送器（Generated Previews）：
@@ -22,6 +23,18 @@ internal object BreezeWidgetPreviewPublisher {
     private const val KEY_LAST_SIGNATURE_PREFIX = "last_sig_"
     private const val KEY_LAST_PUSH_MS_PREFIX = "last_push_ms_"
 
+    private val setWidgetPreviewMethod: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (!isSupportedOnDevice()) return@lazy null
+        runCatching {
+            AppWidgetManager::class.java.getMethod(
+                "setWidgetPreview",
+                ComponentName::class.java,
+                Int::class.javaPrimitiveType,
+                RemoteViews::class.java
+            )
+        }.getOrNull()
+    }
+
     fun isSupportedOnDevice(): Boolean = Build.VERSION.SDK_INT >= 35
 
     fun publishIfEligible(
@@ -36,14 +49,7 @@ internal object BreezeWidgetPreviewPublisher {
         if (!isSupportedOnDevice()) return 0
         val appCtx = context.applicationContext
         val manager = runCatching { AppWidgetManager.getInstance(appCtx) }.getOrNull() ?: return 0
-        val setPreviewMethod = runCatching {
-            AppWidgetManager::class.java.getMethod(
-                "setWidgetPreview",
-                ComponentName::class.java,
-                Int::class.javaPrimitiveType,
-                RemoteViews::class.java
-            )
-        }.getOrNull() ?: return 0
+        val setPreviewMethod = setWidgetPreviewMethod ?: return 0
 
         val sp = runCatching { appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
         val nowMs = System.currentTimeMillis()
@@ -104,7 +110,8 @@ internal object BreezeWidgetPreviewPublisher {
                     artwork = artwork,
                     widgetOptions = null,
                     stageLyricSlotIndex = 0,
-                    maxBgEdgeOverridePx = 180
+                    maxBgEdgeOverridePx = 180,
+                    forSystemPreview = true
                 )
             }.getOrNull() ?: return@forEach
 

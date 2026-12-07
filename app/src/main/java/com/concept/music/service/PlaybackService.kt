@@ -1,8 +1,10 @@
 package com.concept.music.service
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -13,6 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
@@ -38,6 +42,7 @@ import com.concept.music.MainActivity
 import com.concept.music.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +52,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * AndroidX Media3 官方后台播放与车载媒体树服务 (`MediaLibraryService`)
@@ -60,14 +66,25 @@ class PlaybackService : MediaLibraryService() {
     private var carForwardingPlayer: CarLyricForwardingPlayer? = null
     private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val serviceIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    private val audioDeviceSerialDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val audioDeviceEventSeq = AtomicLong(0L)
     private var audioManager: AudioManager? = null
     private var duckFocusRequest: AudioFocusRequest? = null
     private var duckReleaseHoldRunnable: Runnable? = null
     private var hasActiveDuckFocus: Boolean = false
+    private var pausedForTransientDuckFocusLoss: Boolean = false
+    private var isInternalTransientFocusPause: Boolean = false
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var bgAutoAdvanceRunnable: Runnable? = null
     private var carNetworkRetryRunnable: Runnable? = null
+    private var carBootResumeRunnable: Runnable? = null
+    private var fgsBootstrapTimeoutRunnable: Runnable? = null
+    private var isForegroundNotificationActive: Boolean = false
     private var carNetworkRetryCount: Int = 0
+    private var bgRecoveryAttemptedMediaId: String? = null
+    private var bgRecoveryAttemptCount: Int = 0
+    private var bgConsecutiveErrorSkips: Int = 0
     private var initialDeviceEnumerationDone: Boolean = false
     @Volatile
     private var isScreenInteractive: Boolean = true
@@ -85,11 +102,24 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun pausePlayerForTransientFocusLoss() {
+        val p = player ?: return
+        isInternalTransientFocusPause = true
+        try {
+            if (p.isPlaying || p.playWhenReady) {
+                p.pause()
+            }
+        } finally {
+            isInternalTransientFocusPause = false
+        }
+    }
+
     private val duckAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
         duckReleaseHoldRunnable = null
         if (currentAudioFocusMode != AudioFocusMode.DUCK) {
             audioFocusDuckGain = 1.0f
+            pausedForTransientDuckFocusLoss = false
             return@OnAudioFocusChangeListener
         }
         val carState = CarSessionManager.state.value
@@ -99,13 +129,22 @@ class PlaybackService : MediaLibraryService() {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 // 永久失去焦点（如用户主动切到其他音乐/视频播放器）：平滑暂停并复位音量增益，避免卡死 30% 音量
+                pausedForTransientDuckFocusLoss = false
                 audioFocusDuckGain = 1.0f
                 player?.pause()
                 abandonDuckAudioFocusRequest()
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // 来电/微信语音/语音对话等排他性瞬时中断：必须暂停播放并记录待恢复标记，获焦后按需恢复
+                val p = player
+                if (p != null && (p.isPlaying || p.playWhenReady)) {
+                    pausedForTransientDuckFocusLoss = true
+                    pausePlayerForTransientFocusLoss()
+                }
+                audioFocusDuckGain = 1.0f
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // 临时闪避（导航/语音/短通知）：车载模式支持自定义压低比例与频段避让，日常模式默认 30%
+                // 可闪避瞬时提示（导航播报/短通知）：车载模式支持自定义压低比例与频段避让，日常模式默认 30%
                 audioFocusDuckGain = if (useCarSmartDuck) {
                     carState.navDuckingTargetGain.coerceIn(0.15f, 0.50f)
                 } else {
@@ -113,7 +152,17 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                if (useCarSmartDuck) {
+                hasActiveDuckFocus = true
+                val shouldResume = pausedForTransientDuckFocusLoss
+                pausedForTransientDuckFocusLoss = false
+                if (shouldResume) {
+                    audioFocusDuckGain = 1.0f
+                    player?.let { p ->
+                        if (!p.isPlaying && p.mediaItemCount > 0) {
+                            runCatching { p.play() }
+                        }
+                    }
+                } else if (useCarSmartDuck) {
                     // 车载智能防呼吸保持期（350ms Hold）：连续两段导航语音播报停顿间保持平滑压低，消除音量忽大忽小抽搐
                     val holdRunnable = Runnable {
                         duckReleaseHoldRunnable = null
@@ -171,7 +220,10 @@ class PlaybackService : MediaLibraryService() {
             ServiceSleepTimerController.startServiceSleepTimer(minutes, stopAfterCurrentSong) { activeServiceInstance?.player }
 
         fun updateSleepStopAfterCurrentSongPref(stopAfter: Boolean) =
-            ServiceSleepTimerController.updateSleepStopAfterCurrentSongPref(stopAfter)
+            ServiceSleepTimerController.updateSleepStopAfterCurrentSongPref(stopAfter) { activeServiceInstance?.player }
+
+        fun clearPendingTrackEndStop() =
+            ServiceSleepTimerController.clearPendingTrackEndStop { activeServiceInstance?.player }
 
         fun cancelServiceSleepTimer() =
             ServiceSleepTimerController.cancelServiceSleepTimer { activeServiceInstance?.player }
@@ -184,8 +236,12 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC"
         const val ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK = "com.concept.music.action.TOGGLE_DESKTOP_LYRIC_LOCK"
         const val ACTION_CAR_BOOT_AUTO_RESUME = "com.concept.music.action.CAR_BOOT_AUTO_RESUME"
+        const val EXTRA_STARTED_AS_FGS = "com.concept.music.extra.STARTED_AS_FGS"
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "breeze_media_playback_channel"
         const val MEDIA_NOTIFICATION_ID = 1001
+        private const val FGS_BOOTSTRAP_IDLE_TIMEOUT_MS = 4_000L
+
+        internal fun activePlayerOrNull(): Player? = activeServiceInstance?.player
 
         /**
          * 动态同步「息屏唤醒锁与 VIP 自动守护」开关至正在运行的 ExoPlayer WakeMode。
@@ -766,14 +822,32 @@ class PlaybackService : MediaLibraryService() {
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
+                .setAcceptsDelayedFocusGain(true)
                 .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(duckAudioFocusChangeListener, mainHandler ?: Handler(Looper.getMainLooper()))
                 .build()
                 .also { duckFocusRequest = it }
             runCatching { am.requestAudioFocus(req) }
                 .onSuccess { res ->
-                    if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                        hasActiveDuckFocus = true
+                    when (res) {
+                        AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                            hasActiveDuckFocus = true
+                            pausedForTransientDuckFocusLoss = false
+                        }
+                        AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                            // 来电通话中延迟授焦：立即暂停并等待 AUDIOFOCUS_GAIN 回调，绝不无视来电继续出声
+                            hasActiveDuckFocus = false
+                            pausedForTransientDuckFocusLoss = true
+                            audioFocusDuckGain = 1.0f
+                            pausePlayerForTransientFocusLoss()
+                        }
+                        else -> {
+                            // AUDIOFOCUS_REQUEST_FAILED：拒绝授焦时暂停，避免无视通话强行出声
+                            hasActiveDuckFocus = false
+                            pausedForTransientDuckFocusLoss = false
+                            audioFocusDuckGain = 1.0f
+                            player?.pause()
+                        }
                     }
                 }
         }
@@ -783,6 +857,7 @@ class PlaybackService : MediaLibraryService() {
         duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
         duckReleaseHoldRunnable = null
         hasActiveDuckFocus = false
+        pausedForTransientDuckFocusLoss = false
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             duckFocusRequest?.let { req ->
@@ -822,18 +897,26 @@ class PlaybackService : MediaLibraryService() {
                 initialDeviceEnumerationDone = true
                 val fallbackBtConnected = connectedBluetoothIds.isNotEmpty()
                 val newlyAddedCarSink = newlyAddedBluetooth || newlyAddedCarBus
-                serviceIoScope.launch {
+                val eventSeq = audioDeviceEventSeq.incrementAndGet()
+                serviceIoScope.launch(audioDeviceSerialDispatcher) {
+                    if (!newlyAddedWired && !newlyAddedBluetooth && !newlyAddedCarBus &&
+                        eventSeq != audioDeviceEventSeq.get()
+                    ) {
+                        return@launch
+                    }
                     val btConnectedNow = resolveActiveBluetoothAudioOutput(am, fallbackBtConnected)
-                    if (isBluetoothAudioOutputConnected != btConnectedNow) {
+                    if (eventSeq == audioDeviceEventSeq.get() && isBluetoothAudioOutputConnected != btConnectedNow) {
                         isBluetoothAudioOutputConnected = btConnectedNow
                         onBluetoothConnectionChanged?.invoke(btConnectedNow)
                         SystemLyricBridge.refreshBackgroundEffectiveOffset(appCtx)
                     }
-                    CarSessionManager.reevaluateActiveConnections(
-                        context = appCtx,
-                        newlyAddedBluetooth = newlyAddedCarSink,
-                        isInitialBoot = false
-                    )
+                    if (eventSeq == audioDeviceEventSeq.get() || newlyAddedCarSink) {
+                        CarSessionManager.reevaluateActiveConnections(
+                            context = appCtx,
+                            newlyAddedBluetooth = newlyAddedCarSink,
+                            isInitialBoot = false
+                        )
+                    }
                     // 若新增蓝牙/车机总线设备已归属车机响应链路，严格交由车载专属自动续播开关 (`autoPlayOnCarConnect`) 独立控制
                     val handledByCarPolicy = newlyAddedCarSink &&
                         CarSessionManager.state.value.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH
@@ -862,8 +945,11 @@ class PlaybackService : MediaLibraryService() {
                     connectedCarBusIds.remove(dev.id)
                 }
                 val fallbackBtConnected = connectedBluetoothIds.isNotEmpty()
-                serviceIoScope.launch {
+                val eventSeq = audioDeviceEventSeq.incrementAndGet()
+                serviceIoScope.launch(audioDeviceSerialDispatcher) {
+                    if (eventSeq != audioDeviceEventSeq.get()) return@launch
                     val btConnectedNow = resolveActiveBluetoothAudioOutput(am, fallbackBtConnected)
+                    if (eventSeq != audioDeviceEventSeq.get()) return@launch
                     if (isBluetoothAudioOutputConnected != btConnectedNow) {
                         isBluetoothAudioOutputConnected = btConnectedNow
                         onBluetoothConnectionChanged?.invoke(btConnectedNow)
@@ -883,8 +969,9 @@ class PlaybackService : MediaLibraryService() {
         }
         audioDeviceCallback = callback
 
-        // 将冷启动初始音频设备枚举（Binder IPC）移出主线程，拿到初始快照后再切回主线程注册监听，消除冷启动主线程卡顿
-        serviceIoScope.launch {
+        // 将冷启动初始音频设备枚举（Binder IPC）移出主线程并走单线程串行执行器，拿到初始快照后再切回主线程注册监听
+        val initSeq = audioDeviceEventSeq.incrementAndGet()
+        serviceIoScope.launch(audioDeviceSerialDispatcher) {
             val initWired = LinkedHashSet<Int>()
             val initBt = LinkedHashSet<Int>()
             val initCarBus = LinkedHashSet<Int>()
@@ -901,14 +988,16 @@ class PlaybackService : MediaLibraryService() {
             }
             withContext(Dispatchers.Main.immediate) {
                 if (activeServiceInstance !== this@PlaybackService || player == null) return@withContext
-                connectedWiredIds.clear()
-                connectedWiredIds.addAll(initWired)
-                connectedBluetoothIds.clear()
-                connectedBluetoothIds.addAll(initBt)
-                connectedCarBusIds.clear()
-                connectedCarBusIds.addAll(initCarBus)
-                isBluetoothAudioOutputConnected = btConnected
-                onBluetoothConnectionChanged?.invoke(btConnected)
+                if (audioDeviceEventSeq.get() == initSeq) {
+                    connectedWiredIds.clear()
+                    connectedWiredIds.addAll(initWired)
+                    connectedBluetoothIds.clear()
+                    connectedBluetoothIds.addAll(initBt)
+                    connectedCarBusIds.clear()
+                    connectedCarBusIds.addAll(initCarBus)
+                    isBluetoothAudioOutputConnected = btConnected
+                    onBluetoothConnectionChanged?.invoke(btConnected)
+                }
                 runCatching {
                     am.registerAudioDeviceCallback(callback, mainHandler)
                 }
@@ -953,14 +1042,23 @@ class PlaybackService : MediaLibraryService() {
         val pauseOnHeadsetDisconnect = prefs.getBoolean("pause_on_headset_disconnect", true)
         val allowPlayWithOtherApps = prefs.getBoolean("allow_play_with_other_apps", false)
         val savedFocusModeName = prefs.getString("audio_focus_mode", null)
-        val initialFocusMode = if (isStandaloneCar && CarSessionManager.state.value.smartNavDuckingEnabled) {
-            AudioFocusMode.DUCK
-        } else if (savedFocusModeName != null) {
+        val fallbackUserFocusMode = if (savedFocusModeName != null) {
             runCatching { AudioFocusMode.valueOf(savedFocusModeName) }.getOrDefault(
                 if (allowPlayWithOtherApps) AudioFocusMode.MIX else AudioFocusMode.EXCLUSIVE
             )
         } else {
             if (allowPlayWithOtherApps) AudioFocusMode.MIX else AudioFocusMode.EXCLUSIVE
+        }
+        // 车机冷启动同步直读 CarSessionManager 持久化偏好，避开 650ms 延迟初始化前误读默认值 true 强制重置为 DUCK 的竞态
+        val smartNavDuckingEnabledSync = if (isStandaloneCar) {
+            CarSessionManager.readPersistedSmartNavDuckingEnabled(appCtx)
+        } else {
+            false
+        }
+        val initialFocusMode = if (isStandaloneCar && smartNavDuckingEnabledSync) {
+            AudioFocusMode.DUCK
+        } else {
+            fallbackUserFocusMode
         }
         currentAudioFocusMode = initialFocusMode
 
@@ -1048,16 +1146,31 @@ class PlaybackService : MediaLibraryService() {
         player = exoPlayer
 
         exoPlayer.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !isInternalTransientFocusPause && pausedForTransientDuckFocusLoss) {
+                    pausedForTransientDuckFocusLoss = false
+                    if (currentAudioFocusMode == AudioFocusMode.DUCK) {
+                        abandonDuckAudioFocusRequest()
+                    }
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlaybackActiveSignal(isPlaying)
                 if (isPlaying) {
+                    cancelFgsBootstrapTimeout()
+                    pausedForTransientDuckFocusLoss = false
                     carNetworkRetryCount = 0
                     carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
                     carNetworkRetryRunnable = null
+                    bgRecoveryAttemptedMediaId = null
+                    bgRecoveryAttemptCount = 0
+                    bgConsecutiveErrorSkips = 0
                 }
                 val currentItem = exoPlayer.currentMediaItem
                 val playerDur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
                 if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    runCatching { AmbientSoundManager.onMusicPlayStateChanged(isPlaying) }
                     ListenStatsCoordinator.onPlayingStateChanged(
                         isPlaying = isPlaying,
                         mediaId = currentItem?.mediaId,
@@ -1081,8 +1194,11 @@ class PlaybackService : MediaLibraryService() {
                         scheduleListenStatsTick()
                     }
                 } else {
-                    // 仅在真正暂停/停止（!playWhenReady）时弃焦；缓冲与切歌过渡期间保持现有焦点与闪避状态
-                    if (currentAudioFocusMode == AudioFocusMode.DUCK && !exoPlayer.playWhenReady) {
+                    // 仅在真正主动暂停/停止（!playWhenReady 且非瞬时失焦待恢复）时弃焦；来电暂挂或缓冲切歌期间保留焦点监听
+                    if (currentAudioFocusMode == AudioFocusMode.DUCK &&
+                        !exoPlayer.playWhenReady &&
+                        !pausedForTransientDuckFocusLoss
+                    ) {
                         abandonDuckAudioFocusRequest()
                     }
                     stopBackgroundDesktopLyricProgressTicker()
@@ -1096,31 +1212,88 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                // 车机休眠唤醒/地库断网，或手机/平板纯后台无 ViewModel 挂载时遇到瞬时网络断连：执行指数退避静默重连（1s -> 2.5s -> 5s）
-                val isBackgroundDetachedNetworkError = !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
-                    PlaybackCoordinator.onTogglePlayDelegate == null &&
-                    (error.errorCode in 2000..2008)
-                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR && !isBackgroundDetachedNetworkError) return
-                if (carNetworkRetryCount < 3 && exoPlayer.currentMediaItem != null) {
-                    val delayMs = when (carNetworkRetryCount) {
-                        0 -> 1_000L
-                        1 -> 2_500L
-                        else -> 5_000L
+                val isBackgroundDetached = PlaybackCoordinator.onTogglePlayDelegate == null
+                var causeCursor: Throwable? = error.cause
+                var invalidHttpEx: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException? = null
+                var hasCacheException = false
+                var depth = 0
+                while (causeCursor != null && depth < 5) {
+                    if (causeCursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException && invalidHttpEx == null) {
+                        invalidHttpEx = causeCursor
                     }
-                    carNetworkRetryCount += 1
-                    carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
-                    val retryRunnable = Runnable {
-                        val activeP = player ?: return@Runnable
-                        if (activeP === exoPlayer && activeP.currentMediaItem != null) {
-                            runCatching {
-                                activeP.prepare()
-                                activeP.playWhenReady = true
-                            }
-                        }
+                    if (causeCursor is androidx.media3.datasource.cache.Cache.CacheException) {
+                        hasCacheException = true
                     }
-                    carNetworkRetryRunnable = retryRunnable
-                    mainHandler?.postDelayed(retryRunnable, delayMs)
+                    causeCursor = causeCursor.cause
+                    depth += 1
                 }
+                val httpStatusCode = invalidHttpEx?.responseCode
+                val isExpiredOrUnavailableHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                    (httpStatusCode == null || httpStatusCode in setOf(403, 404, 410))
+                val isCorruptCacheOrDecoderError = hasCacheException || error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                    PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                )
+                val isTransientNetworkError = !isExpiredOrUnavailableHttp &&
+                    !isCorruptCacheOrDecoderError &&
+                    (error.errorCode in 2000..2008)
+
+                // ViewModel 在前台挂载时：手机/平板完全交由 ViewModel 处理；车机仅对瞬时断网执行底层指数退避重连
+                if (!isBackgroundDetached) {
+                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR || !isTransientNetworkError) return
+                    scheduleTransientNetworkRetry(exoPlayer)
+                    return
+                }
+
+                // 纯后台（无 ViewModel 挂载）：
+                // 1) 瞬时网络错误优先执行最多 3 次指数退避原地重连（1s -> 2.5s -> 5s）；
+                if (isTransientNetworkError && carNetworkRetryCount < 3 && exoPlayer.currentMediaItem != null) {
+                    scheduleTransientNetworkRetry(exoPlayer)
+                    return
+                }
+
+                // 2) HTTP 403/404 过期链接、坏缓存/容器解码异常或瞬时网络重试耗尽：
+                //    委托 PlaybackCoordinator 剔除损坏缓存并刷新链接，刷新后仍失败则自动跳播下一首，杜绝纯后台停播卡死
+                carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
+                carNetworkRetryRunnable = null
+                carNetworkRetryCount = 0
+
+                val currentItem = exoPlayer.currentMediaItem
+                val failedMediaId = currentItem?.mediaId
+                val failedCacheKey = currentItem?.localConfiguration?.customCacheKey
+                val alreadyRefreshedSameTrack = !failedMediaId.isNullOrBlank() &&
+                    failedMediaId == bgRecoveryAttemptedMediaId &&
+                    bgRecoveryAttemptCount >= 1
+                if (alreadyRefreshedSameTrack &&
+                    bgConsecutiveErrorSkips >= PlaybackCoordinator.MAX_CONSECUTIVE_UNAVAILABLE_SKIPS
+                ) {
+                    runCatching { exoPlayer.pause() }
+                    return
+                }
+                val forceSkipToNext = alreadyRefreshedSameTrack
+                if (forceSkipToNext) {
+                    bgConsecutiveErrorSkips += 1
+                    bgRecoveryAttemptedMediaId = null
+                    bgRecoveryAttemptCount = 0
+                } else {
+                    bgRecoveryAttemptedMediaId = failedMediaId
+                    bgRecoveryAttemptCount = 1
+                }
+                val resumePos = if (isCorruptCacheOrDecoderError) 0L else exoPlayer.currentPosition.coerceAtLeast(0L)
+                PlaybackCoordinator.recoverFromBackgroundPlaybackError(
+                    context = applicationContext,
+                    player = exoPlayer,
+                    failedMediaId = failedMediaId,
+                    failedCacheKey = failedCacheKey,
+                    resumePositionMs = resumePos,
+                    forceSkipToNext = forceSkipToNext
+                )
             }
 
             override fun onPositionDiscontinuity(
@@ -1136,38 +1309,53 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                // 托管的「播完当前歌曲再停」在单曲循环或自动切歌时直接拦截停播，并通知 ViewModel 不得续播下一首
+                carNetworkRetryCount = 0
+                carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
+                carNetworkRetryRunnable = null
+                if (mediaItem?.mediaId != bgRecoveryAttemptedMediaId) {
+                    bgRecoveryAttemptedMediaId = null
+                    bgRecoveryAttemptCount = 0
+                }
+                // 托管的「播完当前歌曲再停」在单曲循环或自动切歌时直接拦截停播，并通知 ViewModel 不得续播下一首；
+                // 若为用户手动切歌或更换歌单，则清除已到期的待停标记避免后续意外停播。
                 var stoppedBySleep = false
-                if ((reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) &&
-                    consumePendingTrackEndStop(markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null)
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
                 ) {
-                    stoppedBySleep = true
-                    exoPlayer.pause()
-                    exoPlayer.volume = 1f
+                    if (consumePendingTrackEndStop(markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null)) {
+                        stoppedBySleep = true
+                        exoPlayer.pause()
+                        exoPlayer.volume = 1f
+                    }
+                } else {
+                    clearPendingTrackEndStop()
                 }
                 val playerDur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
                 val isEffectivelyPlaying = exoPlayer.isPlaying && !stoppedBySleep
-                ListenStatsCoordinator.onMediaItemTransition(
-                    mediaId = mediaItem?.mediaId,
-                    songFallback = buildFallbackSongFromMediaItem(mediaItem, playerDur),
-                    reason = reason,
-                    durationMs = playerDur,
-                    speed = exoPlayer.playbackParameters.speed,
-                    isPlaying = isEffectivelyPlaying
-                )
-                if (isEffectivelyPlaying) {
-                    scheduleListenStatsTick()
-                } else {
-                    stopListenStatsTick()
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    ListenStatsCoordinator.onMediaItemTransition(
+                        mediaId = mediaItem?.mediaId,
+                        songFallback = buildFallbackSongFromMediaItem(mediaItem, playerDur),
+                        reason = reason,
+                        durationMs = playerDur,
+                        speed = exoPlayer.playbackParameters.speed,
+                        isPlaying = isEffectivelyPlaying
+                    )
+                    if (isEffectivelyPlaying) {
+                        scheduleListenStatsTick()
+                    } else {
+                        stopListenStatsTick()
+                    }
                 }
                 refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-                ListenStatsCoordinator.onPlaybackSpeedChanged(playbackParameters.speed)
-                if (exoPlayer.isPlaying) {
-                    scheduleListenStatsTick()
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    ListenStatsCoordinator.onPlaybackSpeedChanged(playbackParameters.speed)
+                    if (exoPlayer.isPlaying) {
+                        scheduleListenStatsTick()
+                    }
                 }
                 refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
             }
@@ -1175,20 +1363,30 @@ class PlaybackService : MediaLibraryService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 bgAutoAdvanceRunnable?.let { mainHandler?.removeCallbacks(it) }
                 bgAutoAdvanceRunnable = null
+                if (playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady) {
+                    cancelFgsBootstrapTimeout()
+                }
                 if (playbackState == Player.STATE_READY) {
-                    val playerDur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
-                    if (playerDur > 0L) {
-                        ListenStatsCoordinator.onTrackDurationUpdated(
-                            mediaId = exoPlayer.currentMediaItem?.mediaId,
-                            durationMs = playerDur
-                        )
+                    if (exoPlayer.playWhenReady) {
+                        cancelFgsBootstrapTimeout()
                     }
-                    if (exoPlayer.isPlaying) {
-                        scheduleListenStatsTick()
+                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                        val playerDur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+                        if (playerDur > 0L) {
+                            ListenStatsCoordinator.onTrackDurationUpdated(
+                                mediaId = exoPlayer.currentMediaItem?.mediaId,
+                                durationMs = playerDur
+                            )
+                        }
+                        if (exoPlayer.isPlaying) {
+                            scheduleListenStatsTick()
+                        }
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
-                    stopListenStatsTick()
-                    ListenStatsCoordinator.onPlaybackEnded()
+                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                        stopListenStatsTick()
+                        ListenStatsCoordinator.onPlaybackEnded()
+                    }
                     if (consumePendingTrackEndStop(markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null)) {
                         exoPlayer.pause()
                         exoPlayer.volume = 1f
@@ -1347,6 +1545,15 @@ class PlaybackService : MediaLibraryService() {
             runCatching { CarSessionManager.init(appCtx) }
             withContext(Dispatchers.Main.immediate) {
                 if (activeServiceInstance === this@PlaybackService) {
+                    if (isStandaloneCar) {
+                        val loadedSmartDuck = CarSessionManager.state.value.smartNavDuckingEnabled
+                        if (loadedSmartDuck != smartNavDuckingEnabledSync) {
+                            val desiredFocusMode = if (loadedSmartDuck) AudioFocusMode.DUCK else fallbackUserFocusMode
+                            if (currentAudioFocusMode != desiredFocusMode) {
+                                updateAudioFocusMode(desiredFocusMode)
+                            }
+                        }
+                    }
                     refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
                 }
             }
@@ -1370,6 +1577,28 @@ class PlaybackService : MediaLibraryService() {
                     refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
                 }
         }
+    }
+
+    private fun scheduleTransientNetworkRetry(exoPlayer: ExoPlayer) {
+        if (carNetworkRetryCount >= 3 || exoPlayer.currentMediaItem == null) return
+        val delayMs = when (carNetworkRetryCount) {
+            0 -> 1_000L
+            1 -> 2_500L
+            else -> 5_000L
+        }
+        carNetworkRetryCount += 1
+        carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
+        val retryRunnable = Runnable {
+            val activeP = player ?: return@Runnable
+            if (activeP === exoPlayer && activeP.currentMediaItem != null) {
+                runCatching {
+                    activeP.prepare()
+                    activeP.playWhenReady = true
+                }
+            }
+        }
+        carNetworkRetryRunnable = retryRunnable
+        mainHandler?.postDelayed(retryRunnable, delayMs)
     }
 
     private fun isActiveMediaOutputRoutedToCarBluetooth(carState: CarInterconnectState): Boolean {
@@ -1760,6 +1989,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private val listenStatsTickRunnable = object : Runnable {
         override fun run() {
+            if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
             val p = player ?: return
             if (!p.isPlaying) return
             val nextDelayMs = ListenStatsCoordinator.onPeriodicTick(
@@ -1774,6 +2004,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun scheduleListenStatsTick() {
+        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
         val h = mainHandler ?: return
         h.removeCallbacks(listenStatsTickRunnable)
         val p = player ?: return
@@ -1803,7 +2034,107 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun buildFgsBootstrapNotification(): Notification {
+        ensureMediaNotificationChannel()
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, MEDIA_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_breeze_small)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.media_notification_channel_name))
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+    }
+
+    private fun promoteToForegroundForBootstrap(): Boolean {
+        ensureMediaNotificationChannel()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                MEDIA_NOTIFICATION_ID,
+                buildFgsBootstrapNotification(),
+                fgsType
+            )
+            isForegroundNotificationActive = true
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalStateException) {
+            // 覆盖 Android 12+ ForegroundServiceStartNotAllowedException，避免 API 26~30 类加载校验异常
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isPlayerActivelyPlayingOrBuffering(): Boolean {
+        val p = player ?: return false
+        return p.isPlaying ||
+            (p.playWhenReady && (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY))
+    }
+
+    private fun cancelFgsBootstrapTimeout() {
+        fgsBootstrapTimeoutRunnable?.let { mainHandler?.removeCallbacks(it) }
+        fgsBootstrapTimeoutRunnable = null
+    }
+
+    private fun stopBootstrapForegroundAndSelfIfIdle(startId: Int? = null) {
+        cancelFgsBootstrapTimeout()
+        if (isPlayerActivelyPlayingOrBuffering()) return
+        if (isForegroundNotificationActive) {
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            isForegroundNotificationActive = false
+        }
+        runCatching {
+            if (startId != null) stopSelf(startId) else stopSelf()
+        }
+    }
+
+    private fun scheduleFgsBootstrapTimeout(startId: Int) {
+        cancelFgsBootstrapTimeout()
+        if (isPlayerActivelyPlayingOrBuffering()) return
+        val watchdog = Runnable {
+            fgsBootstrapTimeoutRunnable = null
+            if (!isPlayerActivelyPlayingOrBuffering()) {
+                stopBootstrapForegroundAndSelfIfIdle(startId)
+            }
+        }
+        fgsBootstrapTimeoutRunnable = watchdog
+        val h = mainHandler
+        if (h != null) {
+            h.postDelayed(watchdog, FGS_BOOTSTRAP_IDLE_TIMEOUT_MS)
+        } else {
+            watchdog.run()
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 8~15 FGS 5 秒契约兜底：只要以 startForegroundService 拉起且尚未挂载前台通知，
+        // 必须在最早阶段立即挂载前台通知（即便后续验权失败或 player 为空），杜绝 ForegroundServiceDidNotStartInTimeException
+        val startedAsFgs = runCatching {
+            intent?.getBooleanExtra(EXTRA_STARTED_AS_FGS, false) == true
+        }.getOrDefault(false)
+        var promotedBootstrapFgs = false
+        if (startedAsFgs && !isForegroundNotificationActive) {
+            promotedBootstrapFgs = promoteToForegroundForBootstrap()
+        }
+
         val action = runCatching { intent?.action }.getOrNull()
         // 仅本应用内部签发了私有 IPC 令牌的 ACTION_MEDIA_BUTTON 可直走快捷分支；外部系统蓝牙/线控统一经 super.onStartCommand 交由 MediaSession.Callback 验权处理
         if (action == Intent.ACTION_MEDIA_BUTTON &&
@@ -1811,10 +2142,13 @@ class PlaybackService : MediaLibraryService() {
         ) {
             val keyEvent = extractMediaKeyEvent(intent)
             if (keyEvent != null && handleHeadsetKeyEvent(applicationContext, keyEvent)) {
-                return START_STICKY
+                if (startedAsFgs || promotedBootstrapFgs) {
+                    scheduleFgsBootstrapTimeout(startId)
+                }
+                return if (isPlayerActivelyPlayingOrBuffering()) START_STICKY else START_NOT_STICKY
             }
         }
-        val res = runCatching { super.onStartCommand(intent, flags, startId) }.getOrDefault(START_STICKY)
+        val res = runCatching { super.onStartCommand(intent, flags, startId) }.getOrDefault(START_NOT_STICKY)
         if (action in setOf(
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_PLAY,
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_NEXT,
@@ -1830,17 +2164,21 @@ class PlaybackService : MediaLibraryService() {
         ) {
             // PlaybackService 为 exported="true"，自定义内部控制 Action 必须校验本应用私有 IPC 能力令牌防外部应用伪造调用
             if (!com.concept.music.util.SecurityGuards.verifyInternalIntent(applicationContext, intent)) {
-                return res
+                if (startedAsFgs || promotedBootstrapFgs) {
+                    stopBootstrapForegroundAndSelfIfIdle(startId)
+                }
+                return if (isPlayerActivelyPlayingOrBuffering()) res else START_NOT_STICKY
             }
+            var expectsAsyncPlayback = false
             when (action) {
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_PLAY -> {
-                    PlaybackCoordinator.handleTogglePlay(applicationContext, player)
+                    expectsAsyncPlayback = PlaybackCoordinator.handleTogglePlay(applicationContext, player)
                 }
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_NEXT -> {
-                    PlaybackCoordinator.handleSkipToNext(applicationContext, player)
+                    expectsAsyncPlayback = PlaybackCoordinator.handleSkipToNext(applicationContext, player)
                 }
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_PREV -> {
-                    PlaybackCoordinator.handleSkipToPrevious(applicationContext, player)
+                    expectsAsyncPlayback = PlaybackCoordinator.handleSkipToPrevious(applicationContext, player)
                 }
                 ConceptMusicWidgetUpdater.ACTION_WIDGET_TOGGLE_FAVORITE,
                 ACTION_CUSTOM_TOGGLE_FAVORITE -> {
@@ -1862,24 +2200,50 @@ class PlaybackService : MediaLibraryService() {
                     refreshMediaSessionCustomLayoutInternal()
                 }
                 ACTION_CAR_BOOT_AUTO_RESUME -> {
-                    // 若由 Android 8~13 的 startForegroundService 拉起，立即更新媒体前台通知以满足 5 秒 FGS 契约，避免隧道/弱网启动触发 RemoteServiceException
+                    expectsAsyncPlayback = true
+                    // 若由 Android 8~13 的 startForegroundService 拉起，立即同步媒体前台通知以满足 5 秒 FGS 契约，避免隧道/弱网启动触发 RemoteServiceException
                     mediaSession?.let { activeSession ->
                         runCatching { onUpdateNotification(activeSession, true) }
                     }
                     // 车机点火开机后预留 2.2s 等待车载功放与 4G 模块就绪再恢复续播；若无持久化队列则干净退场
-                    mainHandler?.postDelayed({
-                        val p = player ?: return@postDelayed
+                    carBootResumeRunnable?.let { mainHandler?.removeCallbacks(it) }
+                    val resumeTask = Runnable {
+                        carBootResumeRunnable = null
+                        val p = player
+                        if (p == null) {
+                            stopBootstrapForegroundAndSelfIfIdle(startId)
+                            return@Runnable
+                        }
                         if (!p.isPlaying) {
                             val started = PlaybackCoordinator.handleResumeOnHeadsetConnected(applicationContext, p)
                             if (!started && !p.isPlaying && !p.playWhenReady) {
-                                runCatching { stopSelf() }
+                                stopBootstrapForegroundAndSelfIfIdle(startId)
                             }
                         }
-                    }, 2_200L)
+                    }
+                    carBootResumeRunnable = resumeTask
+                    val h = mainHandler
+                    if (h != null) {
+                        h.postDelayed(resumeTask, 2_200L)
+                    } else {
+                        resumeTask.run()
+                    }
                 }
             }
+            if (startedAsFgs || promotedBootstrapFgs) {
+                if (expectsAsyncPlayback) {
+                    scheduleFgsBootstrapTimeout(startId)
+                } else {
+                    stopBootstrapForegroundAndSelfIfIdle(startId)
+                }
+            }
+        } else if (startedAsFgs || promotedBootstrapFgs) {
+            // 未识别或空 Action 以 FGS 拉起时，若当前非活跃播放态则安全退场，避免残留空前台通知
+            if (!isPlayerActivelyPlayingOrBuffering()) {
+                stopBootstrapForegroundAndSelfIfIdle(startId)
+            }
         }
-        return res
+        return if (isPlayerActivelyPlayingOrBuffering()) res else START_NOT_STICKY
     }
 
     @OptIn(UnstableApi::class)
@@ -1891,6 +2255,10 @@ class PlaybackService : MediaLibraryService() {
                 (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY))
         runCatching {
             super.onUpdateNotification(session, keepForeground)
+            isForegroundNotificationActive = keepForeground
+            if (keepForeground && isPlayerActivelyPlayingOrBuffering()) {
+                cancelFgsBootstrapTimeout()
+            }
         }
     }
 
@@ -1914,16 +2282,27 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        PlaybackCoordinator.cancelBackgroundResolve()
+        carBootResumeRunnable?.let { mainHandler?.removeCallbacks(it) }
+        carBootResumeRunnable = null
+        cancelFgsBootstrapTimeout()
+        isForegroundNotificationActive = false
         bgAutoAdvanceRunnable?.let { mainHandler?.removeCallbacks(it) }
         bgAutoAdvanceRunnable = null
         carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
         carNetworkRetryRunnable = null
         carNetworkRetryCount = 0
+        bgRecoveryAttemptedMediaId = null
+        bgRecoveryAttemptCount = 0
+        bgConsecutiveErrorSkips = 0
         stopCarAvrcpLyricTicker()
         stopBackgroundDesktopLyricProgressTicker()
         stopWidgetLyricTicker()
         stopListenStatsTick()
-        ListenStatsCoordinator.onServiceDestroyed()
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            runCatching { AmbientSoundManager.onMusicPlayStateChanged(false) }
+            ListenStatsCoordinator.onServiceDestroyed()
+        }
         if (screenStateReceiverRegistered) {
             runCatching { unregisterReceiver(screenStateReceiver) }
             screenStateReceiverRegistered = false

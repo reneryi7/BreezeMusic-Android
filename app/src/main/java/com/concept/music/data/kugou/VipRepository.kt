@@ -196,7 +196,7 @@ class VipRepository(private val transport: KugouTransport, private val accounts:
                 suspendRunCatching {
                     verification.trySilentSimulateVerification(
                         session = session,
-                        eventId = firstResp.ssaCode,
+                        eventId = firstResp.effectiveSsaCode,
                         mid = dev.mid,
                         dfid = dev.dfid
                     )

@@ -19,7 +19,13 @@ import com.concept.music.util.SecurityGuards
 internal object BreezeWidgetRemoteViewsBuilder {
 
     internal const val DEFAULT_SYSTEM_OUTLINE_MAX_BG_EDGE_PX = 208
-    internal const val DEFAULT_LEGACY_MAX_BG_EDGE_PX = 320
+    internal const val DEFAULT_LEGACY_MAX_BG_EDGE_PX = 264
+    internal const val DEFAULT_LEGACY_STAGE_4X4_MAX_BG_EDGE_PX = 200
+    internal const val COMPACT_CARD_4X2_MAX_HEIGHT_DP = 95
+    internal const val COMPACT_STAGE_4X4_MAX_HEIGHT_DP = 255
+
+    internal fun isCompactStageHeight(hostHeightDp: Int): Boolean =
+        hostHeightDp in 1..COMPACT_STAGE_4X4_MAX_HEIGHT_DP
 
     private fun resolveExactHostDimensionsDp(
         widgetOptions: Bundle?,
@@ -65,11 +71,25 @@ internal object BreezeWidgetRemoteViewsBuilder {
         artwork: WidgetLoadedArtwork,
         widgetOptions: Bundle? = null,
         stageLyricSlotIndex: Int = 0,
-        maxBgEdgeOverridePx: Int? = null
+        maxBgEdgeOverridePx: Int? = null,
+        forSystemPreview: Boolean = false,
+        omitBackgroundBitmap: Boolean = false
     ): RemoteViews {
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val (hostWidthDp, hostHeightDp) = resolveExactHostDimensionsDp(widgetOptions, isLandscape)
         val bgAlpha = config.sanitizedBackgroundAlpha
+        val effectivePalette = if (omitBackgroundBitmap && !palette.isDarkSurface) {
+            resolveBreezeWidgetPalette(
+                config = config.copy(themeMode = BreezeWidgetThemeMode.DARK_ABYSS),
+                isAppDark = true,
+                coverSeedColor = artwork.extractedPalette?.dominantAccent,
+                coverSecondaryColor = artwork.extractedPalette?.secondaryAccent,
+                coverTertiaryColor = artwork.extractedPalette?.tertiaryAccent,
+                isSystemDark = true
+            )
+        } else {
+            palette
+        }
 
         val layoutRes = when (sizeClass) {
             BreezeWidgetSizeClass.CAPSULE_4X1 -> R.layout.widget_breeze_compact
@@ -79,46 +99,91 @@ internal object BreezeWidgetRemoteViewsBuilder {
         }
         val views = RemoteViews(context.packageName, layoutRes)
 
-        // 1. 离屏精绘等比背景底图 + Binder IPC 内存红线保护：
-        //    - Android 12+ 启用系统硬件 Outline 实时圆角裁切，底图仅承载柔光渐变，压紧至 208px 边长（降内存 ~79%）且视觉丝滑无锯齿；
-        //    - Android 8–11 保留 320px 抗锯齿圆角上限，严防 4×4 触碰 1MB Binder 事务上限或 OEM 桌面内存超限。
-        val rawBgSpec = resolveWidgetBackgroundSpec(
-            sizeClass = sizeClass,
-            hostWidthDp = hostWidthDp,
-            hostHeightDp = hostHeightDp
-        )
         val useSystemOutlineClip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val effectiveMaxBgEdge = maxBgEdgeOverridePx
-            ?: if (useSystemOutlineClip) DEFAULT_SYSTEM_OUTLINE_MAX_BG_EDGE_PX else DEFAULT_LEGACY_MAX_BG_EDGE_PX
-        val maxSide = maxOf(rawBgSpec.widthPx, rawBgSpec.heightPx).coerceAtLeast(1)
-        val bgScaleDown = if (maxSide > effectiveMaxBgEdge) {
-            effectiveMaxBgEdge.toFloat() / maxSide.toFloat()
+        val useLegacyCompactPayload = !useSystemOutlineClip && sizeClass == BreezeWidgetSizeClass.STAGE_4X4
+
+        // 1. 离屏精绘等比背景底图 + Binder IPC 内存红线保护：
+        //    - 异常降级模式（omitBackgroundBitmap = true）直接使用零位图载荷的 XML 矢量圆角底衬，彻底规避 TransactionTooLargeException；
+        //    - Android 12+ 启用系统硬件 Outline 实时圆角裁切，底图压紧至 208px 边长；
+        //    - Android 8–11 4×4 压缩至 200px 边长（配合舞台与控钮像素预算压低至 < 450 KB），远离 1MB Binder 事务上限。
+        if (omitBackgroundBitmap) {
+            val fallbackBgRes = if (sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1) {
+                R.drawable.bg_widget_capsule_preview
+            } else {
+                R.drawable.bg_widget_concept
+            }
+            views.setImageViewResource(R.id.widget_bg_image, fallbackBgRes)
         } else {
-            1f
+            val rawBgSpec = resolveWidgetBackgroundSpec(
+                sizeClass = sizeClass,
+                hostWidthDp = hostWidthDp,
+                hostHeightDp = hostHeightDp
+            )
+            val effectiveMaxBgEdge = maxBgEdgeOverridePx ?: when {
+                useSystemOutlineClip -> DEFAULT_SYSTEM_OUTLINE_MAX_BG_EDGE_PX
+                useLegacyCompactPayload -> DEFAULT_LEGACY_STAGE_4X4_MAX_BG_EDGE_PX
+                else -> DEFAULT_LEGACY_MAX_BG_EDGE_PX
+            }
+            val maxSide = maxOf(rawBgSpec.widthPx, rawBgSpec.heightPx).coerceAtLeast(1)
+            val bgScaleDown = if (maxSide > effectiveMaxBgEdge) {
+                effectiveMaxBgEdge.toFloat() / maxSide.toFloat()
+            } else {
+                1f
+            }
+            val bgBitmap = BreezeWidgetRenderer.renderCardBackground(
+                widthPx = (rawBgSpec.widthPx * bgScaleDown).toInt().coerceAtLeast(64),
+                heightPx = (rawBgSpec.heightPx * bgScaleDown).toInt().coerceAtLeast(48),
+                cornerRadiusPx = rawBgSpec.cornerRadiusPx * bgScaleDown,
+                style = config.style,
+                palette = effectivePalette,
+                coverBitmap = artwork.primaryCover,
+                backgroundAlpha = bgAlpha,
+                isStage4x4 = sizeClass == BreezeWidgetSizeClass.STAGE_4X4,
+                clipToSystemOutline = useSystemOutlineClip
+            )
+            views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
         }
-        val bgBitmap = BreezeWidgetRenderer.renderCardBackground(
-            widthPx = (rawBgSpec.widthPx * bgScaleDown).toInt().coerceAtLeast(64),
-            heightPx = (rawBgSpec.heightPx * bgScaleDown).toInt().coerceAtLeast(48),
-            cornerRadiusPx = rawBgSpec.cornerRadiusPx * bgScaleDown,
-            style = config.style,
-            palette = palette,
-            coverBitmap = artwork.primaryCover,
-            backgroundAlpha = bgAlpha,
-            isStage4x4 = sizeClass == BreezeWidgetSizeClass.STAGE_4X4,
-            clipToSystemOutline = useSystemOutlineClip
-        )
-        views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
 
         // 2. 离屏精绘核心舞台图（黑胶封套 / 菱形光晕封面 / 水彩队列叠卡）
-        val stageBitmap = BreezeWidgetRenderer.renderArtworkStage(
-            sizeClass = sizeClass,
-            style = config.style,
-            primaryCover = artwork.primaryCover,
-            nextCover1 = artwork.nextCover1,
-            nextCover2 = artwork.nextCover2,
-            palette = palette,
-            isPlaying = snapshot.isPlaying
-        )
+        val stageBitmap = when {
+            omitBackgroundBitmap && sizeClass != BreezeWidgetSizeClass.CAPSULE_4X1 -> {
+                BreezeWidgetRenderer.renderSquareOrStageArtwork(
+                    widthPx = 160,
+                    heightPx = 128,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying,
+                    alignLeft = sizeClass == BreezeWidgetSizeClass.SQUARE_2X2
+                )
+            }
+            useLegacyCompactPayload -> {
+                BreezeWidgetRenderer.renderSquareOrStageArtwork(
+                    widthPx = 200,
+                    heightPx = 160,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying,
+                    alignLeft = false
+                )
+            }
+            else -> {
+                BreezeWidgetRenderer.renderArtworkStage(
+                    sizeClass = sizeClass,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying
+                )
+            }
+        }
         views.setImageViewBitmap(R.id.widget_artwork_stage, stageBitmap)
 
         // 3. 文本内容与主题对比度着色
@@ -127,10 +192,10 @@ internal object BreezeWidgetRemoteViewsBuilder {
         val displayLyric = resolveDisplayLyric(snapshot)
 
         views.setTextViewText(R.id.widget_song_title, displayTitle)
-        views.setTextColor(R.id.widget_song_title, palette.primaryTextArgb)
+        views.setTextColor(R.id.widget_song_title, effectivePalette.primaryTextArgb)
 
         views.setTextViewText(R.id.widget_song_artist, displayArtist)
-        views.setTextColor(R.id.widget_song_artist, palette.secondaryTextArgb)
+        views.setTextColor(R.id.widget_song_artist, effectivePalette.secondaryTextArgb)
 
         // 4. 分尺寸填充专属元素与纯粹无框圆润饱满控钮（彻底移除卡顿条形进度条与按钮外框）
         val showQuality = config.showQualityBadge && snapshot.qualityBadge.isNotBlank()
@@ -149,88 +214,105 @@ internal object BreezeWidgetRemoteViewsBuilder {
                 )
                 views.setTextColor(
                     R.id.widget_song_artist,
-                    if (useLyricAsSubtitle) palette.lyricActiveTextArgb else palette.secondaryTextArgb
+                    if (useLyricAsSubtitle) effectivePalette.lyricActiveTextArgb else effectivePalette.secondaryTextArgb
                 )
 
-                bindQualityBadge(views, showQuality && hostWidthDp !in 1..220, snapshot.qualityBadge, palette)
+                bindQualityBadge(views, showQuality && hostWidthDp !in 1..220, snapshot.qualityBadge, effectivePalette)
 
+                val playSize = if (omitBackgroundBitmap) 76 else 108
+                val auxSize = if (omitBackgroundBitmap) 64 else 88
                 val playBmp = BreezeWidgetRenderer.renderPlayButton(
-                    sizePx = 108,
+                    sizePx = playSize,
                     isPlaying = snapshot.isPlaying,
-                    palette = palette
+                    palette = effectivePalette
                 )
                 val prevBmp = BreezeWidgetRenderer.renderControlButton(
                     icon = BreezeWidgetControlIcon.PREV,
-                    sizePx = 88,
-                    palette = palette
+                    sizePx = auxSize,
+                    palette = effectivePalette
                 )
                 val nextBmp = BreezeWidgetRenderer.renderControlButton(
                     icon = BreezeWidgetControlIcon.NEXT,
-                    sizePx = 88,
-                    palette = palette
+                    sizePx = auxSize,
+                    palette = effectivePalette
                 )
                 views.setImageViewBitmap(R.id.widget_btn_play, playBmp)
                 views.setImageViewBitmap(R.id.widget_btn_prev, prevBmp)
                 views.setImageViewBitmap(R.id.widget_btn_next, nextBmp)
 
-                bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 11)
-                bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 12)
-                bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 13)
+                if (!forSystemPreview) {
+                    bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 11)
+                    bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 12)
+                    bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 13)
+                }
             }
 
             BreezeWidgetSizeClass.SQUARE_2X2 -> {
+                val playSize = if (omitBackgroundBitmap) 80 else 114
+                val favSize = if (omitBackgroundBitmap) 64 else 84
                 val playBmp = BreezeWidgetRenderer.renderPlayButton(
-                    sizePx = 114,
+                    sizePx = playSize,
                     isPlaying = snapshot.isPlaying,
-                    palette = palette
+                    palette = effectivePalette
                 )
                 val favBmp = BreezeWidgetRenderer.renderControlButton(
                     icon = favIcon,
-                    sizePx = 84,
-                    palette = palette
+                    sizePx = favSize,
+                    palette = effectivePalette
                 )
                 views.setImageViewBitmap(R.id.widget_btn_play, playBmp)
                 views.setImageViewBitmap(R.id.widget_btn_favorite, favBmp)
-                bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 20)
-                bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 21)
+                if (!forSystemPreview) {
+                    bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 20)
+                    bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 21)
+                }
             }
 
             BreezeWidgetSizeClass.CARD_4X2 -> {
-                bindQualityBadge(views, showQuality, snapshot.qualityBadge, palette)
+                bindQualityBadge(views, showQuality, snapshot.qualityBadge, effectivePalette)
 
-                val compactHeight = hostHeightDp in 1..95
+                val compactHeight = hostHeightDp in 1..COMPACT_CARD_4X2_MAX_HEIGHT_DP
                 val showLyricNow = config.showLyric && displayLyric.isNotBlank() && !compactHeight
                 views.setViewVisibility(R.id.widget_lyric_line, if (showLyricNow) View.VISIBLE else View.GONE)
                 if (showLyricNow) {
                     views.setTextViewText(R.id.widget_lyric_line, displayLyric)
-                    views.setTextColor(R.id.widget_lyric_line, palette.lyricActiveTextArgb)
+                    views.setTextColor(R.id.widget_lyric_line, effectivePalette.lyricActiveTextArgb)
                 }
 
+                val auxSize = if (omitBackgroundBitmap) 66 else 92
+                val playSize = if (omitBackgroundBitmap) 84 else 120
                 views.setImageViewBitmap(
                     R.id.widget_btn_favorite,
-                    BreezeWidgetRenderer.renderControlButton(favIcon, 92, palette)
+                    BreezeWidgetRenderer.renderControlButton(favIcon, auxSize, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_prev,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 92, palette)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, auxSize, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_play,
-                    BreezeWidgetRenderer.renderPlayButton(120, snapshot.isPlaying, palette)
+                    BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_next,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 92, palette)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, auxSize, effectivePalette)
                 )
 
-                bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 30)
-                bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 31)
-                bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 32)
-                bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 33)
+                if (!forSystemPreview) {
+                    bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 30)
+                    bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 31)
+                    bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 32)
+                    bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 33)
+                }
             }
 
             BreezeWidgetSizeClass.STAGE_4X4 -> {
-                bindQualityBadge(views, showQuality, snapshot.qualityBadge, palette, heightPx = 34)
+                val badgeHeightPx = when {
+                    omitBackgroundBitmap -> 26
+                    useLegacyCompactPayload -> 28
+                    else -> 34
+                }
+                bindQualityBadge(views, showQuality, snapshot.qualityBadge, effectivePalette, heightPx = badgeHeightPx)
 
                 // 上排右侧专辑副标题（有专辑信息时展示，清爽不堆砌）
                 val albumText = snapshot.album.trim()
@@ -238,14 +320,14 @@ internal object BreezeWidgetRemoteViewsBuilder {
                 views.setViewVisibility(R.id.widget_song_album, if (showAlbum) View.VISIBLE else View.GONE)
                 if (showAlbum) {
                     views.setTextViewText(R.id.widget_song_album, albumText)
-                    views.setTextColor(R.id.widget_song_album, palette.lyricDimTextArgb)
+                    views.setTextColor(R.id.widget_song_album, effectivePalette.lyricDimTextArgb)
                 }
 
-                // 中央双槽 ViewFlipper 沉浸歌词舞台：全量刷新时静默同步当前双槽
-                val compactStageHeight = hostHeightDp in 1..255
+                // 中央双槽 ViewFlipper 沉浸歌词舞台：全量刷新时静默同步当前双槽，与局部更新共享同一高度阈值
+                val compactStageHeight = isCompactStageHeight(hostHeightDp)
                 val safeSlot = stageLyricSlotIndex and 1
-                bindStageLyricSlot(views, slot = 0, config = config, snapshot = snapshot, palette = palette, compactStageHeight = compactStageHeight)
-                bindStageLyricSlot(views, slot = 1, config = config, snapshot = snapshot, palette = palette, compactStageHeight = compactStageHeight)
+                bindStageLyricSlot(views, slot = 0, config = config, snapshot = snapshot, palette = effectivePalette, compactStageHeight = compactStageHeight)
+                bindStageLyricSlot(views, slot = 1, config = config, snapshot = snapshot, palette = effectivePalette, compactStageHeight = compactStageHeight)
                 views.setDisplayedChild(R.id.widget_lyric_flipper, safeSlot)
 
                 val modeIcon = when (snapshot.playMode) {
@@ -253,47 +335,97 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     PlayMode.REPEAT_ONE -> BreezeWidgetControlIcon.PLAY_MODE_SINGLE
                     PlayMode.SHUFFLE -> BreezeWidgetControlIcon.PLAY_MODE_SHUFFLE
                 }
+                val modeFavSize = when {
+                    omitBackgroundBitmap -> 60
+                    useLegacyCompactPayload -> 66
+                    else -> 96
+                }
+                val skipSize = when {
+                    omitBackgroundBitmap -> 64
+                    useLegacyCompactPayload -> 72
+                    else -> 102
+                }
+                val playSize = when {
+                    omitBackgroundBitmap -> 80
+                    useLegacyCompactPayload -> 92
+                    else -> 136
+                }
                 views.setImageViewBitmap(
                     R.id.widget_btn_play_mode,
-                    BreezeWidgetRenderer.renderControlButton(modeIcon, 96, palette)
+                    BreezeWidgetRenderer.renderControlButton(modeIcon, modeFavSize, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_prev,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, 102, palette)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.PREV, skipSize, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_play,
-                    BreezeWidgetRenderer.renderPlayButton(136, snapshot.isPlaying, palette)
+                    BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_next,
-                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, 102, palette)
+                    BreezeWidgetRenderer.renderControlButton(BreezeWidgetControlIcon.NEXT, skipSize, effectivePalette)
                 )
                 views.setImageViewBitmap(
                     R.id.widget_btn_favorite,
-                    BreezeWidgetRenderer.renderControlButton(favIcon, 96, palette)
+                    BreezeWidgetRenderer.renderControlButton(favIcon, modeFavSize, effectivePalette)
                 )
 
-                bindBroadcastClick(context, views, R.id.widget_btn_play_mode, providerClass, BreezeWidgetActions.ACTION_CYCLE_PLAY_MODE, appWidgetId, 40)
-                bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 41)
-                bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 42)
-                bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 43)
-                bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 44)
+                if (!forSystemPreview) {
+                    bindBroadcastClick(context, views, R.id.widget_btn_play_mode, providerClass, BreezeWidgetActions.ACTION_CYCLE_PLAY_MODE, appWidgetId, 40)
+                    bindBroadcastClick(context, views, R.id.widget_btn_prev, providerClass, BreezeWidgetActions.ACTION_PREV, appWidgetId, 41)
+                    bindBroadcastClick(context, views, R.id.widget_btn_play, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 42)
+                    bindBroadcastClick(context, views, R.id.widget_btn_next, providerClass, BreezeWidgetActions.ACTION_NEXT, appWidgetId, 43)
+                    bindBroadcastClick(context, views, R.id.widget_btn_favorite, providerClass, BreezeWidgetActions.ACTION_TOGGLE_FAVORITE, appWidgetId, 44)
+                }
             }
         }
 
-        // 5. 卡片主区域点击直达全屏沉浸播放页（附 256-bit 内部 IPC 能力令牌）
-        val openNowPlayingPending = buildOpenNowPlayingPendingIntent(context, appWidgetId, sizeClass.ordinal)
-        views.setOnClickPendingIntent(android.R.id.background, openNowPlayingPending)
-        views.setOnClickPendingIntent(R.id.widget_artwork_stage, openNowPlayingPending)
+        // 5. 卡片主区域点击直达全屏沉浸播放页（附 256-bit 内部 IPC 能力令牌；系统选择器静态预览跳过无用 PendingIntent）
+        if (!forSystemPreview) {
+            val openNowPlayingPending = buildOpenNowPlayingPendingIntent(context, appWidgetId, sizeClass.ordinal)
+            views.setOnClickPendingIntent(android.R.id.background, openNowPlayingPending)
+            views.setOnClickPendingIntent(R.id.widget_artwork_stage, openNowPlayingPending)
+        }
 
         return views
     }
 
     /**
+     * 轻量异常兜底构建（省略全幅背景大图并精简舞台/控钮位图尺寸，单次 Binder 载荷 < 150 KB），
+     * 专供 `updateAppWidget` 发生 `TransactionTooLargeException` 或 OEM 内存限制失败时降级推送。
+     */
+    fun buildLightweightFallback(
+        context: Context,
+        sizeClass: BreezeWidgetSizeClass,
+        providerClass: Class<*>,
+        appWidgetId: Int,
+        config: BreezeWidgetConfig,
+        snapshot: BreezeWidgetPlaybackSnapshot,
+        palette: BreezeWidgetPalette,
+        artwork: WidgetLoadedArtwork,
+        widgetOptions: Bundle? = null,
+        stageLyricSlotIndex: Int = 0
+    ): RemoteViews = build(
+        context = context,
+        sizeClass = sizeClass,
+        providerClass = providerClass,
+        appWidgetId = appWidgetId,
+        config = config,
+        snapshot = snapshot,
+        palette = palette,
+        artwork = artwork,
+        widgetOptions = widgetOptions,
+        stageLyricSlotIndex = stageLyricSlotIndex,
+        forSystemPreview = false,
+        omitBackgroundBitmap = true
+    )
+
+    /**
      * 轻量局部歌词刷新 RemoteViews（专供 AppWidgetManager.partiallyUpdateAppWidget 使用）：
      * - 4×4 仅写入非活跃缓冲槽并切换 ViewFlipper，触发原生 GPU 平滑上推滚动动效，背景/封面/按钮零闪烁、~0.5ms 完成；
-     * - 4×2 / 4×1 仅替换单行歌词文本，极大降低高频换行功耗。
+     * - 4×2 / 4×1 仅替换单行歌词文本，极大降低高频换行功耗；
+     * - 与全量 build() 共享完全一致的宿主高度解析（含 OPTION_APPWIDGET_SIZES）与 compactStageHeight 阈值，消除换行闪烁显隐。
      */
     fun buildPartialLyricUpdate(
         context: Context,
@@ -306,15 +438,13 @@ internal object BreezeWidgetRemoteViewsBuilder {
     ): RemoteViews? {
         if (!config.showLyric) return null
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val minH = widgetOptions?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-        val maxH = widgetOptions?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0
-        val hostHeightDp = (if (!isLandscape && maxH > 0) maxH else minH).takeIf { it > 0 } ?: maxH
+        val (_, hostHeightDp) = resolveExactHostDimensionsDp(widgetOptions, isLandscape)
         val displayLyric = resolveDisplayLyric(snapshot)
 
         return when (sizeClass) {
             BreezeWidgetSizeClass.STAGE_4X4 -> {
                 val views = RemoteViews(context.packageName, R.layout.widget_breeze_stage)
-                val compactStageHeight = hostHeightDp in 1..270
+                val compactStageHeight = isCompactStageHeight(hostHeightDp)
                 val nextSlot = targetStageSlotIndex and 1
                 bindStageLyricSlot(
                     views = views,
@@ -328,7 +458,7 @@ internal object BreezeWidgetRemoteViewsBuilder {
                 views
             }
             BreezeWidgetSizeClass.CARD_4X2 -> {
-                val compactHeight = hostHeightDp in 1..95
+                val compactHeight = hostHeightDp in 1..COMPACT_CARD_4X2_MAX_HEIGHT_DP
                 val views = RemoteViews(context.packageName, R.layout.widget_concept_music)
                 val showNow = displayLyric.isNotBlank() && !compactHeight
                 views.setViewVisibility(R.id.widget_lyric_line, if (showNow) View.VISIBLE else View.GONE)

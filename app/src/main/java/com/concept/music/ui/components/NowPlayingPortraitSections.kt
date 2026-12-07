@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -658,135 +659,167 @@ private fun FullWidthLyricPreviewSection(
             val mainLineHeightSp = if (isLargeScreen) 32.sp else 26.5.sp
             val singleLinePx = with(density) { mainLineHeightSp.toPx() }.coerceAtLeast(1f)
             val threeLineViewportPx = singleLinePx * 3.05f
-            var measuredMainHeightPx by remember(activeVocalIdx, mainText) { mutableIntStateOf(0) }
             val wordTopYMap = remember(activeVocalIdx, mainText) { mutableStateMapOf<Int, Float>() }
-
-            val actualLineCount = remember(measuredMainHeightPx, singleLinePx) {
-                if (measuredMainHeightPx <= 0) 1
-                else (measuredMainHeightPx.toFloat() / singleLinePx).roundToInt().coerceAtLeast(1)
-            }
-            // 当主歌词行数 >= 3 行时（超长歌词），三行视口全部用于渲染当前句并开启混动滚动，不显示下一句或翻译
-            val isSuperLongLyric = actualLineCount >= 3
-
-            val maxScrollPx = (measuredMainHeightPx.toFloat() - threeLineViewportPx).coerceAtLeast(0f)
-            var activeWordIdxForScroll by remember(activeVocalIdx, mainText) { mutableIntStateOf(0) }
-            val targetScrollPx = if (!isSuperLongLyric || maxScrollPx <= 1f || currentLineObj == null) {
-                0f
-            } else if (currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-                val activeWordY = wordTopYMap[activeWordIdxForScroll] ?: 0f
-                if (activeWordY <= singleLinePx * 0.85f) {
-                    0f
-                } else {
-                    (activeWordY - singleLinePx).coerceIn(0f, maxScrollPx)
-                }
-            } else {
-                val nextStartMs = lyricData.lines.getOrNull(activeVocalIdx + 1)?.startTimeMs
-                    ?: (currentLineObj.startTimeMs + 5000L)
-                val lineDurationMs = (currentLineObj.durationMs.takeIf { it > 0L }
-                    ?: (nextStartMs - currentLineObj.startTimeMs)).coerceAtLeast(2500L)
-                val lineProgress = ((currentPositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
-                    .coerceIn(0f, 1f)
-                val scrollFraction = ((lineProgress - 0.20f) / 0.68f).coerceIn(0f, 1f)
-                (scrollFraction * maxScrollPx).coerceIn(0f, maxScrollPx)
-            }
-
-            val animatedScrollYState = animateFloatAsState(
-                targetValue = if (isSuperLongLyric) targetScrollPx else 0f,
-                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-                label = "superLongLyricScrollY"
-            )
-
-            if (!phoneticText.isNullOrBlank() && actualLineCount == 1) {
-                Text(
-                    text = phoneticText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = activePrimaryColor.copy(alpha = 0.88f),
-                        fontSize = if (isLargeScreen) 15.sp else 12.5.sp,
-                        lineHeight = if (isLargeScreen) 19.sp else 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+            val previewMeasurer = rememberTextMeasurer(cacheSize = 32)
+            val previewBodyLarge = MaterialTheme.typography.bodyLarge
+            val previewMainStyle = remember(previewBodyLarge, mainFontSp, mainLineHeightSp) {
+                previewBodyLarge.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = mainFontSp,
+                    lineHeight = mainLineHeightSp
                 )
-                Spacer(modifier = Modifier.height(2.dp))
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clipToBounds()
-                    .layout { measurable, constraints ->
-                        val unboundedConstraints = constraints.copy(
-                            minHeight = 0,
-                            maxHeight = Constraints.Infinity
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val availWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 1080
+                val estimatedMainHeightPx = remember(mainText, previewMainStyle, availWidthPx) {
+                    previewMeasurer.measure(
+                        text = mainText,
+                        style = previewMainStyle,
+                        constraints = Constraints(maxWidth = availWidthPx)
+                    ).size.height
+                }
+                var measuredMainHeightPx by remember(activeVocalIdx, mainText, estimatedMainHeightPx) {
+                    mutableIntStateOf(estimatedMainHeightPx)
+                }
+
+                val actualLineCount = remember(measuredMainHeightPx, singleLinePx) {
+                    if (measuredMainHeightPx <= 0) 1
+                    else (measuredMainHeightPx.toFloat() / singleLinePx).roundToInt().coerceAtLeast(1)
+                }
+                // 当主歌词行数 >= 3 行时（超长歌词），三行视口全部用于渲染当前句并开启混动滚动，不显示下一句或翻译
+                val isSuperLongLyric = actualLineCount >= 3
+
+                val maxScrollPx = (measuredMainHeightPx.toFloat() - threeLineViewportPx).coerceAtLeast(0f)
+                var activeWordIdxForScroll by remember(activeVocalIdx, mainText) { mutableIntStateOf(0) }
+                val targetScrollPx = if (!isSuperLongLyric || maxScrollPx <= 1f || currentLineObj == null) {
+                    0f
+                } else if (currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
+                    val activeWordY = wordTopYMap[activeWordIdxForScroll] ?: 0f
+                    if (activeWordY <= singleLinePx * 0.85f) {
+                        0f
+                    } else {
+                        (activeWordY - singleLinePx).coerceIn(0f, maxScrollPx)
+                    }
+                } else {
+                    val nextStartMs = lyricData.lines.getOrNull(activeVocalIdx + 1)?.startTimeMs
+                        ?: (currentLineObj.startTimeMs + 5000L)
+                    val lineDurationMs = (currentLineObj.durationMs.takeIf { it > 0L }
+                        ?: (nextStartMs - currentLineObj.startTimeMs)).coerceAtLeast(2500L)
+                    val lineProgress = ((currentPositionMs - currentLineObj.startTimeMs).toFloat() / lineDurationMs.toFloat())
+                        .coerceIn(0f, 1f)
+                    val scrollFraction = ((lineProgress - 0.20f) / 0.68f).coerceIn(0f, 1f)
+                    (scrollFraction * maxScrollPx).coerceIn(0f, maxScrollPx)
+                }
+
+                val animatedScrollYState = animateFloatAsState(
+                    targetValue = if (isSuperLongLyric) targetScrollPx else 0f,
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                    label = "superLongLyricScrollY"
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    if (!phoneticText.isNullOrBlank() && actualLineCount == 1) {
+                        Text(
+                            text = phoneticText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = activePrimaryColor.copy(alpha = 0.88f),
+                                fontSize = if (isLargeScreen) 15.sp else 12.5.sp,
+                                lineHeight = if (isLargeScreen) 19.sp else 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        val placeable = measurable.measure(unboundedConstraints)
-                        if (measuredMainHeightPx != placeable.height) {
-                            measuredMainHeightPx = placeable.height
-                        }
-                        val maxViewportHeightPx = threeLineViewportPx.roundToInt()
-                        val viewportHeight = placeable.height.coerceAtMost(maxViewportHeightPx)
-                        layout(placeable.width, viewportHeight) {
-                            val yOffset = if (placeable.height > maxViewportHeightPx) {
-                                -animatedScrollYState.value.roundToInt()
-                            } else {
-                                0
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds()
+                            .layout { measurable, constraints ->
+                                val unboundedConstraints = constraints.copy(
+                                    minHeight = 0,
+                                    maxHeight = Constraints.Infinity
+                                )
+                                val placeable = measurable.measure(unboundedConstraints)
+                                val maxViewportHeightPx = threeLineViewportPx.roundToInt()
+                                val viewportHeight = placeable.height.coerceAtMost(maxViewportHeightPx)
+                                layout(placeable.width, viewportHeight) {
+                                    val yOffset = if (placeable.height > maxViewportHeightPx) {
+                                        -animatedScrollYState.value.roundToInt()
+                                    } else {
+                                        0
+                                    }
+                                    placeable.placeRelative(0, yOffset)
+                                }
                             }
-                            placeable.placeRelative(0, yOffset)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { measuredSize ->
+                                    if (measuredSize.height > 0 && measuredMainHeightPx != measuredSize.height) {
+                                        measuredMainHeightPx = measuredSize.height
+                                    }
+                                }
+                        ) {
+                            if (currentLineObj != null && currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
+                                IsolatedPreviewKaraokeFlowRow(
+                                    line = currentLineObj,
+                                    currentPositionMs = currentPositionMs,
+                                    isPlaying = isPlaying,
+                                    effectiveRenderActive = effectiveRenderActive,
+                                    positionProvider = positionProvider,
+                                    activePrimaryColor = activePrimaryColor,
+                                    activeSecondaryColor = activeSecondaryColor,
+                                    mainFontSp = mainFontSp,
+                                    mainLineHeightSp = mainLineHeightSp,
+                                    isSuperLongLyric = isSuperLongLyric,
+                                    wordTopYMap = wordTopYMap,
+                                    maxWordWidthPx = availWidthPx,
+                                    onActiveWordIndexChanged = { idx ->
+                                        if (activeWordIdxForScroll != idx) {
+                                            activeWordIdxForScroll = idx
+                                        }
+                                    }
+                                )
+                            } else {
+                                Text(
+                                    text = mainText,
+                                    style = previewMainStyle.copy(
+                                        color = if (currentLineObj != null) activePrimaryColor else Color.White
+                                    ),
+                                    maxLines = Int.MAX_VALUE,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
-            ) {
-                if (currentLineObj != null && currentLineObj.hasWordTiming && currentLineObj.words.isNotEmpty() && lyricWordByWord) {
-                    IsolatedPreviewKaraokeFlowRow(
-                        line = currentLineObj,
-                        currentPositionMs = currentPositionMs,
-                        isPlaying = isPlaying,
-                        effectiveRenderActive = effectiveRenderActive,
-                        positionProvider = positionProvider,
-                        activePrimaryColor = activePrimaryColor,
-                        activeSecondaryColor = activeSecondaryColor,
-                        mainFontSp = mainFontSp,
-                        mainLineHeightSp = mainLineHeightSp,
-                        isSuperLongLyric = isSuperLongLyric,
-                        wordTopYMap = wordTopYMap,
-                        onActiveWordIndexChanged = { idx ->
-                            if (activeWordIdxForScroll != idx) {
-                                activeWordIdxForScroll = idx
-                            }
-                        }
-                    )
-                } else {
-                    Text(
-                        text = mainText,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            color = if (currentLineObj != null) activePrimaryColor else Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = mainFontSp,
-                            lineHeight = mainLineHeightSp
-                        ),
-                        maxLines = Int.MAX_VALUE,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
 
-            // 仅当主歌词为 1 行或 2 行时，在下方展示独立副行（翻译或下一句预告），彻底与间奏三点分离
-            if (!isSuperLongLyric && subText.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = subText,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = Color.White.copy(alpha = 0.68f),
-                        fontSize = if (isLargeScreen) 18.sp else 15.sp,
-                        lineHeight = if (isLargeScreen) 24.sp else 21.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    // 仅当主歌词为 1 行或 2 行时，在下方展示独立副行（翻译或下一句预告），彻底与间奏三点分离
+                    if (!isSuperLongLyric && subText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = subText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White.copy(alpha = 0.68f),
+                                fontSize = if (isLargeScreen) 18.sp else 15.sp,
+                                lineHeight = if (isLargeScreen) 24.sp else 21.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
     }
@@ -1076,6 +1109,7 @@ private fun IsolatedPreviewKaraokeFlowRow(
     mainLineHeightSp: androidx.compose.ui.unit.TextUnit,
     isSuperLongLyric: Boolean,
     wordTopYMap: MutableMap<Int, Float>,
+    maxWordWidthPx: Int = 0,
     onActiveWordIndexChanged: (Int) -> Unit
 ) {
     val sampledPositionMsState = remember(line) { mutableLongStateOf(positionProvider()) }
@@ -1148,6 +1182,7 @@ private fun IsolatedPreviewKaraokeFlowRow(
                 dimColor = dimColor,
                 liftPx = 2.8f,
                 scaleBoost = 0.034f,
+                maxWidthPx = maxWordWidthPx,
                 modifier = posMod
             )
         }

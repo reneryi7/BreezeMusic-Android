@@ -175,7 +175,7 @@ internal fun LandscapeBottomControlDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .basicMarquee(
-                            iterations = Int.MAX_VALUE,
+                            iterations = if (isRenderActive && isScreenVisible) Int.MAX_VALUE else 0,
                             delayMillis = 1500,
                             initialDelayMillis = 1200,
                             velocity = 26.dp
@@ -196,7 +196,7 @@ internal fun LandscapeBottomControlDock(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .basicMarquee(
-                                iterations = Int.MAX_VALUE,
+                                iterations = if (isRenderActive && isScreenVisible) Int.MAX_VALUE else 0,
                                 delayMillis = 1800,
                                 initialDelayMillis = 1400,
                                 velocity = 22.dp
@@ -423,7 +423,7 @@ internal fun LandscapeBottomControlDock(
                         modifier = Modifier
                             .fillMaxWidth()
                             .basicMarquee(
-                                iterations = Int.MAX_VALUE,
+                                iterations = if (isRenderActive && isScreenVisible) Int.MAX_VALUE else 0,
                                 delayMillis = 1500,
                                 initialDelayMillis = 1200,
                                 velocity = 26.dp
@@ -440,7 +440,7 @@ internal fun LandscapeBottomControlDock(
                         modifier = Modifier
                             .fillMaxWidth()
                             .basicMarquee(
-                                iterations = Int.MAX_VALUE,
+                                iterations = if (isRenderActive && isScreenVisible) Int.MAX_VALUE else 0,
                                 delayMillis = 1800,
                                 initialDelayMillis = 1400,
                                 velocity = 22.dp

@@ -3,7 +3,7 @@ package com.concept.music.data.repository
 import android.content.Context
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
-import com.google.gson.Gson
+import com.concept.music.util.AtomicFilePersistence
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +15,11 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 data class LocalOnlyPlaylistRecord(
     @SerializedName("id") val id: String = "",
@@ -44,14 +49,56 @@ data class LocalOnlyPlaylistRecord(
             isLocalOnly = true
         )
     }
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalOnlyPlaylistRecord {
+        val rawSongs = (songs as Any?) as? Iterable<*>
+        return LocalOnlyPlaylistRecord(
+            id = ((id as Any?) as? String) ?: "",
+            title = ((title as Any?) as? String) ?: "",
+            description = ((description as Any?) as? String) ?: "",
+            coverUrl = ((coverUrl as Any?) as? String) ?: "",
+            createdAtMs = createdAtMs,
+            updatedAtMs = updatedAtMs,
+            songs = rawSongs?.filterIsInstance<Song>()?.map { it.sanitizeFromJson() } ?: emptyList()
+        )
+    }
 }
 
-private data class PersistedLocalPlaylistStore(
+internal data class PersistedLocalPlaylistStore(
     @SerializedName("version") val version: Int = 1,
     @SerializedName("localPlaylists") val localPlaylists: List<LocalOnlyPlaylistRecord> = emptyList(),
     @SerializedName("cloudPlaylistLocalTracks") val cloudPlaylistLocalTracks: Map<String, List<Song>> = emptyMap(),
     @SerializedName("cloudPlaylistMergedOrders") val cloudPlaylistMergedOrders: Map<String, List<String>> = emptyMap()
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PersistedLocalPlaylistStore {
+        val rawLocal = (localPlaylists as Any?) as? Iterable<*>
+        val cleanLocal = rawLocal?.filterIsInstance<LocalOnlyPlaylistRecord>()?.map { it.sanitizeFromJson() } ?: emptyList()
+        val cleanTracks = LinkedHashMap<String, List<Song>>()
+        ((cloudPlaylistLocalTracks as Any?) as? Map<*, *>)?.forEach { (k, v) ->
+            val key = k as? String
+            val list = (v as? Iterable<*>)?.filterIsInstance<Song>()?.map { it.sanitizeFromJson() }
+            if (!key.isNullOrBlank() && !list.isNullOrEmpty()) {
+                cleanTracks[key] = list
+            }
+        }
+        val cleanOrders = LinkedHashMap<String, List<String>>()
+        ((cloudPlaylistMergedOrders as Any?) as? Map<*, *>)?.forEach { (k, v) ->
+            val key = k as? String
+            val list = (v as? Iterable<*>)?.filterIsInstance<String>()?.filter { it.isNotBlank() }
+            if (!key.isNullOrBlank() && !list.isNullOrEmpty()) {
+                cleanOrders[key] = list
+            }
+        }
+        return PersistedLocalPlaylistStore(
+            version = version.coerceAtLeast(1),
+            localPlaylists = cleanLocal,
+            cloudPlaylistLocalTracks = cleanTracks,
+            cloudPlaylistMergedOrders = cleanOrders
+        )
+    }
+}
 
 /**
  * 纯本地歌单与「云端自建歌单本地曲目挂载」持久化仓库：
@@ -68,6 +115,20 @@ class LocalPlaylistRepository(
     companion object {
         const val LOCAL_PLAYLIST_ID_PREFIX = "local_pl_"
         private const val STORE_FILE_NAME = "local_playlists_store_v1.json"
+
+        // 单线程串行后台 IO 执行器：所有磁盘序列化与原子落盘按提交顺序串行执行，避免持 lock 在主线程阻塞卡顿
+        private val persistExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "BreezeLocalPlaylistIo").apply { isDaemon = true }
+        }
+        private val pendingWriteByPath = ConcurrentHashMap<String, CompletableFuture<Unit>>()
+
+        private fun canonicalPathKey(file: File): String =
+            runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+        private fun awaitPendingWriteForFile(file: File) {
+            val pending = pendingWriteByPath[canonicalPathKey(file)] ?: return
+            runCatching { pending.get(5L, TimeUnit.SECONDS) }
+        }
 
         fun isPureLocalPlaylistId(rawId: String?): Boolean {
             return rawId?.trim()?.startsWith(LOCAL_PLAYLIST_ID_PREFIX) == true
@@ -154,11 +215,17 @@ class LocalPlaylistRepository(
 
     private fun loadFromDiskLocked() {
         val file = resolveStoreFile() ?: return
+        // 若同文件尚有前序后台串行落盘任务在途，等待其原子落盘完成后再读盘，保障跨实例读取与单测一致性
+        awaitPendingWriteForFile(file)
         if (!file.exists()) return
-        runCatching {
+        try {
             val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
                 gson.fromJson(reader, PersistedLocalPlaylistStore::class.java)
-            } ?: return@runCatching
+            }?.sanitizeFromJson()
+            if (parsed == null) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(file)
+                return
+            }
             localPlaylists = parsed.localPlaylists
                 .filter { it.id.isNotBlank() && it.title.isNotBlank() }
                 .map { rec ->
@@ -180,31 +247,49 @@ class LocalPlaylistRepository(
                     }
                 }
             }
+        } catch (_: Throwable) {
+            AtomicFilePersistence.backupCorruptFileIfNeeded(file)
         }
     }
 
     private fun persistToDiskLocked() {
         _version.value = _version.value + 1L
         val file = resolveStoreFile() ?: return
-        runCatching {
-            file.parentFile?.mkdirs()
-            val snapshot = PersistedLocalPlaylistStore(
-                version = 1,
-                localPlaylists = localPlaylists.toList(),
-                cloudPlaylistLocalTracks = cloudPlaylistLocalTracks.toMap(),
-                cloudPlaylistMergedOrders = cloudPlaylistMergedOrders.toMap()
-            )
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-                gson.toJson(snapshot, writer)
-            }
-            if (!tmp.renameTo(file)) {
-                file.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    gson.toJson(snapshot, writer)
+        // 仅在 lock 内构造不可变浅快照并将全量 JSON 序列化与原子落盘移交后台单线程串行执行器
+        val snapshot = PersistedLocalPlaylistStore(
+            version = 1,
+            localPlaylists = localPlaylists.toList(),
+            cloudPlaylistLocalTracks = cloudPlaylistLocalTracks.toMap(),
+            cloudPlaylistMergedOrders = cloudPlaylistMergedOrders.toMap()
+        )
+        val pathKey = canonicalPathKey(file)
+        val writeDone = CompletableFuture<Unit>()
+        pendingWriteByPath[pathKey] = writeDone
+        try {
+            persistExecutor.execute {
+                try {
+                    runCatching {
+                        AtomicFilePersistence.writeJsonAtomically(file) { writer ->
+                            gson.toJson(snapshot, writer)
+                        }
+                    }
+                } finally {
+                    writeDone.complete(Unit)
+                    pendingWriteByPath.remove(pathKey, writeDone)
                 }
-                runCatching { tmp.delete() }
             }
+        } catch (_: Throwable) {
+            writeDone.complete(Unit)
+            pendingWriteByPath.remove(pathKey, writeDone)
         }
+    }
+
+    /**
+     * 等待当前仓库对应存储文件的所有后台串行落盘任务完成（用于进程退出兜底或单测直接验盘）。
+     */
+    fun flushPendingWrites() {
+        val file = resolveStoreFile() ?: return
+        awaitPendingWriteForFile(file)
     }
 
     // ==================== 纯本地歌单 CRUD ====================

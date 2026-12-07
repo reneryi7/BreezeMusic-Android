@@ -10,7 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -219,7 +219,10 @@ internal fun CloudUploadQueueCard(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(vertical = 2.dp)
                         ) {
-                            items(items = tasks, key = { it.taskId }) { task ->
+                            itemsIndexed(
+                                items = tasks,
+                                key = { idx, task -> "upload_task_${task.taskId}_$idx" }
+                            ) { _, task ->
                                 CloudUploadTaskRow(
                                     task = task,
                                     cyanAccent = cyanAccent,
@@ -579,7 +582,10 @@ internal fun LocalTracksCloudUploadPickerSheet(
                                 }
                             }
                         } else {
-                            items(items = filteredTracks, key = { "upload_pick_${it.id}" }) { track ->
+                            itemsIndexed(
+                                items = filteredTracks,
+                                key = { idx, track -> "upload_pick_${track.id}_$idx" }
+                            ) { _, track ->
                                 val isSelected = track.id in selectedIds
                                 val badgeTint = when (track.qualityTier) {
                                     LocalAudioQualityTier.HI_RES -> goldAccent

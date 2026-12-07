@@ -2,8 +2,10 @@ package com.concept.music.data.kugou
 
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
+import com.concept.music.util.AtomicFilePersistence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +16,7 @@ import java.io.File
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class LyricRepository(
     private val transport: KugouTransport,
@@ -23,6 +26,8 @@ class LyricRepository(
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightLyrics = ConcurrentHashMap<String, Deferred<LyricData>>()
+    private val diskIoLock = Any()
+    private val diskCacheEpoch = AtomicLong(0L)
 
     private val cache = object : LinkedHashMap<String, LyricData>(80, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricData>?): Boolean {
@@ -44,36 +49,37 @@ class LyricRepository(
 
     private fun readDiskLyric(cacheKey: String): LyricData? {
         val file = safeDiskFileFor(cacheKey) ?: return null
-        if (!file.exists() || file.length() <= 2L) return null
-        return runCatching {
-            file.bufferedReader(Charsets.UTF_8).use { reader ->
-                KugouSigner.gson.fromJson(reader, LyricData::class.java)
-            }?.takeIf { it.lines.isNotEmpty() }?.also {
-                runCatching { file.setLastModified(System.currentTimeMillis()) }
-            }
-        }.getOrNull()
+        return synchronized(diskIoLock) {
+            if (!file.exists() || file.length() <= 2L) return@synchronized null
+            runCatching {
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, LyricData::class.java)
+                }?.takeIf { it.lines.isNotEmpty() }?.also {
+                    runCatching { file.setLastModified(System.currentTimeMillis()) }
+                }
+            }.getOrNull()
+        }
     }
 
     private fun writeDiskLyricAsync(cacheKey: String, data: LyricData) {
         val dir = diskCacheDir ?: return
         if (cacheKey.isBlank() || data.lines.isEmpty()) return
+        val writeEpoch = diskCacheEpoch.get()
         repoScope.launch {
-            runCatching {
-                if (!dir.exists()) dir.mkdirs()
-                val target = safeDiskFileFor(cacheKey) ?: return@launch
-                val tmp = File(dir, "${target.name}.tmp")
-                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    KugouSigner.gson.toJson(data, writer)
-                }
-                if (!tmp.renameTo(target)) {
-                    target.bufferedWriter(Charsets.UTF_8).use { writer ->
+            suspendRunCatching {
+                synchronized(diskIoLock) {
+                    if (diskCacheEpoch.get() != writeEpoch) return@synchronized
+                    if (!dir.exists()) dir.mkdirs()
+                    val target = safeDiskFileFor(cacheKey) ?: return@synchronized
+                    // 通过 AtomicFilePersistence 使用唯一临时文件名（含线程 ID / 纳秒时间戳 / 序号）原子落盘，
+                    // 并与 clearCache/invalidateSongCache 串行互斥，杜绝并发写覆盖或清理后回填
+                    AtomicFilePersistence.writeJsonAtomically(target) { writer ->
                         KugouSigner.gson.toJson(data, writer)
                     }
-                    runCatching { tmp.delete() }
-                }
-                val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }
-                if (files != null && files.size > 220) {
-                    files.sortedBy { it.lastModified() }.take(files.size - 180).forEach { runCatching { it.delete() } }
+                    val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }
+                    if (files != null && files.size > 220) {
+                        files.sortedBy { it.lastModified() }.take(files.size - 180).forEach { runCatching { it.delete() } }
+                    }
                 }
             }
         }
@@ -88,12 +94,17 @@ class LyricRepository(
     fun cachedEntryCount(): Int = synchronized(cache) { cache.size }
 
     fun clearCache() {
+        diskCacheEpoch.incrementAndGet()
         synchronized(cache) {
             cache.clear()
         }
         diskCacheDir?.let { dir ->
             repoScope.launch {
-                runCatching { dir.listFiles()?.forEach { if (it.isFile) it.delete() } }
+                suspendRunCatching {
+                    synchronized(diskIoLock) {
+                        dir.listFiles()?.forEach { if (it.isFile) runCatching { it.delete() } }
+                    }
+                }
             }
         }
     }
@@ -101,6 +112,7 @@ class LyricRepository(
     fun invalidateSongCache(songId: String) {
         if (songId.isBlank()) return
         val stripped = songId.removePrefix("local_")
+        diskCacheEpoch.incrementAndGet()
         synchronized(cache) {
             cache.remove(songId)
             cache.remove(stripped)
@@ -108,8 +120,12 @@ class LyricRepository(
         }
         if (diskCacheDir != null) {
             repoScope.launch {
-                listOf(songId, stripped, "local_$stripped").distinct().forEach { key ->
-                    runCatching { safeDiskFileFor(key)?.takeIf { it.exists() }?.delete() }
+                suspendRunCatching {
+                    synchronized(diskIoLock) {
+                        listOf(songId, stripped, "local_$stripped").distinct().forEach { key ->
+                            runCatching { safeDiskFileFor(key)?.takeIf { it.exists() }?.delete() }
+                        }
+                    }
                 }
             }
         }
@@ -145,14 +161,15 @@ class LyricRepository(
                 cache[cacheKey]?.takeIf { it.lines.isNotEmpty() }?.let { return it }
             }
             val deferred = inFlightLyrics.computeIfAbsent(cacheKey) {
-                repoScope.async {
-                    try {
-                        loadLyricInternal(song, cacheKey)
-                    } finally {
-                        inFlightLyrics.remove(cacheKey)
+                repoScope.async(start = CoroutineStart.LAZY) {
+                    loadLyricInternal(song, cacheKey)
+                }.also { created ->
+                    created.invokeOnCompletion {
+                        inFlightLyrics.remove(cacheKey, created)
                     }
                 }
             }
+            deferred.start()
             return deferred.await()
         }
         return loadLyricInternal(song, cacheKey)
@@ -163,7 +180,7 @@ class LyricRepository(
             // 本地歌曲 5 级歌词管线：
             // 1. 单曲手动绑定独立歌词 -> 2. 同目录同名 .lrc/.krc -> 3. 已导入独立歌词目录 -> 4. 音频内嵌歌词 -> 5. (可选) 有网自动匹配酷狗 KRC 逐字歌词
             if (song.isLocalSong) {
-                val localResolved = runCatching {
+                val localResolved = suspendRunCatching {
                     com.concept.music.data.vip.VipManager.localMusic.resolveLocalLyric(song)
                 }.getOrNull()
                 if (localResolved != null && localResolved.lyricData.lines.isNotEmpty()) {
@@ -272,14 +289,14 @@ class LyricRepository(
      * 2. 若官方 `fmt=lrc` 为空，自动将已解析的 KRC/LRC `LyricData` 格式化为标准 `[mm:ss.xx]` LRC 文本（支持双语对照导出）。
      */
     suspend fun getLrcTextForExport(song: Song, includeTranslation: Boolean = true): String = withContext(Dispatchers.IO) {
-        val candidates = runCatching { searchLyricCandidates(song) }.getOrDefault(emptyList())
+        val candidates = suspendRunCatching { searchLyricCandidates(song) }.getOrDefault(emptyList())
         if (candidates.isNotEmpty()) {
             val first = candidates.first()
             val rawLrc = downloadRawLrcString(first.id, first.accesskey, song.hash)
             if (rawLrc.isNotBlank() && !includeTranslation) {
                 return@withContext rawLrc.trim()
             }
-            val parsedData = runCatching { getLyric(song) }.getOrNull()
+            val parsedData = suspendRunCatching { getLyric(song) }.getOrNull()
             if (parsedData != null && parsedData.lines.isNotEmpty()) {
                 if (includeTranslation && parsedData.hasTranslation) {
                     return@withContext formatLyricDataAsLrc(song, parsedData, includeTranslation = true)
@@ -293,7 +310,7 @@ class LyricRepository(
                 return@withContext rawLrc.trim()
             }
         }
-        val fallbackData = runCatching { getLyric(song) }.getOrNull()
+        val fallbackData = suspendRunCatching { getLyric(song) }.getOrNull()
         if (fallbackData != null && fallbackData.lines.isNotEmpty()) {
             return@withContext formatLyricDataAsLrc(song, fallbackData, includeTranslation = includeTranslation)
         }
@@ -349,7 +366,7 @@ class LyricRepository(
                 includeDefaultParams = false
             )
             val content = response.body.text("content") ?: response.data.text("content") ?: return ""
-            runCatching { String(Base64.getMimeDecoder().decode(content.trim()), Charsets.UTF_8) }
+            suspendRunCatching { String(Base64.getMimeDecoder().decode(content.trim()), Charsets.UTF_8) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: content
@@ -468,7 +485,7 @@ class LyricRepository(
                 val parsed = KrcDecoder.parseAuto(content, isBase64Krc = true)
                 if (parsed.lines.isNotEmpty()) return parsed
             }
-            val raw = runCatching { String(Base64.getMimeDecoder().decode(content), Charsets.UTF_8) }.getOrNull() ?: content
+            val raw = suspendRunCatching { String(Base64.getMimeDecoder().decode(content), Charsets.UTF_8) }.getOrNull() ?: content
             KrcDecoder.parseLrcText(raw)
         } catch (c: CancellationException) {
             throw c

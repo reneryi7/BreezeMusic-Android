@@ -123,6 +123,27 @@ data class CloudSongItem(
             cloudExtName = extName
         )
     }
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): CloudSongItem = CloudSongItem(
+        kvId = kvId,
+        hash = ((hash as Any?) as? String) ?: "",
+        name = ((name as Any?) as? String) ?: "",
+        title = ((title as Any?) as? String) ?: "",
+        artist = ((artist as Any?) as? String) ?: "",
+        album = ((album as Any?) as? String) ?: "",
+        albumId = ((albumId as Any?) as? String) ?: "",
+        fileSize = fileSize,
+        durationMs = durationMs,
+        bitrate = bitrate,
+        extName = ((extName as Any?) as? String) ?: "",
+        albumAudioId = albumAudioId,
+        audioId = audioId,
+        coverUrl = ((coverUrl as Any?) as? String) ?: "",
+        addTime = ((addTime as Any?) as? String) ?: "",
+        addTimestampSec = addTimestampSec,
+        resolvedQuality = (resolvedQuality as Any?) as? AudioQuality
+    )
 }
 
 /**
@@ -323,7 +344,19 @@ data class CloudDiskSummary(
     val usedBytes: Long = 0L,
     val maxBytes: Long = 0L,
     val hasMore: Boolean = false
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): CloudDiskSummary {
+        val rawSongs = (songs as Any?) as? Iterable<*>
+        return CloudDiskSummary(
+            songs = rawSongs?.filterIsInstance<CloudSongItem>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            totalCount = totalCount,
+            usedBytes = usedBytes,
+            maxBytes = maxBytes,
+            hasMore = hasMore
+        )
+    }
+}
 
 /**
  * 个人听歌排行条目（周榜 / 月榜 / 累计总榜）
@@ -385,7 +418,16 @@ data class BlacklistEntry(
     val label: String,
     val mixSongId: String = "",
     val addedAtSec: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): BlacklistEntry = BlacklistEntry(
+        key = ((key as Any?) as? String) ?: "",
+        name = ((name as Any?) as? String) ?: "",
+        label = ((label as Any?) as? String) ?: "",
+        mixSongId = ((mixSongId as Any?) as? String) ?: "",
+        addedAtSec = addedAtSec
+    )
+}
 
 /**
  * 账号已登录设备信息

@@ -356,15 +356,15 @@ class RecommendationEngineTest {
 
         assertEquals(listOf("d_cn", "d_en"), filtered.map { it.id })
 
-        // 极端全被屏蔽时保留非空兜底，防止今日日推空白崩溃
-        val fallback = engine.filterDailyRecommendHardBlocked(
-            songs = listOf(blockedDj, blockedLive),
+        // 极端全被硬屏蔽时严格返回空列表，绝不向用户兜底放行已屏蔽/拉黑曲目
+        val strictEmpty = engine.filterDailyRecommendHardBlocked(
+            songs = listOf(blockedDj, blockedLive, blockedArtistSong),
             userId = "u_daily",
             musicRepo = null,
             preferenceRepo = prefRepo,
             tagCache = tagCache
         )
-        assertEquals(2, fallback.size)
+        assertTrue("极端全被硬屏蔽时绝不兜底放行，必须返回空列表", strictEmpty.isEmpty())
     }
 
     @Test
@@ -663,15 +663,14 @@ class RecommendationEngineTest {
         )
         assertEquals("屏蔽 Live 时应过滤 Live 并保留同曲录音室原版", listOf("qt_orig"), liveFirstPicked.map { it.id })
 
-        // 3. enrich 后二次过滤无版权/不可播条目，并支持安全备选补位与全不可播非空兜底
+        // 3. enrich 后二次严格过滤无版权/不可播/硬屏蔽条目，支持安全备选补位，且极端全拦截时严格返回空列表（绝不兜底放行）
         val backupOk1 = Song(id = "bak_1", hash = String.format("%032x", 13011), title = "补位好歌1", artist = "补位歌手1")
         val backupOk2 = Song(id = "bak_2", hash = String.format("%032x", 13012), title = "补位好歌2", artist = "补位歌手2")
         val enrichedResult = PersonalRecommendationEngine.filterSafePlayableSongs(
             enriched = listOf(studioOrig, copyrightBlocked, emptyHashOnline, diffArtistSameTitle),
             backupEnriched = listOf(remasterDup, backupOk1, backupOk2),
             targetSize = 4,
-            isHardBlockedFn = { false },
-            fallbackIfEmpty = true
+            isHardBlockedFn = { false }
         )
         assertEquals(
             "应过滤无版权/无源条目，跳过同曲异版并从备选补足至 4 首",
@@ -679,14 +678,21 @@ class RecommendationEngineTest {
             enrichedResult.map { it.id }
         )
 
-        val allUnplayableFallback = PersonalRecommendationEngine.filterSafePlayableSongs(
+        val allUnplayableFiltered = PersonalRecommendationEngine.filterSafePlayableSongs(
             enriched = listOf(copyrightBlocked, emptyHashOnline),
             backupEnriched = emptyList(),
             targetSize = 2,
-            isHardBlockedFn = { false },
-            fallbackIfEmpty = true
+            isHardBlockedFn = { false }
         )
-        assertEquals("极端全不可播时应触发 ifEmpty 非空兜底", 2, allUnplayableFallback.size)
+        assertTrue("极端全不可播时必须严格返回空列表，绝不兜底放行无版权/不可播曲目", allUnplayableFiltered.isEmpty())
+
+        val allHardBlockedFiltered = PersonalRecommendationEngine.filterSafePlayableSongs(
+            enriched = listOf(studioOrig, diffArtistSameTitle),
+            backupEnriched = emptyList(),
+            targetSize = 2,
+            isHardBlockedFn = { true }
+        )
+        assertTrue("极端全命中硬屏蔽时必须严格返回空列表，绝不兜底放行黑名单/屏蔽曲目", allHardBlockedFiltered.isEmpty())
     }
 
     @Test

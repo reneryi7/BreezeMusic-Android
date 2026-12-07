@@ -12,117 +12,196 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.time.Instant
+import java.util.Collections
 import java.util.Locale
 
 private val ARTIST_NORM_DOT_SPACE_REGEX = Regex("[.\\s·]+")
 
 object LocalBlacklistFilter {
-    private val blockedSongHashes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val blockedSongMixIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val blockedArtistIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val blockedArtistNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private data class Snapshot(
+        val songHashes: Set<String> = emptySet(),
+        val songMixIds: Set<String> = emptySet(),
+        val artistIds: Set<String> = emptySet(),
+        val artistNames: Set<String> = emptySet()
+    ) {
+        val isEmpty: Boolean
+            get() = songHashes.isEmpty() &&
+                songMixIds.isEmpty() &&
+                artistIds.isEmpty() &&
+                artistNames.isEmpty()
+    }
+
+    private val EMPTY = Snapshot()
+    private val mutationLock = Any()
+
+    @Volatile
+    private var snapshot: Snapshot = EMPTY
+
+    private fun freezeSet(raw: Set<String>): Set<String> =
+        if (raw.isEmpty()) emptySet() else Collections.unmodifiableSet(HashSet(raw))
 
     fun clear() {
-        blockedSongHashes.clear()
-        blockedSongMixIds.clear()
-        blockedArtistIds.clear()
-        blockedArtistNames.clear()
+        synchronized(mutationLock) {
+            snapshot = EMPTY
+        }
     }
 
     fun syncFromEntries(songs: List<BlacklistEntry>, singers: List<BlacklistEntry>) {
-        blockedSongHashes.clear()
-        blockedSongMixIds.clear()
+        val nextHashes = HashSet<String>(songs.size * 2)
+        val nextMixIds = HashSet<String>(songs.size)
         songs.forEach { entry ->
             val k = entry.key.trim().lowercase(Locale.ROOT)
-            if (k.isNotEmpty()) blockedSongHashes.add(k)
+            if (k.isNotEmpty()) nextHashes.add(k)
             val m = entry.mixSongId.trim()
-            if (m.isNotEmpty()) blockedSongMixIds.add(m)
+            if (m.isNotEmpty()) nextMixIds.add(m)
         }
-        blockedArtistIds.clear()
-        blockedArtistNames.clear()
+        val nextArtistIds = HashSet<String>(singers.size * 2)
+        val nextArtistNames = HashSet<String>(singers.size * 2)
         singers.forEach { entry ->
             val k = entry.key.trim()
-            if (k.isNotEmpty()) blockedArtistIds.add(k)
+            if (k.isNotEmpty()) nextArtistIds.add(k)
             val n = entry.name.trim().lowercase(Locale.ROOT)
-            if (n.isNotEmpty()) blockedArtistNames.add(n)
+            if (n.isNotEmpty()) nextArtistNames.add(n)
+        }
+        val nextSnapshot = Snapshot(
+            songHashes = freezeSet(nextHashes),
+            songMixIds = freezeSet(nextMixIds),
+            artistIds = freezeSet(nextArtistIds),
+            artistNames = freezeSet(nextArtistNames)
+        )
+        synchronized(mutationLock) {
+            snapshot = nextSnapshot
         }
     }
 
     fun addSong(song: Song) {
+        val addHashes = ArrayList<String>(6)
         listOf(song.hash, song.hash128, song.mp3Hash128, song.hash320, song.hashFlac, song.hashHiRes)
             .forEach { h ->
                 val clean = h.trim().lowercase(Locale.ROOT)
-                if (clean.isNotEmpty()) blockedSongHashes.add(clean)
+                if (clean.isNotEmpty()) addHashes.add(clean)
             }
-        song.mixSongId.trim().takeIf { it.isNotEmpty() }?.let { blockedSongMixIds.add(it) }
-        song.albumAudioId.takeIf { it > 0L }?.toString()?.let { blockedSongMixIds.add(it) }
+        val addMixIds = ArrayList<String>(2)
+        song.mixSongId.trim().takeIf { it.isNotEmpty() }?.let { addMixIds.add(it) }
+        song.albumAudioId.takeIf { it > 0L }?.toString()?.let { addMixIds.add(it) }
+        if (addHashes.isEmpty() && addMixIds.isEmpty()) return
+
+        synchronized(mutationLock) {
+            val cur = snapshot
+            val nextHashes = if (addHashes.isEmpty()) cur.songHashes else freezeSet(HashSet(cur.songHashes).apply { addAll(addHashes) })
+            val nextMixIds = if (addMixIds.isEmpty()) cur.songMixIds else freezeSet(HashSet(cur.songMixIds).apply { addAll(addMixIds) })
+            snapshot = cur.copy(songHashes = nextHashes, songMixIds = nextMixIds)
+        }
     }
 
     fun removeSongEntry(entry: BlacklistEntry) {
         val k = entry.key.trim().lowercase(Locale.ROOT)
-        if (k.isNotEmpty()) blockedSongHashes.remove(k)
-        entry.mixSongId.trim().takeIf { it.isNotEmpty() }?.let { blockedSongMixIds.remove(it) }
+        val mix = entry.mixSongId.trim()
+        if (k.isEmpty() && mix.isEmpty()) return
+
+        synchronized(mutationLock) {
+            val cur = snapshot
+            val nextHashes = if (k.isNotEmpty() && k in cur.songHashes) {
+                freezeSet(HashSet(cur.songHashes).apply { remove(k) })
+            } else {
+                cur.songHashes
+            }
+            val nextMixIds = if (mix.isNotEmpty() && mix in cur.songMixIds) {
+                freezeSet(HashSet(cur.songMixIds).apply { remove(mix) })
+            } else {
+                cur.songMixIds
+            }
+            snapshot = cur.copy(songHashes = nextHashes, songMixIds = nextMixIds)
+        }
     }
 
     fun addArtist(artistId: String, artistName: String) {
-        artistId.trim().takeIf { it.isNotEmpty() && it != "0" }?.let { blockedArtistIds.add(it) }
-        artistName.split("、", "/", ",", "&")
+        val cleanId = artistId.trim().takeIf { it.isNotEmpty() && it != "0" }
+        val names = artistName.split("、", "/", ",", "&", "，")
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() && it != "未知歌手" }
-            .forEach { blockedArtistNames.add(it) }
+        if (cleanId == null && names.isEmpty()) return
+
+        synchronized(mutationLock) {
+            val cur = snapshot
+            val nextArtistIds = if (cleanId != null) {
+                freezeSet(HashSet(cur.artistIds).apply { add(cleanId) })
+            } else {
+                cur.artistIds
+            }
+            val nextArtistNames = if (names.isNotEmpty()) {
+                freezeSet(HashSet(cur.artistNames).apply { addAll(names) })
+            } else {
+                cur.artistNames
+            }
+            snapshot = cur.copy(artistIds = nextArtistIds, artistNames = nextArtistNames)
+        }
     }
 
     fun removeArtistEntry(entry: BlacklistEntry) {
-        entry.key.trim().takeIf { it.isNotEmpty() }?.let { blockedArtistIds.remove(it) }
-        entry.name.split("、", "/", ",", "&")
+        val cleanId = entry.key.trim().takeIf { it.isNotEmpty() }
+        val names = entry.name.split("、", "/", ",", "&", "，")
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
-            .forEach { blockedArtistNames.remove(it) }
+        if (cleanId == null && names.isEmpty()) return
+
+        synchronized(mutationLock) {
+            val cur = snapshot
+            val nextArtistIds = if (cleanId != null && cleanId in cur.artistIds) {
+                freezeSet(HashSet(cur.artistIds).apply { remove(cleanId) })
+            } else {
+                cur.artistIds
+            }
+            val nextArtistNames = if (names.isNotEmpty() && names.any { it in cur.artistNames }) {
+                freezeSet(HashSet(cur.artistNames).apply { removeAll(names.toSet()) })
+            } else {
+                cur.artistNames
+            }
+            snapshot = cur.copy(artistIds = nextArtistIds, artistNames = nextArtistNames)
+        }
     }
 
-    fun blockedArtistNamesSnapshot(): Set<String> = blockedArtistNames.toSet()
+    fun blockedArtistNamesSnapshot(): Set<String> = snapshot.artistNames
 
-    fun hasAnyEntries(): Boolean =
-        blockedSongHashes.isNotEmpty() ||
-            blockedSongMixIds.isNotEmpty() ||
-            blockedArtistIds.isNotEmpty() ||
-            blockedArtistNames.isNotEmpty()
+    fun hasAnyEntries(): Boolean = !snapshot.isEmpty
 
-    fun isBlocked(song: Song): Boolean {
-        if (blockedSongHashes.isEmpty() && blockedSongMixIds.isEmpty() &&
-            blockedArtistIds.isEmpty() && blockedArtistNames.isEmpty()
-        ) return false
-        if (blockedSongHashes.isNotEmpty()) {
+    private fun isBlockedWithSnapshot(song: Song, snap: Snapshot): Boolean {
+        if (snap.isEmpty) return false
+        if (snap.songHashes.isNotEmpty()) {
             fun hitHash(raw: String): Boolean {
                 val clean = raw.trim()
-                return clean.isNotEmpty() && clean.lowercase(Locale.ROOT) in blockedSongHashes
+                return clean.isNotEmpty() && clean.lowercase(Locale.ROOT) in snap.songHashes
             }
             if (hitHash(song.hash) || hitHash(song.hash128) || hitHash(song.mp3Hash128) ||
                 hitHash(song.hash320) || hitHash(song.hashFlac) || hitHash(song.hashHiRes)
             ) return true
         }
-        if (blockedSongMixIds.isNotEmpty()) {
+        if (snap.songMixIds.isNotEmpty()) {
             val mix = song.mixSongId.trim()
-            if (mix.isNotEmpty() && mix in blockedSongMixIds) return true
-            if (song.albumAudioId > 0L && song.albumAudioId.toString() in blockedSongMixIds) return true
+            if (mix.isNotEmpty() && mix in snap.songMixIds) return true
+            if (song.albumAudioId > 0L && song.albumAudioId.toString() in snap.songMixIds) return true
         }
-        if (blockedArtistIds.isNotEmpty()) {
+        if (snap.artistIds.isNotEmpty()) {
             val aid = song.artistId.trim()
-            if (aid.isNotEmpty() && aid in blockedArtistIds) return true
+            if (aid.isNotEmpty() && aid in snap.artistIds) return true
         }
-        if (blockedArtistNames.isNotEmpty() && song.artist.isNotBlank()) {
+        if (snap.artistNames.isNotEmpty() && song.artist.isNotBlank()) {
             val singers = com.concept.music.data.recommendation.PersonalTasteProfileRepository
                 .splitNormalizedArtistsLower(song.artist)
             for (i in 0 until singers.size) {
-                if (singers[i] in blockedArtistNames) return true
+                if (singers[i] in snap.artistNames) return true
             }
         }
         return false
     }
 
+    fun isBlocked(song: Song): Boolean = isBlockedWithSnapshot(song, snapshot)
+
     fun filterSongs(songs: List<Song>): List<Song> {
         if (songs.isEmpty()) return songs
-        return songs.filterNot(::isBlocked)
+        val snap = snapshot
+        if (snap.isEmpty) return songs
+        return songs.filterNot { isBlockedWithSnapshot(it, snap) }
     }
 }
 
@@ -247,7 +326,7 @@ private suspend fun MusicApiRepository.fetchListenServiceRawList(
         body = body,
         headers = mapOf("x-router" to "listenservice.kugou.com")
     )
-    if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
+    if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
     val dataObj = resp.data
     val arr = dataObj.arr("lists")
         ?: dataObj.arr("list")
@@ -404,9 +483,14 @@ suspend fun MusicApiRepository.sendPersonalFmFeedback(
     playTimeSec: Int = 0,
     isOverplay: Boolean = false,
     modeOverride: String? = null,
-    curMark: String = ""
+    curMark: String = "",
+    expectedContext: AccountContext? = null
 ): List<Song> {
-    val session = accounts.context()?.session
+    if (expectedContext != null && !accounts.isCurrent(expectedContext)) {
+        return emptyList()
+    }
+    val ctx = expectedContext ?: accounts.context()
+    val session = ctx?.session
     val d = device()
     val nowSec = System.currentTimeMillis() / 1000L
     val coercedPool = songPoolId.coerceIn(0, 2)
@@ -459,6 +543,7 @@ suspend fun MusicApiRepository.sendPersonalFmFeedback(
             headers = mapOf("x-router" to "persnfm.service.kugou.com")
         )
     }.getOrNull() ?: return emptyList()
+    if (ctx != null && !accounts.isCurrent(ctx)) return emptyList()
     val songs = parseSongs(resp.data)
     return suspendRunCatching { enrichSongsPrivilegeLite(songs) }.getOrDefault(songs)
 }
@@ -684,8 +769,12 @@ suspend fun MusicApiRepository.fetchYouthTagCardRecommend(): List<Song> {
     return if (parsed.isNotEmpty()) parsed else parseSongs(resp.body)
 }
 
-suspend fun MusicApiRepository.fetchUserListeningPreference(): UserListeningPreference? {
-    val session = accounts.context()?.session ?: return null
+suspend fun MusicApiRepository.fetchUserListeningPreference(
+    expectedContext: AccountContext? = null
+): UserListeningPreference? {
+    val ctx = expectedContext ?: accounts.context() ?: return null
+    if (!accounts.isCurrent(ctx)) return null
+    val session = ctx.session
     val d = device()
     val clientTime = System.currentTimeMillis() / 1000
     val strG2 = KugouSigner.random(16)
@@ -723,6 +812,8 @@ suspend fun MusicApiRepository.fetchUserListeningPreference(): UserListeningPref
             includeDefaultParams = false
         )
     }.getOrNull() ?: return null
+    if (!accounts.isCurrent(ctx)) return null
+    if ((resp.code != null && resp.code != 0) || resp.httpCode !in 200..299) return null
     val dataObj = resp.data.obj("data") ?: resp.data
     val mode = dataObj.number("mode") ?: 0
     return UserListeningPreference(
@@ -742,65 +833,68 @@ suspend fun MusicApiRepository.updateUserListeningPreference(
     langRaw: String? = null,
     styleRaw: String? = null,
     songLangRaw: String? = null,
-    inactiveSingerList: String? = null
-): Boolean = auth { ctx ->
-    val session = ctx.session
-    val d = device()
-    val clientTime = System.currentTimeMillis() / 1000
-    val dataObj = JsonObject().apply {
-        if (mode != null) addProperty("mode", mode.coerceIn(0, 2).toString())
-        if (langRaw != null) addProperty("lang", langRaw)
-        if (styleRaw != null) addProperty("style", styleRaw)
-        if (songLangRaw != null) addProperty("song_lang", songLangRaw)
-        if (inactiveSingerList != null) addProperty("inactive_singerlist", inactiveSingerList)
+    inactiveSingerList: String? = null,
+    expectedContext: AccountContext? = null
+): Boolean {
+    val targetCtx = expectedContext ?: accounts.context() ?: throw ApiFailure(20010, "请先登录酷狗账号")
+    return accounts.authenticated(targetCtx) { session ->
+        val d = device()
+        val clientTime = System.currentTimeMillis() / 1000
+        val dataObj = JsonObject().apply {
+            if (mode != null) addProperty("mode", mode.coerceIn(0, 2).toString())
+            if (langRaw != null) addProperty("lang", langRaw)
+            if (styleRaw != null) addProperty("style", styleRaw)
+            if (songLangRaw != null) addProperty("song_lang", songLangRaw)
+            if (inactiveSingerList != null) addProperty("inactive_singerlist", inactiveSingerList)
+        }
+        if (dataObj.size() == 0) return@authenticated false
+        val strG2 = KugouSigner.random(16)
+        val pPayload = KugouSigner.gson.toJson(mapOf("key" to strG2, "clienttime" to clientTime.toString()))
+        // 对齐 MakcRe/KuGouMusicApi module/user_preference.js：rsaEncrypt2 返回小写 HEX
+        val p = KugouSigner.rsaPkcs1(pPayload, lite = true).lowercase(Locale.ROOT)
+        val encParams = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("token" to session.token)), temporaryKey = strG2).ciphertext
+        val body = JsonObject().apply {
+            addProperty("plat", 1)
+            addProperty("userid", session.userId.toLongOrNull() ?: 0L)
+            addProperty("p", p)
+            add("data", dataObj)
+            addProperty("params", encParams)
+        }
+        val resp = transport.callAdvanced(
+            path = "/userpreferservice/v1/update_user_conf",
+            session = session,
+            method = "POST",
+            query = mapOf(
+                "appid" to KugouSigner.APP_ID.toString(),
+                "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                "clienttime" to clientTime.toString(),
+                "mid" to d.mid,
+                "dfid" to d.dfid.ifBlank { "-" },
+                "uuid" to "-"
+            ),
+            body = body,
+            headers = mapOf(
+                "Content-Type" to "application/json",
+                "User-Agent" to "Android15-1070-${KugouSigner.CLIENT_VERSION}-201-0-update_user_conf-wifi",
+                "KG-Rec" to "1",
+                "KG-RC" to "1"
+            ),
+            sign = true,
+            includeDefaultParams = false
+        )
+        if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
+        resp.success
     }
-    if (dataObj.size() == 0) return@auth false
-    val strG2 = KugouSigner.random(16)
-    val pPayload = KugouSigner.gson.toJson(mapOf("key" to strG2, "clienttime" to clientTime.toString()))
-    // 对齐 MakcRe/KuGouMusicApi module/user_preference.js：rsaEncrypt2 返回小写 HEX
-    val p = KugouSigner.rsaPkcs1(pPayload, lite = true).lowercase(Locale.ROOT)
-    val encParams = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("token" to session.token)), temporaryKey = strG2).ciphertext
-    val body = JsonObject().apply {
-        addProperty("plat", 1)
-        addProperty("userid", session.userId.toLongOrNull() ?: 0L)
-        addProperty("p", p)
-        add("data", dataObj)
-        addProperty("params", encParams)
-    }
-    val resp = transport.callAdvanced(
-        path = "/userpreferservice/v1/update_user_conf",
-        session = session,
-        method = "POST",
-        query = mapOf(
-            "appid" to KugouSigner.APP_ID.toString(),
-            "clientver" to KugouSigner.CLIENT_VERSION.toString(),
-            "clienttime" to clientTime.toString(),
-            "mid" to d.mid,
-            "dfid" to d.dfid.ifBlank { "-" },
-            "uuid" to "-"
-        ),
-        body = body,
-        headers = mapOf(
-            "Content-Type" to "application/json",
-            "User-Agent" to "Android15-1070-${KugouSigner.CLIENT_VERSION}-201-0-update_user_conf-wifi",
-            "KG-Rec" to "1",
-            "KG-RC" to "1"
-        ),
-        sign = true,
-        includeDefaultParams = false
-    )
-    if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
-    resp.success
 }
 
 suspend fun MusicApiRepository.fetchContentBlacklist(
     label: String = "song",
     page: Int = 1,
-    pageSize: Int = 100
+    pageSize: Int = 100,
+    expectedContext: AccountContext? = null
 ): List<BlacklistEntry> {
-    if (accounts.context()?.session == null) return emptyList()
-    return auth { ctx ->
-        val session = ctx.session
+    val targetCtx = expectedContext ?: accounts.context() ?: return emptyList()
+    return accounts.authenticated(targetCtx) { session ->
         val clientTime = System.currentTimeMillis() / 1000
         val normalizedLabel = if (label == "singer") "singer" else "song"
         val source = if (normalizedLabel == "singer") 4 else 3
@@ -839,13 +933,17 @@ suspend fun MusicApiRepository.fetchContentBlacklist(
                 )
             )
         }
-        if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
+        if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
 
-        val entries = mutableListOf<BlacklistEntry>()
         val arr = resp.data.arr("items")
             ?: resp.data.arr("list")
             ?: resp.data.arr("lists")
             ?: resp.body.arr("data")
+        if ((resp.code != null && resp.code != 0) || resp.httpCode !in 200..299 || (!resp.success && arr == null)) {
+            resp.requireSuccess()
+        }
+
+        val entries = mutableListOf<BlacklistEntry>()
         if (arr != null) {
             for (el in arr) {
                 if (!el.isJsonObject) continue
@@ -892,61 +990,64 @@ suspend fun MusicApiRepository.editContentBlacklist(
     name: String,
     mixSongId: String = "",
     isDelete: Boolean = false,
-    moduleId: Int = 474
-): Boolean = auth { ctx ->
-    val session = ctx.session
-    val normalizedLabel = if (label == "singer") "singer" else "song"
-    val source = if (normalizedLabel == "singer") 4 else 3
-    val clientTime = System.currentTimeMillis() / 1000
-    val cleanKey = if (normalizedLabel == "song") key.trim().lowercase(Locale.ROOT) else key.trim()
-    if (cleanKey.isBlank()) return@auth false
+    moduleId: Int = 474,
+    expectedContext: AccountContext? = null
+): Boolean {
+    val targetCtx = expectedContext ?: accounts.context() ?: throw ApiFailure(20010, "请先登录酷狗账号")
+    return accounts.authenticated(targetCtx) { session ->
+        val normalizedLabel = if (label == "singer") "singer" else "song"
+        val source = if (normalizedLabel == "singer") 4 else 3
+        val clientTime = System.currentTimeMillis() / 1000
+        val cleanKey = if (normalizedLabel == "song") key.trim().lowercase(Locale.ROOT) else key.trim()
+        if (cleanKey.isBlank()) return@authenticated false
 
-    val vObj = JsonObject().apply {
-        addProperty("n", name)
-        if (normalizedLabel == "song") addProperty("m", mixSongId)
-        addProperty("t", clientTime.toString())
-    }
-    val itemArr = JsonArray().apply {
-        add(JsonObject().apply {
-            addProperty("k", cleanKey)
-            addProperty("v", KugouSigner.gson.toJson(vObj))
-        })
-    }
-    val pPayload = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
-    // 严格对齐 MakcRe/KuGouMusicApi module/blacklist.js：cryptoRSAEncrypt 返回小写 HEX，支持直连与网关回退
-    val pLower = runCatching { KugouSigner.rsa(pPayload, useStandardKey = false).lowercase(Locale.ROOT) }
-        .getOrElse { KugouSigner.rsaPkcs1(pPayload, lite = true).lowercase(Locale.ROOT) }
-    val body = JsonObject().apply {
-        addProperty("userid", session.userId.toLongOrNull() ?: 0L)
-        addProperty("source", source)
-        addProperty("label", normalizedLabel)
-        add("items", itemArr)
-        addProperty("action", if (isDelete) "delete" else "add")
-        addProperty("p", pLower)
-    }
-    val resp = suspendRunCatching {
-        transport.call(
-            path = "/v1/edit_list_items",
-            host = "https://relationuser.kugou.com",
-            session = session,
-            method = "POST",
-            body = body,
-            headers = mapOf(
-                "KG-TID" to moduleId.toString()
+        val vObj = JsonObject().apply {
+            addProperty("n", name)
+            if (normalizedLabel == "song") addProperty("m", mixSongId)
+            addProperty("t", clientTime.toString())
+        }
+        val itemArr = JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("k", cleanKey)
+                addProperty("v", KugouSigner.gson.toJson(vObj))
+            })
+        }
+        val pPayload = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
+        // 严格对齐 MakcRe/KuGouMusicApi module/blacklist.js：cryptoRSAEncrypt 返回小写 HEX，支持直连与网关回退
+        val pLower = runCatching { KugouSigner.rsa(pPayload, useStandardKey = false).lowercase(Locale.ROOT) }
+            .getOrElse { KugouSigner.rsaPkcs1(pPayload, lite = true).lowercase(Locale.ROOT) }
+        val body = JsonObject().apply {
+            addProperty("userid", session.userId.toLongOrNull() ?: 0L)
+            addProperty("source", source)
+            addProperty("label", normalizedLabel)
+            add("items", itemArr)
+            addProperty("action", if (isDelete) "delete" else "add")
+            addProperty("p", pLower)
+        }
+        val resp = suspendRunCatching {
+            transport.call(
+                path = "/v1/edit_list_items",
+                host = "https://relationuser.kugou.com",
+                session = session,
+                method = "POST",
+                body = body,
+                headers = mapOf(
+                    "KG-TID" to moduleId.toString()
+                )
             )
-        )
-    }.getOrElse {
-        transport.call(
-            path = "/v1/edit_list_items",
-            session = session,
-            method = "POST",
-            body = body,
-            headers = mapOf(
-                "x-router" to "relationuser.kugou.com",
-                "KG-TID" to moduleId.toString()
+        }.getOrElse {
+            transport.call(
+                path = "/v1/edit_list_items",
+                session = session,
+                method = "POST",
+                body = body,
+                headers = mapOf(
+                    "x-router" to "relationuser.kugou.com",
+                    "KG-TID" to moduleId.toString()
+                )
             )
-        )
+        }
+        if (resp.code == 20010 || resp.code == 20018) throw ApiFailure(resp.code, resp.errorMsg())
+        resp.success
     }
-    if (resp.code == 20010) throw ApiFailure(20010, resp.errorMsg())
-    resp.success
 }

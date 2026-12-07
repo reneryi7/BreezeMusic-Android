@@ -1,6 +1,9 @@
 package com.concept.music.ui.search
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,11 +60,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.concept.music.data.kugou.AudioMatchCandidate
@@ -128,7 +135,8 @@ fun AudioRecognizeScreen(
     val audioLevelState = viewModel.audioLevelFlow.collectAsState()
     val permissionState by AppPermissionManager.state.collectAsState()
 
-    var hasLaunchedAutoStart by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasLaunchedAutoStart by rememberSaveable { mutableStateOf(false) }
 
     val triggerStartRecognition: () -> Unit = remember(viewModel, onBeforeStartListening) {
         {
@@ -165,9 +173,33 @@ fun AudioRecognizeScreen(
         }
     }
 
-    // 切后台/息屏瞬间立即停止录音释放系统麦克风，零后台占用
+    // 从系统权限设置页授权返回时，若当前处于 PERMISSION_REQUIRED 状态则自动重检并重置状态
+    DisposableEffect(lifecycleOwner, context, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (viewModel.uiState.value.phase == AudioRecognizePhase.PERMISSION_REQUIRED &&
+                    AppPermissionManager.hasMicrophoneRecordPermission(context)
+                ) {
+                    if (AppPermissionManager.isPermissionEnabled(AppPermissionType.MICROPHONE_RECOGNITION)) {
+                        viewModel.resetPermissionRequiredToIdle()
+                    } else {
+                        viewModel.markDisabledInAppPermission()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 切后台/息屏瞬间立即停止录音释放系统麦克风，零后台占用（配置变更重建不中断识曲）
     LaunchedEffect(isLifecycleStarted) {
-        if (!isLifecycleStarted && uiState.phase == AudioRecognizePhase.LISTENING) {
+        if (!isLifecycleStarted &&
+            !context.isChangingConfigurationsHost() &&
+            uiState.phase == AudioRecognizePhase.LISTENING
+        ) {
             viewModel.stopListening(resetToIdle = true)
         }
     }
@@ -186,10 +218,12 @@ fun AudioRecognizeScreen(
         }
     }
 
-    // 离页强制释放麦克风句柄
-    DisposableEffect(Unit) {
+    // 离页强制释放麦克风句柄（屏幕旋转/分屏配置变更除外）
+    DisposableEffect(context, viewModel) {
         onDispose {
-            viewModel.stopListening(resetToIdle = false)
+            if (!context.isChangingConfigurationsHost()) {
+                viewModel.stopListening(resetToIdle = false)
+            }
         }
     }
 
@@ -1360,4 +1394,13 @@ private fun RecognizeElapsedSecondsBadge(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         )
     }
+}
+
+private fun Context.isChangingConfigurationsHost(): Boolean {
+    var cur: Context? = this
+    while (cur is ContextWrapper) {
+        if (cur is Activity) return cur.isChangingConfigurations
+        cur = cur.baseContext
+    }
+    return false
 }

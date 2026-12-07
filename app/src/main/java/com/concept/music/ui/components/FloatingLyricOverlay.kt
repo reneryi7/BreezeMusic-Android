@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,17 +29,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.data.model.LyricData
@@ -105,15 +108,21 @@ fun FloatingLyricOverlay(
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val screenHeightPx = remember(configuration.screenHeightDp, density) {
-        with(density) { configuration.screenHeightDp.dp.toPx().coerceAtLeast(1280f) }
+        with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
     }
     val minVerticalOffsetPx = remember(density) { with(density) { 36.dp.toPx() } }
-    val maxVerticalOffsetPx = remember(screenHeightPx, density) {
-        (screenHeightPx - with(density) { 220.dp.toPx() }).coerceAtLeast(minVerticalOffsetPx + 100f)
+    val maxVerticalOffsetPx = remember(screenHeightPx, density, minVerticalOffsetPx) {
+        (screenHeightPx - with(density) { 220.dp.toPx() }).coerceAtLeast(minVerticalOffsetPx)
     }
 
     var dragY by remember {
         mutableFloatStateOf(state.savedOffsetY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx))
+    }
+    LaunchedEffect(minVerticalOffsetPx, maxVerticalOffsetPx) {
+        val clamped = dragY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx)
+        if (clamped != dragY) {
+            dragY = clamped
+        }
     }
     var showHudControls by remember { mutableStateOf(false) }
     var showSettingsPanel by remember { mutableStateOf(false) }
@@ -439,7 +448,7 @@ fun FloatingLyricOverlay(
 }
 
 /**
- * 与 App 内歌词动效完全统一的桌面歌词单行渲染器（支持 KRC 逐字流光渐变 + 唱诵单字弹性上浮 + 长音辉光）
+ * 与 App 内歌词动效完全统一的桌面歌词单行渲染器（零重组 Draw-Phase KRC 逐字流光 + 唱诵单字弹性上浮 + 超长句自适应横向跟随防截断）
  */
 @Composable
 private fun DesktopUnifiedAnimatedLyricRow(
@@ -453,94 +462,190 @@ private fun DesktopUnifiedAnimatedLyricRow(
     textShadow: Shadow
 ) {
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    var sampledPosMs by remember(row, isPlaying) {
-        mutableLongStateOf(if (row.isActiveKaraoke) positionProvider() else -1L)
+    val latestPositionProvider by rememberUpdatedState(positionProvider)
+    val sampledPosMsState = remember(row, isPlaying) {
+        mutableLongStateOf(if (row.isActiveKaraoke) latestPositionProvider() else -1L)
     }
     LaunchedEffect(row, isPlaying, isLifecycleStarted) {
         if (row.isActiveKaraoke) {
-            sampledPosMs = positionProvider()
+            sampledPosMsState.longValue = latestPositionProvider()
             if (isPlaying && isLifecycleStarted && row.words.isNotEmpty()) {
                 while (isActive) {
                     withFrameMillis {
-                        sampledPosMs = positionProvider()
+                        sampledPosMsState.longValue = latestPositionProvider()
                     }
                 }
             }
         } else {
-            sampledPosMs = -1L
+            sampledPosMsState.longValue = -1L
         }
     }
 
-    val currentPosMs = if (row.isActiveKaraoke) sampledPosMs else -1L
+    if (row.isActiveKaraoke && row.words.isNotEmpty()) {
+        val density = LocalDensity.current
+        val bodyMedium = MaterialTheme.typography.bodyMedium
+        val measureStyle = remember(bodyMedium, fontSizeSp, textShadow) {
+            bodyMedium.copy(
+                fontSize = fontSizeSp.sp,
+                fontWeight = FontWeight.ExtraBold,
+                shadow = textShadow
+            )
+        }
+        val textMeasurer = rememberTextMeasurer(cacheSize = 48)
+        val measuredLayout = remember(row.words, measureStyle, textMeasurer) {
+            val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>(row.words.size)
+            val offsets = FloatArray(row.words.size)
+            var cursorX = 0f
+            var maxH = 0f
+            for (i in row.words.indices) {
+                val lr = textMeasurer.measure(
+                    text = row.words[i].text,
+                    style = measureStyle,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                offsets[i] = cursorX
+                cursorX += lr.size.width.toFloat()
+                if (lr.size.height > maxH) {
+                    maxH = lr.size.height.toFloat()
+                }
+                layouts.add(lr)
+            }
+            Triple(layouts, offsets, Offset(cursorX, maxH))
+        }
+        val wordLayouts = measuredLayout.first
+        val wordOffsets = measuredLayout.second
+        val totalWidthPx = measuredLayout.third.x
+        val maxWordHeightPx = measuredLayout.third.y
+        val canvasHeightDp = remember(maxWordHeightPx, fontSizeSp, density) {
+            with(density) { (maxWordHeightPx + 8.dp.toPx()).toDp().coerceAtLeast((fontSizeSp * 1.35f).dp) }
+        }
 
-    if (row.isActiveKaraoke && row.words.isNotEmpty() && currentPosMs >= 0L) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+        // 100% Draw-Phase 渲染：120Hz 播放期间 0 次 Recomposition、0 次 AnnotatedString/Brush/Shadow 堆分配；
+        // 超长句超出容器宽度时自动平滑平移跟随当前唱诵字块，彻底杜绝硬截断。
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(canvasHeightDp)
         ) {
-            row.words.forEach { word ->
-                val wordProgress = when {
-                    word.durationMs > 0L -> ((currentPosMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                    currentPosMs >= word.startTimeMs -> 1f
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f) return@Canvas
+            val posMs = sampledPosMsState.longValue
+            if (posMs < 0L) return@Canvas
+
+            val words = row.words
+            var activeCursorX = 0f
+            for (i in words.indices) {
+                val word = words[i]
+                val wordW = wordLayouts[i].size.width.toFloat()
+                val progress = when {
+                    word.durationMs > 0L -> ((posMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
+                    posMs >= word.startTimeMs -> 1f
                     else -> 0f
                 }
-                val isSinging = wordProgress in 0.01f..0.99f
-                val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-                val isLongNote = word.durationMs >= 700L && isSinging
+                if (progress > 0f) {
+                    activeCursorX = wordOffsets[i] + wordW * progress
+                } else {
+                    break
+                }
+            }
 
-                val wordAnnotated = buildAnnotatedString {
+            val baseX = if (totalWidthPx <= w) {
+                (w - totalWidthPx) * 0.5f
+            } else {
+                -((activeCursorX - w * 0.5f).coerceIn(0f, (totalWidthPx - w).coerceAtLeast(0f)))
+            }
+            val liftMaxPx = 2.5.dp.toPx()
+
+            clipRect(left = 0f, top = 0f, right = w, bottom = h) {
+                for (i in words.indices) {
+                    val word = words[i]
+                    val lr = wordLayouts[i]
+                    val wordW = lr.size.width.toFloat()
+                    val wordH = lr.size.height.toFloat()
+                    val wx = baseX + wordOffsets[i]
+                    if (wx + wordW < -24f || wx > w + 24f) continue
+                    val wy = (h - wordH) * 0.5f
+
+                    val wordProgress = when {
+                        word.durationMs > 0L -> ((posMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
+                        posMs >= word.startTimeMs -> 1f
+                        else -> 0f
+                    }
                     when {
                         wordProgress <= 0f -> {
-                            withStyle(SpanStyle(color = unplayedColor, fontWeight = FontWeight.Bold, shadow = textShadow)) {
-                                append(word.text)
-                            }
+                            drawText(
+                                textLayoutResult = lr,
+                                color = unplayedColor,
+                                topLeft = Offset(wx, wy)
+                            )
                         }
                         wordProgress >= 1f -> {
-                            withStyle(SpanStyle(color = playedStartColor, fontWeight = FontWeight.ExtraBold, shadow = textShadow)) {
-                                append(word.text)
-                            }
+                            drawText(
+                                textLayoutResult = lr,
+                                color = playedStartColor,
+                                topLeft = Offset(wx, wy)
+                            )
                         }
                         else -> {
-                            val lStop = (wordProgress - 0.15f).coerceAtLeast(0f)
-                            val rStop = (wordProgress + 0.15f).coerceAtMost(1f)
-                            val glowShadow = if (isLongNote) {
-                                Shadow(
-                                    color = playedStartColor.copy(alpha = (0.85f * wave).coerceIn(0.25f, 1f)),
-                                    offset = Offset(0f, 2f),
-                                    blurRadius = 14f * wave + 6f
+                            val wave = sin(wordProgress * PI.toFloat())
+                            val isLongNote = word.durationMs >= 700L
+                            val liftY = -liftMaxPx * wave
+                            val scale = 1f + 0.036f * wave
+                            val sweepRight = wx + wordW * wordProgress
+                            val leadColor = if (isLongNote) {
+                                lerp(playedStartColor, Color.White, (0.28f * wave).coerceIn(0f, 0.35f))
+                            } else {
+                                playedStartColor
+                            }
+                            withTransform({
+                                translate(left = 0f, top = liftY)
+                                scale(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    pivot = Offset(wx + wordW * 0.5f, wy + wordH * 0.5f)
                                 )
-                            } else textShadow
-                            withStyle(
-                                SpanStyle(
-                                    brush = Brush.horizontalGradient(
-                                        0.0f to playedStartColor,
-                                        lStop to playedEndColor,
-                                        rStop to unplayedColor,
-                                        1.0f to unplayedColor
-                                    ),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    shadow = glowShadow
+                            }) {
+                                drawText(
+                                    textLayoutResult = lr,
+                                    color = unplayedColor,
+                                    topLeft = Offset(wx, wy)
                                 )
-                            ) {
-                                append(word.text)
+                                if (sweepRight > wx + 0.5f) {
+                                    clipRect(
+                                        left = wx - 4f,
+                                        top = wy - 8f,
+                                        right = sweepRight,
+                                        bottom = wy + wordH + 8f
+                                    ) {
+                                        drawText(
+                                            textLayoutResult = lr,
+                                            color = leadColor,
+                                            topLeft = Offset(wx, wy)
+                                        )
+                                    }
+                                    val edgeW = (wordW * 0.20f).coerceIn(3f, 16f)
+                                    val edgeLeft = (sweepRight - edgeW).coerceAtLeast(wx)
+                                    if (sweepRight - edgeLeft > 1f) {
+                                        clipRect(
+                                            left = edgeLeft,
+                                            top = wy - 8f,
+                                            right = sweepRight,
+                                            bottom = wy + wordH + 8f
+                                        ) {
+                                            drawText(
+                                                textLayoutResult = lr,
+                                                color = playedEndColor,
+                                                topLeft = Offset(wx, wy)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-
-                Text(
-                    text = wordAnnotated,
-                    fontSize = fontSizeSp.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.graphicsLayer {
-                        translationY = -2.5f.dp.toPx() * wave
-                        val s = 1f + 0.036f * wave
-                        scaleX = s
-                        scaleY = s
-                    }
-                )
             }
         }
     } else {

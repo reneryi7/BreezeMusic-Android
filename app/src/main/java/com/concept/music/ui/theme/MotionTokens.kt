@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -374,10 +375,15 @@ fun ConceptAnimatedOverlaySheet(
     dismissDragThresholdPx: Float = 115f,
     contentAlignment: Alignment = if (isLandscape) Alignment.Center else Alignment.BottomCenter,
     onDismissStart: () -> Unit = {},
+    dismissable: Boolean = true,
     content: @Composable ConceptOverlaySheetScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotionEnabled.current
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnDismissStart by rememberUpdatedState(onDismissStart)
+    val latestDismissable by rememberUpdatedState(dismissable)
+    val latestVisible by rememberUpdatedState(visible)
     val progress = remember {
         Animatable(
             initialValue = 0f,
@@ -395,14 +401,89 @@ fun ConceptAnimatedOverlaySheet(
     val lastDragDeltaPxRef = remember { FloatArray(1) }
     val lastDragTimeNsRef = remember { LongArray(1) }
     var isDismissing by remember { mutableStateOf(false) }
+    var dismissNotified by remember { mutableStateOf(false) }
+
+    val finishDismissOnce: () -> Unit = remember {
+        {
+            if (!dismissNotified) {
+                dismissNotified = true
+                latestOnDismiss()
+            }
+        }
+    }
 
     val sheetExitVisibilityThreshold = 0.0005f
-    val triggerAnimatedDismiss: () -> Unit = remember(scope, onDismiss, onDismissStart, isLandscape, reducedMotion) {
+    val triggerAnimatedDismiss: () -> Unit = remember(scope, isLandscape, reducedMotion) {
         {
             if (!isDismissing) {
                 isDismissing = true
-                onDismissStart()
+                dismissNotified = false
+                latestOnDismissStart()
                 scope.launch {
+                    try {
+                        val exitSpec = when {
+                            reducedMotion -> tween<Float>(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
+                            isLandscape -> ConceptMotion.floatingPopupExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                            else -> ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                        }
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = exitSpec
+                        )
+                    } finally {
+                        if (isDismissing) {
+                            finishDismissOnce()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isLandscape) {
+        if (isLandscape) {
+            dragOffsetY.snapTo(0f)
+        }
+    }
+
+    var lastHandledVisible by remember { mutableStateOf(visible) }
+
+    LaunchedEffect(visible, reducedMotion) {
+        if (visible) {
+            if (!lastHandledVisible) {
+                isDismissing = false
+                dismissNotified = false
+            }
+            lastHandledVisible = true
+            if (!isDismissing) {
+                if (reducedMotion) {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
+                    )
+                } else if (isLandscape) {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = ConceptMotion.floatingPopupSpring(
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                        )
+                    )
+                } else {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = ConceptMotion.spatialSheetSpring(
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                        )
+                    )
+                }
+            }
+        } else {
+            lastHandledVisible = false
+            if (!isDismissing) {
+                isDismissing = true
+                dismissNotified = false
+                latestOnDismissStart()
+                try {
                     val exitSpec = when {
                         reducedMotion -> tween<Float>(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
                         isLandscape -> ConceptMotion.floatingPopupExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
@@ -412,60 +493,27 @@ fun ConceptAnimatedOverlaySheet(
                         targetValue = 0f,
                         animationSpec = exitSpec
                     )
-                    onDismiss()
+                } finally {
+                    if (isDismissing && !latestVisible) {
+                        finishDismissOnce()
+                    }
                 }
             }
         }
     }
 
-    LaunchedEffect(visible, reducedMotion) {
-        if (visible && !isDismissing) {
-            if (reducedMotion) {
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
-                )
-            } else if (isLandscape) {
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = ConceptMotion.floatingPopupSpring(
-                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                    )
-                )
-            } else {
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = ConceptMotion.spatialSheetSpring(
-                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                    )
-                )
-            }
-        } else if (!visible && !isDismissing) {
-            isDismissing = true
-            onDismissStart()
-            val exitSpec = when {
-                reducedMotion -> tween<Float>(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
-                isLandscape -> ConceptMotion.floatingPopupExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
-                else -> ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
-            }
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = exitSpec
-            )
-            onDismiss()
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = visible && !isDismissing && !isCoveredByGlobalOverlay) {
+        if (latestDismissable) {
+            triggerAnimatedDismiss()
         }
     }
 
-    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
-    BackHandler(enabled = visible && !isDismissing && !isCoveredByGlobalOverlay) {
-        triggerAnimatedDismiss()
-    }
-
-    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, onDismissStart, reducedMotion) {
+    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, reducedMotion) {
         ConceptOverlaySheetScope(
             requestDismiss = triggerAnimatedDismiss,
             onDragDelta = { delta ->
-                if (!isLandscape && !isDismissing) {
+                if (latestDismissable && !isLandscape && !isDismissing) {
                     val nowNs = System.nanoTime()
                     val prevNs = lastDragTimeNsRef[0]
                     val dtSec = if (prevNs > 0L) ((nowNs - prevNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f) else 0.016f
@@ -484,28 +532,34 @@ fun ConceptAnimatedOverlaySheet(
                     val flingVelocityPxPerSec = lastDragDeltaPxRef[0]
                     lastDragDeltaPxRef[0] = 0f
                     lastDragTimeNsRef[0] = 0L
-                    if (dragOffsetY.value > dismissDragThresholdPx || (dragOffsetY.value > 36f && flingVelocityPxPerSec > 1100f)) {
+                    if (latestDismissable && (dragOffsetY.value > dismissDragThresholdPx || (dragOffsetY.value > 36f && flingVelocityPxPerSec > 1100f))) {
                         isDismissing = true
-                        onDismissStart()
+                        dismissNotified = false
+                        latestOnDismissStart()
                         scope.launch {
-                            // 将当前拖拽位移与松手速度无损折算回单一路 progress，无缝衔接对称物理退场弹簧
-                            val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
-                            val remainingProgress = (progress.value.coerceIn(0f, 1f) - (dragOffsetY.value / effectiveH))
-                                .coerceIn(0.02f, 1f)
-                            val initialNormVelocity = -(flingVelocityPxPerSec.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 4.5f)
-                            progress.snapTo(remainingProgress)
-                            dragOffsetY.snapTo(0f)
-                            val exitSpec = if (reducedMotion) {
-                                tween<Float>(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
-                            } else {
-                                ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                            try {
+                                // 将当前拖拽位移与松手速度无损折算回单一路 progress，无缝衔接对称物理退场弹簧
+                                val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
+                                val remainingProgress = (progress.value.coerceIn(0f, 1f) - (dragOffsetY.value / effectiveH))
+                                    .coerceIn(0.02f, 1f)
+                                val initialNormVelocity = -(flingVelocityPxPerSec.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 4.5f)
+                                progress.snapTo(remainingProgress)
+                                dragOffsetY.snapTo(0f)
+                                val exitSpec = if (reducedMotion) {
+                                    tween<Float>(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
+                                } else {
+                                    ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                                }
+                                progress.animateTo(
+                                    targetValue = 0f,
+                                    initialVelocity = initialNormVelocity,
+                                    animationSpec = exitSpec
+                                )
+                            } finally {
+                                if (isDismissing) {
+                                    finishDismissOnce()
+                                }
                             }
-                            progress.animateTo(
-                                targetValue = 0f,
-                                initialVelocity = initialNormVelocity,
-                                animationSpec = exitSpec
-                            )
-                            onDismiss()
                         }
                     } else {
                         scope.launch {
@@ -531,7 +585,7 @@ fun ConceptAnimatedOverlaySheet(
                     }
                 }
             },
-            canDrag = { !isLandscape && !isDismissing }
+            canDrag = { latestDismissable && !isLandscape && !isDismissing }
         )
     }
 
@@ -557,7 +611,11 @@ fun ConceptAnimatedOverlaySheet(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = triggerAnimatedDismiss
+                    onClick = {
+                        if (latestDismissable) {
+                            triggerAnimatedDismiss()
+                        }
+                    }
                 )
         )
 

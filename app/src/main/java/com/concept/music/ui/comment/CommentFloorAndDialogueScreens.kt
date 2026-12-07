@@ -27,11 +27,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
 import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
@@ -42,6 +45,8 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.launch
+
+private fun SongComment.isSyntheticPlaceholder(): Boolean = id.startsWith("syn_")
 
 /**
  * 独立楼中楼评论详情页 (点击“查看全部 X 条回复”后进入的独立页面)：
@@ -79,10 +84,13 @@ fun CommentFloorDetailScreen(
     var floorHasMore by remember(rootComment.id) {
         mutableStateOf(rootComment.replyCount > rootComment.replies.size || rootComment.replies.isEmpty())
     }
-    var replyTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var replyTarget by remember(rootComment.id) { mutableStateOf<Pair<String, String>?>(null) }
     var inputText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
     var pendingDeleteReply by remember { mutableStateOf<SongComment?>(null) }
+    val latestSong by rememberUpdatedState(song)
+    val latestRootComment by rememberUpdatedState(rootComment)
+    val fetchRepliesJobRef = remember { arrayOfNulls<Job>(1) }
 
     LaunchedEffect(rootComment.replies) {
         if (rootComment.replies.isNotEmpty()) {
@@ -98,32 +106,56 @@ fun CommentFloorDetailScreen(
     }
 
     fun fetchFloorReplies(page: Int) {
-        if (song == null || floorLoading) return
+        val targetSong = latestSong ?: return
+        val requestRoot = latestRootComment
+        val requestRootId = requestRoot.id
+        if (floorLoading && fetchRepliesJobRef[0]?.isActive == true) return
+        fetchRepliesJobRef[0]?.cancel()
         floorLoading = true
-        scope.launch {
-            val fetched = runCatching {
-                VipManager.music.songCommentReplies(
-                    song = song,
-                    commentId = rootComment.id,
-                    page = page,
-                    pageSize = 30,
-                    specialChildId = rootComment.specialChildId
-                )
-            }.getOrDefault(emptyList())
-            val prevSize = floorReplies.size
-            val merged = (if (page == 1) rootComment.replies + fetched else floorReplies + fetched).distinctBy { it.id }
-            val addedCount = merged.size - prevSize
-            floorReplies = merged
-            floorPage = page
-            val moreAvailable = fetched.isNotEmpty() && (addedCount > 0 || page == 1) &&
-                merged.size < maxOf(rootComment.replyCount, merged.size + (if (fetched.size >= 15) 1 else 0))
-            floorHasMore = moreAvailable
-            floorLoading = false
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val fetched = suspendRunCatching {
+                    VipManager.music.songCommentReplies(
+                        song = targetSong,
+                        commentId = requestRootId,
+                        page = page,
+                        pageSize = 30,
+                        specialChildId = requestRoot.specialChildId
+                    )
+                }.getOrDefault(emptyList())
+                if (latestRootComment.id != requestRootId) return@launch
+                val prevSize = floorReplies.size
+                val merged = (if (page == 1) latestRootComment.replies + fetched else floorReplies + fetched).distinctBy { it.id }
+                val addedCount = merged.size - prevSize
+                floorReplies = merged
+                floorPage = page
+                val moreAvailable = fetched.isNotEmpty() && (addedCount > 0 || page == 1) &&
+                    merged.size < maxOf(latestRootComment.replyCount, merged.size + (if (fetched.size >= 15) 1 else 0))
+                floorHasMore = moreAvailable
+            } finally {
+                if (fetchRepliesJobRef[0] === coroutineContext[Job]) {
+                    fetchRepliesJobRef[0] = null
+                    if (latestRootComment.id == requestRootId) {
+                        floorLoading = false
+                    }
+                }
+            }
         }
+        fetchRepliesJobRef[0] = job
+        job.start()
     }
 
     LaunchedEffect(rootComment.id) {
+        fetchRepliesJobRef[0]?.cancel()
+        fetchRepliesJobRef[0] = null
+        floorLoading = false
         fetchFloorReplies(1)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            fetchRepliesJobRef[0]?.cancel()
+            fetchRepliesJobRef[0] = null
+        }
     }
 
     val listState = rememberLazyListState()
@@ -146,17 +178,25 @@ fun CommentFloorDetailScreen(
         buildFloorClusterTree(rootComment, floorReplies)
     }
 
-    // 当服务端全部可用分页加载完毕后，将界面显示的全部评论数与实际加载到的树节点数严格同步，消除标题与列表条数不一致
-    val actualLoadedCount = maxOf(floorReplies.size, treeResult.totalReplyCountInTree)
+    // 当服务端全部可用分页加载完毕后，严格基于真实回复数（排除 syn_ 合成占位节点）同步计数，消除标题与列表条数虚高
+    val realFloorReplies = remember(floorReplies) {
+        floorReplies.filterNot { it.isSyntheticPlaceholder() }
+    }
+    val realTreeReplyCount = remember(treeResult.visualItems) {
+        treeResult.visualItems.count { item ->
+            item is FloorTreeVisualItem.ClusterCommentRow && !item.comment.isSyntheticPlaceholder()
+        }
+    }
+    val actualLoadedCount = maxOf(realFloorReplies.size, realTreeReplyCount)
     val effectiveTotalCount = if (!floorHasMore && !floorLoading && actualLoadedCount > 0) {
         actualLoadedCount
     } else {
         maxOf(rootComment.replyCount, actualLoadedCount)
     }
 
-    LaunchedEffect(floorHasMore, floorLoading, actualLoadedCount) {
+    LaunchedEffect(rootComment.id, floorHasMore, floorLoading, actualLoadedCount) {
         if (!floorHasMore && !floorLoading && actualLoadedCount > 0 && actualLoadedCount != rootComment.replyCount) {
-            onSyncReplyCount(actualLoadedCount, floorReplies)
+            onSyncReplyCount(actualLoadedCount, realFloorReplies)
         }
     }
 
@@ -327,20 +367,29 @@ fun CommentFloorDetailScreen(
                 ) { _, visualItem ->
                     when (visualItem) {
                         is FloorTreeVisualItem.ClusterCommentRow -> {
-                            val canDeleteSub = onDeleteComment != null &&
+                            val isSynthetic = visualItem.comment.isSyntheticPlaceholder()
+                            val canDeleteSub = !isSynthetic &&
+                                onDeleteComment != null &&
                                 currentUserId.isNotBlank() &&
                                 visualItem.comment.userId.isNotBlank() &&
                                 visualItem.comment.userId == currentUserId
                             MultiLevelClusterReplyNode(
                                 item = visualItem,
                                 canDelete = canDeleteSub,
+                                interactionEnabled = !isSynthetic,
                                 onDeleteClick = if (canDeleteSub) {
                                     { pendingDeleteReply = visualItem.comment }
                                 } else null,
                                 onReplyClick = {
-                                    replyTarget = visualItem.comment.id to visualItem.comment.userName
+                                    if (!isSynthetic) {
+                                        replyTarget = visualItem.comment.id to visualItem.comment.userName
+                                    }
                                 },
-                                onLikeClick = { onLikeComment(visualItem.comment.id) },
+                                onLikeClick = {
+                                    if (!isSynthetic) {
+                                        onLikeComment(visualItem.comment.id)
+                                    }
+                                },
                                 onOpenConversation = visualItem.directConversationChain?.let { chain ->
                                     { onOpenConversationChain(chain) }
                                 },
@@ -405,7 +454,8 @@ fun CommentFloorDetailScreen(
                             if (ok) {
                                 val updated = floorReplies.filterNot { it.id == delTarget.id }
                                 floorReplies = updated
-                                onSyncReplyCount(updated.size, updated)
+                                val realUpdated = updated.filterNot { it.isSyntheticPlaceholder() }
+                                onSyncReplyCount(realUpdated.size, realUpdated)
                             }
                         }
                     }
@@ -452,6 +502,16 @@ internal fun CommentConversationDetailScreen(
         val baseIds = conversation.dialogueList.map { it.first.id }.toHashSet()
         conversation.dialogueList + localAppendedReplies.filter { it.first.id !in baseIds }
     }
+    val realDialogueCount = remember(effectiveDialogueList) {
+        effectiveDialogueList.count { !it.first.isSyntheticPlaceholder() }
+    }
+    val fallbackReplyTargetComment = remember(conversation.rootClusterComment, effectiveDialogueList) {
+        if (!conversation.rootClusterComment.isSyntheticPlaceholder()) {
+            conversation.rootClusterComment
+        } else {
+            effectiveDialogueList.firstOrNull { !it.first.isSyntheticPlaceholder() }?.first
+        }
+    }
 
     val convListState = rememberLazyListState()
     val isConvTopBarScrolled by remember { derivedStateOf { convListState.canScrollBackward } }
@@ -473,7 +533,7 @@ internal fun CommentConversationDetailScreen(
                     title = {
                         Column {
                             Text(
-                                text = "查看对话 (${effectiveDialogueList.size})",
+                                text = "查看对话 ($realDialogueCount)",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = primaryText,
@@ -523,8 +583,8 @@ internal fun CommentConversationDetailScreen(
                     onSend = { onFinished ->
                         val content = inputText.trim()
                         if (content.isNotBlank()) {
-                            val targetId = replyTarget?.first ?: conversation.rootClusterComment.id
-                            val targetUser = replyTarget?.second ?: conversation.rootClusterComment.userName
+                            val targetId = replyTarget?.first ?: fallbackReplyTargetComment?.id
+                            val targetUser = replyTarget?.second ?: fallbackReplyTargetComment?.userName ?: conversation.rootClusterComment.userName
                             onPostReply(content, targetId, targetUser) { ok, msg ->
                                 onFinished()
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -567,14 +627,19 @@ internal fun CommentConversationDetailScreen(
                     key = { idx, (cmt, _) -> "conv_item_${cmt.id}_$idx" },
                     contentType = { _, _ -> "conv_dialogue_item" }
                 ) { idx, (cmt, _) ->
+                    val isSynthetic = cmt.isSyntheticPlaceholder()
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = cardColor,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .softCardClickable(shape = RoundedCornerShape(16.dp)) {
-                                replyTarget = cmt.id to cmt.userName
-                            }
+                            .then(
+                                if (!isSynthetic) {
+                                    Modifier.softCardClickable(shape = RoundedCornerShape(16.dp)) {
+                                        replyTarget = cmt.id to cmt.userName
+                                    }
+                                } else Modifier
+                            )
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
@@ -652,25 +717,27 @@ internal fun CommentConversationDetailScreen(
                                     }
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .softClickable { onLikeComment(cmt.id) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (cmt.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = "点赞",
-                                        tint = if (cmt.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.7f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    if (cmt.likeCount > 0) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = formatCommentLikeCount(cmt.likeCount),
-                                            color = if (cmt.isLiked) Color(0xFFFF5252) else subText,
-                                            fontSize = 11.sp
+                                if (!isSynthetic) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .softClickable { onLikeComment(cmt.id) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (cmt.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = "点赞",
+                                            tint = if (cmt.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        if (cmt.likeCount > 0) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = formatCommentLikeCount(cmt.likeCount),
+                                                color = if (cmt.isLiked) Color(0xFFFF5252) else subText,
+                                                fontSize = 11.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -718,7 +785,7 @@ internal fun CommentConversationDetailScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "— 已展示完整对话 (${effectiveDialogueList.size} 条) —",
+                            text = "— 已展示完整对话 ($realDialogueCount 条) —",
                             color = subText.copy(alpha = 0.5f),
                             fontSize = 12.sp
                         )

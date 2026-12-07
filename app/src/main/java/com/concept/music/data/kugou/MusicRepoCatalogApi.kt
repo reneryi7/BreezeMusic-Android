@@ -10,6 +10,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withPermit
 
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,7 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     val pageSize = 50
     var expectedTotal = 0
     while (page <= 50) {
+        currentCoroutineContext().ensureActive()
         val response = suspendRunCatching {
             transport.callAdvanced(
                 path = "/v1/album_audio/lite",
@@ -41,7 +44,8 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
                     "kg-tid" to "255"
                 ),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
         }.getOrNull() ?: break
 
@@ -72,7 +76,8 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     if (allSongs.isEmpty()) {
         val cdnSeen = mutableSetOf<String>()
         for (p in 1..50) {
-            val batch = runCatching {
+            currentCoroutineContext().ensureActive()
+            val batch = suspendRunCatching {
                 val response = transport.callAdvanced(
                     path = "/api/v3/album/song",
                     host = "http://mobilecdnbj.kugou.com",
@@ -145,14 +150,14 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     }
 
     // 最后通过 /v2/get_res_privilege/lite 批量补全真实音质标签（解决已购专辑内歌曲无音质标签问题）
-    return runCatching { enrichSongsPrivilegeLite(mergedBase) }.getOrDefault(mergedBase)
+    return suspendRunCatching { enrichSongsPrivilegeLite(mergedBase) }.getOrDefault(mergedBase)
 }
 
 internal suspend fun MusicApiRepository.albumDetailImpl(albumId: String): AlbumItem? {
     if (albumId.isBlank()) return null
     val session = accounts.context()?.session
 
-    val gatewayDetail = runCatching {
+    val gatewayDetail = suspendRunCatching {
         val itemArr = JsonArray().apply {
             add(JsonObject().apply { addProperty("album_id", albumId) })
         }
@@ -171,7 +176,8 @@ internal suspend fun MusicApiRepository.albumDetailImpl(albumId: String): AlbumI
                 "kg-tid" to "255"
             ),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
 
         val array = response.data.arr("data")
@@ -207,7 +213,7 @@ internal suspend fun MusicApiRepository.albumDetailImpl(albumId: String): AlbumI
 
     if (gatewayDetail != null && gatewayDetail.intro.length >= 30 && gatewayDetail.artist != "群星") return gatewayDetail
 
-    return runCatching {
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/album/info",
             host = "http://mobilecdnbj.kugou.com",
@@ -258,7 +264,7 @@ internal suspend fun MusicApiRepository.artistDetailImpl(artistId: String): Arti
     if (artistId.isBlank()) return null
     val session = accounts.context()?.session
 
-    val gatewayArtist = runCatching {
+    val gatewayArtist = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/kmr/v3/author",
             method = "POST",
@@ -273,7 +279,8 @@ internal suspend fun MusicApiRepository.artistDetailImpl(artistId: String): Arti
                 "kg-tid" to "36"
             ),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
 
         val dataObj = response.data.obj("data") ?: response.data
@@ -313,7 +320,7 @@ internal suspend fun MusicApiRepository.artistDetailImpl(artistId: String): Arti
         return gatewayArtist
     }
 
-    val cdnArtist = runCatching {
+    val cdnArtist = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/singer/info",
             host = "http://mobilecdnbj.kugou.com",
@@ -374,7 +381,7 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
             "show_audio_tag" to "1",
             "replace_need" to "1"
         )
-        runCatching {
+        suspendRunCatching {
             val resp = transport.callAdvanced(
                 path = "/openapi/kmr/v2/audio_group/author",
                 method = "GET",
@@ -385,7 +392,7 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
                 includeDefaultParams = true
             ).requireSuccess()
             parseSongs(resp.data).ifEmpty { parseSongs(resp.body) }
-        }.getOrNull().takeIf { !it.isNullOrEmpty() } ?: runCatching {
+        }.getOrNull().takeIf { !it.isNullOrEmpty() } ?: suspendRunCatching {
             val resp = transport.callAdvanced(
                 path = "/openapi/kmr/v2/audio_group/author",
                 method = "GET",
@@ -400,7 +407,7 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
     }
 
     val v1Def = async {
-        runCatching {
+        suspendRunCatching {
             val clienttime = System.currentTimeMillis() / 1000
             val response = transport.callAdvanced(
                 path = "/kmr/v1/audio_group/author",
@@ -426,7 +433,8 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
                     "kg-tid" to "220"
                 ),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             parseSongs(response.data).ifEmpty { parseSongs(response.body) }
         }.getOrNull()
@@ -478,10 +486,10 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
         else -> emptyList()
     }
     if (baseList.isNotEmpty()) {
-        return@coroutineScope runCatching { enrichSongsPrivilegeLite(baseList) }.getOrDefault(baseList)
+        return@coroutineScope suspendRunCatching { enrichSongsPrivilegeLite(baseList) }.getOrDefault(baseList)
     }
 
-    return@coroutineScope runCatching {
+    return@coroutineScope suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/singer/song",
             host = "http://mobilecdnbj.kugou.com",
@@ -498,7 +506,7 @@ internal suspend fun MusicApiRepository.artistSongsImpl(artistId: String, sort: 
             includeDefaultParams = false
         ).requireSuccess()
         val raw = parseSongs(response.data)
-        runCatching { enrichSongsPrivilegeLite(raw) }.getOrDefault(raw)
+        suspendRunCatching { enrichSongsPrivilegeLite(raw) }.getOrDefault(raw)
     }.getOrDefault(emptyList())
 }
 
@@ -506,7 +514,7 @@ internal suspend fun MusicApiRepository.artistAlbumsImpl(artistId: String, page:
     if (artistId.isBlank()) return emptyList()
     val session = accounts.context()?.session
 
-    val gatewayAlbums = runCatching {
+    val gatewayAlbums = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/kmr/v1/author/albums",
             method = "POST",
@@ -524,13 +532,14 @@ internal suspend fun MusicApiRepository.artistAlbumsImpl(artistId: String, page:
                 "kg-tid" to "36"
             ),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
         parseAlbumItems(response.data)
     }.getOrNull()
     if (!gatewayAlbums.isNullOrEmpty()) return gatewayAlbums
 
-    return runCatching {
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/singer/album",
             host = "http://mobilecdnbj.kugou.com",
@@ -556,21 +565,22 @@ internal suspend fun MusicApiRepository.artistAlbumsImpl(artistId: String, page:
 
 internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageSize: Int = 50): List<FollowedArtist> {
     val ctx = accounts.context()
-    val session = if (ctx != null) {
-        runCatching { accounts.authenticated(ctx) { it } }.getOrNull() ?: ctx.session
-    } else null
-    if (session == null) return localFollowedArtistsMap.values.toList()
+    if (ctx == null) return localFollowedArtistsMap.values.toList()
+    val session = suspendRunCatching { accounts.authenticated(ctx) { it } }.getOrNull() ?: ctx.session
+    if (!accounts.isCurrent(ctx)) return emptyList()
 
     val clientTime = System.currentTimeMillis() / 1000
     val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
-    val pEncrypted = runCatching { KugouSigner.rsa(pJson).uppercase() }.getOrDefault("")
+    val pEncrypted = suspendRunCatching { KugouSigner.rsa(pJson).uppercase() }.getOrDefault("")
 
     val safePageSize = pageSize.coerceAtLeast(20)
     val pagesToFetch = if (page <= 1) (1..50) else (page..page)
     val fromV4 = mutableListOf<FollowedArtist>()
     val seenFollowKeys = HashSet<String>()
     for (curPage in pagesToFetch) {
-        val pageBatch = runCatching {
+        currentCoroutineContext().ensureActive()
+        if (!accounts.isCurrent(ctx)) return emptyList()
+        val pageBatch = suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/v4/follow_list",
                 method = "POST",
@@ -589,9 +599,10 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
                 ),
                 headers = mapOf("x-router" to "relationuser.kugou.com"),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             )
-            parseFollowedArtistsFromJson(response.body)
+            if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(response.body, ctx)
         }.getOrNull().orEmpty()
         if (pageBatch.isEmpty()) break
         var addedInPage = 0
@@ -604,12 +615,13 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
         }
         if (addedInPage == 0 || pageBatch.size < safePageSize) break
     }
+    if (!accounts.isCurrent(ctx)) return emptyList()
 
     // 备用通道：若 /v4/follow_list 仍未返回，尝试从关注歌手新歌流 (/feed/v1/follownewsong_album_list, module/artist_follow_newsongs.js) 提取已关注歌手
     val baseList = if (fromV4.isNotEmpty()) {
         fromV4
     } else {
-        runCatching {
+        suspendRunCatching {
             val resp = transport.callAdvanced(
                 path = "/feed/v1/follownewsong_album_list",
                 method = "POST",
@@ -617,11 +629,13 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
                 query = mapOf("last_album_id" to "0", "page_size" to pageSize.toString(), "opt_sort" to "1"),
                 body = json("last_album_id" to 0),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             )
-            parseFollowedArtistsFromJson(resp.body)
+            if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(resp.body, ctx)
         }.getOrDefault(emptyList())
     }
+    if (!accounts.isCurrent(ctx)) return emptyList()
 
     // 若部分关注项只有歌手昵称与酷狗 userid，缺少真实 singerid 或头像，优先复用会话缓存并以受限 3 路并发补全（防 N+1 网络风暴）
     val enrichSemaphore = kotlinx.coroutines.sync.Semaphore(3)
@@ -641,7 +655,7 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
                 } else if (item.name.isNotBlank() && item.name != "关注歌手") {
                     enrichSemaphore.withPermit {
                         val detailById = if (item.id.isNotBlank() && item.id != "0") {
-                            runCatching { artistDetail(item.id) }.getOrNull()
+                            suspendRunCatching { artistDetail(item.id) }.getOrNull()
                         } else null
                         if (detailById != null && detailById.songCount > 0) {
                             item.copy(
@@ -651,7 +665,7 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
                                 songCount = detailById.songCount
                             )
                         } else {
-                            val searched = runCatching {
+                            val searched = suspendRunCatching {
                                 searchArtists(item.name, page = 1, pageSize = 2, allowSongFallback = true).firstOrNull()
                             }.getOrNull()
                             if (searched != null) {
@@ -668,12 +682,14 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
         }.map { it.await() }
     }
 
+    if (!accounts.isCurrent(ctx)) return emptyList()
+
     val filteredEnriched = enriched.filterNot { item ->
         locallyUnfollowedArtistIds.contains(item.id) ||
             (item.targetUserId.isNotBlank() && locallyUnfollowedArtistIds.contains(item.targetUserId))
     }
     filteredEnriched.forEach { item ->
-        if (item.id.isNotBlank()) {
+        if (item.id.isNotBlank() && accounts.isCurrent(ctx)) {
             localFollowedArtistsMap[item.id] = item
             if (item.targetUserId.isNotBlank()) {
                 artistSingerToUserMap[item.id] = item.targetUserId
@@ -681,6 +697,7 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
             }
         }
     }
+    if (!accounts.isCurrent(ctx)) return emptyList()
     return (localFollowedArtistsMap.values + filteredEnriched)
         .filterNot { item ->
             locallyUnfollowedArtistIds.contains(item.id) ||
@@ -689,7 +706,10 @@ internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageS
         .distinctBy { it.id.ifBlank { it.name } }
 }
 
-internal fun MusicApiRepository.parseFollowedArtistsFromJson(root: JsonObject): List<FollowedArtist> {
+internal fun MusicApiRepository.parseFollowedArtistsFromJson(
+    root: JsonObject,
+    expectedContext: AccountContext? = null
+): List<FollowedArtist> {
     val dataObj = root.obj("data") ?: root
     val array = listOf("lists", "list", "info", "follow_list", "authors", "singers", "data").asSequence()
         .mapNotNull { key ->
@@ -697,7 +717,7 @@ internal fun MusicApiRepository.parseFollowedArtistsFromJson(root: JsonObject): 
         }.firstOrNull() ?: return emptyList()
 
     val seen = HashSet<String>()
-    return array.filter { it.isJsonObject }.map { it.asJsonObject }.mapNotNull { o ->
+    return array.mapNotNull { it.asSafeJsonObject() }.mapNotNull { o ->
         val ext = o.obj("ext_params") ?: o.obj("extra")
         val singerId = (o.text("singerid") ?: ext?.text("singerid")
             ?: o.text("author_id") ?: ext?.text("author_id")
@@ -708,8 +728,10 @@ internal fun MusicApiRepository.parseFollowedArtistsFromJson(root: JsonObject): 
             ?: o.text("r_nick") ?: o.text("name")
             ?: ext?.text("singername") ?: "").trim()
 
-        // 在 /v4/follow_list 中，同时记录 singerid 与 target_userid 双向映射，确保取关时无论传入哪种 ID 都能精确命中
-        if (singerId.isNotBlank() && fallbackUserId.isNotBlank()) {
+        // 在 /v4/follow_list 中，仅当仍属同一账号上下文时记录 singerid 与 target_userid 双向映射，防跨账号污染
+        if (singerId.isNotBlank() && fallbackUserId.isNotBlank() &&
+            (expectedContext == null || accounts.isCurrent(expectedContext))
+        ) {
             artistSingerToUserMap[singerId] = fallbackUserId
             artistUserToSingerMap[fallbackUserId] = singerId
         }
@@ -759,7 +781,7 @@ internal suspend fun MusicApiRepository.followArtistImpl(artistId: String): Bool
     val clientTime = System.currentTimeMillis() / 1000
 
     // 通道 1: /followservice/v3/follow_singer (对齐 MakcRe/KuGouMusicApi module/artist_follow.js: rsaEncrypt2 -> rsaPkcs1)
-    val v3Pkcs1Ok = runCatching {
+    val v3Pkcs1Ok = suspendRunCatching {
         val enc = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("singerid" to targetId, "token" to session.token)))
         val pRsa = KugouSigner.rsaPkcs1(
             KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "key" to enc.key)),
@@ -780,14 +802,14 @@ internal suspend fun MusicApiRepository.followArtistImpl(artistId: String): Bool
             ),
             sign = true,
             includeDefaultParams = true
-        )
+        ).throwIfInvalidSession()
         resp.status == 1 || resp.code == 0
-    }.getOrDefault(false)
+    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
 
     if (v3Pkcs1Ok) return@auth true
 
     // 通道 2: 兼容标准版公钥或字符串型 singerid 的 /followservice/v3/follow_singer
-    val v3FallbackOk = runCatching {
+    val v3FallbackOk = suspendRunCatching {
         val enc = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("singerid" to targetId.toString(), "token" to session.token)))
         val pRsa = KugouSigner.rsaPkcs1(
             KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "key" to enc.key)),
@@ -808,14 +830,14 @@ internal suspend fun MusicApiRepository.followArtistImpl(artistId: String): Bool
             ),
             sign = true,
             includeDefaultParams = true
-        )
+        ).throwIfInvalidSession()
         resp.status == 1 || resp.code == 0
-    }.getOrDefault(false)
+    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
 
     if (v3FallbackOk) return@auth true
 
     // 通道 3: relationuser.kugou.com /v4/follow
-    val v4Ok = runCatching {
+    val v4Ok = suspendRunCatching {
         val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
         val pEncrypted = KugouSigner.rsaPkcs1(pJson, lite = true).uppercase()
         val targetUserLong = mappedUserId.toLongOrNull() ?: targetId
@@ -836,9 +858,9 @@ internal suspend fun MusicApiRepository.followArtistImpl(artistId: String): Bool
             headers = mapOf("x-router" to "relationuser.kugou.com"),
             sign = true,
             includeDefaultParams = true
-        )
+        ).throwIfInvalidSession()
         response.status == 1 || response.code == 0
-    }.getOrDefault(false)
+    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
 
     v4Ok
 }
@@ -880,7 +902,8 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
 
     // 通道 1: 严格对齐 module/artist_unfollow.js (/followservice/v3/unfollow_singer + rsaPkcs1)
     for (sid in candidateSingerIds) {
-        val okNum = runCatching {
+        currentCoroutineContext().ensureActive()
+        val okNum = suspendRunCatching {
             val enc = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("singerid" to sid, "token" to session.token)))
             val pRsa = KugouSigner.rsaPkcs1(
                 KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "key" to enc.key)),
@@ -901,9 +924,9 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
                 ),
                 sign = true,
                 includeDefaultParams = true
-            )
+            ).throwIfInvalidSession()
             resp.status == 1 || resp.code == 0
-        }.getOrDefault(false)
+        }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
 
         if (okNum) {
             anySuccess = true
@@ -911,7 +934,7 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
         }
 
         // 兼容 singerid 作为字符串传入 AES 载荷或标准版 RSA 公钥
-        val okStr = runCatching {
+        val okStr = suspendRunCatching {
             val enc = KugouSigner.encrypt(KugouSigner.gson.toJson(mapOf("singerid" to sid.toString(), "token" to session.token)))
             val pRsa = KugouSigner.rsaPkcs1(
                 KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "key" to enc.key)),
@@ -932,9 +955,9 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
                 ),
                 sign = true,
                 includeDefaultParams = true
-            )
+            ).throwIfInvalidSession()
             resp.status == 1 || resp.code == 0
-        }.getOrDefault(false)
+        }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
 
         if (okStr) {
             anySuccess = true
@@ -947,7 +970,8 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
         val primarySid = candidateSingerIds.first()
         val primaryUid = mappedUserId.toLongOrNull() ?: primarySid
         for (usePkcs1 in listOf(true, false)) {
-            val v4Ok = runCatching {
+            currentCoroutineContext().ensureActive()
+            val v4Ok = suspendRunCatching {
                 val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
                 val pEncrypted = if (usePkcs1) {
                     KugouSigner.rsaPkcs1(pJson, lite = true).uppercase()
@@ -971,9 +995,9 @@ internal suspend fun MusicApiRepository.unfollowArtistImpl(artistId: String, fal
                     headers = mapOf("x-router" to "relationuser.kugou.com"),
                     sign = true,
                     includeDefaultParams = true
-                )
+                ).throwIfInvalidSession()
                 response.status == 1 || response.code == 0
-            }.getOrDefault(false)
+            }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
             if (v4Ok) {
                 anySuccess = true
                 break
@@ -1191,15 +1215,16 @@ internal suspend fun MusicApiRepository.fetchSongDetailImpl(song: Song): SongDet
     if (song.isLocalSong) {
         return@withContext songDetail(song)
     }
-    val session = accounts.context()?.session
+    val lockedCtx = accounts.context()
+    val session = lockedCtx?.session
     val enrichedSongDef = async {
-        runCatching { enrichSongsPrivilegeLite(listOf(song)).firstOrNull() }.getOrNull() ?: song
+        suspendRunCatching { enrichSongsPrivilegeLite(listOf(song)).firstOrNull() }.getOrNull() ?: song
     }
     // 对接 MakcRe/KuGouMusicApi module/krm_audio.js (/kmr/v2/audio, KG-TID: 238) 实时补全专辑、发行公司与发行时间
     val krmMetaDef = async {
         val entityId = song.albumAudioId.takeIf { it > 0L } ?: song.audioId.takeIf { it > 0L } ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L } ?: 0L
         if (entityId > 0L) {
-            runCatching {
+            suspendRunCatching {
                 val dataArr = JsonArray().apply {
                     add(JsonObject().apply { addProperty("entity_id", entityId) })
                 }
@@ -1214,7 +1239,8 @@ internal suspend fun MusicApiRepository.fetchSongDetailImpl(song: Song): SongDet
                     body = body,
                     headers = mapOf("x-router" to "openapi.kugou.com", "KG-TID" to "238"),
                     sign = true,
-                    includeDefaultParams = true
+                    includeDefaultParams = true,
+                    idempotent = true
                 )
                 resp.data.arr("data")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
             }.getOrNull()
@@ -1231,7 +1257,7 @@ internal suspend fun MusicApiRepository.fetchSongDetailImpl(song: Song): SongDet
         (krmAlbum?.text("album_id") ?: krmBase?.text("album_id") ?: "").takeIf { it != "0" }.orEmpty()
     }
     val alb = if (resolvedAlbumId.isNotBlank() && resolvedAlbumId != "0") {
-        runCatching { albumDetail(resolvedAlbumId) }.getOrNull()
+        suspendRunCatching { albumDetail(resolvedAlbumId) }.getOrNull()
     } else null
 
     val krmAlbumName = (krmAlbum?.text("album_name") ?: krmBase?.text("album_name") ?: "").trim()
@@ -1277,8 +1303,9 @@ internal suspend fun MusicApiRepository.fetchSongDetailImpl(song: Song): SongDet
 
     // 3. 实时读取音频流头部前 512 字节（FLAC STREAMINFO / OGG Vorbis / MP3 Frame Header），获取与椒盐音乐 (Salt Player) 完全一致的真实采样率与位深
     val currentTierSpec = cachedSpecs[activeQuality]
-    if (currentTierSpec == null || currentTierSpec.sampleRateHz <= 0) {
-        val streamPlayRes = runCatching {
+    val sameAccountScope = if (lockedCtx != null) accounts.isCurrent(lockedCtx) else accounts.context() == null
+    if (sameAccountScope && (currentTierSpec == null || currentTierSpec.sampleRateHz <= 0)) {
+        val streamPlayRes = suspendRunCatching {
             peekCachedPlayback(enrichedBase, activeQuality, useAccompaniment = false)
                 ?: resolvePlayback(enrichedBase, activeQuality, useAccompaniment = false)
         }.getOrNull()

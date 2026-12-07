@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -383,8 +384,10 @@ object PlaybackCoordinator {
         val modeName = prefs.getString("play_mode", PlayMode.REPEAT_ALL.name) ?: PlayMode.REPEAT_ALL.name
         val playMode = runCatching { PlayMode.valueOf(modeName) }.getOrDefault(PlayMode.REPEAT_ALL)
         syncQueueSnapshot(queue, idx, playMode.name)
-        ListenStatsCoordinator.registerSongs(queue)
-        ListenStatsCoordinator.prepareMediaItemLoad(resolvedSong, preserveSession = false)
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            ListenStatsCoordinator.registerSongs(queue)
+            ListenStatsCoordinator.prepareMediaItemLoad(resolvedSong, preserveSession = false)
+        }
 
         val delegate = onExternalCarSongSelectedDelegate
         if (delegate != null) {
@@ -462,63 +465,166 @@ object PlaybackCoordinator {
     @Volatile
     private var bgResolveJob: Job? = null
 
+    @Volatile
+    private var bgLyricSnapshotJob: Job? = null
+
+    fun cancelBackgroundResolve() {
+        bgResolveJob?.cancel()
+        bgResolveJob = null
+    }
+
     fun syncQueueSnapshot(queue: List<Song>, currentIndex: Int, playModeName: String) {
         cachedQueue = queue
         cachedIndex = currentIndex
         cachedPlayModeName = playModeName
     }
 
+    private data class BackgroundQueueContext(
+        val prefs: SharedPreferences,
+        val userScopeKey: String,
+        val queue: List<Song>,
+        val baseIndex: Int,
+        val playMode: PlayMode,
+        val effectiveQuality: AudioQuality,
+        val savedSpeed: Float,
+        val savedPitch: Float,
+        val savedPositionMs: Long
+    )
+
+    private fun hasAnyPersistedQueueQuickCheck(context: Context): Boolean {
+        if (cachedQueue.isNotEmpty()) return true
+        val dir = resolveQueueStorageDir(context)
+        if (dir != null) {
+            val hasQueueFile = runCatching {
+                dir.listFiles()?.any { f ->
+                    f.isFile && f.name.startsWith("queue_") && f.name.endsWith(".json") && f.length() > 2L
+                } == true
+            }.getOrDefault(false)
+            if (hasQueueFile) return true
+        }
+        val prefs = runCatching {
+            context.applicationContext.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return false
+        val currentUid = runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+        val scopeKey = currentUid ?: "guest"
+        return prefs.contains("saved_queue_json_$scopeKey") ||
+            prefs.contains("saved_queue_json") ||
+            prefs.contains("saved_current_song_json_$scopeKey")
+    }
+
+    private suspend fun loadBackgroundQueueContextInIo(appCtx: Context): BackgroundQueueContext? =
+        withContext(Dispatchers.IO) {
+            runCatching { VipManager.initialize(appCtx) }
+            val prefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
+            val userScopeKey = runCatching { VipManager.accounts.state.value.currentId ?: "guest" }
+                .getOrDefault("guest")
+            val activeUid = userScopeKey.takeIf { it != "guest" }
+            val memoryQueue = cachedQueue
+            val queue: List<Song> = if (memoryQueue.isNotEmpty()) {
+                memoryQueue
+            } else {
+                val queueJson = readPersistedQueueJson(appCtx, prefs, activeUid)
+                val parsedQueue = if (queueJson.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        val type = object : TypeToken<List<Song>>() {}.type
+                        KugouSigner.gson.fromJson<List<Song>>(queueJson, type)
+                            ?.map { sanitizePersistedStartupSong(it) }
+                            .orEmpty()
+                    }.getOrDefault(emptyList())
+                }
+                parsedQueue.ifEmpty {
+                    val singleJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
+                    if (singleJson.isNullOrBlank()) {
+                        emptyList()
+                    } else {
+                        runCatching {
+                            KugouSigner.gson.fromJson(singleJson, Song::class.java)
+                                ?.let { listOf(sanitizePersistedStartupSong(it)) }
+                                .orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                }
+            }
+            if (queue.isEmpty()) return@withContext null
+
+            val baseIndex = if (memoryQueue.isNotEmpty()) {
+                cachedIndex
+            } else {
+                prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
+            }.coerceIn(0, queue.lastIndex)
+
+            val modeName = if (memoryQueue.isNotEmpty()) {
+                cachedPlayModeName
+            } else {
+                prefs.getString("play_mode", PlayMode.REPEAT_ALL.name) ?: PlayMode.REPEAT_ALL.name
+            }
+            val playMode = runCatching { PlayMode.valueOf(modeName) }.getOrDefault(PlayMode.REPEAT_ALL)
+
+            val savedQuality = runCatching {
+                AudioQuality.valueOf(
+                    prefs.getString("preferred_quality_v2", AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name
+                )
+            }.getOrDefault(AudioQuality.HIGH)
+            val wifiOnlyLossless = prefs.getBoolean("wifi_only_lossless", false)
+            val effectiveQuality = resolveStartupNetworkAwareQuality(
+                context = appCtx,
+                preferred = savedQuality,
+                wifiOnlyLossless = wifiOnlyLossless
+            )
+            val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
+            val savedPitch = prefs.getFloat("playback_pitch", 1.0f).coerceIn(0.5f, 2.0f)
+            val savedPositionMs = prefs.getLong(
+                "saved_position_ms_$userScopeKey",
+                prefs.getLong("saved_position_ms", 0L)
+            ).coerceAtLeast(0L)
+
+            BackgroundQueueContext(
+                prefs = prefs,
+                userScopeKey = userScopeKey,
+                queue = queue,
+                baseIndex = baseIndex,
+                playMode = playMode,
+                effectiveQuality = effectiveQuality,
+                savedSpeed = savedSpeed,
+                savedPitch = savedPitch,
+                savedPositionMs = savedPositionMs
+            )
+        }
+
     /**
      * 当 App 在后台通过系统通知栏或 OPPO 流体云快捷开启桌面歌词时，
-     * 确保 `SystemLyricBridge` 已持有当前播放曲目与歌词快照。
+     * 确保 `SystemLyricBridge` 已持有当前播放曲目与歌词快照（队列读取与 Gson 反序列化全程在 Dispatchers.IO 执行）。
      */
     fun ensureDesktopLyricSongSnapshot(context: Context) {
         if (SystemLyricBridge.currentSongSnapshot != null && SystemLyricBridge.currentLyricSnapshot.lines.isNotEmpty()) {
             return
         }
         val appCtx = context.applicationContext
-        val prefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
-        val userScopeKey = runCatching {
-            VipManager.initialize(appCtx)
-            VipManager.accounts.state.value.currentId ?: "guest"
-        }.getOrDefault("guest")
+        bgLyricSnapshotJob?.cancel()
+        bgLyricSnapshotJob = mainScope.launch {
+            val loaded = loadBackgroundQueueContextInIo(appCtx) ?: return@launch
+            val targetSong = loaded.queue.getOrNull(loaded.baseIndex) ?: return@launch
 
-        val activeUid = userScopeKey.takeIf { it != "guest" }
-        val queue: List<Song> = cachedQueue.ifEmpty {
-            val queueJson = readPersistedQueueJson(appCtx, prefs, activeUid)
-            if (queueJson.isNullOrBlank()) {
-                emptyList()
-            } else {
-                runCatching {
-                    val type = object : TypeToken<List<Song>>() {}.type
-                    KugouSigner.gson.fromJson<List<Song>>(queueJson, type)
-                        ?.map { sanitizePersistedStartupSong(it) }
-                        .orEmpty()
-                }.getOrDefault(emptyList())
+            if (SystemLyricBridge.currentSongSnapshot == null) {
+                SystemLyricBridge.updatePlaybackSnapshot(
+                    song = targetSong,
+                    lyricData = SystemLyricBridge.currentLyricSnapshot,
+                    currentLyricIndex = SystemLyricBridge.currentLineIndexSnapshot,
+                    currentPositionMs = loaded.savedPositionMs,
+                    isPlaying = SystemLyricBridge.isPlayingSnapshot
+                )
             }
-        }
-        if (queue.isEmpty()) return
-        val idx = (if (cachedQueue.isNotEmpty()) cachedIndex else {
-            prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
-        }).coerceIn(0, queue.lastIndex)
-        val targetSong = queue.getOrNull(idx) ?: return
-        val savedPos = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
-
-        if (SystemLyricBridge.currentSongSnapshot == null) {
-            SystemLyricBridge.updatePlaybackSnapshot(
-                song = targetSong,
-                lyricData = SystemLyricBridge.currentLyricSnapshot,
-                currentLyricIndex = SystemLyricBridge.currentLineIndexSnapshot,
-                currentPositionMs = savedPos,
-                isPlaying = SystemLyricBridge.isPlayingSnapshot
-            )
-        }
-        if (SystemLyricBridge.currentLyricSnapshot.lines.isEmpty()) {
-            mainScope.launch {
+            if (SystemLyricBridge.currentLyricSnapshot.lines.isEmpty()) {
                 val fetchedLyric = withContext(Dispatchers.IO) {
                     suspendRunCatching { VipManager.lyric.getLyric(targetSong) }.getOrNull()
                 }
-                if (fetchedLyric != null && fetchedLyric.lines.isNotEmpty()) {
+                if (fetchedLyric != null &&
+                    fetchedLyric.lines.isNotEmpty() &&
+                    (SystemLyricBridge.currentSongSnapshot == null ||
+                        SystemLyricBridge.currentSongSnapshot?.id == targetSong.id)
+                ) {
                     val lineIdx = fetchedLyric.getLineIndexAt(SystemLyricBridge.currentPositionMsSnapshot).coerceAtLeast(0)
                     SystemLyricBridge.updatePlaybackSnapshot(
                         song = targetSong,
@@ -633,227 +739,337 @@ object PlaybackCoordinator {
         offsetDelta: Int
     ): Boolean {
         val appCtx = context.applicationContext
-        VipManager.initialize(appCtx)
-        val prefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
-        val userScopeKey = VipManager.accounts.state.value.currentId ?: "guest"
-
-        val activeUid = userScopeKey.takeIf { it != "guest" }
-        val queue: List<Song> = cachedQueue.ifEmpty {
-            val queueJson = readPersistedQueueJson(appCtx, prefs, activeUid)
-            if (queueJson.isNullOrBlank()) {
-                emptyList()
-            } else {
-                runCatching {
-                    val type = object : TypeToken<List<Song>>() {}.type
-                    KugouSigner.gson.fromJson<List<Song>>(queueJson, type)
-                        ?.map { sanitizePersistedStartupSong(it) }
-                        .orEmpty()
-                }.getOrDefault(emptyList())
-            }
-        }
-        if (queue.isEmpty()) return false
-
-        val baseIndex = if (cachedQueue.isNotEmpty()) {
-            cachedIndex
-        } else {
-            prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
-        }.coerceIn(0, queue.lastIndex)
-
-        val modeName = if (cachedQueue.isNotEmpty()) {
-            cachedPlayModeName
-        } else {
-            prefs.getString("play_mode", PlayMode.REPEAT_ALL.name) ?: PlayMode.REPEAT_ALL.name
-        }
-        val playMode = runCatching { PlayMode.valueOf(modeName) }.getOrDefault(PlayMode.REPEAT_ALL)
-
-        val initialTargetIdx = when {
-            offsetDelta == 0 -> baseIndex
-            playMode == PlayMode.SHUFFLE && queue.size > 1 -> {
-                var r = Random.nextInt(queue.size)
-                if (r == baseIndex) r = (baseIndex + 1) % queue.size
-                r
-            }
-            offsetDelta > 0 -> (baseIndex + 1) % queue.size
-            else -> if (baseIndex - 1 < 0) queue.lastIndex else baseIndex - 1
-        }
-        if (initialTargetIdx !in queue.indices) return false
-        syncQueueSnapshot(queue, initialTargetIdx, playMode.name)
-
-        val savedQuality = runCatching {
-            AudioQuality.valueOf(
-                prefs.getString("preferred_quality_v2", AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name
-            )
-        }.getOrDefault(AudioQuality.HIGH)
-        val wifiOnlyLossless = prefs.getBoolean("wifi_only_lossless", false)
-        val effectiveQuality = resolveStartupNetworkAwareQuality(
-            context = appCtx,
-            preferred = savedQuality,
-            wifiOnlyLossless = wifiOnlyLossless
-        )
-        val savedSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.0f)
-        val savedPitch = prefs.getFloat("playback_pitch", 1.0f).coerceIn(0.5f, 2.0f)
-        // offsetDelta == 0（车机点火/耳机插拔后台恢复续播当前曲目）时保留熄火前的毫秒级断点进度，切歌时归零
-        val initialResumePosMs = if (offsetDelta == 0) {
-            prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L))
-                .coerceAtLeast(0L)
-        } else {
-            0L
-        }
-
-        val maxAttempts = minOf(queue.size, MAX_CONSECUTIVE_UNAVAILABLE_SKIPS).coerceAtLeast(1)
-        val stepDirection = if (offsetDelta < 0) -1 else 1
+        if (!hasAnyPersistedQueueQuickCheck(appCtx)) return false
 
         bgResolveJob?.cancel()
         bgResolveJob = mainScope.launch {
-            var attemptIdx = initialTargetIdx
-            var attempts = 0
-            val visited = HashSet<Int>(maxAttempts * 2)
-            var resolvedSong: Song? = null
-            var resolvedIdx = initialTargetIdx
-            var resolvedPlayback: com.concept.music.data.kugou.PlaybackResult? = null
-            var resolvedResumePosMs = initialResumePosMs
-
-            while (attempts < maxAttempts && visited.add(attemptIdx)) {
-                attempts++
-                val candidate = queue[attemptIdx]
-                val attemptOutcome = withContext(Dispatchers.IO) {
-                    suspendRunCatching {
-                        val reqQ = if (effectiveQuality in candidate.effectiveQualities) {
-                            effectiveQuality
-                        } else {
-                            candidate.highestQuality
-                        }
-                        VipManager.music.resolvePlayback(candidate, reqQ)
-                    }
+            val bgCtx = loadBackgroundQueueContextInIo(appCtx)
+            if (bgCtx == null || bgCtx.queue.isEmpty()) {
+                if (isActive && player === PlaybackService.activePlayerOrNull()) {
+                    runCatching { player.pause() }
                 }
-                val result = attemptOutcome.getOrNull()
-                if (result != null && result.url.isNotBlank()) {
-                    resolvedSong = candidate
-                    resolvedIdx = attemptIdx
-                    resolvedPlayback = result
-                    break
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    AmbientSoundManager.onMusicPlayStateChanged(false)
                 }
-                val err = attemptOutcome.exceptionOrNull()
-                val shouldAutoSkip = (result != null && result.url.isBlank()) ||
-                    isCopyrightOrUnavailablePlaybackError(candidate, err, err?.message)
-                if (!shouldAutoSkip || queue.size <= 1) {
-                    break
-                }
-                attemptIdx = if (stepDirection > 0) {
-                    (attemptIdx + 1) % queue.size
-                } else {
-                    if (attemptIdx - 1 < 0) queue.lastIndex else attemptIdx - 1
-                }
-                resolvedResumePosMs = 0L
-            }
-
-            val targetSong = resolvedSong
-            val playbackResult = resolvedPlayback
-            if (targetSong == null || playbackResult == null || playbackResult.url.isBlank()) {
-                player.pause()
-                AmbientSoundManager.onMusicPlayStateChanged(false)
                 ConceptMusicWidgetUpdater.updateState(appCtx, isPlaying = false)
                 return@launch
             }
 
-            val targetIdx = resolvedIdx
-            val resumePositionMs = resolvedResumePosMs
-            syncQueueSnapshot(queue, targetIdx, playMode.name)
-            persistAsync(prefs) {
-                putInt("saved_current_index_$userScopeKey", targetIdx)
-                putInt("saved_current_index", targetIdx)
-                if (offsetDelta != 0 || targetIdx != initialTargetIdx) {
-                    putLong("saved_position_ms_$userScopeKey", 0L)
-                    putLong("saved_position_ms", 0L)
+            val queue = bgCtx.queue
+            val baseIndex = bgCtx.baseIndex
+            val playMode = bgCtx.playMode
+            val initialTargetIdx = when {
+                offsetDelta == 0 -> baseIndex
+                playMode == PlayMode.SHUFFLE && queue.size > 1 -> {
+                    var r = Random.nextInt(queue.size)
+                    if (r == baseIndex) r = (baseIndex + 1) % queue.size
+                    r
+                }
+                offsetDelta > 0 -> (baseIndex + 1) % queue.size
+                else -> if (baseIndex - 1 < 0) queue.lastIndex else baseIndex - 1
+            }
+            if (initialTargetIdx !in queue.indices) return@launch
+            syncQueueSnapshot(queue, initialTargetIdx, playMode.name)
+
+            // offsetDelta == 0（车机点火/耳机插拔后台恢复续播当前曲目）时保留熄火前的毫秒级断点进度，切歌时归零
+            val initialResumePosMs = if (offsetDelta == 0) bgCtx.savedPositionMs else 0L
+            val stepDirection = if (offsetDelta < 0) -1 else 1
+
+            resolveAndStartBackgroundTrack(
+                appCtx = appCtx,
+                player = player,
+                bgCtx = bgCtx,
+                initialTargetIdx = initialTargetIdx,
+                initialResumePosMs = initialResumePosMs,
+                stepDirection = stepDirection,
+                resetSavedPositionIfSameIndex = offsetDelta != 0,
+                preserveSessionForInitial = false
+            )
+        }
+        return true
+    }
+
+    /**
+     * 纯后台（ViewModel 已脱离）播放报错自愈兜底：
+     * 1. 先在 IO 线程剔除可能损坏的音频分片缓存并清除该曲目内存过期 URL；
+     * 2. `!forceSkipToNext` 时优先重新解析当前曲目全新防盗链 URL 并断点续播（保持听歌会话不重复计次）；
+     * 3. 当前曲目刷新失败/确认无版权，或 `forceSkipToNext == true` 时自动跳播下一首可播曲目，彻底杜绝纯后台停播卡死。
+     */
+    internal fun recoverFromBackgroundPlaybackError(
+        context: Context,
+        player: Player,
+        failedMediaId: String?,
+        failedCacheKey: String?,
+        resumePositionMs: Long = 0L,
+        forceSkipToNext: Boolean = false
+    ): Boolean {
+        val appCtx = context.applicationContext
+        bgResolveJob?.cancel()
+        bgResolveJob = mainScope.launch {
+            if (!failedCacheKey.isNullOrBlank()) {
+                AudioCacheManager.evictCacheKey(appCtx, failedCacheKey)
+            }
+            val bgCtx = loadBackgroundQueueContextInIo(appCtx)
+            if (bgCtx == null || bgCtx.queue.isEmpty()) {
+                if (isActive && player === PlaybackService.activePlayerOrNull()) {
+                    runCatching { player.pause() }
+                }
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    AmbientSoundManager.onMusicPlayStateChanged(false)
+                }
+                ConceptMusicWidgetUpdater.updateState(appCtx, isPlaying = false)
+                return@launch
+            }
+
+            val queue = bgCtx.queue
+            val matchedIdx = if (!failedMediaId.isNullOrBlank()) {
+                queue.indexOfFirst { it.id == failedMediaId }
+            } else {
+                -1
+            }
+            val curIdx = if (matchedIdx in queue.indices) matchedIdx else bgCtx.baseIndex
+            queue.getOrNull(curIdx)?.let { failedSong ->
+                withContext(Dispatchers.IO) {
+                    runCatching { VipManager.music.clearSongPlaybackCache(failedSong) }
                 }
             }
 
-            val resolvedHash = playbackResult.resolvedHash.ifBlank {
-                targetSong.hashForQuality(playbackResult.actualQuality).ifBlank { targetSong.hash }
+            if (forceSkipToNext && queue.size <= 1) {
+                if (isActive && player === PlaybackService.activePlayerOrNull()) {
+                    runCatching { player.pause() }
+                }
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    AmbientSoundManager.onMusicPlayStateChanged(false)
+                }
+                ConceptMusicWidgetUpdater.updateState(appCtx, isPlaying = false)
+                return@launch
             }
-            val cacheKey = AudioCacheManager.buildCacheKey(
-                hash = resolvedHash,
-                qualityApiValue = playbackResult.actualQuality.apiValue,
-                isFreePart = playbackResult.isFreePart
+
+            val initialTargetIdx = if (forceSkipToNext) {
+                if (bgCtx.playMode == PlayMode.SHUFFLE && queue.size > 1) {
+                    var r = Random.nextInt(queue.size)
+                    if (r == curIdx) r = (curIdx + 1) % queue.size
+                    r
+                } else {
+                    (curIdx + 1) % queue.size
+                }
+            } else {
+                curIdx
+            }
+            val initialResumePosMs = if (forceSkipToNext) 0L else resumePositionMs.coerceAtLeast(0L)
+            syncQueueSnapshot(queue, initialTargetIdx, bgCtx.playMode.name)
+
+            resolveAndStartBackgroundTrack(
+                appCtx = appCtx,
+                player = player,
+                bgCtx = bgCtx,
+                initialTargetIdx = initialTargetIdx,
+                initialResumePosMs = initialResumePosMs,
+                stepDirection = 1,
+                resetSavedPositionIfSameIndex = forceSkipToNext,
+                preserveSessionForInitial = !forceSkipToNext
             )
-            val item = MediaItem.Builder()
-                .setMediaId(targetSong.id)
-                .setUri(playbackResult.url)
-                .setCustomCacheKey(cacheKey)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(targetSong.title)
-                        .setArtist(targetSong.artist)
-                        .setAlbumTitle(targetSong.album)
-                        .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
-                        .build()
-                )
-                .build()
+        }
+        return true
+    }
+
+    private suspend fun kotlinx.coroutines.CoroutineScope.resolveAndStartBackgroundTrack(
+        appCtx: Context,
+        player: Player,
+        bgCtx: BackgroundQueueContext,
+        initialTargetIdx: Int,
+        initialResumePosMs: Long,
+        stepDirection: Int,
+        resetSavedPositionIfSameIndex: Boolean,
+        preserveSessionForInitial: Boolean
+    ) {
+        val queue = bgCtx.queue
+        val playMode = bgCtx.playMode
+        val prefs = bgCtx.prefs
+        val userScopeKey = bgCtx.userScopeKey
+        val effectiveQuality = bgCtx.effectiveQuality
+        val maxAttempts = minOf(queue.size, MAX_CONSECUTIVE_UNAVAILABLE_SKIPS).coerceAtLeast(1)
+
+        var attemptIdx = initialTargetIdx
+        var attempts = 0
+        val visited = HashSet<Int>(maxAttempts * 2)
+        var resolvedSong: Song? = null
+        var resolvedIdx = initialTargetIdx
+        var resolvedPlayback: com.concept.music.data.kugou.PlaybackResult? = null
+        var resolvedResumePosMs = initialResumePosMs
+
+        while (isActive && attempts < maxAttempts && visited.add(attemptIdx)) {
+            attempts++
+            val candidate = queue[attemptIdx]
+            val attemptOutcome = withContext(Dispatchers.IO) {
+                suspendRunCatching {
+                    val reqQ = if (effectiveQuality in candidate.effectiveQualities) {
+                        effectiveQuality
+                    } else {
+                        candidate.highestQuality
+                    }
+                    VipManager.music.resolvePlayback(candidate, reqQ)
+                }
+            }
+            val result = attemptOutcome.getOrNull()
+            if (result != null && result.url.isNotBlank()) {
+                resolvedSong = candidate
+                resolvedIdx = attemptIdx
+                resolvedPlayback = result
+                break
+            }
+            val err = attemptOutcome.exceptionOrNull()
+            val shouldAutoSkip = (result != null && result.url.isBlank()) ||
+                isCopyrightOrUnavailablePlaybackError(candidate, err, err?.message)
+            if (!shouldAutoSkip || queue.size <= 1) {
+                break
+            }
+            attemptIdx = if (stepDirection > 0) {
+                (attemptIdx + 1) % queue.size
+            } else {
+                if (attemptIdx - 1 < 0) queue.lastIndex else attemptIdx - 1
+            }
+            resolvedResumePosMs = 0L
+        }
+
+        if (!isActive || player !== PlaybackService.activePlayerOrNull()) return
+
+        val targetSong = resolvedSong
+        val playbackResult = resolvedPlayback
+        if (targetSong == null || playbackResult == null || playbackResult.url.isBlank()) {
+            runCatching { player.pause() }
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                AmbientSoundManager.onMusicPlayStateChanged(false)
+            }
+            ConceptMusicWidgetUpdater.updateState(appCtx, isPlaying = false)
+            return
+        }
+
+        val targetIdx = resolvedIdx
+        val resumePositionMs = resolvedResumePosMs
+        syncQueueSnapshot(queue, targetIdx, playMode.name)
+        persistAsync(prefs) {
+            putInt("saved_current_index_$userScopeKey", targetIdx)
+            putInt("saved_current_index", targetIdx)
+            if (resetSavedPositionIfSameIndex || targetIdx != initialTargetIdx) {
+                putLong("saved_position_ms_$userScopeKey", 0L)
+                putLong("saved_position_ms", 0L)
+            }
+        }
+
+        val resolvedHash = playbackResult.resolvedHash.ifBlank {
+            targetSong.hashForQuality(playbackResult.actualQuality).ifBlank { targetSong.hash }
+        }
+        val cacheKey = AudioCacheManager.buildCacheKey(
+            hash = resolvedHash,
+            qualityApiValue = playbackResult.actualQuality.apiValue,
+            isFreePart = playbackResult.isFreePart
+        )
+        val item = MediaItem.Builder()
+            .setMediaId(targetSong.id)
+            .setUri(playbackResult.url)
+            .setCustomCacheKey(cacheKey)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(targetSong.title)
+                    .setArtist(targetSong.artist)
+                    .setAlbumTitle(targetSong.album)
+                    .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                    .build()
+            )
+            .build()
+
+        val isLikedNow = withContext(Dispatchers.IO) {
+            val likedList = runCatching {
+                VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" })
+            }.getOrDefault(emptyList())
+            likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
+        }
+
+        if (!isActive || player !== PlaybackService.activePlayerOrNull()) return
+
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
             ListenStatsCoordinator.registerSongs(queue)
-            ListenStatsCoordinator.prepareMediaItemLoad(targetSong, preserveSession = false)
+            ListenStatsCoordinator.prepareMediaItemLoad(
+                targetSong,
+                preserveSession = preserveSessionForInitial && targetIdx == initialTargetIdx
+            )
+        }
+        val appliedToPlayer = runCatching {
+            if (player !== PlaybackService.activePlayerOrNull()) return@runCatching false
             if (resumePositionMs > 0L) {
                 player.setMediaItem(item, resumePositionMs)
             } else {
                 player.setMediaItem(item)
             }
-            player.playbackParameters = androidx.media3.common.PlaybackParameters(savedSpeed, savedPitch)
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(bgCtx.savedSpeed, bgCtx.savedPitch)
             player.repeatMode = if (playMode == PlayMode.REPEAT_ONE) {
                 Player.REPEAT_MODE_ONE
             } else {
                 Player.REPEAT_MODE_OFF
             }
-            AmbientSoundManager.prepareForAppMusicPlayback()
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                AmbientSoundManager.prepareForAppMusicPlayback()
+            }
             AudioEffectManager.requestAntiPopFadeIn(durationMs = 80)
             player.prepare()
             player.play()
-            // 异步同步云端播放历史（排除云盘与本地音频文件），确保跨设备继续播放队列及时更新
-            if (!targetSong.isCloudSong && !targetSong.isLocalSong) {
-                mainScope.launch(Dispatchers.IO) {
-                    runCatching { VipManager.music.uploadPlayHistory(targetSong) }
-                }
+            true
+        }.getOrDefault(false)
+        if (!appliedToPlayer) return
+
+        // 异步同步云端播放历史（排除云盘与本地音频文件），确保跨设备继续播放队列及时更新
+        if (!targetSong.isCloudSong && !targetSong.isLocalSong) {
+            mainScope.launch(Dispatchers.IO) {
+                runCatching { VipManager.music.uploadPlayHistory(targetSong) }
             }
-            AmbientSoundManager.onMusicPlayStateChanged(true)
-            val next1 = if (queue.size > 1) queue[(targetIdx + 1) % queue.size].takeIf { it.id != targetSong.id } else null
-            val next2 = if (queue.size > 2) queue[(targetIdx + 2) % queue.size].takeIf { it.id != targetSong.id && it.id != next1?.id } else null
-            val likedList = runCatching { VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" }) }.getOrDefault(emptyList())
-            val isLikedNow = likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
-            ConceptMusicWidgetUpdater.updateFromSong(
-                context = appCtx,
-                song = targetSong,
-                nextSong1 = next1,
-                nextSong2 = next2,
-                isPlaying = true,
-                isFavorite = isLikedNow,
-                playMode = playMode,
-                positionMs = resumePositionMs,
-                durationMs = targetSong.durationMs,
-                clearLyrics = true
-            )
-            SystemLyricBridge.updatePlaybackSnapshot(
-                song = targetSong,
-                lyricData = com.concept.music.data.model.LyricData.Empty,
-                currentLyricIndex = -1,
-                currentPositionMs = 0L,
-                isPlaying = true,
-                playMode = playMode
-            )
-            PlaybackService.notifyCarAvrcpLyricDataUpdated()
-            val fetchedLyric = withContext(Dispatchers.IO) {
-                suspendRunCatching { VipManager.lyric.getLyric(targetSong) }.getOrNull()
-            } ?: com.concept.music.data.model.LyricData.Empty
-            val livePos = (player.currentPosition + SystemLyricBridge.lyricOffsetMsSnapshot).coerceAtLeast(0L)
-            val lineIdx = if (fetchedLyric.lines.isNotEmpty()) fetchedLyric.getLineIndexAt(livePos) else -1
-            SystemLyricBridge.updatePlaybackSnapshot(
-                song = targetSong,
-                lyricData = fetchedLyric,
-                currentLyricIndex = lineIdx,
-                currentPositionMs = livePos,
-                isPlaying = player.isPlaying,
-                playMode = playMode
-            )
-            PlaybackService.notifyCarAvrcpLyricDataUpdated()
         }
-        return true
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            AmbientSoundManager.onMusicPlayStateChanged(true)
+        }
+        val next1 = if (queue.size > 1) queue[(targetIdx + 1) % queue.size].takeIf { it.id != targetSong.id } else null
+        val next2 = if (queue.size > 2) queue[(targetIdx + 2) % queue.size].takeIf { it.id != targetSong.id && it.id != next1?.id } else null
+        ConceptMusicWidgetUpdater.updateFromSong(
+            context = appCtx,
+            song = targetSong,
+            nextSong1 = next1,
+            nextSong2 = next2,
+            isPlaying = true,
+            isFavorite = isLikedNow,
+            playMode = playMode,
+            positionMs = resumePositionMs,
+            durationMs = targetSong.durationMs,
+            clearLyrics = true
+        )
+        SystemLyricBridge.updatePlaybackSnapshot(
+            song = targetSong,
+            lyricData = com.concept.music.data.model.LyricData.Empty,
+            currentLyricIndex = -1,
+            currentPositionMs = resumePositionMs,
+            isPlaying = true,
+            playMode = playMode
+        )
+        PlaybackService.notifyCarAvrcpLyricDataUpdated()
+        val fetchedLyric = withContext(Dispatchers.IO) {
+            suspendRunCatching { VipManager.lyric.getLyric(targetSong) }.getOrNull()
+        } ?: com.concept.music.data.model.LyricData.Empty
+        if (!isActive || player !== PlaybackService.activePlayerOrNull()) return
+        val liveState = runCatching {
+            if (player !== PlaybackService.activePlayerOrNull()) return@runCatching null
+            val pos = (player.currentPosition + SystemLyricBridge.lyricOffsetMsSnapshot).coerceAtLeast(0L)
+            pos to player.isPlaying
+        }.getOrNull() ?: return
+        val (livePos, isPlayingNow) = liveState
+        val lineIdx = if (fetchedLyric.lines.isNotEmpty()) fetchedLyric.getLineIndexAt(livePos) else -1
+        SystemLyricBridge.updatePlaybackSnapshot(
+            song = targetSong,
+            lyricData = fetchedLyric,
+            currentLyricIndex = lineIdx,
+            currentPositionMs = livePos,
+            isPlaying = isPlayingNow,
+            playMode = playMode
+        )
+        PlaybackService.notifyCarAvrcpLyricDataUpdated()
     }
 
     /**

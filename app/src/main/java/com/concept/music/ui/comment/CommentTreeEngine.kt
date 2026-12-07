@@ -9,6 +9,7 @@ import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.SongComment
 
 private val LEVEL1_REPLY_PREFIX_REGEX = Regex("""^回复\s*@?([^:：]+)[:：]""")
+private const val MAX_COMMENT_TREE_DEPTH = 2048
 
 private fun isPunctuationOrSymbolOrWhitespace(ch: Char): Boolean {
     if (ch.isWhitespace()) return true
@@ -129,8 +130,9 @@ internal fun buildFloorClusterTree(
 
     val rootNormContent = normalizeForQuoteMatch(rootComment.content)
     val rootUserLower = rootComment.userName.trim().lowercase()
+    val rootCommentTrimmedId = rootComment.id.trim()
 
-    // 1. 预处理并补齐可能存在于 //@用户A:内容A//@用户B:内容B 引用链中的中间节点，确保多级回复关系完整
+    // 1. 预处理、按唯一键去重（为空 id 生成稳定合成键）并补齐可能存在于 //@用户A:内容A 引用链中的中间节点
     val allReplies = ArrayList<SongComment>(rawReplies.size + 8)
     val knownById = HashMap<String, SongComment>(rawReplies.size * 2)
     val knownByNormContent = HashMap<String, SongComment>(rawReplies.size * 2)
@@ -138,7 +140,24 @@ internal fun buildFloorClusterTree(
 
     rawReplies.forEach { r ->
         val formatted = KugouCommentEmojiParser.formatContent(r.content)
-        val clean = if (formatted === r.content) r else r.copy(content = formatted)
+        val trimmedId = r.id.trim()
+        val effectiveId = if (trimmedId.isNotEmpty()) {
+            if (knownById.containsKey(trimmedId)) return@forEach
+            trimmedId
+        } else {
+            val baseSynId = "anon_${r.userId.trim()}_${r.userName.trim().hashCode()}_${formatted.hashCode()}_${r.timeFormatted.hashCode()}"
+            var candidate = baseSynId
+            var suffix = 1
+            while (knownById.containsKey(candidate)) {
+                candidate = "${baseSynId}_${suffix++}"
+            }
+            candidate
+        }
+        val clean = if (formatted === r.content && effectiveId == r.id) {
+            r
+        } else {
+            r.copy(id = effectiveId, content = formatted)
+        }
         allReplies.add(clean)
         knownById[clean.id] = clean
         val nc = normalizeForQuoteMatch(clean.content, alreadyFormatted = true)
@@ -153,7 +172,7 @@ internal fun buildFloorClusterTree(
         val hops = r.replyChainHops
         if (hops.isNotEmpty()) {
             // 从最接近楼主的祖先往下检查
-            var parentIdCursor: String? = rootComment.id
+            var parentIdCursor: String? = rootCommentTrimmedId
             var parentUserCursor: String? = rootComment.userName
             for (hopIdx in hops.indices.reversed()) {
                 val hop = hops[hopIdx]
@@ -189,7 +208,7 @@ internal fun buildFloorClusterTree(
                             timeFormatted = r.timeFormatted,
                             parentId = parentIdCursor,
                             rootId = rootComment.id,
-                            replyTargetCommentId = parentIdCursor?.takeIf { it != rootComment.id },
+                            replyTargetCommentId = parentIdCursor?.takeIf { it != rootCommentTrimmedId },
                             replyUserName = parentUserCursor?.takeIf { it != rootComment.userName }
                         )
                         knownById[synId] = synComment
@@ -208,8 +227,20 @@ internal fun buildFloorClusterTree(
         }
     }
 
-    val combinedList = if (syntheticNodes.isEmpty()) allReplies else (syntheticNodes + allReplies)
+    // 构建 nodeMap 前按唯一键再次严格去重，确保每个节点只对应唯一实体且只被挂载一次
+    val rawCombined = if (syntheticNodes.isEmpty()) allReplies else (syntheticNodes + allReplies)
+    val combinedList = ArrayList<SongComment>(rawCombined.size)
+    val seenNodeKeys = HashSet<String>(rawCombined.size * 2)
+    for (i in 0 until rawCombined.size) {
+        val c = rawCombined[i]
+        val key = c.id.trim().ifEmpty { "anon_node_$i" }
+        if (seenNodeKeys.add(key)) {
+            combinedList.add(if (key == c.id) c else c.copy(id = key))
+        }
+    }
+
     val count = combinedList.size
+    val nodes = ArrayList<MutableCommentTreeNode>(count)
     val nodeMap = LinkedHashMap<String, MutableCommentTreeNode>(count * 2)
     val userLowerArray = arrayOfNulls<String>(count)
     val firstByUserLower = HashMap<String, MutableCommentTreeNode>(count * 2)
@@ -221,6 +252,7 @@ internal fun buildFloorClusterTree(
     for (i in 0 until count) {
         val c = combinedList[i]
         val node = MutableCommentTreeNode(c)
+        nodes.add(node)
         nodeMap[c.id] = node
         val uLower = c.userName.trim().lowercase()
         userLowerArray[i] = uLower
@@ -244,15 +276,20 @@ internal fun buildFloorClusterTree(
 
     val level1Roots = ArrayList<MutableCommentTreeNode>(count.coerceAtLeast(8))
     val lastPrecedingByUserLower = HashMap<String, MutableCommentTreeNode>(count * 2)
+    val attachedNodes = HashSet<MutableCommentTreeNode>(count * 2)
+    val ancestorVisited = HashSet<MutableCommentTreeNode>(32)
 
-    // 2. 为每条回复匹配其直接父评论节点（全路径 O(1) 哈希索引 + O(depth) 指针环路检测）
+    // 2. 为每条回复匹配其直接父评论节点（全路径 O(1) 哈希索引 + 全链路 HashSet 环路检测）
     for (idx in 0 until count) {
         val item = combinedList[idx]
-        val currentNode = nodeMap[item.id] ?: continue
+        val currentNode = nodes[idx]
+        if (!attachedNodes.add(currentNode)) continue
         var matchedParentNode: MutableCommentTreeNode? = null
 
         // (a) 优先按显式 replyTargetCommentId / parentId 匹配
-        val targetId = item.replyTargetCommentId ?: item.parentId?.takeIf { it != rootComment.id }
+        val explicitTargetId = item.replyTargetCommentId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitParentId = item.parentId?.trim()?.takeIf { it.isNotEmpty() && it != rootCommentTrimmedId }
+        val targetId = explicitTargetId ?: explicitParentId
         if (!targetId.isNullOrBlank() && targetId != item.id) {
             matchedParentNode = nodeMap[targetId]
         }
@@ -300,18 +337,19 @@ internal fun buildFloorClusterTree(
             lastPrecedingByUserLower[currentUserLower] = currentNode
         }
 
-        // 防止环路：沿着 parent 指针 O(depth) 向上回溯
-        if (matchedParentNode != null && matchedParentNode !== currentNode) {
+        // 防止环路：沿着 parent 指针执行全链路 HashSet 环检测（超深度上限也保守判成环回退至 level1Roots，绝不连环）
+        if (matchedParentNode != null && matchedParentNode !== currentNode && currentNode.parent == null) {
+            ancestorVisited.clear()
             var cursor: MutableCommentTreeNode? = matchedParentNode
             var createsCycle = false
-            var guard = 0
-            while (cursor != null && guard < 30) {
-                if (cursor === currentNode) {
+            var depth = 0
+            while (cursor != null) {
+                if (cursor === currentNode || !ancestorVisited.add(cursor) || depth >= MAX_COMMENT_TREE_DEPTH) {
                     createsCycle = true
                     break
                 }
                 cursor = cursor.parent
-                guard++
+                depth++
             }
             if (!createsCycle) {
                 matchedParentNode.children.add(currentNode)
@@ -324,108 +362,153 @@ internal fun buildFloorClusterTree(
         }
     }
 
-    // 3. 递归遍历树，生成 1~4 级可视化节点列表，并将 > 4 级的深层回复收纳为「查看对话」入口
+    // 3. 显式栈迭代遍历树，生成 1~maxInlineLevel 级可视化节点列表，并将超深回复收纳为「查看对话」入口（根除 StackOverflowError）
     val visualItems = ArrayList<FloorTreeVisualItem>(count + 8)
+    val safeMaxInlineLevel = maxInlineLevel.coerceIn(1, MAX_COMMENT_TREE_DEPTH)
 
     fun collectAllDescendantsWithLevel(
-        node: MutableCommentTreeNode,
-        level: Int,
+        root: MutableCommentTreeNode,
+        startLevel: Int,
         out: MutableList<Pair<SongComment, Int>>
     ) {
-        out.add(node.comment to level)
-        val children = node.children
-        for (i in 0 until children.size) {
-            collectAllDescendantsWithLevel(children[i], level + 1, out)
+        val visited = HashSet<MutableCommentTreeNode>(16)
+        val stack = ArrayDeque<Pair<MutableCommentTreeNode, Int>>()
+        stack.addLast(root to startLevel)
+        while (stack.isNotEmpty()) {
+            val (node, level) = stack.removeLast()
+            if (level > MAX_COMMENT_TREE_DEPTH || !visited.add(node)) continue
+            out.add(node.comment to level)
+            val children = node.children
+            for (i in children.lastIndex downTo 0) {
+                stack.addLast(children[i] to (level + 1))
+            }
         }
     }
 
-    fun countDescendants(node: MutableCommentTreeNode): Int {
+    fun countDescendants(root: MutableCommentTreeNode): Int {
+        val visited = HashSet<MutableCommentTreeNode>(16)
+        visited.add(root)
+        val stack = ArrayDeque<Pair<MutableCommentTreeNode, Int>>()
+        val rootChildren = root.children
+        for (i in rootChildren.lastIndex downTo 0) {
+            stack.addLast(rootChildren[i] to 1)
+        }
         var total = 0
-        val children = node.children
-        for (i in 0 until children.size) {
-            total += 1 + countDescendants(children[i])
+        while (stack.isNotEmpty()) {
+            val (node, depth) = stack.removeLast()
+            if (depth > MAX_COMMENT_TREE_DEPTH || !visited.add(node)) continue
+            total++
+            val children = node.children
+            for (i in children.lastIndex downTo 0) {
+                stack.addLast(children[i] to (depth + 1))
+            }
         }
         return total
     }
 
+    class TraverseFrame(
+        val node: MutableCommentTreeNode,
+        val level: Int,
+        val parentComment: SongComment?,
+        val isFirstSibling: Boolean,
+        val isLastSibling: Boolean,
+        val activeParentTrunks: List<Boolean>
+    )
+
+    val traversedNodes = HashSet<MutableCommentTreeNode>(count * 2)
+
     fun traverseCluster(
-        node: MutableCommentTreeNode,
-        level: Int,
-        parentComment: SongComment?,
-        isFirstSibling: Boolean,
-        isLastSibling: Boolean,
-        activeParentTrunks: List<Boolean>,
-        topLevelClusterRoot: MutableCommentTreeNode,
+        rootNode: MutableCommentTreeNode,
+        isFirstRoot: Boolean,
+        isLastRoot: Boolean,
         sharedClusterDialogue: List<Pair<SongComment, Int>>
     ) {
-        val cleanedComment = if (level == 1) {
-            // 一级评论直接回复楼主，不显示多余的 "回复 @楼主"
-            if (node.comment.replyUserName == null) node.comment else node.comment.copy(replyUserName = null)
-        } else {
-            val targetName = node.comment.replyUserName?.takeIf { it.isNotBlank() } ?: parentComment?.userName
-            if (node.comment.replyUserName == targetName) node.comment else node.comment.copy(replyUserName = targetName)
-        }
-
-        val hasChildren = node.children.isNotEmpty()
-        val conversationChain = if (sharedClusterDialogue.size > 1) {
-            CommentConversationChain(
-                id = "conv_${topLevelClusterRoot.comment.id}_${node.comment.id}",
-                title = "${topLevelClusterRoot.comment.userName} 的评论对话 (${sharedClusterDialogue.size})",
-                rootClusterComment = topLevelClusterRoot.comment,
-                dialogueList = sharedClusterDialogue
-            )
-        } else null
-
-        visualItems.add(
-            FloorTreeVisualItem.ClusterCommentRow(
-                key = "tree_cmt_${node.comment.id}_lv$level",
-                comment = cleanedComment,
-                level = level,
-                replyToUser = if (level >= 2) cleanedComment.replyUserName else null,
-                isFirstInSubBranch = isFirstSibling,
-                isLastSibling = isLastSibling,
-                hasChildBranchBelow = hasChildren,
-                activeParentTrunks = activeParentTrunks,
-                directConversationChain = conversationChain
+        val stack = ArrayDeque<TraverseFrame>()
+        stack.addLast(
+            TraverseFrame(
+                node = rootNode,
+                level = 1,
+                parentComment = null,
+                isFirstSibling = isFirstRoot,
+                isLastSibling = isLastRoot,
+                activeParentTrunks = emptyList()
             )
         )
+        while (stack.isNotEmpty()) {
+            val frame = stack.removeLast()
+            val node = frame.node
+            val level = frame.level
+            if (level > MAX_COMMENT_TREE_DEPTH || !traversedNodes.add(node)) continue
 
-        if (!hasChildren) return
-
-        val nextParentTrunks = ArrayList<Boolean>(activeParentTrunks.size + 1).apply {
-            addAll(activeParentTrunks)
-            add(!isLastSibling)
-        }
-
-        if (level < maxInlineLevel) {
-            // 手机端最多内联展示 4 级，平板端大屏最多内联展示 7 级，超出上限的深层回复再收纳为「查看对话」独立页入口
-            val children = node.children
-            val lastIdx = children.lastIndex
-            for (childIdx in 0..lastIdx) {
-                traverseCluster(
-                    node = children[childIdx],
-                    level = level + 1,
-                    parentComment = node.comment,
-                    isFirstSibling = childIdx == 0,
-                    isLastSibling = childIdx == lastIdx,
-                    activeParentTrunks = nextParentTrunks,
-                    topLevelClusterRoot = topLevelClusterRoot,
-                    sharedClusterDialogue = sharedClusterDialogue
-                )
+            val cleanedComment = if (level == 1) {
+                // 一级评论直接回复楼主，不显示多余的 "回复 @楼主"
+                if (node.comment.replyUserName == null) node.comment else node.comment.copy(replyUserName = null)
+            } else {
+                val targetName = node.comment.replyUserName?.takeIf { it.isNotBlank() } ?: frame.parentComment?.userName
+                if (node.comment.replyUserName == targetName) node.comment else node.comment.copy(replyUserName = targetName)
             }
-        } else {
-            // 已到达当前设备内联层级上限（手机 4 级 / 平板 7 级），更深层回复不再继续缩进，显示「查看对话」入口标识
-            val deepCount = countDescendants(node)
-            if (deepCount > 0 && conversationChain != null) {
-                visualItems.add(
-                    FloorTreeVisualItem.ViewDeepDialogueBadgeRow(
-                        key = "tree_deep_dialogue_${node.comment.id}",
-                        level = maxInlineLevel,
-                        hiddenDeepReplyCount = deepCount,
-                        activeParentTrunks = nextParentTrunks,
-                        conversationChain = conversationChain
-                    )
+
+            val hasChildren = node.children.isNotEmpty()
+            val conversationChain = if (sharedClusterDialogue.size > 1) {
+                CommentConversationChain(
+                    id = "conv_${rootNode.comment.id}_${node.comment.id}",
+                    title = "${rootNode.comment.userName} 的评论对话 (${sharedClusterDialogue.size})",
+                    rootClusterComment = rootNode.comment,
+                    dialogueList = sharedClusterDialogue
                 )
+            } else null
+
+            visualItems.add(
+                FloorTreeVisualItem.ClusterCommentRow(
+                    key = "tree_cmt_${node.comment.id}_lv$level",
+                    comment = cleanedComment,
+                    level = level,
+                    replyToUser = if (level >= 2) cleanedComment.replyUserName else null,
+                    isFirstInSubBranch = frame.isFirstSibling,
+                    isLastSibling = frame.isLastSibling,
+                    hasChildBranchBelow = hasChildren,
+                    activeParentTrunks = frame.activeParentTrunks,
+                    directConversationChain = conversationChain
+                )
+            )
+
+            if (!hasChildren) continue
+
+            val nextParentTrunks = ArrayList<Boolean>(frame.activeParentTrunks.size + 1).apply {
+                addAll(frame.activeParentTrunks)
+                add(!frame.isLastSibling)
+            }
+
+            if (level < safeMaxInlineLevel) {
+                // 手机端最多内联展示 4 级，平板端大屏最多内联展示 7 级，超出上限的深层回复再收纳为「查看对话」独立页入口
+                val children = node.children
+                val lastIdx = children.lastIndex
+                for (childIdx in lastIdx downTo 0) {
+                    stack.addLast(
+                        TraverseFrame(
+                            node = children[childIdx],
+                            level = level + 1,
+                            parentComment = node.comment,
+                            isFirstSibling = childIdx == 0,
+                            isLastSibling = childIdx == lastIdx,
+                            activeParentTrunks = nextParentTrunks
+                        )
+                    )
+                }
+            } else {
+                // 已到达当前设备内联层级上限（手机 4 级 / 平板 7 级），更深层回复不再继续缩进，显示「查看对话」入口标识
+                val deepCount = countDescendants(node)
+                if (deepCount > 0 && conversationChain != null) {
+                    visualItems.add(
+                        FloorTreeVisualItem.ViewDeepDialogueBadgeRow(
+                            key = "tree_deep_dialogue_${node.comment.id}",
+                            level = safeMaxInlineLevel,
+                            hiddenDeepReplyCount = deepCount,
+                            activeParentTrunks = nextParentTrunks,
+                            conversationChain = conversationChain
+                        )
+                    )
+                }
             }
         }
     }
@@ -440,13 +523,9 @@ internal fun buildFloorClusterTree(
             ArrayList<Pair<SongComment, Int>>().also { collectAllDescendantsWithLevel(rootNode, 1, it) }
         }
         traverseCluster(
-            node = rootNode,
-            level = 1,
-            parentComment = null,
-            isFirstSibling = idx == 0,
-            isLastSibling = idx == lastRootIdx,
-            activeParentTrunks = emptyList(),
-            topLevelClusterRoot = rootNode,
+            rootNode = rootNode,
+            isFirstRoot = idx == 0,
+            isLastRoot = idx == lastRootIdx,
             sharedClusterDialogue = fullClusterDialogue
         )
     }

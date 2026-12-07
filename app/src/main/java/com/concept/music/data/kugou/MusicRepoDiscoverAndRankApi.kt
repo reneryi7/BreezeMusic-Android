@@ -6,67 +6,84 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal suspend fun MusicApiRepository.dailyRecommendImpl(): List<Song> {
-    val session = accounts.context()?.session
+    val initialCtx = accounts.context()
+    val initialUserId = accounts.state.value.currentId
+    val session = initialCtx?.session
+    fun isAccountUnchanged(): Boolean =
+        if (initialCtx != null) accounts.isCurrent(initialCtx)
+        else accounts.state.value.currentId == initialUserId && accounts.context() == null
+
     if (session != null) {
         // 通道 1a（首选）：POST /everyday_song_recommend body={platform:"android", userid}
-        val primarySongs = runCatching {
+        val primarySongs = suspendRunCatching {
             val response = transport.call(
                 "/everyday_song_recommend",
                 session,
                 method = "POST",
                 body = json("platform" to "android", "userid" to session.userId),
-                headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
+                idempotent = true
             )
             parseSongs(response.data)
         }.getOrNull()
 
         if (!primarySongs.isNullOrEmpty()) {
-            val enrichedPrimary = runCatching { enrichSongsPrivilegeLite(primarySongs) }.getOrDefault(primarySongs)
-            recordUserTasteSeeds(enrichedPrimary)
+            val enrichedPrimary = suspendRunCatching { enrichSongsPrivilegeLite(primarySongs) }.getOrDefault(primarySongs)
+            if (isAccountUnchanged()) {
+                recordUserTasteSeeds(enrichedPrimary)
+            }
             return enrichedPrimary
         }
 
         // 通道 1b（备选，对齐桌面端与 everyday_recommend.js）：POST /everyday_song_recommend?platform=ios
-        val iosSongs = runCatching {
+        val iosSongs = suspendRunCatching {
             val response = transport.call(
                 "/everyday_song_recommend",
                 session,
                 method = "POST",
                 query = mapOf("platform" to "ios"),
-                headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
+                idempotent = true
             )
             parseSongs(response.data)
         }.getOrNull()
 
         if (!iosSongs.isNullOrEmpty()) {
-            val enrichedIos = runCatching { enrichSongsPrivilegeLite(iosSongs) }.getOrDefault(iosSongs)
-            recordUserTasteSeeds(enrichedIos)
+            val enrichedIos = suspendRunCatching { enrichSongsPrivilegeLite(iosSongs) }.getOrDefault(iosSongs)
+            if (isAccountUnchanged()) {
+                recordUserTasteSeeds(enrichedIos)
+            }
             return enrichedIos
         }
     }
 
     // 通道 2（备选，对齐桌面端与 everyday_style_recommend.js）
-    val styleSongs = runCatching {
+    val styleSongs = suspendRunCatching {
         val response = transport.call(
             "/everydayrec.service/everyday_style_recommend",
             session,
             method = "POST",
             query = mapOf("tagids" to ""),
-            body = JsonObject()
+            body = JsonObject(),
+            idempotent = true
         )
         parseSongs(response.data)
     }.getOrNull()
 
     if (!styleSongs.isNullOrEmpty()) {
-        val enrichedStyle = runCatching { enrichSongsPrivilegeLite(styleSongs) }.getOrDefault(styleSongs)
-        recordUserTasteSeeds(enrichedStyle)
+        val enrichedStyle = suspendRunCatching { enrichSongsPrivilegeLite(styleSongs) }.getOrDefault(styleSongs)
+        if (isAccountUnchanged()) {
+            recordUserTasteSeeds(enrichedStyle)
+        }
         return enrichedStyle
     }
 
     // 当个性化日推暂未生成或未登录时，自动平滑加载概念精选推荐，确保首屏不出现 0 首
-    val fallbackSongs = runCatching {
+    val fallbackSongs = suspendRunCatching {
         searchSongs("热歌", page = 1, pageSize = 30)
     }.getOrNull()
 
@@ -77,7 +94,7 @@ internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int
     val todayKey = "${rankId}_${today()}"
     rankLatestVolMap[todayKey]?.let { if (it > 0) return it }
     val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
-    val fetchedVol = runCatching {
+    val fetchedVol = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/rank/vol",
             host = "http://mobilecdnbj.kugou.com",
@@ -106,7 +123,7 @@ internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int
 internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = coroutineScope {
     val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
     val todayKeySuffix = today()
-    val rawRanks = runCatching {
+    val rawRanks = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/rank/list",
             host = "http://mobilecdnbj.kugou.com",
@@ -124,7 +141,7 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
             includeDefaultParams = false
         ).requireSuccess()
         val topArray = response.data.obj("data")?.arr("info")
-            ?: response.data.arr("info") ?: return@runCatching emptyList<RankItem>()
+            ?: response.data.arr("info") ?: return@suspendRunCatching emptyList<RankItem>()
 
         // showtype=2 下既可能是平铺榜单，也可能包含 children 子榜单列表
         val flatObjects = mutableListOf<JsonObject>()
@@ -209,7 +226,7 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
     baseList.mapIndexed { idx, item ->
         async {
             if (idx < 4 && item.topSongsPreview.isEmpty()) {
-                val liveTop = runCatching { rankSongs(item.rankId, page = 1, pageSize = 5, enrichPrivilege = false) }
+                val liveTop = suspendRunCatching { rankSongs(item.rankId, page = 1, pageSize = 5, enrichPrivilege = false) }
                     .getOrDefault(emptyList())
                 if (liveTop.isNotEmpty()) {
                     val previewLines = liveTop.take(3).mapIndexed { i, s ->
@@ -244,7 +261,7 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
     val latestVolId = resolveLatestRankVolId(rankId)
 
     // 通道 1：官方实时排行榜曲目接口 /api/v3/rank/song（附带最新期数 volid 与实时防缓存时间戳）
-    val cdnList = runCatching {
+    val cdnList = suspendRunCatching {
         val queryMap = linkedMapOf(
             "version" to "9108",
             "ranktype" to "2",
@@ -272,7 +289,7 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
     val effectiveCdnList = if (!cdnList.isNullOrEmpty()) {
         cdnList
     } else if (latestVolId > 0) {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/api/v3/rank/song",
                 host = "http://mobilecdnbj.kugou.com",
@@ -294,12 +311,12 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
 
     if (!effectiveCdnList.isNullOrEmpty()) {
         return if (enrichPrivilege) {
-            runCatching { enrichSongsPrivilegeLite(effectiveCdnList) }.getOrDefault(effectiveCdnList)
+            suspendRunCatching { enrichSongsPrivilegeLite(effectiveCdnList) }.getOrDefault(effectiveCdnList)
         } else effectiveCdnList
     }
 
     // 通道 2：KMR 网关接口 /openapi/kmr/v2/rank/audio (传入解析到的今日最新 rank_cid)
-    val gatewayList = runCatching {
+    val gatewayList = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/openapi/kmr/v2/rank/audio",
             method = "POST",
@@ -320,7 +337,8 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
                 "kg-tid" to "369"
             ),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
         val parsed = parseSongs(response.data)
         if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -328,12 +346,12 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
 
     if (!gatewayList.isNullOrEmpty()) {
         return if (enrichPrivilege) {
-            runCatching { enrichSongsPrivilegeLite(gatewayList) }.getOrDefault(gatewayList)
+            suspendRunCatching { enrichSongsPrivilegeLite(gatewayList) }.getOrDefault(gatewayList)
         } else gatewayList
     }
 
     // 通道 3：M 站实时榜单接口
-    val mList = runCatching {
+    val mList = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/rank/info/",
             host = "https://m.kugou.com",
@@ -351,7 +369,7 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
     }.getOrDefault(emptyList())
 
     return if (enrichPrivilege && mList.isNotEmpty()) {
-        runCatching { enrichSongsPrivilegeLite(mList) }.getOrDefault(mList)
+        suspendRunCatching { enrichSongsPrivilegeLite(mList) }.getOrDefault(mList)
     } else mList
 }
 
@@ -369,7 +387,8 @@ internal suspend fun MusicApiRepository.rankSongsAllImpl(
     val allSongs = mutableListOf<Song>()
     val seenKeys = HashSet<String>()
     for (page in 1..maxPages) {
-        val batch = runCatching { rankSongs(rankId, page = page, pageSize = pageSize) }.getOrDefault(emptyList())
+        currentCoroutineContext().ensureActive()
+        val batch = suspendRunCatching { rankSongs(rankId, page = page, pageSize = pageSize) }.getOrDefault(emptyList())
         if (batch.isEmpty()) break
         var added = 0
         for (song in batch) {
@@ -408,7 +427,7 @@ internal suspend fun MusicApiRepository.enrichSongsPublishDateByAlbums(songs: Li
         coroutineScope {
             missingAlbumIds.chunked(45).map { chunk ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val itemArr = JsonArray().apply {
                             chunk.forEach { aid ->
                                 add(JsonObject().apply {
@@ -433,7 +452,8 @@ internal suspend fun MusicApiRepository.enrichSongsPublishDateByAlbums(songs: Li
                                 "kg-tid" to "255"
                             ),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
@@ -475,7 +495,7 @@ internal suspend fun MusicApiRepository.enrichSongsPublishDateByAlbums(songs: Li
         coroutineScope {
             stillMissingAudioIds.chunked(40).map { chunk ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val dataArr = JsonArray().apply {
                             chunk.forEach { aaid ->
                                 add(JsonObject().apply { addProperty("entity_id", aaid) })
@@ -495,15 +515,17 @@ internal suspend fun MusicApiRepository.enrichSongsPublishDateByAlbums(songs: Li
                                 "kg-tid" to "36"
                             ),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { item ->
                             val baseObj = item.obj("base") ?: item
                             val albObj = item.obj("album_info")
-                            val aaid = baseObj.number("album_audio_id")?.toLong()
-                                ?: item.number("album_audio_id")?.toLong()
-                                ?: item.number("entity_id")?.toLong() ?: 0L
+                            val aaid = baseObj.longVal("album_audio_id")
+                                ?: item.longVal("album_audio_id")
+                                ?: item.longVal("entity_id")
+                                ?: 0L
                             val pub = normalizePublishDate(
                                 baseObj.text("publish_date") ?: baseObj.text("publish_time")
                                     ?: albObj?.text("publish_date") ?: item.text("publish_date")
@@ -653,7 +675,7 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
     }
 
     suspend fun fetchOfficialTopSongPublish(rankId: Int, targetPage: Int, pageSize: Int = 40): List<Song> {
-        return runCatching {
+        return suspendRunCatching {
             val body = JsonObject().apply {
                 addProperty("rank_id", rankId)
                 addProperty("userid", uidNum)
@@ -667,7 +689,8 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
                 session = session,
                 body = body,
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             val parsed = parseSongs(response.data)
             if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -695,7 +718,7 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
         "CHINESE" -> {
             val pubDefs = (1..3).map { p -> async { fetchOfficialTopSongPublish(21608, targetPage = p, pageSize = 40) } }
             val chartDef = async {
-                runCatching { rankSongs(31308, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(31308, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val primary = pubDefs.flatMap { it.await() }.map { TaggedCandidate(it, fromPrimaryContainer = true, sourceChartRankId = 21608) }
             val chart = chartDef.await().map { TaggedCandidate(it, fromPrimaryContainer = false, sourceChartRankId = 31308) }
@@ -704,10 +727,10 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
         "WESTERN" -> {
             val pubDefs = (1..3).map { p -> async { fetchOfficialTopSongPublish(21609, targetPage = p, pageSize = 40) } }
             val chartDef = async {
-                runCatching { rankSongs(31310, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(31310, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val billboardDef = async {
-                runCatching { rankSongs(4681, page = 1, pageSize = 40, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(4681, page = 1, pageSize = 40, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val primary = pubDefs.flatMap { it.await() }.map { TaggedCandidate(it, fromPrimaryContainer = true, sourceChartRankId = 21609) }
             val chart = chartDef.await().map { TaggedCandidate(it, fromPrimaryContainer = false, sourceChartRankId = 31310) }
@@ -719,16 +742,16 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
             // 并将日语新歌与韩语新歌交错编排，彻底解决「日韩分类下没有日语歌」的问题
             val pubDefs = (1..2).map { p -> async { fetchOfficialTopSongPublish(21610, targetPage = p, pageSize = 40) } }
             val jpNewChartDef = async {
-                runCatching { rankSongs(31312, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(31312, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val krNewChartDef = async {
-                runCatching { rankSongs(31311, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(31311, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val jpOriconDef = async {
-                runCatching { rankSongs(4673, page = 1, pageSize = 50, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(4673, page = 1, pageSize = 50, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val krMelonDef = async {
-                runCatching { rankSongs(38623, page = 1, pageSize = 40, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(38623, page = 1, pageSize = 40, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val primary = pubDefs.flatMap { it.await() }.map { TaggedCandidate(it, fromPrimaryContainer = true, sourceChartRankId = 21610) }
             val jpNew = jpNewChartDef.await().map { TaggedCandidate(it, fromPrimaryContainer = false, sourceChartRankId = 31312) }
@@ -741,7 +764,7 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
             // CANTON (粤语)
             val pubDefs = (1..3).map { p -> async { fetchOfficialTopSongPublish(21611, targetPage = p, pageSize = 40) } }
             val chartDef = async {
-                runCatching { rankSongs(31313, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
+                suspendRunCatching { rankSongs(31313, page = 1, pageSize = 80, enrichPrivilege = false) }.getOrDefault(emptyList())
             }
             val primary = pubDefs.flatMap { it.await() }.map { TaggedCandidate(it, fromPrimaryContainer = true, sourceChartRankId = 21611) }
             val chart = chartDef.await().map { TaggedCandidate(it, fromPrimaryContainer = false, sourceChartRankId = 31313) }
@@ -761,8 +784,8 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
     }
 
     // 先通过 privilege/lite 与 /kmr/v2/albums 批量补全每首歌的真实发行时间 publishDate、语种 language 与音质标签
-    val privEnriched = runCatching { enrichSongsPrivilegeLite(deduped) }.getOrDefault(deduped)
-    val dateEnriched = runCatching { enrichSongsPublishDateByAlbums(privEnriched) }.getOrDefault(privEnriched)
+    val privEnriched = suspendRunCatching { enrichSongsPrivilegeLite(deduped) }.getOrDefault(deduped)
+    val dateEnriched = suspendRunCatching { enrichSongsPublishDateByAlbums(privEnriched) }.getOrDefault(privEnriched)
 
     fun isWithinSevenDays(pubDateStr: String): Boolean {
         if (pubDateStr.isBlank()) return false
@@ -794,12 +817,12 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
             val yearStr = referenceDate.year.toString()
             val jpExtraCandidates = coroutineScope {
                 val jpAlbumsDef = async {
-                    val albums = runCatching { searchAlbums("$yearStr 日语", page = 1, pageSize = 25) }.getOrDefault(emptyList())
+                    val albums = suspendRunCatching { searchAlbums("$yearStr 日语", page = 1, pageSize = 25) }.getOrDefault(emptyList())
                         .filter { isWithinSevenDays(normalizePublishDate(it.publishDate)) }
                     albums.take(6).map { alb ->
                         async {
                             val normDate = normalizePublishDate(alb.publishDate)
-                            runCatching { albumSongs(alb.id) }.getOrDefault(emptyList()).map { s ->
+                            suspendRunCatching { albumSongs(alb.id) }.getOrDefault(emptyList()).map { s ->
                                 if (alb.id.isNotBlank()) albumLanguageCache[alb.id] = "日语"
                                 s.copy(
                                     publishDate = s.publishDate.ifBlank { normDate },
@@ -810,13 +833,13 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
                     }.flatMap { it.await() }
                 }
                 val jpSearchDef = async {
-                    runCatching { searchSongs("日语 $yearStr", page = 1, pageSize = 35).songs }.getOrDefault(emptyList())
+                    suspendRunCatching { searchSongs("日语 $yearStr", page = 1, pageSize = 35).songs }.getOrDefault(emptyList())
                 }
                 jpAlbumsDef.await() + jpSearchDef.await()
             }
             if (jpExtraCandidates.isNotEmpty()) {
-                val jpPriv = runCatching { enrichSongsPrivilegeLite(jpExtraCandidates) }.getOrDefault(jpExtraCandidates)
-                val jpDated = runCatching { enrichSongsPublishDateByAlbums(jpPriv) }.getOrDefault(jpPriv)
+                val jpPriv = suspendRunCatching { enrichSongsPrivilegeLite(jpExtraCandidates) }.getOrDefault(jpExtraCandidates)
+                val jpDated = suspendRunCatching { enrichSongsPublishDateByAlbums(jpPriv) }.getOrDefault(jpPriv)
                 val validJpSongs = jpDated.filter { s ->
                     isWithinSevenDays(s.publishDate) && isJapaneseSongCandidate(s, 31312)
                 }
@@ -836,13 +859,13 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
             "CANTON" -> "$yearStr 粤语"
             else -> "$yearStr 华语"
         }
-        val recentAlbums = runCatching { searchAlbums(tagAlbumQuery, page = 1, pageSize = 30) }.getOrDefault(emptyList())
+        val recentAlbums = suspendRunCatching { searchAlbums(tagAlbumQuery, page = 1, pageSize = 30) }.getOrDefault(emptyList())
             .filter { alb -> isWithinSevenDays(normalizePublishDate(alb.publishDate)) }
         val fromRecentAlbums = coroutineScope {
             recentAlbums.take(8).map { alb ->
                 async {
                     val normDate = normalizePublishDate(alb.publishDate)
-                    runCatching { albumSongs(alb.id) }.getOrDefault(emptyList()).map { s ->
+                    suspendRunCatching { albumSongs(alb.id) }.getOrDefault(emptyList()).map { s ->
                         s.copy(
                             publishDate = s.publishDate.ifBlank { normDate },
                             coverUrl = s.coverUrl.ifBlank { alb.coverUrl }

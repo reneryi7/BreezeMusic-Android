@@ -179,11 +179,51 @@ class KugouProtocolTest {
         assertEquals("3684 小时 22 分", gradeInfo.displayListenTimeText)
     }
 
-    @Test fun userGradeInfoAlignsWithStandardClientLocalDiffSecWhenCloudDsecIs220788Minutes() = kotlinx.coroutines.test.runTest {
+    private class ThreadSafeInMemoryPrefs : android.content.SharedPreferences {
+        private val map = LinkedHashMap<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = synchronized(map) { LinkedHashMap(map) }
+        override fun getString(key: String?, defValue: String?): String? = synchronized(map) { (map[key] as? String) ?: defValue }
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = synchronized(map) {
+            (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+        }
+        override fun getInt(key: String?, defValue: Int): Int = synchronized(map) { (map[key] as? Int) ?: defValue }
+        override fun getLong(key: String?, defValue: Long): Long = synchronized(map) { (map[key] as? Long) ?: defValue }
+        override fun getFloat(key: String?, defValue: Float): Float = synchronized(map) { (map[key] as? Float) ?: defValue }
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = synchronized(map) { (map[key] as? Boolean) ?: defValue }
+        override fun contains(key: String?): Boolean = synchronized(map) { map.containsKey(key) }
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+            private val staged = LinkedHashMap<String, Any?>()
+            private val removals = HashSet<String>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) { removals.remove(key); staged[key] = value } }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) { removals.remove(key); staged[key] = values?.toSet() } }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) { removals.remove(key); staged[key] = value } }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) { removals.remove(key); staged[key] = value } }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) { removals.remove(key); staged[key] = value } }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) { removals.remove(key); staged[key] = value } }
+            override fun remove(key: String?) = apply { if (key != null) { staged.remove(key); removals.add(key) } }
+            override fun clear() = apply { clearAll = true; staged.clear(); removals.clear() }
+            override fun commit(): Boolean {
+                synchronized(map) {
+                    if (clearAll) map.clear()
+                    removals.forEach { map.remove(it) }
+                    staged.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+                }
+                return true
+            }
+            override fun apply() { commit() }
+        }
+        override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    }
+
+    @Test fun userGradeInfoReturnsAuthenticServerDsecWithoutHardcodedOffset() = kotlinx.coroutines.test.runTest {
+        val testUid = "100001234"
         val store = MemoryStore().apply {
-            rows = listOf(SavedAccount("874555157"))
-            activeKey = "874555157"
-            sessions["874555157"] = KugouSession("874555157", "lite-token")
+            rows = listOf(SavedAccount(testUid))
+            activeKey = testUid
+            sessions[testUid] = KugouSession(testUid, "lite-token")
         }
         var capturedV4AppId: String? = null
         val transport = object : KugouTransport {
@@ -208,13 +248,148 @@ class KugouProtocolTest {
         val auth = AuthRepository(transport, store)
         val accounts = AccountRepository(store, auth, transport)
         val repo = MusicApiRepository(transport, accounts)
+        assertEquals(0L, repo.resolveStandardClientLocalDiffSec(testUid, 13248244L))
         val gradeInfo = repo.userGradeInfo()
         assertEquals("3116", capturedV4AppId)
         assertEquals(11, gradeInfo.level)
-        assertEquals(13248244L, repo.lastServerRawDsec)
-        assertEquals(13264624L, gradeInfo.totalListenSeconds)
-        assertEquals(221077L, gradeInfo.listenDurationMinutes)
-        assertEquals("3684 小时 37 分", gradeInfo.displayListenTimeText)
+        assertEquals(13248244L, gradeInfo.rawServerDsec)
+        assertEquals(13248244L, gradeInfo.totalListenSeconds)
+        assertEquals(220804L, gradeInfo.listenDurationMinutes)
+        assertEquals("3680 小时 4 分", gradeInfo.displayListenTimeText)
+        assertEquals(13248244L, gradeInfo.withUpdatedSeconds(13248304L).rawServerDsec)
+    }
+
+    @Test fun listeningGradeManagerForceRefreshPreservesPendingDiffAndDeductsIncrementalCredit() = kotlinx.coroutines.runBlocking {
+        val prefs = ThreadSafeInMemoryPrefs()
+        var serverRawDsec = 10_000L
+        val calls = mutableListOf<Pair<Long?, Long?>>()
+        val testSong = Song(id = "grade_song_1", title = "Grade Song", artist = "Tester")
+        try {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(
+                sharedPrefs = prefs,
+                userId = "grade_user_a",
+                debounceDelayMs = 3_000L,
+                gradeFetcher = { dSec, diffSec ->
+                    calls.add(dSec to diffSec)
+                    com.concept.music.data.model.UserGradeInfo(
+                        level = 8,
+                        score = serverRawDsec / 60L,
+                        totalListenMinutes = serverRawDsec / 60L,
+                        totalListenSeconds = serverRawDsec,
+                        rawServerDsec = serverRawDsec
+                    )
+                }
+            )
+            // 1. 首次拉取同步基准
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertEquals(Triple(10_000L, 10_000L, 0L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+            assertEquals(listOf(null to null), calls)
+            calls.clear()
+
+            // 2. 本地累计 25 秒听歌，此时服务端尚未入账，forceRefresh=true 绝不能把 pendingDiffSec 清零
+            com.concept.music.data.vip.ListeningGradeManager.recordPlaybackSeconds(25L, testSong)
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertEquals(Triple(10_000L, 10_000L, 25L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+            assertEquals(10_025L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+            assertEquals(25L, prefs.getLong("pending_diff_v5_grade_user_a", -1L))
+            assertEquals(listOf(null to null, 10_025L to 25L), calls)
+            calls.clear()
+
+            // 3. 再累计 25 秒（共 50 秒未入账），服务端部分入账 +30 秒（超过一半），应精准扣减剩 20 秒且不二次清零
+            com.concept.music.data.vip.ListeningGradeManager.recordPlaybackSeconds(25L, testSong)
+            serverRawDsec = 10_030L
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertEquals(Triple(10_030L, 10_030L, 20L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+            assertEquals(10_050L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+            assertEquals(listOf(null to null, 10_050L to 20L), calls)
+            calls.clear()
+
+            // 4. 服务端完全追平至 10_050 秒，pendingDiffSec 正常归零且不再重复上报
+            serverRawDsec = 10_050L
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertEquals(Triple(10_050L, 10_050L, 0L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+            assertEquals(10_050L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+            assertEquals(listOf(null to null), calls)
+        } finally {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(null)
+        }
+    }
+
+    @Test fun listeningGradeManagerImmediateSaveCancelsPendingDebouncedWrite() = kotlinx.coroutines.runBlocking {
+        val prefs = ThreadSafeInMemoryPrefs()
+        var serverRawDsec = 20_000L
+        val testSong = Song(id = "grade_song_2", title = "Debounce Song", artist = "Tester")
+        try {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(
+                sharedPrefs = prefs,
+                userId = "grade_user_b",
+                debounceDelayMs = 100L,
+                gradeFetcher = { _, _ ->
+                    com.concept.music.data.model.UserGradeInfo(
+                        level = 9,
+                        score = serverRawDsec / 60L,
+                        totalListenMinutes = serverRawDsec / 60L,
+                        totalListenSeconds = serverRawDsec,
+                        rawServerDsec = serverRawDsec
+                    )
+                }
+            )
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            // 排队 100ms 防抖快照 (20000, 20000, 15)
+            com.concept.music.data.vip.ListeningGradeManager.recordPlaybackSeconds(15L, testSong)
+            // 在防抖到期前服务端已入账并触发 immediate=true 写入 (20015, 20015, 0)
+            serverRawDsec = 20_015L
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertEquals(20_015L, prefs.getLong("official_listen_sec_v5_grade_user_b", -1L))
+            assertEquals(0L, prefs.getLong("pending_diff_v5_grade_user_b", -1L))
+
+            // 等待超过防抖窗口，确认旧防抖快照已被取消且绝不覆盖最新磁盘值
+            kotlinx.coroutines.delay(250L)
+            assertEquals(20_015L, prefs.getLong("official_listen_sec_v5_grade_user_b", -1L))
+            assertEquals(20_015L, prefs.getLong("raw_server_dsec_v5_grade_user_b", -1L))
+            assertEquals(0L, prefs.getLong("pending_diff_v5_grade_user_b", -1L))
+        } finally {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(null)
+        }
+    }
+
+    @Test fun listeningGradeManagerAccountSwitchFlushesDirtyDebounceBeforeLoadingNextUser() = kotlinx.coroutines.runBlocking {
+        val prefs = ThreadSafeInMemoryPrefs()
+        val testSong = Song(id = "grade_song_3", title = "Switch Song", artist = "Tester")
+        try {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(
+                sharedPrefs = prefs,
+                userId = "user_alpha",
+                debounceDelayMs = 3_000L,
+                gradeFetcher = { _, _ ->
+                    com.concept.music.data.model.UserGradeInfo(
+                        level = 10,
+                        score = 500L,
+                        totalListenMinutes = 500L,
+                        totalListenSeconds = 30_000L,
+                        rawServerDsec = 30_000L
+                    )
+                }
+            )
+            com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            // 记录最后 3 秒播放（处于 3 秒防抖窗口内，尚未异步落盘）
+            com.concept.music.data.vip.ListeningGradeManager.recordPlaybackSeconds(3L, testSong)
+            assertEquals(0L, prefs.getLong("pending_diff_v5_user_alpha", -1L))
+
+            // 立即切换至账号 B：必须同步刷盘账号 A 最后 3 秒再切换到账号 B
+            com.concept.music.data.vip.ListeningGradeManager.onAccountChanged("user_beta")
+            assertEquals(30_000L, prefs.getLong("official_listen_sec_v5_user_alpha", -1L))
+            assertEquals(30_000L, prefs.getLong("raw_server_dsec_v5_user_alpha", -1L))
+            assertEquals(3L, prefs.getLong("pending_diff_v5_user_alpha", -1L))
+            assertEquals(Triple(0L, 0L, 0L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+
+            // 切回账号 A：完整恢复含最后 3 秒在内的听歌时长
+            com.concept.music.data.vip.ListeningGradeManager.onAccountChanged("user_alpha")
+            assertEquals(Triple(30_000L, 30_000L, 3L), com.concept.music.data.vip.ListeningGradeManager.snapshotStateForTest())
+            assertEquals(30_003L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+        } finally {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(null)
+        }
     }
 
     @Test fun rankSongsAllLoadsUpTo500SongsAndStreamsProgressPerPage() = kotlinx.coroutines.test.runTest {

@@ -3,6 +3,7 @@ package com.concept.music.data.vip
 import android.content.Context
 import android.content.SharedPreferences
 import com.concept.music.data.kugou.AuthState
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.UserGradeInfo
 import kotlinx.coroutines.*
@@ -19,9 +20,18 @@ import kotlinx.coroutines.sync.withLock
  * 3. 多账号切换时通过快照比对与锁保护严防 A 账号在途增量写入 B 账号。
  */
 object ListeningGradeManager {
+    private data class SaveSnapshot(
+        val userId: String,
+        val officialSec: Long,
+        val rawDsec: Long,
+        val pendingDiffSec: Long,
+        val generation: Long
+    )
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val stateLock = Any()
     private val syncMutex = Mutex()
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     @Volatile
@@ -36,21 +46,35 @@ object ListeningGradeManager {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing = _isSyncing.asStateFlow()
 
+    private var saveJob: Job? = null
+    private var saveGeneration: Long = 0L
+    private var pendingDebouncedSnapshot: SaveSnapshot? = null
+
+    @Volatile
+    internal var debounceDelayMs: Long = 3_000L
+
+    @Volatile
+    internal var gradeFetcherForTest: (suspend (dSec: Long?, diffSec: Long?) -> UserGradeInfo)? = null
+
     fun initialize(context: Context) {
-        if (prefs != null) return
-        prefs = context.applicationContext.getSharedPreferences("listening_grade_prefs", Context.MODE_PRIVATE)
+        val shouldStartCollector = synchronized(stateLock) {
+            if (prefs != null) {
+                false
+            } else {
+                prefs = context.applicationContext.getSharedPreferences("listening_grade_prefs", Context.MODE_PRIVATE)
+                true
+            }
+        }
+        if (!shouldStartCollector) return
         scope.launch {
             var lastAuthState: AuthState? = null
             VipManager.accounts.state.collect { state ->
                 val newId = state.currentId
-                val userChanged = newId != currentUserId
+                val userChanged = synchronized(stateLock) { newId != currentUserId }
                 val authBecameReady = state.auth == AuthState.READY && lastAuthState != AuthState.READY
                 lastAuthState = state.auth
                 if (userChanged) {
-                    synchronized(stateLock) {
-                        currentUserId = newId
-                        loadUserDataLocked(newId)
-                    }
+                    onAccountChanged(newId)
                 }
                 if ((userChanged || authBecameReady) && state.auth == AuthState.READY && !newId.isNullOrEmpty()) {
                     syncGrade(forceRefresh = true)
@@ -61,7 +85,42 @@ object ListeningGradeManager {
         }
     }
 
-    private var saveJob: Job? = null
+    /**
+     * 切换或登出账号前同步刷盘旧账号未落盘的防抖脏数据，再取消旧防抖与旧账号云端对账任务并加载新账号状态，
+     * 彻底杜绝切账号丢失最后 3 秒听歌时长或旧防抖快照串写。
+     */
+    fun onAccountChanged(newUserId: String?) {
+        synchronized(stateLock) {
+            val previousUserId = currentUserId
+            if (previousUserId == newUserId) return
+            val pending = pendingDebouncedSnapshot
+            val hasDirtyDebounce = pending != null || saveJob?.isActive == true
+            if (hasDirtyDebounce) {
+                val flushSnapshot = when {
+                    !previousUserId.isNullOrBlank() -> SaveSnapshot(
+                        userId = previousUserId,
+                        officialSec = syncedOfficialListenSec,
+                        rawDsec = syncedRawServerDsec,
+                        pendingDiffSec = pendingDiffSec,
+                        generation = ++saveGeneration
+                    )
+                    pending != null && pending.userId.isNotBlank() -> pending.copy(generation = ++saveGeneration)
+                    else -> null
+                }
+                if (flushSnapshot != null) {
+                    prefs?.let { sp -> writeSnapshotToPrefsLocked(sp, flushSnapshot) }
+                }
+            }
+            saveJob?.cancel()
+            saveJob = null
+            pendingDebouncedSnapshot = null
+            csccCloudSyncJob?.cancel()
+            csccCloudSyncJob = null
+            consecutiveReportFailures = 0
+            currentUserId = newUserId
+            loadUserDataLocked(newUserId)
+        }
+    }
 
     private fun loadUserDataLocked(userId: String?) {
         if (userId.isNullOrEmpty()) {
@@ -74,19 +133,34 @@ object ListeningGradeManager {
         val sp = prefs ?: return
         val cachedOfficial = sp.getLong("official_listen_sec_v5_$userId", 0L)
         val cachedRawDsec = sp.getLong("raw_server_dsec_v5_$userId", cachedOfficial)
-        val calibratedFloorSec = if (cachedRawDsec > 0L) {
-            cachedRawDsec + VipManager.music.resolveStandardClientLocalDiffSec(userId, cachedRawDsec)
-        } else 0L
-        syncedOfficialListenSec = if (calibratedFloorSec > 0L) calibratedFloorSec else cachedOfficial
+        // 若旧版本曾写入带硬编码偏移的 cachedOfficial，回正至真实服务端 raw_server_dsec 基准
+        syncedOfficialListenSec = if (cachedRawDsec > 0L) cachedRawDsec else cachedOfficial
         syncedRawServerDsec = cachedRawDsec
-        pendingDiffSec = sp.getLong("pending_diff_v5_$userId", 0L).coerceIn(0L, 600L)
-        if (calibratedFloorSec > 0L && cachedOfficial > calibratedFloorSec) {
-            pendingDiffSec = 0L
-        }
+        pendingDiffSec = sp.getLong("pending_diff_v5_$userId", 0L).coerceIn(0L, 1_800L)
         if (syncedOfficialListenSec > 0L) {
-            _gradeInfo.update { it.withUpdatedSeconds(syncedOfficialListenSec + pendingDiffSec) }
+            _gradeInfo.value = UserGradeInfo(rawServerDsec = syncedRawServerDsec)
+                .withUpdatedSeconds(syncedOfficialListenSec + pendingDiffSec)
         } else {
             _gradeInfo.value = UserGradeInfo()
+        }
+    }
+
+    private fun writeSnapshotToPrefsLocked(sp: SharedPreferences, snapshot: SaveSnapshot) {
+        sp.edit()
+            .putLong("official_listen_sec_v5_${snapshot.userId}", snapshot.officialSec)
+            .putLong("raw_server_dsec_v5_${snapshot.userId}", snapshot.rawDsec)
+            .putLong("pending_diff_v5_${snapshot.userId}", snapshot.pendingDiffSec)
+            .apply()
+    }
+
+    private fun flushDebouncedSnapshotIfCurrent(sp: SharedPreferences, expectedGeneration: Long) {
+        synchronized(stateLock) {
+            if (prefs !== sp) return
+            val pending = pendingDebouncedSnapshot ?: return
+            if (pending.generation != expectedGeneration) return
+            writeSnapshotToPrefsLocked(sp, pending)
+            pendingDebouncedSnapshot = null
+            saveJob = null
         }
     }
 
@@ -99,22 +173,30 @@ object ListeningGradeManager {
     ) {
         if (userId.isBlank()) return
         val sp = prefs ?: return
-        if (immediate) {
-            sp.edit()
-                .putLong("official_listen_sec_v5_$userId", officialSnapshot)
-                .putLong("raw_server_dsec_v5_$userId", rawDsecSnapshot)
-                .putLong("pending_diff_v5_$userId", diffSnapshot)
-                .apply()
-            return
-        }
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(3_000L)
-            sp.edit()
-                .putLong("official_listen_sec_v5_$userId", officialSnapshot)
-                .putLong("raw_server_dsec_v5_$userId", rawDsecSnapshot)
-                .putLong("pending_diff_v5_$userId", diffSnapshot)
-                .apply()
+        synchronized(stateLock) {
+            val gen = ++saveGeneration
+            saveJob?.cancel()
+            saveJob = null
+            val snapshot = SaveSnapshot(
+                userId = userId,
+                officialSec = officialSnapshot,
+                rawDsec = rawDsecSnapshot,
+                pendingDiffSec = diffSnapshot,
+                generation = gen
+            )
+            if (immediate) {
+                pendingDebouncedSnapshot = null
+                writeSnapshotToPrefsLocked(sp, snapshot)
+                return
+            }
+            pendingDebouncedSnapshot = snapshot
+            val delayMs = debounceDelayMs.coerceAtLeast(0L)
+            saveJob = scope.launch {
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                flushDebouncedSnapshotIfCurrent(sp, gen)
+            }
         }
     }
 
@@ -127,17 +209,22 @@ object ListeningGradeManager {
             }
             if (currentUserId != userId) return
             val rawProfileSec = if (officialDurationMinutes > 2_000_000L) officialDurationMinutes else officialDurationMinutes * 60L
-            val profileSec = rawProfileSec + VipManager.music.resolveStandardClientLocalDiffSec(userId, rawProfileSec)
-            val remainderSec = if (profileSec % 60L == 0L && syncedOfficialListenSec > 0L && syncedOfficialListenSec / 60L == profileSec / 60L) {
+            val remainderSec = if (rawProfileSec % 60L == 0L && syncedOfficialListenSec > 0L && syncedOfficialListenSec / 60L == rawProfileSec / 60L) {
                 syncedOfficialListenSec % 60L
             } else 0L
-            val newOfficialSec = if (profileSec > 0L) profileSec + remainderSec else syncedOfficialListenSec
-            if (newOfficialSec > syncedOfficialListenSec + pendingDiffSec) {
+            val candidateOfficialSec = if (rawProfileSec > 0L) rawProfileSec + remainderSec else syncedOfficialListenSec
+            val prevOfficialSec = syncedOfficialListenSec
+            val prevExpectedTotalSec = prevOfficialSec + pendingDiffSec
+            val newOfficialSec = maxOf(prevOfficialSec, candidateOfficialSec)
+            if (prevOfficialSec > 0L && newOfficialSec >= prevExpectedTotalSec && newOfficialSec > prevOfficialSec) {
                 pendingDiffSec = 0L
+            } else if (prevOfficialSec > 0L && newOfficialSec > prevOfficialSec) {
+                val credited = newOfficialSec - prevOfficialSec
+                pendingDiffSec = (pendingDiffSec - credited).coerceAtLeast(0L)
             }
             syncedOfficialListenSec = newOfficialSec
-            if (syncedRawServerDsec <= 0L) {
-                syncedRawServerDsec = rawProfileSec
+            if (syncedRawServerDsec <= 0L || newOfficialSec > syncedRawServerDsec) {
+                syncedRawServerDsec = maxOf(syncedRawServerDsec, rawProfileSec)
             }
             saveUserDataForUser(userId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
             val totalSec = newOfficialSec + pendingDiffSec
@@ -189,19 +276,21 @@ object ListeningGradeManager {
      */
     fun scheduleCloudSyncAfterCscc(reportedSec: Long) {
         if (reportedSec <= 0L) return
-        csccCloudSyncJob?.cancel()
-        csccCloudSyncJob = scope.launch {
-            delay(2_500L)
-            runCatching { syncGrade(forceRefresh = true) }
-            delay(10_000L)
-            runCatching { syncGrade(forceRefresh = true) }
+        synchronized(stateLock) {
+            csccCloudSyncJob?.cancel()
+            csccCloudSyncJob = scope.launch {
+                delay(2_500L)
+                suspendRunCatching { syncGrade(forceRefresh = true) }
+                delay(10_000L)
+                suspendRunCatching { syncGrade(forceRefresh = true) }
+            }
         }
     }
 
     fun onSongCompleted(song: Song? = null) {
         if (song != null) {
             scope.launch {
-                runCatching { VipManager.music.uploadPlayHistory(song) }
+                suspendRunCatching { VipManager.music.uploadPlayHistory(song) }
                 val hasPending = synchronized(stateLock) { pendingDiffSec > 0L }
                 if (hasPending) {
                     syncGrade(forceRefresh = false)
@@ -218,35 +307,56 @@ object ListeningGradeManager {
         }
 
         syncMutex.withLock {
+            currentCoroutineContext().ensureActive()
             if (synchronized(stateLock) { currentUserId } != targetUserId) {
                 return@withLock Result.failure(CancellationException("账号已切换"))
             }
             _isSyncing.value = true
             try {
-                val serverQuery = runCatching { VipManager.music.userGradeInfo() }.getOrNull()
+                val fetcher = gradeFetcherForTest
+                val serverQuery = suspendRunCatching {
+                    if (fetcher != null) fetcher(null, null) else VipManager.music.userGradeInfo()
+                }.getOrNull()
                 if (synchronized(stateLock) { currentUserId } != targetUserId) {
                     return@withLock Result.failure(CancellationException("账号已切换"))
                 }
                 if (serverQuery != null && (serverQuery.level > 0 || serverQuery.totalListenSeconds > 0L)) {
                     synchronized(stateLock) {
                         if (currentUserId == targetUserId) {
-                            val rawServerNow = VipManager.music.lastServerRawDsec
-                            if (rawServerNow > 0L && syncedRawServerDsec > 0L && rawServerNow > syncedRawServerDsec) {
-                                val creditedByServer = rawServerNow - syncedRawServerDsec
+                            val rawServerNow = serverQuery.rawServerDsec
+                            val prevSyncedRawServerDsec = syncedRawServerDsec
+                            val prevOfficialListenSec = syncedOfficialListenSec
+                            val prevExpectedTotalSec = prevOfficialListenSec + pendingDiffSec
+
+                            if (rawServerNow > 0L && prevSyncedRawServerDsec > 0L && rawServerNow > prevSyncedRawServerDsec) {
+                                val creditedByServer = rawServerNow - prevSyncedRawServerDsec
                                 pendingDiffSec = (pendingDiffSec - creditedByServer).coerceAtLeast(0L)
                             }
-                            val candidateSec = serverQuery.totalListenSeconds
-                            if (candidateSec >= syncedOfficialListenSec + pendingDiffSec) {
+
+                            val rawCandidateSec = serverQuery.totalListenSeconds
+                            val candidateSec = if (
+                                rawCandidateSec % 60L == 0L &&
+                                prevOfficialListenSec > rawCandidateSec &&
+                                prevOfficialListenSec / 60L == rawCandidateSec / 60L
+                            ) {
+                                prevOfficialListenSec
+                            } else {
+                                rawCandidateSec
+                            }
+
+                            if (prevOfficialListenSec > 0L && candidateSec >= prevExpectedTotalSec) {
                                 pendingDiffSec = 0L
                             }
                             syncedOfficialListenSec = candidateSec
                             if (rawServerNow > 0L) {
-                                syncedRawServerDsec = rawServerNow
+                                val isMinuteTruncatedLag = rawServerNow % 60L == 0L &&
+                                    prevSyncedRawServerDsec > rawServerNow &&
+                                    (prevSyncedRawServerDsec - rawServerNow) < 60L
+                                if (!isMinuteTruncatedLag) {
+                                    syncedRawServerDsec = rawServerNow
+                                }
                             } else if (syncedRawServerDsec <= 0L) {
                                 syncedRawServerDsec = syncedOfficialListenSec
-                            }
-                            if (forceRefresh && rawServerNow > 0L && rawServerNow == syncedRawServerDsec) {
-                                pendingDiffSec = 0L
                             }
                             saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
                             val optimisticSec = syncedOfficialListenSec + pendingDiffSec
@@ -263,16 +373,28 @@ object ListeningGradeManager {
                 }
 
                 if (toReportDiff > 0L && toReportDsec > 0L) {
-                    val reportResult = VipManager.music.userGradeInfo(dSec = toReportDsec, diffSec = toReportDiff)
+                    currentCoroutineContext().ensureActive()
+                    val reportResult = if (fetcher != null) {
+                        fetcher(toReportDsec, toReportDiff)
+                    } else {
+                        VipManager.music.userGradeInfo(dSec = toReportDsec, diffSec = toReportDiff)
+                    }
                     synchronized(stateLock) {
                         if (currentUserId == targetUserId) {
                             if (reportResult.level > 0 || reportResult.totalListenSeconds > 0L) {
                                 consecutiveReportFailures = 0
-                                val rawAfterReport = VipManager.music.lastServerRawDsec
-                                if (rawAfterReport > 0L && syncedRawServerDsec > 0L && rawAfterReport > syncedRawServerDsec) {
-                                    val credited = rawAfterReport - syncedRawServerDsec
+                                val rawAfterReport = reportResult.rawServerDsec
+                                val prevSyncedRawAfterReport = syncedRawServerDsec
+                                val prevOfficialAfterReport = syncedOfficialListenSec
+                                val prevExpectedTotalAfterReport = prevOfficialAfterReport + pendingDiffSec
+                                if (rawAfterReport > 0L && prevSyncedRawAfterReport > 0L && rawAfterReport > prevSyncedRawAfterReport) {
+                                    val credited = rawAfterReport - prevSyncedRawAfterReport
                                     pendingDiffSec = (pendingDiffSec - credited).coerceAtLeast(0L)
                                     syncedRawServerDsec = rawAfterReport
+                                    syncedOfficialListenSec = maxOf(syncedOfficialListenSec, reportResult.totalListenSeconds)
+                                }
+                                if (prevOfficialAfterReport > 0L && reportResult.totalListenSeconds >= prevExpectedTotalAfterReport) {
+                                    pendingDiffSec = 0L
                                     syncedOfficialListenSec = maxOf(syncedOfficialListenSec, reportResult.totalListenSeconds)
                                 }
                                 saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
@@ -297,5 +419,38 @@ object ListeningGradeManager {
                 _isSyncing.value = false
             }
         }
+    }
+
+    internal fun resetForTest(
+        sharedPrefs: SharedPreferences?,
+        userId: String? = null,
+        debounceDelayMs: Long = 3_000L,
+        gradeFetcher: (suspend (dSec: Long?, diffSec: Long?) -> UserGradeInfo)? = null
+    ) {
+        synchronized(stateLock) {
+            saveJob?.cancel()
+            saveJob = null
+            pendingDebouncedSnapshot = null
+            csccCloudSyncJob?.cancel()
+            csccCloudSyncJob = null
+            consecutiveReportFailures = 0
+            saveGeneration = 0L
+            this.debounceDelayMs = debounceDelayMs
+            gradeFetcherForTest = gradeFetcher
+            prefs = sharedPrefs
+            currentUserId = userId
+            syncedOfficialListenSec = 0L
+            syncedRawServerDsec = 0L
+            pendingDiffSec = 0L
+            _gradeInfo.value = UserGradeInfo()
+            _isSyncing.value = false
+            if (!userId.isNullOrEmpty()) {
+                loadUserDataLocked(userId)
+            }
+        }
+    }
+
+    internal fun snapshotStateForTest(): Triple<Long, Long, Long> = synchronized(stateLock) {
+        Triple(syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec)
     }
 }

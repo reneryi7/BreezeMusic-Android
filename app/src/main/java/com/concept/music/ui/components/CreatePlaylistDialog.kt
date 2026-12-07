@@ -3,7 +3,9 @@ package com.concept.music.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
@@ -32,10 +34,11 @@ fun CreatePlaylistDialog(
     var isSubmitting by remember { mutableStateOf(false) }
 
     ConceptAnimatedOverlaySheet(
-        onDismiss = { if (!isSubmitting) onDismiss() },
+        onDismiss = onDismiss,
         isLandscape = true,
         scrimAlpha = 0.56f,
-        zIndex = 95f
+        zIndex = 95f,
+        dismissable = !isSubmitting
     ) {
         Surface(
             shape = RoundedCornerShape(26.dp),
@@ -44,8 +47,8 @@ fun CreatePlaylistDialog(
             shadowElevation = 24.dp,
             modifier = modifier
                 .imePadding()
-                .fillMaxWidth(0.88f)
                 .widthIn(max = 400.dp)
+                .fillMaxWidth(0.88f)
                 .wrapContentHeight()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -54,7 +57,9 @@ fun CreatePlaylistDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(

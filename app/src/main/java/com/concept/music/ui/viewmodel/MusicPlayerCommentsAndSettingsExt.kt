@@ -54,18 +54,19 @@ internal fun MusicPlayerViewModel.setPreferredQualityImpl(quality: AudioQuality)
 }
 
 internal fun MusicPlayerViewModel.toggleTranslationImpl() {
-    val nextShow = !mutableState.value.showTranslation
-    mutableState.value = mutableState.value.copy(
-        showTranslation = nextShow
-    )
+    var nextShow = false
+    mutableState.update { cur ->
+        nextShow = !cur.showTranslation
+        cur.copy(showTranslation = nextShow)
+    }
     SystemLyricBridge.syncFromAppSettings(showTranslation = nextShow)
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.togglePhoneticImpl() {
-    mutableState.value = mutableState.value.copy(
-        showPhonetic = !mutableState.value.showPhonetic
-    )
+    mutableState.update { cur ->
+        cur.copy(showPhonetic = !cur.showPhonetic)
+    }
     persistPlaybackStateAsync()
 }
 
@@ -79,33 +80,35 @@ internal fun MusicPlayerViewModel.resolveNetworkAwarePreferredQuality(preferred:
 }
 
 internal fun MusicPlayerViewModel.setCoverStyleImpl(style: CoverStyle) {
-    mutableState.value = mutableState.value.copy(coverStyle = style)
+    mutableState.update { it.copy(coverStyle = style) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setPlayerBackgroundStyleImpl(style: PlayerBackgroundStyle) {
-    mutableState.value = mutableState.value.copy(playerBackgroundStyle = style)
+    mutableState.update { it.copy(playerBackgroundStyle = style) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setDynamicCoverAccentEnabledImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(dynamicCoverAccentEnabled = enabled)
+    mutableState.update { it.copy(dynamicCoverAccentEnabled = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricTranslationScaleImpl(scale: Float) {
-    mutableState.value = mutableState.value.copy(lyricTranslationScale = scale.coerceIn(0.65f, 0.95f))
+    if (!scale.isFinite()) return
+    mutableState.update { it.copy(lyricTranslationScale = scale.coerceIn(0.65f, 0.95f)) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setSmoothPlayPauseFadeImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(smoothPlayPauseFade = enabled)
+    mutableState.update { it.copy(smoothPlayPauseFade = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricFontSizeImpl(size: Float, syncToDesktop: Boolean = true) {
+    if (!size.isFinite()) return
     val clamped = size.coerceIn(18f, 34f)
-    mutableState.value = mutableState.value.copy(lyricFontSize = clamped)
+    mutableState.update { it.copy(lyricFontSize = clamped) }
     if (syncToDesktop) {
         SystemLyricBridge.syncFromAppSettings(inAppLyricFontSize = clamped)
     }
@@ -113,7 +116,7 @@ internal fun MusicPlayerViewModel.setLyricFontSizeImpl(size: Float, syncToDeskto
 }
 
 internal fun MusicPlayerViewModel.setMotionOrientationPermissionEnabledImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(motionOrientationPermissionEnabled = enabled)
+    mutableState.update { it.copy(motionOrientationPermissionEnabled = enabled) }
     com.concept.music.service.AppPermissionManager.setPermissionEnabled(
         runCatching { getApplication<Application>() }.getOrNull(),
         com.concept.music.service.AppPermissionType.MOTION_ORIENTATION,
@@ -125,10 +128,18 @@ internal fun MusicPlayerViewModel.setMotionOrientationPermissionEnabledImpl(enab
 internal fun MusicPlayerViewModel.restoreDefaultCorePermissionsImpl() {
     val appCtx = runCatching { getApplication<Application>() }.getOrNull()
     com.concept.music.service.AppPermissionManager.restoreDefaultCorePermissions(appCtx)
-    mutableState.value = mutableState.value.copy(motionOrientationPermissionEnabled = true)
+    mutableState.update {
+        it.copy(
+            motionOrientationPermissionEnabled = true,
+            audioHardwarePermissionEnabled = true
+        )
+    }
     PlaybackService.updateHandleAudioBecomingNoisy(mutableState.value.pauseOnHeadsetDisconnect)
     syncEffectiveLyricOffsetToBridge()
-    updateLyricIndex(currentSmoothPositionMs())
+    val curPos = currentSmoothPositionMs()
+    updateLyricIndex(curPos)
+    SystemLyricBridge.onEffectiveLyricOffsetUpdated(curPos)
+    PlaybackService.notifyCarAvrcpLyricDataUpdated()
     PlaybackService.refreshMediaNotificationCustomLayout()
     persistPlaybackStateAsync()
 }
@@ -138,14 +149,18 @@ internal fun MusicPlayerViewModel.setAppPermissionEnabledImpl(type: com.concept.
     com.concept.music.service.AppPermissionManager.setPermissionEnabled(appCtx, type, enabled)
     when (type) {
         com.concept.music.service.AppPermissionType.MOTION_ORIENTATION -> {
-            mutableState.value = mutableState.value.copy(motionOrientationPermissionEnabled = enabled)
+            mutableState.update { it.copy(motionOrientationPermissionEnabled = enabled) }
             persistPlaybackStateAsync()
         }
         com.concept.music.service.AppPermissionType.AUDIO_HARDWARE -> {
+            mutableState.update { it.copy(audioHardwarePermissionEnabled = enabled) }
             val effectiveNoisy = enabled && mutableState.value.pauseOnHeadsetDisconnect
             PlaybackService.updateHandleAudioBecomingNoisy(effectiveNoisy)
             syncEffectiveLyricOffsetToBridge()
-            updateLyricIndex(currentSmoothPositionMs())
+            val curPos = currentSmoothPositionMs()
+            updateLyricIndex(curPos)
+            SystemLyricBridge.onEffectiveLyricOffsetUpdated(curPos)
+            PlaybackService.notifyCarAvrcpLyricDataUpdated()
         }
         com.concept.music.service.AppPermissionType.NOTIFICATION_MEDIA -> {
             PlaybackService.refreshMediaNotificationCustomLayout()
@@ -155,33 +170,35 @@ internal fun MusicPlayerViewModel.setAppPermissionEnabledImpl(type: com.concept.
 }
 
 internal fun MusicPlayerViewModel.setLyricAlignmentImpl(alignment: LyricAlignment) {
-    mutableState.value = mutableState.value.copy(lyricAlignment = alignment)
+    mutableState.update { it.copy(lyricAlignment = alignment) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricWordByWordImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(lyricWordByWord = enabled)
+    mutableState.update { it.copy(lyricWordByWord = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricBlurEnabledImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(lyricBlurEnabled = enabled)
+    mutableState.update { it.copy(lyricBlurEnabled = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricBlurIntensityImpl(intensity: Float) {
-    mutableState.value = mutableState.value.copy(lyricBlurIntensity = intensity.coerceIn(0.3f, 2.0f))
+    if (!intensity.isFinite()) return
+    mutableState.update { it.copy(lyricBlurIntensity = intensity.coerceIn(0.3f, 2.0f)) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricLineSpacingImpl(spacing: Float) {
-    mutableState.value = mutableState.value.copy(lyricLineSpacing = spacing.coerceIn(6f, 26f))
+    if (!spacing.isFinite()) return
+    mutableState.update { it.copy(lyricLineSpacing = spacing.coerceIn(6f, 26f)) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricOffsetMsImpl(offsetMs: Long) {
     val clamped = offsetMs.coerceIn(MANUAL_LYRIC_OFFSET_MIN_MS, MANUAL_LYRIC_OFFSET_MAX_MS)
-    mutableState.value = mutableState.value.copy(lyricOffsetMs = clamped)
+    mutableState.update { it.copy(lyricOffsetMs = clamped) }
     syncEffectiveLyricOffsetToBridge()
     val curPos = currentSmoothPositionMs()
     updateLyricIndex(curPos)
@@ -191,7 +208,7 @@ internal fun MusicPlayerViewModel.setLyricOffsetMsImpl(offsetMs: Long) {
 }
 
 internal fun MusicPlayerViewModel.setLyricHighlightThemeImpl(theme: LyricHighlightTheme, syncToDesktop: Boolean = true) {
-    mutableState.value = mutableState.value.copy(lyricHighlightTheme = theme)
+    mutableState.update { it.copy(lyricHighlightTheme = theme) }
     if (syncToDesktop) {
         SystemLyricBridge.syncFromAppSettings(highlightTheme = theme)
     }
@@ -199,33 +216,35 @@ internal fun MusicPlayerViewModel.setLyricHighlightThemeImpl(theme: LyricHighlig
 }
 
 internal fun MusicPlayerViewModel.setLyricBackgroundDimImpl(dim: Float) {
-    mutableState.value = mutableState.value.copy(lyricBackgroundDim = dim.coerceIn(0.35f, 0.92f))
+    if (!dim.isFinite()) return
+    mutableState.update { it.copy(lyricBackgroundDim = dim.coerceIn(0.35f, 0.92f)) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLyricKeepScreenOnImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(lyricKeepScreenOn = enabled)
+    mutableState.update { it.copy(lyricKeepScreenOn = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setCrossfadeSecondsImpl(seconds: Int) {
-    mutableState.value = mutableState.value.copy(crossfadeSeconds = seconds.coerceIn(0, 8))
+    mutableState.update { it.copy(crossfadeSeconds = seconds.coerceIn(0, 8)) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setVolumeNormalizationImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(volumeNormalization = enabled)
+    mutableState.update { it.copy(volumeNormalization = enabled) }
     com.concept.music.service.AudioEffectManager.setVolumeNormalizationEnabled(enabled)
+    com.concept.music.service.CarSessionManager.onUserManualVolumeNormalizationChanged()
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setWifiOnlyLosslessImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(wifiOnlyLossless = enabled)
+    mutableState.update { it.copy(wifiOnlyLossless = enabled) }
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setPauseOnHeadsetDisconnectImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(pauseOnHeadsetDisconnect = enabled)
+    mutableState.update { it.copy(pauseOnHeadsetDisconnect = enabled) }
     val audioHardwareAllowed = com.concept.music.service.AppPermissionManager.isPermissionEnabled(
         com.concept.music.service.AppPermissionType.AUDIO_HARDWARE
     )
@@ -235,23 +254,28 @@ internal fun MusicPlayerViewModel.setPauseOnHeadsetDisconnectImpl(enabled: Boole
 
 internal fun MusicPlayerViewModel.setAudioFocusModeImpl(mode: AudioFocusMode) {
     val allowMix = mode != AudioFocusMode.EXCLUSIVE
-    mutableState.value = mutableState.value.copy(
-        audioFocusMode = mode,
-        allowPlayWithOtherApps = allowMix
-    )
+    persistedAudioFocusMode = mode
+    mutableState.update {
+        it.copy(
+            audioFocusMode = mode,
+            allowPlayWithOtherApps = allowMix
+        )
+    }
     PlaybackService.updateAudioFocusMode(mode)
     persistPlaybackStateAsync()
 }
 
 /**
- * 车载会话期间临时切换音频焦点模式（不写盘覆盖用户日常 SharedPreferences 配置，下车无感还原）
+ * 车载会话期间临时切换音频焦点模式（不改写 persistedAudioFocusMode 也不写盘覆盖用户日常 SharedPreferences 配置，下车无感还原）
  */
 internal fun MusicPlayerViewModel.applyTransientCarAudioFocusMode(mode: AudioFocusMode) {
     val allowMix = mode != AudioFocusMode.EXCLUSIVE
-    mutableState.value = mutableState.value.copy(
-        audioFocusMode = mode,
-        allowPlayWithOtherApps = allowMix
-    )
+    mutableState.update {
+        it.copy(
+            audioFocusMode = mode,
+            allowPlayWithOtherApps = allowMix
+        )
+    }
     PlaybackService.updateAudioFocusMode(mode)
 }
 
@@ -266,58 +290,73 @@ internal fun MusicPlayerViewModel.setAllowPlayWithOtherAppsImpl(enabled: Boolean
 }
 
 internal fun MusicPlayerViewModel.setWiredHeadsetControlEnabledImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(wiredHeadsetControlEnabled = enabled)
+    mutableState.update { it.copy(wiredHeadsetControlEnabled = enabled) }
     PlaybackService.updateWiredHeadsetControlEnabled(enabled)
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setSwapHeadsetDoubleTripleClickImpl(swapped: Boolean) {
-    mutableState.value = mutableState.value.copy(swapHeadsetDoubleTripleClick = swapped)
+    mutableState.update { it.copy(swapHeadsetDoubleTripleClick = swapped) }
     PlaybackService.updateSwapHeadsetDoubleTripleClick(swapped)
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setHeadsetClickSensitivityImpl(sensitivity: HeadsetClickSensitivity) {
-    mutableState.value = mutableState.value.copy(headsetClickSensitivity = sensitivity)
+    mutableState.update { it.copy(headsetClickSensitivity = sensitivity) }
     PlaybackService.updateHeadsetClickSensitivity(sensitivity)
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setAutoPlayOnHeadsetConnectImpl(enabled: Boolean) {
-    val st = mutableState.value
-    mutableState.value = st.copy(autoPlayOnHeadsetConnect = enabled)
+    var wiredEnabled = true
+    var btEnabled = true
+    mutableState.update { st ->
+        wiredEnabled = st.autoPlayOnWiredConnect
+        btEnabled = st.autoPlayOnBluetoothConnect
+        st.copy(autoPlayOnHeadsetConnect = enabled)
+    }
     PlaybackService.updateHeadsetAutoPlayConfig(
         enabled = enabled,
-        wiredEnabled = st.autoPlayOnWiredConnect,
-        bluetoothEnabled = st.autoPlayOnBluetoothConnect
+        wiredEnabled = wiredEnabled,
+        bluetoothEnabled = btEnabled
     )
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setAutoPlayOnWiredConnectImpl(enabled: Boolean) {
-    val st = mutableState.value
-    mutableState.value = st.copy(autoPlayOnWiredConnect = enabled)
+    var masterEnabled = false
+    var btEnabled = true
+    mutableState.update { st ->
+        masterEnabled = st.autoPlayOnHeadsetConnect
+        btEnabled = st.autoPlayOnBluetoothConnect
+        st.copy(autoPlayOnWiredConnect = enabled)
+    }
     PlaybackService.updateHeadsetAutoPlayConfig(
-        enabled = st.autoPlayOnHeadsetConnect,
+        enabled = masterEnabled,
         wiredEnabled = enabled,
-        bluetoothEnabled = st.autoPlayOnBluetoothConnect
+        bluetoothEnabled = btEnabled
     )
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setAutoPlayOnBluetoothConnectImpl(enabled: Boolean) {
-    val st = mutableState.value
-    mutableState.value = st.copy(autoPlayOnBluetoothConnect = enabled)
+    var masterEnabled = false
+    var wiredEnabled = true
+    mutableState.update { st ->
+        masterEnabled = st.autoPlayOnHeadsetConnect
+        wiredEnabled = st.autoPlayOnWiredConnect
+        st.copy(autoPlayOnBluetoothConnect = enabled)
+    }
     PlaybackService.updateHeadsetAutoPlayConfig(
-        enabled = st.autoPlayOnHeadsetConnect,
-        wiredEnabled = st.autoPlayOnWiredConnect,
+        enabled = masterEnabled,
+        wiredEnabled = wiredEnabled,
         bluetoothEnabled = enabled
     )
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setBluetoothLyricOffsetEnabledImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(bluetoothLyricOffsetEnabled = enabled)
+    mutableState.update { it.copy(bluetoothLyricOffsetEnabled = enabled) }
     syncEffectiveLyricOffsetToBridge()
     val curPos = currentSmoothPositionMs()
     updateLyricIndex(curPos)
@@ -327,7 +366,7 @@ internal fun MusicPlayerViewModel.setBluetoothLyricOffsetEnabledImpl(enabled: Bo
 
 internal fun MusicPlayerViewModel.setBluetoothLyricOffsetMsImpl(offsetMs: Long) {
     val clamped = offsetMs.coerceIn(BLUETOOTH_LYRIC_OFFSET_MIN_MS, BLUETOOTH_LYRIC_OFFSET_MAX_MS)
-    mutableState.value = mutableState.value.copy(bluetoothLyricOffsetMs = clamped)
+    mutableState.update { it.copy(bluetoothLyricOffsetMs = clamped) }
     syncEffectiveLyricOffsetToBridge()
     val curPos = currentSmoothPositionMs()
     updateLyricIndex(curPos)
@@ -336,7 +375,7 @@ internal fun MusicPlayerViewModel.setBluetoothLyricOffsetMsImpl(offsetMs: Long) 
 }
 
 internal fun MusicPlayerViewModel.setAutoPlayOnStartupImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(autoPlayOnStartup = enabled)
+    mutableState.update { it.copy(autoPlayOnStartup = enabled) }
     persistPlaybackStateAsync()
 }
 
@@ -365,11 +404,12 @@ internal fun MusicPlayerViewModel.setPersonalFmAutoAppendEnabledImpl(enabled: Bo
 }
 
 internal fun MusicPlayerViewModel.setPlaybackSpeedImpl(speed: Float) {
+    if (!speed.isFinite()) return
     val clampedSpeed = ((speed * 20).toInt() / 20f).coerceIn(0.5f, 2.0f)
-    val current = mutableState.value
-    val newPitch = if (current.linkPitchToSpeed) clampedSpeed else current.playbackPitch
-    mutableState.update {
-        it.copy(
+    var newPitch = 1.0f
+    mutableState.update { current ->
+        newPitch = if (current.linkPitchToSpeed) clampedSpeed else current.playbackPitch
+        current.copy(
             playbackSpeed = clampedSpeed,
             playbackPitch = newPitch
         )
@@ -384,28 +424,32 @@ internal fun MusicPlayerViewModel.setPlaybackSpeedImpl(speed: Float) {
 }
 
 internal fun MusicPlayerViewModel.setPlaybackPitchImpl(pitch: Float) {
+    if (!pitch.isFinite()) return
     val clampedPitch = ((pitch * 20).toInt() / 20f).coerceIn(0.5f, 2.0f)
-    val current = mutableState.value
-    mutableState.update {
-        it.copy(
+    var curSpeed = 1.0f
+    mutableState.update { current ->
+        curSpeed = current.playbackSpeed
+        current.copy(
             playbackPitch = clampedPitch,
             linkPitchToSpeed = false
         )
     }
-    activePlayer?.playbackParameters = PlaybackParameters(current.playbackSpeed, clampedPitch)
+    activePlayer?.playbackParameters = PlaybackParameters(curSpeed, clampedPitch)
     persistPlaybackStateAsync()
 }
 
 internal fun MusicPlayerViewModel.setLinkPitchToSpeedImpl(linked: Boolean) {
-    val current = mutableState.value
-    val newPitch = if (linked) current.playbackSpeed else 1.0f
-    mutableState.update {
-        it.copy(
+    var curSpeed = 1.0f
+    var newPitch = 1.0f
+    mutableState.update { current ->
+        curSpeed = current.playbackSpeed
+        newPitch = if (linked) current.playbackSpeed else 1.0f
+        current.copy(
             linkPitchToSpeed = linked,
             playbackPitch = newPitch
         )
     }
-    activePlayer?.playbackParameters = PlaybackParameters(current.playbackSpeed, newPitch)
+    activePlayer?.playbackParameters = PlaybackParameters(curSpeed, newPitch)
     persistPlaybackStateAsync()
 }
 
@@ -427,7 +471,7 @@ internal fun MusicPlayerViewModel.resetSpeedAndPitchImpl() {
 }
 
 internal fun MusicPlayerViewModel.setSleepStopAfterCurrentSongPreferenceImpl(enabled: Boolean) {
-    mutableState.value = mutableState.value.copy(sleepStopAfterCurrentSong = enabled)
+    mutableState.update { it.copy(sleepStopAfterCurrentSong = enabled) }
     prefs.edit().putBoolean("sleep_stop_after_song_pref", enabled).apply()
     if (playerOverride == null) {
         PlaybackService.updateSleepStopAfterCurrentSongPref(enabled)
@@ -443,6 +487,8 @@ internal fun MusicPlayerViewModel.trimPrefetchedMediaItems() {
     }
 }
 
+private val SLEEP_TIMER_PRESET_MINUTES = setOf(15, 30, 45, 60)
+
 internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurrentSong: Boolean = mutableState.value.sleepStopAfterCurrentSong) {
     sleepTimerJob?.cancel()
     activePlayer?.volume = 1f
@@ -453,10 +499,14 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
         if (playerOverride == null) {
             PlaybackService.cancelServiceSleepTimer()
         }
-        mutableState.value = mutableState.value.copy(
-            sleepTimerRemainingSec = 0L,
-            sleepPendingStopAtTrackEnd = false
-        )
+        com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
+        mutableState.update {
+            it.copy(
+                sleepTimerRemainingSec = 0L,
+                sleepTimerSelectedPresetMinutes = 0,
+                sleepPendingStopAtTrackEnd = false
+            )
+        }
         prefetchNextSong(mutableState.value.playlistQueue, mutableState.value.currentIndex)
         return
     }
@@ -466,52 +516,70 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
         if (playerOverride == null) {
             PlaybackService.startServiceSleepTimer(0, stopAfterCurrentSong = true)
         }
-        mutableState.value = mutableState.value.copy(
-            sleepTimerRemainingSec = 0L,
-            sleepStopAfterCurrentSong = true,
-            sleepPendingStopAtTrackEnd = true
-        )
+        com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
+        mutableState.update {
+            it.copy(
+                sleepTimerRemainingSec = 0L,
+                sleepTimerSelectedPresetMinutes = 0,
+                sleepStopAfterCurrentSong = true,
+                sleepPendingStopAtTrackEnd = true
+            )
+        }
         return
     }
 
     val totalSec = minutes * 60L
-    mutableState.value = mutableState.value.copy(
-        sleepTimerRemainingSec = totalSec,
-        sleepStopAfterCurrentSong = stopAfterCurrentSong,
-        sleepPendingStopAtTrackEnd = stopAfterCurrentSong
-    )
+    val selectedPreset = if (minutes in SLEEP_TIMER_PRESET_MINUTES) minutes else 0
+    mutableState.update {
+        it.copy(
+            sleepTimerRemainingSec = totalSec,
+            sleepTimerSelectedPresetMinutes = selectedPreset,
+            sleepStopAfterCurrentSong = stopAfterCurrentSong,
+            sleepPendingStopAtTrackEnd = stopAfterCurrentSong
+        )
+    }
 
     // 生产环境委托 PlaybackService 持有后台定时关闭，息屏或退至后台后依然精准停播
     if (playerOverride == null) {
+        com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(selectedPreset)
         PlaybackService.startServiceSleepTimer(minutes, stopAfterCurrentSong)
+        com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(selectedPreset)
         return
     }
 
+    com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(selectedPreset)
     sleepTimerJob = viewModelScope.launch {
         var remaining = totalSec
         while (remaining > 0L) {
             delay(1_000L)
             remaining -= 1L
-            mutableState.value = mutableState.value.copy(sleepTimerRemainingSec = remaining)
+            mutableState.update { it.copy(sleepTimerRemainingSec = remaining) }
 
             if (!mutableState.value.sleepStopAfterCurrentSong && remaining in 1L..5L) {
                 activePlayer?.volume = (remaining / 5f).coerceIn(0.1f, 1f)
             }
         }
 
+        com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
         if (!mutableState.value.sleepStopAfterCurrentSong) {
             activePlayer?.pause()
             activePlayer?.volume = 1f
-            mutableState.value = mutableState.value.copy(
-                sleepTimerRemainingSec = 0L,
-                sleepPendingStopAtTrackEnd = false
-            )
+            mutableState.update {
+                it.copy(
+                    sleepTimerRemainingSec = 0L,
+                    sleepTimerSelectedPresetMinutes = 0,
+                    sleepPendingStopAtTrackEnd = false
+                )
+            }
         } else {
             trimPrefetchedMediaItems()
-            mutableState.value = mutableState.value.copy(
-                sleepTimerRemainingSec = 0L,
-                sleepPendingStopAtTrackEnd = true
-            )
+            mutableState.update {
+                it.copy(
+                    sleepTimerRemainingSec = 0L,
+                    sleepTimerSelectedPresetMinutes = 0,
+                    sleepPendingStopAtTrackEnd = true
+                )
+            }
         }
     }
 }
@@ -521,11 +589,15 @@ internal fun MusicPlayerViewModel.cancelSleepTimerImpl() {
     if (playerOverride == null) {
         PlaybackService.cancelServiceSleepTimer()
     }
+    com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
     activePlayer?.volume = 1f
-    mutableState.value = mutableState.value.copy(
-        sleepTimerRemainingSec = 0L,
-        sleepPendingStopAtTrackEnd = false
-    )
+    mutableState.update {
+        it.copy(
+            sleepTimerRemainingSec = 0L,
+            sleepTimerSelectedPresetMinutes = 0,
+            sleepPendingStopAtTrackEnd = false
+        )
+    }
     prefetchNextSong(mutableState.value.playlistQueue, mutableState.value.currentIndex)
 }
 
@@ -534,14 +606,17 @@ internal fun MusicPlayerViewModel.toggleClimaxModeImpl() {
 }
 
 internal fun MusicPlayerViewModel.setClimaxModeImpl(enabled: Boolean) {
-    val current = mutableState.value
-    mutableState.value = current.copy(
-        climaxModeEnabled = enabled,
-        climaxUnlockedForCurrentSong = false
-    )
+    var currentSong: Song? = null
+    mutableState.update { cur ->
+        currentSong = cur.currentSong
+        cur.copy(
+            climaxModeEnabled = enabled,
+            climaxUnlockedForCurrentSong = false
+        )
+    }
     persistPlaybackStateAsync()
 
-    val song = current.currentSong ?: return
+    val song = currentSong ?: return
     val player = activePlayer ?: return
     if (enabled) {
         val climaxStart = song.effectiveClimaxStartMs
@@ -551,7 +626,7 @@ internal fun MusicPlayerViewModel.setClimaxModeImpl(enabled: Boolean) {
             player.seekTo(climaxStart)
             triggerClimaxSmoothFadeIn()
             updatePositionSnapshot(positionMs = climaxStart)
-            mutableState.value = mutableState.value.copy(currentPositionMs = climaxStart)
+            mutableState.update { it.copy(currentPositionMs = climaxStart) }
         }
     } else {
         climaxFadeInJob?.cancel()
@@ -562,18 +637,32 @@ internal fun MusicPlayerViewModel.setClimaxModeImpl(enabled: Boolean) {
 internal fun MusicPlayerViewModel.unlockFullTrackForCurrentSongImpl() {
     climaxFadeInJob?.cancel()
     activePlayer?.volume = 1f
-    mutableState.value = mutableState.value.copy(
-        climaxUnlockedForCurrentSong = true
-    )
+    mutableState.update {
+        it.copy(climaxUnlockedForCurrentSong = true)
+    }
 }
 
 internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
-    val nextAccompany = !mutableState.value.accompanyModeEnabled
+    val stBefore = mutableState.value
+    val currentSong = stBefore.currentSong
+    if (currentSong != null && currentSong.isLocalSong) {
+        if (stBefore.accompanyModeEnabled) {
+            mutableState.update { it.copy(accompanyModeEnabled = false) }
+        }
+        postError("本地歌曲暂不支持伴奏模式")
+        return
+    }
+    val nextAccompany = !stBefore.accompanyModeEnabled
     mutableState.update { it.copy(accompanyModeEnabled = nextAccompany) }
     val st = mutableState.value
-    val currentSong = st.currentSong ?: return
+    val song = st.currentSong ?: return
+    // 暂停态切换伴奏模式仅更新开关并清理待播缓冲项，绝不打断暂停强行恢复起播
+    if (!st.isPlaying && activePlayer?.isPlaying != true && resolveJob?.isActive != true && !isPendingStartupAutoPlay) {
+        activePlayer?.clearMediaItems()
+        return
+    }
     val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
-    val updatedSong = currentSong.copy(playUrl = "")
+    val updatedSong = song.copy(playUrl = "")
     playSong(
         song = updatedSong,
         queue = st.playlistQueue,
@@ -603,31 +692,44 @@ internal fun MusicPlayerViewModel.triggerClimaxSmoothFadeIn() {
  */
 internal fun MusicPlayerViewModel.openCommentsForSongImpl(targetSong: Song?) {
     val song = targetSong ?: mutableState.value.currentSong ?: return
-    val currentTarget = mutableState.value.commentTargetSong ?: mutableState.value.currentSong
-    val isSameTarget = currentTarget != null && (currentTarget.id == song.id || (song.hash.isNotBlank() && currentTarget.hash == song.hash))
-    mutableState.value = mutableState.value.copy(
-        commentTargetSong = if (song.id == mutableState.value.currentSong?.id) null else song,
-        comments = if (isSameTarget) mutableState.value.comments else emptyList(),
-        commentCount = if (isSameTarget) mutableState.value.commentCount else 0,
-        commentsPage = 1,
-        commentsHasMore = true
-    )
+    commentsJob?.cancel()
+    mutableState.update { cur ->
+        val currentTarget = cur.commentTargetSong ?: cur.currentSong
+        val isSameTarget = currentTarget != null &&
+            (currentTarget.id == song.id || (song.hash.isNotBlank() && currentTarget.hash == song.hash))
+        cur.copy(
+            commentTargetSong = if (song.id == cur.currentSong?.id) null else song,
+            comments = if (isSameTarget) cur.comments else emptyList(),
+            commentsLoading = false,
+            commentCount = if (isSameTarget) cur.commentCount else 0,
+            commentsPage = 1,
+            commentsHasMore = true
+        )
+    }
     loadComments(isRefresh = true)
 }
 
 internal fun MusicPlayerViewModel.closeCommentsForTargetSongImpl() {
     if (mutableState.value.commentTargetSong != null) {
         commentsJob?.cancel()
-        mutableState.value = mutableState.value.copy(
-            commentTargetSong = null,
-            comments = emptyList(),
-            commentCount = 0,
-            commentsPage = 1,
-            commentsHasMore = true
-        )
-        mutableState.value.currentSong?.let { curSong ->
-            refreshCurrentSongCommentCountImpl(curSong)
+        var curSong: Song? = null
+        mutableState.update { cur ->
+            curSong = cur.currentSong
+            cur.copy(
+                commentTargetSong = null,
+                comments = emptyList(),
+                commentsLoading = false,
+                commentCount = 0,
+                commentsPage = 1,
+                commentsHasMore = true
+            )
         }
+        curSong?.let {
+            refreshCurrentSongCommentCountImpl(it)
+        }
+    } else if (mutableState.value.commentsLoading) {
+        commentsJob?.cancel()
+        mutableState.update { it.copy(commentsLoading = false) }
     }
 }
 
@@ -681,18 +783,23 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
 
 internal fun MusicPlayerViewModel.setCommentTypeImpl(type: String) {
     if (mutableState.value.commentType == type) return
-    mutableState.value = mutableState.value.copy(
-        commentType = type,
-        commentsPage = 1,
-        comments = emptyList(),
-        commentsHasMore = true
-    )
+    commentsJob?.cancel()
+    mutableState.update {
+        it.copy(
+            commentType = type,
+            commentsPage = 1,
+            comments = emptyList(),
+            commentsLoading = false,
+            commentsHasMore = true
+        )
+    }
     loadComments(isRefresh = true)
 }
 
 internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
     val song = mutableState.value.commentTargetSong ?: mutableState.value.currentSong ?: return
     if (song.isLocalSong) {
+        commentsJob?.cancel()
         mutableState.update {
             it.copy(
                 comments = emptyList(),
@@ -713,22 +820,23 @@ internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
     val targetSongHash = song.hash
 
     commentsJob = viewModelScope.launch {
+        val selfJob = coroutineContext[kotlinx.coroutines.Job]
         mutableState.update {
             it.copy(
                 commentsLoading = true,
                 commentsPage = if (isRefresh) 1 else it.commentsPage
             )
         }
-        runCatching {
+        try {
             val list = VipManager.music.songComments(song, type = type, page = page, pageSize = 30)
             val activeSong = mutableState.value.commentTargetSong ?: mutableState.value.currentSong
-            if (activeSong == null || (activeSong.id != targetSongId && activeSong.hash != targetSongHash)) {
+            if (activeSong == null || (activeSong.id != targetSongId && (targetSongHash.isBlank() || activeSong.hash != targetSongHash))) {
                 return@launch
             }
             val serverCount = VipManager.music.lastSongCommentCount
             mutableState.update { cur ->
                 val activeNow = cur.commentTargetSong ?: cur.currentSong
-                if (activeNow == null || (activeNow.id != targetSongId && activeNow.hash != targetSongHash)) {
+                if (activeNow == null || (activeNow.id != targetSongId && (targetSongHash.isBlank() || activeNow.hash != targetSongHash))) {
                     cur
                 } else {
                     val current = if (isRefresh) emptyList() else cur.comments
@@ -749,9 +857,16 @@ internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
                     )
                 }
             }
-        }.onFailure { e ->
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            mutableState.update { it.copy(commentsLoading = false) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // 统一由 finally 复位 commentsLoading
+        } finally {
+            if (commentsJob === selfJob) {
+                mutableState.update { cur ->
+                    if (cur.commentsLoading) cur.copy(commentsLoading = false) else cur
+                }
+            }
         }
     }
 }
@@ -759,6 +874,8 @@ internal fun MusicPlayerViewModel.loadCommentsImpl(isRefresh: Boolean = false) {
 internal fun MusicPlayerViewModel.loadCommentRepliesImpl(commentId: String) {
     val song = mutableState.value.commentTargetSong ?: mutableState.value.currentSong ?: return
     if (commentId.isBlank()) return
+    val targetSongId = song.id
+    val targetSongHash = song.hash
     val existingSpecialChildId = mutableState.value.comments.find { it.id == commentId }?.specialChildId.orEmpty()
     viewModelScope.launch(Dispatchers.IO) {
         runCatching {
@@ -771,16 +888,21 @@ internal fun MusicPlayerViewModel.loadCommentRepliesImpl(commentId: String) {
             )
             if (replies.isNotEmpty()) {
                 mutableState.update { cur ->
-                    val updatedList = cur.comments.map { cmt ->
-                        if (cmt.id == commentId) {
-                            val mergedReplies = (cmt.replies + replies).distinctBy { it.id }
-                            cmt.copy(
-                                replies = mergedReplies,
-                                replyCount = maxOf(cmt.replyCount, mergedReplies.size)
-                            )
-                        } else cmt
+                    val activeNow = cur.commentTargetSong ?: cur.currentSong
+                    if (activeNow == null || (activeNow.id != targetSongId && (targetSongHash.isBlank() || activeNow.hash != targetSongHash))) {
+                        cur
+                    } else {
+                        val updatedList = cur.comments.map { cmt ->
+                            if (cmt.id == commentId) {
+                                val mergedReplies = (cmt.replies + replies).distinctBy { it.id }
+                                cmt.copy(
+                                    replies = mergedReplies,
+                                    replyCount = maxOf(cmt.replyCount, mergedReplies.size)
+                                )
+                            } else cmt
+                        }
+                        cur.copy(comments = updatedList)
                     }
-                    cur.copy(comments = updatedList)
                 }
             }
         }
@@ -822,6 +944,8 @@ internal fun MusicPlayerViewModel.postCommentImpl(
         return
     }
 
+    val targetSongId = song.id
+    val targetSongHash = song.hash
     viewModelScope.launch {
         runCatching {
             val newComment = VipManager.music.postSongComment(
@@ -831,40 +955,46 @@ internal fun MusicPlayerViewModel.postCommentImpl(
                 replyToUserName = replyToUserName
             )
             mutableState.update { cur ->
-                val currentList = cur.comments.toMutableList()
-                if (replyToCommentId != null) {
-                    val directRootIdx = currentList.indexOfFirst { it.id == replyToCommentId }
-                    val subRootIdx = if (directRootIdx != -1) {
-                        directRootIdx
-                    } else {
-                        currentList.indexOfFirst { root -> root.replies.any { it.id == replyToCommentId } }
-                    }
-                    if (subRootIdx != -1) {
-                        val parent = currentList[subRootIdx]
-                        val targetReplyId = if (replyToCommentId != parent.id) replyToCommentId else null
-                        val enrichedNew = newComment.copy(
-                            parentId = replyToCommentId,
-                            rootId = parent.id,
-                            replyTargetCommentId = targetReplyId
-                        )
-                        val updatedReplies = parent.replies + enrichedNew
-                        currentList[subRootIdx] = parent.copy(
-                            replyCount = parent.replyCount + 1,
-                            replies = updatedReplies
-                        )
+                val activeNow = cur.commentTargetSong ?: cur.currentSong
+                if (activeNow == null || (activeNow.id != targetSongId && (targetSongHash.isBlank() || activeNow.hash != targetSongHash))) {
+                    cur
+                } else {
+                    val currentList = cur.comments.toMutableList()
+                    if (replyToCommentId != null) {
+                        val directRootIdx = currentList.indexOfFirst { it.id == replyToCommentId }
+                        val subRootIdx = if (directRootIdx != -1) {
+                            directRootIdx
+                        } else {
+                            currentList.indexOfFirst { root -> root.replies.any { it.id == replyToCommentId } }
+                        }
+                        if (subRootIdx != -1) {
+                            val parent = currentList[subRootIdx]
+                            val targetReplyId = if (replyToCommentId != parent.id) replyToCommentId else null
+                            val enrichedNew = newComment.copy(
+                                parentId = replyToCommentId,
+                                rootId = parent.id,
+                                replyTargetCommentId = targetReplyId
+                            )
+                            val updatedReplies = parent.replies + enrichedNew
+                            currentList[subRootIdx] = parent.copy(
+                                replyCount = parent.replyCount + 1,
+                                replies = updatedReplies
+                            )
+                        } else {
+                            currentList.add(0, newComment)
+                        }
                     } else {
                         currentList.add(0, newComment)
                     }
-                } else {
-                    currentList.add(0, newComment)
+                    cur.copy(
+                        comments = currentList,
+                        commentCount = cur.commentCount + 1
+                    )
                 }
-                cur.copy(
-                    comments = currentList,
-                    commentCount = cur.commentCount + 1
-                )
             }
             onComplete(true, if (replyToCommentId != null) "回复已发布" else "评论已发布")
         }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
             onComplete(false, err.message ?: "评论发送失败，请稍后重试")
         }
     }

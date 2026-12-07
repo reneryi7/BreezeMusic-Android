@@ -645,6 +645,7 @@ fun LocalAndCloudMusicScreen(
                                 summary = localSummary,
                                 scanProgress = localScanProgress,
                                 searchQuery = searchQuery,
+                                onSearchQueryChange = { searchQuery = it },
                                 primaryTab = localPrimaryTab,
                                 onSelectPrimaryTab = { next ->
                                     localPrimaryTab = next

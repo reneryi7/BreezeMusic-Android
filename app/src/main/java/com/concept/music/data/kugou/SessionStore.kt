@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.concept.music.BuildConfig
+import com.google.gson.JsonParseException
 import com.google.gson.reflect.TypeToken
 import java.security.InvalidKeyException
 import java.security.KeyStore
@@ -14,7 +15,10 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -59,6 +63,28 @@ internal fun isKeystoreMasterKeyFatal(error: Throwable): Boolean {
         if (cur is KeyPermanentlyInvalidatedException ||
             cur is UnrecoverableKeyException ||
             cur is InvalidKeyException
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+/**
+ * 判定异常是否属于单条密文自身格式/认证标签永久损坏（安全清理单条记录而不波及其他账号）；
+ * 瞬时 KeyStore/TEE/Binder 故障（如 ProviderException / KeyStoreException）返回 false，保留磁盘密文等待重试。
+ */
+internal fun isEncryptedRecordPermanentlyCorrupt(error: Throwable): Boolean {
+    var cur: Throwable? = error
+    var depth = 0
+    while (cur != null && depth < 6) {
+        if (cur is AEADBadTagException ||
+            cur is BadPaddingException ||
+            cur is IllegalBlockSizeException ||
+            cur is IllegalArgumentException ||
+            cur is JsonParseException
         ) {
             return true
         }
@@ -195,6 +221,7 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         private const val LEGACY_KEY_ALIAS_V1 = "concept_music_accounts"
         private const val KEY_ALIAS_V2 = "concept_music_accounts_aes256_v2"
         private const val AES_KEY_SIZE_BITS = 256
+        private val KEYSTORE_RETRY_BACKOFF_MS = longArrayOf(25L, 60L)
     }
 
     private val appContext = context.applicationContext ?: context
@@ -260,15 +287,40 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         }
     }
 
+    private fun sleepBackoffQuietly(delayMs: Long): Boolean {
+        return try {
+            Thread.sleep(delayMs)
+            true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     @Synchronized
     private fun getLegacySecretKeyV1(): SecretKey? {
         cachedLegacyKeyV1?.let { return it }
-        return runCatching {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            (store.getKey(LEGACY_KEY_ALIAS_V1, null) as? SecretKey)?.also {
-                cachedLegacyKeyV1 = it
+        for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+            try {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                val key = store.getKey(LEGACY_KEY_ALIAS_V1, null) as? SecretKey
+                if (key != null) {
+                    cachedLegacyKeyV1 = key
+                    return key
+                }
+                if (!store.containsAlias(LEGACY_KEY_ALIAS_V1)) {
+                    return null
+                }
+            } catch (t: Throwable) {
+                if (isKeystoreMasterKeyFatal(t)) {
+                    return null
+                }
             }
-        }.getOrNull()
+            if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size && !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])) {
+                return null
+            }
+        }
+        return null
     }
 
     @Synchronized
@@ -276,32 +328,57 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         if (!forceRecreate && cachedSecretKeyV2 != null) {
             return cachedSecretKeyV2
         }
-        return try {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (forceRecreate) {
-                runCatching { store.deleteEntry(KEY_ALIAS_V2) }
-                cachedSecretKeyV2 = null
-                clearOnlyV2EncryptedRecords()
-            }
-            val existing = if (!forceRecreate) {
-                runCatching { store.getKey(KEY_ALIAS_V2, null) as? SecretKey }.getOrNull()
-            } else null
-            val resolved = existing ?: generateAes256GcmKey(KEY_ALIAS_V2)
-            cachedSecretKeyV2 = resolved
-            resolved
-        } catch (_: Throwable) {
-            if (!forceRecreate) {
-                runCatching {
+        if (forceRecreate) {
+            cachedSecretKeyV2 = null
+            clearOnlyV2EncryptedRecords()
+            for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+                try {
                     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                    store.deleteEntry(KEY_ALIAS_V2)
-                    cachedSecretKeyV2 = null
-                    clearOnlyV2EncryptedRecords()
-                    generateAes256GcmKey(KEY_ALIAS_V2).also { cachedSecretKeyV2 = it }
-                }.getOrNull()
-            } else {
-                null
+                    runCatching { store.deleteEntry(KEY_ALIAS_V2) }
+                    val recreated = generateAes256GcmKey(KEY_ALIAS_V2)
+                    cachedSecretKeyV2 = recreated
+                    return recreated
+                } catch (_: Throwable) {
+                    if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size && !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])) {
+                        return null
+                    }
+                }
+            }
+            return null
+        }
+
+        for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+            try {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                val existing = store.getKey(KEY_ALIAS_V2, null) as? SecretKey
+                if (existing != null) {
+                    cachedSecretKeyV2 = existing
+                    return existing
+                }
+                if (!store.containsAlias(KEY_ALIAS_V2)) {
+                    val generated = generateAes256GcmKey(KEY_ALIAS_V2)
+                    cachedSecretKeyV2 = generated
+                    return generated
+                }
+                // 别名已存在但 getKey 瞬时返回 null，严禁覆写既有主密钥，走退避重试并保全磁盘密文
+            } catch (t: Throwable) {
+                if (isKeystoreMasterKeyFatal(t)) {
+                    // 仅在确认为永久密钥失效（如 KeyPermanentlyInvalidatedException / UnrecoverableKeyException）时重建 V2 主密钥
+                    return runCatching {
+                        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        runCatching { store.deleteEntry(KEY_ALIAS_V2) }
+                        cachedSecretKeyV2 = null
+                        clearOnlyV2EncryptedRecords()
+                        generateAes256GcmKey(KEY_ALIAS_V2).also { cachedSecretKeyV2 = it }
+                    }.getOrNull()
+                }
+                // 瞬时 KeyStore/TEE/Binder 异常：严禁 deleteEntry 或 clearOnlyV2EncryptedRecords，短暂退避重试
+            }
+            if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size && !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])) {
+                return null
             }
         }
+        return null
     }
 
     init {
@@ -384,7 +461,9 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             return emptyList()
         }
         val loaded = runCatching {
-            gson.fromJson<List<SavedAccount>>(rawJson, object : TypeToken<List<SavedAccount>>() {}.type)
+            gson.fromJson<List<SavedAccount?>>(rawJson, object : TypeToken<List<SavedAccount?>>() {}.type)
+                ?.filterNotNull()
+                ?.filter { it.userId.isNotBlank() }
         }.getOrNull().orEmpty()
         cachedAccounts = loaded
         return loaded
@@ -438,33 +517,53 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         return if (parsed.version == 2) {
             val secretKey = getOrCreateSecretKeyV2(forceRecreate = false) ?: return null
             try {
-                decryptRecord(id, parsed, secretKey)?.also { sessionCache[id] = it }
+                val restored = decryptRecord(id, parsed, secretKey)
+                if (restored != null) {
+                    sessionCache[id] = restored
+                } else {
+                    secrets.edit().remove(id).apply()
+                    sessionCache.remove(id)
+                }
+                restored
             } catch (t: Throwable) {
-                // 单条密文损坏或认证标签不匹配时仅清理该单条记录，绝不误伤多账号下的其他正常会话；
-                // 仅当 Keystore 主密钥本身发生不可逆失效时才重建 V2 主密钥。
-                secrets.edit().remove(id).apply()
-                sessionCache.remove(id)
-                if (isKeystoreMasterKeyFatal(t)) {
-                    getOrCreateSecretKeyV2(forceRecreate = true)
+                when {
+                    isKeystoreMasterKeyFatal(t) -> {
+                        // 主密钥永久失效：重建 V2 主密钥并清理关联 V2 密文
+                        secrets.edit().remove(id).apply()
+                        sessionCache.remove(id)
+                        getOrCreateSecretKeyV2(forceRecreate = true)
+                    }
+                    isEncryptedRecordPermanentlyCorrupt(t) -> {
+                        // 仅当确认为单条密文认证标签/格式永久损坏时清理该单条记录，绝不波及其他账号
+                        secrets.edit().remove(id).apply()
+                        sessionCache.remove(id)
+                    }
+                    else -> {
+                        // 瞬时 KeyStore/TEE/Binder 故障：返回 null 但严格保留磁盘密文等待下次恢复
+                    }
                 }
                 null
             }
         } else {
-            val legacyKey = getLegacySecretKeyV1() ?: run {
-                secrets.edit().remove(id).apply()
-                return null
-            }
+            // V1 密钥瞬时不可用（返回 null）时严禁删除磁盘密文
+            val legacyKey = getLegacySecretKeyV1() ?: return null
             try {
                 val restored = decryptRecord(id, parsed, legacyKey)
                 if (restored != null) {
                     sessionCache[id] = restored
                     // 无感自动将旧版 V1 密文升级重加密为 AES-256-GCM V2 密文，保持老用户不掉登录态
                     saveSession(restored)
+                } else {
+                    secrets.edit().remove(id).apply()
+                    sessionCache.remove(id)
                 }
                 restored
-            } catch (_: Throwable) {
-                secrets.edit().remove(id).apply()
-                sessionCache.remove(id)
+            } catch (t: Throwable) {
+                if (isEncryptedRecordPermanentlyCorrupt(t)) {
+                    secrets.edit().remove(id).apply()
+                    sessionCache.remove(id)
+                }
+                // V1 瞬时异常时保留磁盘密文，避免锁屏/TEE 忙误毁老用户登录态
                 null
             }
         }
@@ -472,28 +571,34 @@ class EncryptedSessionStore(context: Context) : SessionStore {
 
     @Synchronized
     override fun saveSession(session: KugouSession) {
-        sessionCache[session.userId] = session
-        val encodedValue = fun(secretKey: SecretKey): String {
+        val encodeWithKey = fun(secretKey: SecretKey): String {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, secretKey)
             cipher.updateAAD(session.userId.toByteArray(Charsets.UTF_8))
             val encrypted = cipher.doFinal(gson.toJson(session).toByteArray(Charsets.UTF_8))
             return "v2:" + Base64.getEncoder().encodeToString(cipher.iv) + ":" + Base64.getEncoder().encodeToString(encrypted)
         }
-        val key = getOrCreateSecretKeyV2(forceRecreate = false)
-        if (key != null) {
-            val value = try {
-                encodedValue(key)
-            } catch (t: Throwable) {
-                if (isKeystoreMasterKeyFatal(t)) {
-                    val rebuiltKey = getOrCreateSecretKeyV2(forceRecreate = true)
-                    rebuiltKey?.let { runCatching { encodedValue(it) }.getOrNull() }
-                } else {
-                    null
-                }
+        val key = getOrCreateSecretKeyV2(forceRecreate = false) ?: return
+        var encodedValue: String? = null
+        try {
+            encodedValue = encodeWithKey(key)
+        } catch (t: Throwable) {
+            if (isKeystoreMasterKeyFatal(t)) {
+                val rebuiltKey = getOrCreateSecretKeyV2(forceRecreate = true)
+                encodedValue = rebuiltKey?.let { runCatching { encodeWithKey(it) }.getOrNull() }
+            } else if (sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[0])) {
+                val retryKey = getOrCreateSecretKeyV2(forceRecreate = false)
+                encodedValue = retryKey?.let { runCatching { encodeWithKey(it) }.getOrNull() }
             }
-            if (value != null) {
-                secrets.edit().putString(session.userId, value).apply()
+        }
+        if (encodedValue != null) {
+            val written = runCatching {
+                secrets.edit().putString(session.userId, encodedValue).apply()
+                true
+            }.getOrDefault(false)
+            if (written) {
+                // 仅在加密落盘成功后更新内存缓存，彻底消除内存与磁盘状态分裂
+                sessionCache[session.userId] = session
             }
         }
     }

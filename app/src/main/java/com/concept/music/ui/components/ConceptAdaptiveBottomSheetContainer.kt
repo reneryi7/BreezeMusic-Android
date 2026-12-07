@@ -1,5 +1,6 @@
 package com.concept.music.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -25,8 +26,10 @@ import androidx.compose.ui.unit.dp
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
 import com.concept.music.ui.theme.ConceptOverlaySheetScope
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -63,6 +66,8 @@ fun ConceptAdaptiveBottomSheetContainer(
     wrapContentHeight: Boolean = false,
     containerColor: Color = conceptSheetContainerColor(),
     showDragHandle: Boolean = true,
+    dismissable: Boolean = true,
+    onInterceptDismiss: ((requestDismiss: () -> Unit) -> Unit)? = null,
     content: @Composable ConceptAdaptiveSheetScope.(isCardMode: Boolean) -> Unit
 ) {
     val configuration = LocalConfiguration.current
@@ -71,6 +76,8 @@ fun ConceptAdaptiveBottomSheetContainer(
     val isCardMode = isLandscape || adaptiveInfo.isLargeScreenDevice
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val latestOnInterceptDismiss by rememberUpdatedState(onInterceptDismiss)
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
 
     val panelShape = if (isCardMode) {
         RoundedCornerShape(26.dp)
@@ -83,83 +90,107 @@ fun ConceptAdaptiveBottomSheetContainer(
         onDismissStart = onDismissStart,
         isLandscape = isCardMode,
         contentAlignment = if (isCardMode) Alignment.Center else Alignment.BottomCenter,
-        zIndex = zIndex
+        zIndex = zIndex,
+        dismissable = dismissable
     ) {
-        Surface(
-            shape = panelShape,
-            color = containerColor,
-            contentColor = textPrimary,
-            shadowElevation = 24.dp,
-            modifier = Modifier
-                .then(
-                    if (isCardMode) {
-                        Modifier
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 16.dp)
-                            .widthIn(max = maxCardWidth)
-                            .fillMaxWidth()
-                            .then(
-                                if (wrapContentHeight) {
-                                    Modifier.heightIn(max = 660.dp).wrapContentHeight()
-                                } else {
-                                    Modifier
-                                        .heightIn(min = portraitMinHeight, max = 660.dp)
-                                        .fillMaxHeight(if (isLandscape) 0.88f else 0.78f)
-                                }
-                            )
-                    } else {
-                        Modifier
-                            .widthIn(max = maxCardWidth)
-                            .fillMaxWidth()
-                            .then(
-                                if (wrapContentHeight) {
-                                    Modifier.heightIn(max = portraitMaxHeight).wrapContentHeight()
-                                } else {
-                                    Modifier.heightIn(min = portraitMinHeight, max = portraitMaxHeight)
-                                }
-                            )
-                    }
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-        ) {
-            CompositionLocalProvider(LocalContentColor provides textPrimary) {
-                Column(
-                    modifier = Modifier
-                        .then(if (wrapContentHeight) Modifier.fillMaxWidth().wrapContentHeight() else Modifier.fillMaxSize())
-                        .padding(horizontal = 18.dp, vertical = 8.dp)
-                        .then(if (!isCardMode) Modifier.navigationBarsPadding() else Modifier)
-                ) {
-                    if (showDragHandle && !isCardMode) {
-                        Box(
-                            modifier = Modifier
+        if (onInterceptDismiss != null) {
+            BackHandler(enabled = !isCoveredByGlobalOverlay) {
+                latestOnInterceptDismiss?.invoke(requestDismiss)
+            }
+        }
+        val sheetPanelContent: @Composable () -> Unit = {
+            Surface(
+                shape = panelShape,
+                color = containerColor,
+                contentColor = textPrimary,
+                shadowElevation = 24.dp,
+                modifier = Modifier
+                    .then(
+                        if (isCardMode) {
+                            Modifier
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 16.dp)
+                                .widthIn(max = maxCardWidth)
                                 .fillMaxWidth()
-                                .sheetVerticalDragGesture()
-                                .padding(top = 4.dp, bottom = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                                .then(
+                                    if (wrapContentHeight) {
+                                        Modifier.heightIn(max = 660.dp).wrapContentHeight()
+                                    } else {
+                                        Modifier
+                                            .heightIn(min = portraitMinHeight, max = 660.dp)
+                                            .fillMaxHeight(if (isLandscape) 0.88f else 0.78f)
+                                    }
+                                )
+                        } else {
+                            Modifier
+                                .widthIn(max = maxCardWidth)
+                                .fillMaxWidth()
+                                .then(
+                                    if (wrapContentHeight) {
+                                        Modifier.heightIn(max = portraitMaxHeight).wrapContentHeight()
+                                    } else {
+                                        Modifier.heightIn(min = portraitMinHeight, max = portraitMaxHeight)
+                                    }
+                                )
+                        }
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                CompositionLocalProvider(LocalContentColor provides textPrimary) {
+                    Column(
+                        modifier = Modifier
+                            .then(if (wrapContentHeight) Modifier.fillMaxWidth().wrapContentHeight() else Modifier.fillMaxSize())
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                            .then(if (!isCardMode) Modifier.navigationBarsPadding() else Modifier)
+                    ) {
+                        if (showDragHandle && !isCardMode) {
                             Box(
                                 modifier = Modifier
-                                    .width(40.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(textSecondary.copy(alpha = 0.28f))
+                                    .fillMaxWidth()
+                                    .sheetVerticalDragGesture()
+                                    .padding(top = 4.dp, bottom = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(40.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(textSecondary.copy(alpha = 0.28f))
+                                )
+                            }
+                        }
+                        val adaptiveSheetScope = remember(this@ConceptAnimatedOverlaySheet, this@Column) {
+                            ConceptAdaptiveSheetScope(
+                                overlayScope = this@ConceptAnimatedOverlaySheet,
+                                columnScope = this@Column
                             )
                         }
+                        adaptiveSheetScope.content(isCardMode)
                     }
-                    val adaptiveSheetScope = remember(this@ConceptAnimatedOverlaySheet, this@Column) {
-                        ConceptAdaptiveSheetScope(
-                            overlayScope = this@ConceptAnimatedOverlaySheet,
-                            columnScope = this@Column
-                        )
-                    }
-                    adaptiveSheetScope.content(isCardMode)
                 }
             }
+        }
+        if (onInterceptDismiss != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { latestOnInterceptDismiss?.invoke(requestDismiss) }
+                    ),
+                contentAlignment = if (isCardMode) Alignment.Center else Alignment.BottomCenter
+            ) {
+                sheetPanelContent()
+            }
+        } else {
+            sheetPanelContent()
         }
     }
 }
@@ -192,7 +223,9 @@ class ConceptListDragReorderState(
     val settleDropAnim = Animatable(0f)
 
     private var edgeAutoScrollJob: Job? = null
+    private var settleDropJob: Job? = null
     private var activeEdgeVelocityPx: Float = 0f
+    private var pointerViewportY: Float = Float.NaN
 
     val isDragging: Boolean
         get() = dragStartIndex != null
@@ -241,25 +274,37 @@ class ConceptListDragReorderState(
             stopEdgeAutoScroll()
             return
         }
-        val headerCount = headerItemCountProvider().coerceAtLeast(0)
         val layoutInfo = listState.layoutInfo
-        val startInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == startIdx + headerCount }
-        val stride = resolveRowStridePx()
-        if (startInfo == null) {
+        val vpStart = layoutInfo.viewportStartOffset.toFloat()
+        val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+        if (vpEnd <= vpStart) {
             activeEdgeVelocityPx = 0f
             return
         }
-        val vpStart = layoutInfo.viewportStartOffset.toFloat()
-        val vpEnd = layoutInfo.viewportEndOffset.toFloat()
-        val centerY = startInfo.offset + dragOffsetY + startInfo.size / 2f
-        val edgeZone = (stride * 1.45f).coerceAtLeast(88f)
+        val stride = resolveRowStridePx()
+        // 始终基于跟踪的指针相对 LazyColumn 视口坐标计算边缘滚屏速度，
+        // 彻底摆脱对起始项留在 visibleItemsInfo 的依赖，确保跨屏长距离拖拽持续滚屏。
+        val effectivePointerY = if (!pointerViewportY.isNaN()) {
+            pointerViewportY
+        } else {
+            val headerCount = headerItemCountProvider().coerceAtLeast(0)
+            val startInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == startIdx + headerCount }
+            if (startInfo != null) {
+                (startInfo.offset + dragOffsetY + startInfo.size / 2f).also { pointerViewportY = it }
+            } else {
+                activeEdgeVelocityPx = 0f
+                return
+            }
+        }
+        val maxEdgeZone = ((vpEnd - vpStart) * 0.32f).coerceAtLeast(44f)
+        val edgeZone = (stride * 1.45f).coerceIn(64f, maxEdgeZone)
         activeEdgeVelocityPx = when {
-            centerY < vpStart + edgeZone && listState.canScrollBackward -> {
-                val ratio = ((vpStart + edgeZone - centerY) / edgeZone).coerceIn(0.15f, 1f)
+            effectivePointerY < vpStart + edgeZone && listState.canScrollBackward -> {
+                val ratio = ((vpStart + edgeZone - effectivePointerY) / edgeZone).coerceIn(0.15f, 1f)
                 -(10f + 16f * ratio)
             }
-            centerY > vpEnd - edgeZone && listState.canScrollForward -> {
-                val ratio = ((centerY - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
+            effectivePointerY > vpEnd - edgeZone && listState.canScrollForward -> {
+                val ratio = ((effectivePointerY - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
                 (10f + 16f * ratio)
             }
             else -> 0f
@@ -279,7 +324,9 @@ class ConceptListDragReorderState(
                     val consumed = listState.scrollBy(step)
                     if (consumed != 0f && dragStartIndex != null && !isSettlingDrop) {
                         val sIdx = dragStartIndex ?: break
-                        val lastIdx = (itemCountProvider() - 1).coerceAtLeast(0)
+                        val liveCount = itemCountProvider()
+                        if (liveCount <= 0) break
+                        val lastIdx = (liveCount - 1).coerceAtLeast(0)
                         val rowStride = resolveRowStridePx()
                         dragOffsetY = (dragOffsetY + consumed).coerceIn(
                             -sIdx * rowStride - rowStride * 0.25f,
@@ -301,10 +348,33 @@ class ConceptListDragReorderState(
         edgeAutoScrollJob = null
     }
 
-    fun startDrag(index: Int) {
+    fun cancelDrag() {
+        stopEdgeAutoScroll()
+        settleDropJob?.cancel()
+        settleDropJob = null
+        dragStartIndex = null
+        dragTargetIndex = null
+        dragOffsetY = 0f
+        pointerViewportY = Float.NaN
+        isSettlingDrop = false
+    }
+
+    fun startDrag(index: Int, initialTouchOffsetInItemY: Float? = null) {
         val count = itemCountProvider()
         if (isSettlingDrop || index !in 0 until count) return
         stopEdgeAutoScroll()
+        settleDropJob?.cancel()
+        settleDropJob = null
+        val headerCount = headerItemCountProvider().coerceAtLeast(0)
+        val layoutInfo = listState.layoutInfo
+        val startInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index + headerCount }
+        pointerViewportY = if (startInfo != null) {
+            val localOffset = initialTouchOffsetInItemY?.coerceIn(0f, startInfo.size.toFloat())
+                ?: (startInfo.size / 2f)
+            startInfo.offset + localOffset
+        } else {
+            (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+        }
         dragStartIndex = index
         dragTargetIndex = index
         dragOffsetY = 0f
@@ -313,7 +383,25 @@ class ConceptListDragReorderState(
     fun onDragDelta(deltaY: Float) {
         val startIdx = dragStartIndex ?: return
         if (isSettlingDrop) return
-        val lastIdx = (itemCountProvider() - 1).coerceAtLeast(0)
+        val count = itemCountProvider()
+        if (count <= 0) {
+            cancelDrag()
+            return
+        }
+        val lastIdx = (count - 1).coerceAtLeast(0)
+        val layoutInfo = listState.layoutInfo
+        val vpStart = layoutInfo.viewportStartOffset.toFloat()
+        val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+        if (pointerViewportY.isNaN()) {
+            val headerCount = headerItemCountProvider().coerceAtLeast(0)
+            val startInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == startIdx + headerCount }
+            pointerViewportY = if (startInfo != null) {
+                startInfo.offset + dragOffsetY + startInfo.size / 2f
+            } else {
+                (vpStart + vpEnd) / 2f
+            }
+        }
+        pointerViewportY = (pointerViewportY + deltaY).coerceIn(vpStart - 120f, vpEnd + 120f)
         dragOffsetY += deltaY
         val stride = resolveRowStridePx()
         val minOff = -startIdx * stride
@@ -325,30 +413,49 @@ class ConceptListDragReorderState(
 
     fun finishDrag() {
         val startIdx = dragStartIndex ?: return
-        val lastIdx = (itemCountProvider() - 1).coerceAtLeast(0)
-        val targetIdx = (dragTargetIndex ?: startIdx).coerceIn(0, lastIdx)
         if (isSettlingDrop) return
         stopEdgeAutoScroll()
+        val initialCount = itemCountProvider()
+        if (initialCount <= 0 || startIdx !in 0 until initialCount) {
+            cancelDrag()
+            return
+        }
+        val lastIdx = (initialCount - 1).coerceAtLeast(0)
+        val targetIdx = (dragTargetIndex ?: startIdx).coerceIn(0, lastIdx)
         val stride = resolveRowStridePx()
         val targetSettle = (targetIdx - startIdx) * stride
         isSettlingDrop = true
-        scope.launch {
-            settleDropAnim.snapTo(dragOffsetY)
-            settleDropAnim.animateTo(
-                targetValue = targetSettle,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+        settleDropJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                settleDropAnim.snapTo(dragOffsetY)
+                settleDropAnim.animateTo(
+                    targetValue = targetSettle,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
-            )
-            if (startIdx != targetIdx && startIdx in 0..lastIdx && targetIdx in 0..lastIdx) {
-                onCommitMove(startIdx, targetIdx)
+                val liveCount = itemCountProvider()
+                if (liveCount > 0 && startIdx in 0 until liveCount) {
+                    val safeTargetIdx = targetIdx.coerceIn(0, liveCount - 1)
+                    if (startIdx != safeTargetIdx) {
+                        onCommitMove(startIdx, safeTargetIdx)
+                    }
+                }
+            } finally {
+                dragStartIndex = null
+                dragTargetIndex = null
+                dragOffsetY = 0f
+                pointerViewportY = Float.NaN
+                isSettlingDrop = false
+                if (settleDropJob === coroutineContext[Job]) {
+                    settleDropJob = null
+                }
             }
-            dragStartIndex = null
-            dragTargetIndex = null
-            dragOffsetY = 0f
-            isSettlingDrop = false
         }
+        settleDropJob = job
+        job.start()
     }
 
     /**

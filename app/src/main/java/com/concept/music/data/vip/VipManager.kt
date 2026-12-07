@@ -33,29 +33,63 @@ object VipManager {
     lateinit var music: MusicApiRepository; private set
     lateinit var lyric: LyricRepository; private set
     lateinit var history: PlaybackHistoryRepository; private set
-    // 惰性按需回退空实例：类加载期 0 次 Repository / Gson 预构造，Application.onCreate 仅构造一次真实上下文实例，同时保持 JVM 单测兼容
+    private val fallbackInitLock = Any()
+    // 惰性按需回退空实例：双检同步锁杜绝并发初始化产生双实例，同时保持 JVM 单测兼容
     @Volatile private var _listenStats: LocalListenStatsRepository? = null
-    val listenStats: LocalListenStatsRepository get() = _listenStats ?: LocalListenStatsRepository(null).also { _listenStats = it }
+    val listenStats: LocalListenStatsRepository
+        get() = _listenStats ?: synchronized(fallbackInitLock) {
+            _listenStats ?: LocalListenStatsRepository(null).also { _listenStats = it }
+        }
     @Volatile private var _localMusic: LocalMusicRepository? = null
-    val localMusic: LocalMusicRepository get() = _localMusic ?: LocalMusicRepository(null).also { _localMusic = it }
+    val localMusic: LocalMusicRepository
+        get() = _localMusic ?: synchronized(fallbackInitLock) {
+            _localMusic ?: LocalMusicRepository(null).also { _localMusic = it }
+        }
     @Volatile private var _localPlaylists: LocalPlaylistRepository? = null
-    val localPlaylists: LocalPlaylistRepository get() = _localPlaylists ?: LocalPlaylistRepository(null).also { _localPlaylists = it }
+    val localPlaylists: LocalPlaylistRepository
+        get() = _localPlaylists ?: synchronized(fallbackInitLock) {
+            _localPlaylists ?: LocalPlaylistRepository(null).also { _localPlaylists = it }
+        }
     @Volatile private var _searchHistoryRepo: SearchHistoryRepository? = null
-    val searchHistoryRepo: SearchHistoryRepository get() = _searchHistoryRepo ?: SearchHistoryRepository(null).also { _searchHistoryRepo = it }
+    val searchHistoryRepo: SearchHistoryRepository
+        get() = _searchHistoryRepo ?: synchronized(fallbackInitLock) {
+            _searchHistoryRepo ?: SearchHistoryRepository(null).also { _searchHistoryRepo = it }
+        }
     @Volatile private var _recognizeHistoryRepo: RecognizeHistoryRepository? = null
-    val recognizeHistoryRepo: RecognizeHistoryRepository get() = _recognizeHistoryRepo ?: RecognizeHistoryRepository(null).also { _recognizeHistoryRepo = it }
+    val recognizeHistoryRepo: RecognizeHistoryRepository
+        get() = _recognizeHistoryRepo ?: synchronized(fallbackInitLock) {
+            _recognizeHistoryRepo ?: RecognizeHistoryRepository(null).also { _recognizeHistoryRepo = it }
+        }
     @Volatile private var _discoverCache: DiscoverLocalCache? = null
-    val discoverCache: DiscoverLocalCache get() = _discoverCache ?: DiscoverLocalCache(null).also { _discoverCache = it }
+    val discoverCache: DiscoverLocalCache
+        get() = _discoverCache ?: synchronized(fallbackInitLock) {
+            _discoverCache ?: DiscoverLocalCache(null).also { _discoverCache = it }
+        }
     @Volatile private var _playlistCoverOverrides: PlaylistCoverOverrideRepository? = null
-    val playlistCoverOverrides: PlaylistCoverOverrideRepository get() = _playlistCoverOverrides ?: PlaylistCoverOverrideRepository(null).also { _playlistCoverOverrides = it }
+    val playlistCoverOverrides: PlaylistCoverOverrideRepository
+        get() = _playlistCoverOverrides ?: synchronized(fallbackInitLock) {
+            _playlistCoverOverrides ?: PlaylistCoverOverrideRepository(null).also { _playlistCoverOverrides = it }
+        }
     @Volatile private var _songTagCache: SongTagMetadataCache? = null
-    val songTagCache: SongTagMetadataCache get() = _songTagCache ?: SongTagMetadataCache(null).also { _songTagCache = it }
+    val songTagCache: SongTagMetadataCache
+        get() = _songTagCache ?: synchronized(fallbackInitLock) {
+            _songTagCache ?: SongTagMetadataCache(null).also { _songTagCache = it }
+        }
     @Volatile private var _recommendationPrefs: RecommendationPreferenceRepository? = null
-    val recommendationPrefs: RecommendationPreferenceRepository get() = _recommendationPrefs ?: RecommendationPreferenceRepository(null).also { _recommendationPrefs = it }
+    val recommendationPrefs: RecommendationPreferenceRepository
+        get() = _recommendationPrefs ?: synchronized(fallbackInitLock) {
+            _recommendationPrefs ?: RecommendationPreferenceRepository(null).also { _recommendationPrefs = it }
+        }
     @Volatile private var _tasteProfile: PersonalTasteProfileRepository? = null
-    val tasteProfile: PersonalTasteProfileRepository get() = _tasteProfile ?: PersonalTasteProfileRepository(null).also { _tasteProfile = it }
+    val tasteProfile: PersonalTasteProfileRepository
+        get() = _tasteProfile ?: synchronized(fallbackInitLock) {
+            _tasteProfile ?: PersonalTasteProfileRepository(null).also { _tasteProfile = it }
+        }
     @Volatile private var _recommendationEngine: PersonalRecommendationEngine? = null
-    val recommendationEngine: PersonalRecommendationEngine get() = _recommendationEngine ?: PersonalRecommendationEngine().also { _recommendationEngine = it }
+    val recommendationEngine: PersonalRecommendationEngine
+        get() = _recommendationEngine ?: synchronized(fallbackInitLock) {
+            _recommendationEngine ?: PersonalRecommendationEngine().also { _recommendationEngine = it }
+        }
     lateinit var device: () -> DeviceIdentity; private set
 
     @Synchronized
@@ -81,7 +115,7 @@ object VipManager {
                 initScope.launch {
                     accounts.context()?.let { ctx ->
                         if (ctx.session.vipToken.isNullOrBlank()) {
-                            runCatching { accounts.refreshSession(ctx) }
+                            suspendRunCatching { accounts.refreshSession(ctx, forceRefresh = true) }
                         }
                     }
                 }
@@ -89,33 +123,35 @@ object VipManager {
         )
         lyric = LyricRepository(transport, store::device, diskCacheDir = java.io.File(appCtx.cacheDir, "lyric_cache_v1"))
         history = PlaybackHistoryRepository(appCtx)
-        _listenStats = LocalListenStatsRepository(appCtx)
-        _localMusic = LocalMusicRepository(appCtx)
-        _localPlaylists = LocalPlaylistRepository(appCtx)
-        _searchHistoryRepo = SearchHistoryRepository(appCtx)
-        _recognizeHistoryRepo = RecognizeHistoryRepository(appCtx)
-        _discoverCache = DiscoverLocalCache(appCtx)
-        _playlistCoverOverrides = PlaylistCoverOverrideRepository(appCtx)
-        _songTagCache = SongTagMetadataCache(appCtx)
-        _recommendationPrefs = RecommendationPreferenceRepository(appCtx)
-        _tasteProfile = PersonalTasteProfileRepository(appCtx)
-        _recommendationEngine = PersonalRecommendationEngine()
+        synchronized(fallbackInitLock) {
+            _listenStats = LocalListenStatsRepository(appCtx)
+            _localMusic = LocalMusicRepository(appCtx)
+            _localPlaylists = LocalPlaylistRepository(appCtx)
+            _searchHistoryRepo = SearchHistoryRepository(appCtx)
+            _recognizeHistoryRepo = RecognizeHistoryRepository(appCtx)
+            _discoverCache = DiscoverLocalCache(appCtx)
+            _playlistCoverOverrides = PlaylistCoverOverrideRepository(appCtx)
+            _songTagCache = SongTagMetadataCache(appCtx)
+            _recommendationPrefs = RecommendationPreferenceRepository(appCtx)
+            _tasteProfile = PersonalTasteProfileRepository(appCtx)
+            _recommendationEngine = PersonalRecommendationEngine()
+        }
 
         initScope.launch {
-            val activeUid = runCatching { store.activeId() }.getOrNull()
+            val activeUid = suspendRunCatching { store.activeId() }.getOrNull()
             // 提前在后台线程预热播放器 SharedPreferences，消除 MusicPlayerViewModel 主线程首次读取阻塞
-            launch { runCatching { appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE) } }
+            launch { suspendRunCatching { appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE) } }
             // 最高优先级独立并发预热 KeyStore 加密会话，避免后续网络/前台同步排队等待或阻塞
             if (activeUid != null) {
-                launch { runCatching { store.session(activeUid) } }
+                launch { suspendRunCatching { store.session(activeUid) } }
             }
             // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册
             if (!store.isDfidRegistered() || store.device().dfid == "-") {
-                launch { runCatching { auth.registerDevice(forceRefresh = false) } }
+                launch { suspendRunCatching { auth.registerDevice(forceRefresh = false) } }
             }
             // 仅预热发现页首屏立即可见的轻量核心数据与推荐偏好，避免冷启动瞬间并发轰炸磁盘
             launch {
-                runCatching {
+                suspendRunCatching {
                     recommendationPrefs.activateUser(activeUid, isLoggedIn = !activeUid.isNullOrBlank())
                     discoverCache.getDailyRecommend(activeUid)
                     discoverCache.getPersonalFm(activeUid)
@@ -125,7 +161,7 @@ object VipManager {
                 }
             }
             // 听歌等级偏好错峰后台初始化，不与首屏缓存争抢闪存 I/O
-            launch { runCatching { ListeningGradeManager.initialize(appCtx) } }
+            launch { suspendRunCatching { ListeningGradeManager.initialize(appCtx) } }
         }
     }
 
@@ -152,12 +188,14 @@ object VipManager {
         this.music = music
         this.lyric = lyric
         this.history = history
-        this._listenStats = listenStats
-        this._localPlaylists = localPlaylists
-        this._songTagCache = songTagCache
-        this._recommendationPrefs = recommendationPrefs
-        this._tasteProfile = tasteProfile
-        this._recommendationEngine = PersonalRecommendationEngine()
+        synchronized(fallbackInitLock) {
+            this._listenStats = listenStats
+            this._localPlaylists = localPlaylists
+            this._songTagCache = songTagCache
+            this._recommendationPrefs = recommendationPrefs
+            this._tasteProfile = tasteProfile
+            this._recommendationEngine = PersonalRecommendationEngine()
+        }
         this.device = device
     }
 }

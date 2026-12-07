@@ -133,8 +133,8 @@ fun computeAdaptiveLayoutInfo(
     // 设置页仅在横向宽窗口（isLandscapeWindow && safeWidth >= 760）下启用 Master-Detail 左右并排分栏；
     // 平板竖屏或窄分屏下采用舒展的单栏宽卡片布局，彻底避免竖屏下左侧分类卡片标题被挤压折行
     val useMasterDetailSettings = isLandscapeWindow && safeWidth >= 760
-    // 平板横向播放页：合并封面页与歌词页（横向且宽度 >= 680dp）
-    val isTabletLandscapePlayer = isLandscapeWindow
+    // 平板横向播放页：合并封面页与歌词页（横向且宽度 >= 680dp、高度 >= 440dp，防止上下分屏窄矮窗口强启左右双栏）
+    val isTabletLandscapePlayer = isLandscapeWindow && safeWidth >= 680 && safeHeight >= 440
 
     // 悬浮播放条不要横向拉长，横向或竖屏/分屏使用时适当长度底部居中
     val miniPlayerMaxWidth = when {

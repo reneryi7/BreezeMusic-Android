@@ -71,11 +71,13 @@ internal fun LocalAudioMetadataParser.parseWavStream(stream: InputStream, fileSi
                     if ((chunkSize and 1L) == 1L) skipFully(stream, 1L)
                     if (listBytes.size >= 4 && matchAscii(listBytes, 0, "INFO")) {
                         var pos = 4
-                        while (pos + 8 <= listBytes.size) {
+                        var subGuard = 0
+                        while (listBytes.size - pos >= 8 && subGuard++ < 256) {
                             val subId = String(listBytes, pos, 4, Charsets.ISO_8859_1)
-                            val subSize = readUInt32LE(listBytes, pos + 4).toInt()
+                            val subSizeLong = readUInt32LE(listBytes, pos + 4)
                             pos += 8
-                            if (subSize < 0 || pos + subSize > listBytes.size) break
+                            if (subSizeLong < 0L || subSizeLong > (listBytes.size - pos).toLong()) break
+                            val subSize = subSizeLong.toInt()
                             var cleanLen = subSize
                             for (k in 0 until subSize) {
                                 if (listBytes[pos + k] == 0.toByte()) {
@@ -90,7 +92,9 @@ internal fun LocalAudioMetadataParser.parseWavStream(stream: InputStream, fileSi
                                 "IPRD" -> if (album.isBlank()) album = text
                                 "ICRD" -> if (year.isBlank()) year = text
                             }
-                            pos += subSize + (subSize and 1)
+                            val step = subSize + (subSize and 1)
+                            if (step < 0 || step > listBytes.size - pos) break
+                            pos += step
                         }
                     }
                 } else {
@@ -188,8 +192,8 @@ private fun LocalAudioMetadataParser.parseId3v2StreamDirect(
     if (hasExtendedHeader && remaining >= 4) {
         if (readUpTo(stream, smallBuf, 0, 4) < 4) return Id3Parsed()
         remaining -= 4
-        val extSize = if (major >= 4) decodeSynchsafe32(smallBuf, 0) else readInt32BE(smallBuf, 0) + 4
-        val extRest = (extSize - 4).coerceIn(0, remaining)
+        val extSizeLong = if (major >= 4) decodeSynchsafe32(smallBuf, 0).toLong() else readInt32BE(smallBuf, 0).toLong() + 4L
+        val extRest = (extSizeLong - 4L).coerceIn(0L, remaining.toLong()).toInt()
         if (extRest > 0) {
             skipFully(stream, extRest.toLong())
             remaining -= extRest
@@ -205,7 +209,8 @@ private fun LocalAudioMetadataParser.parseId3v2StreamDirect(
     var coverBytes: ByteArray? = null
     var coverIsFront = false
 
-    while (remaining >= 10) {
+    var frameGuard = 0
+    while (remaining >= 10 && frameGuard++ < 4096) {
         if (readUpTo(stream, smallBuf, 0, 10) < 10) {
             remaining = 0
             break
@@ -286,7 +291,7 @@ private fun LocalAudioMetadataParser.parseId3v2StreamDirect(
             continue
         }
 
-        val interesting = fid4 == 0x54495432 /* TIT2 */ ||
+        val isTextOrLyricFrame = fid4 == 0x54495432 /* TIT2 */ ||
             fid4 == 0x54504531 /* TPE1 */ ||
             fid4 == 0x54504532 /* TPE2 */ ||
             fid4 == 0x54414C42 /* TALB */ ||
@@ -294,7 +299,8 @@ private fun LocalAudioMetadataParser.parseId3v2StreamDirect(
             fid4 == 0x54594552 /* TYER */ ||
             fid4 == 0x55534C54 /* USLT */ ||
             fid4 == 0x53594C54 /* SYLT */ ||
-            fid4 == 0x54585858 /* TXXX */ ||
+            fid4 == 0x54585858 /* TXXX */
+        val interesting = (isTextOrLyricFrame && fsize <= MAX_TEXT_METADATA_BYTES) ||
             (fid4 == 0x41504943 /* APIC */ && !coverIsFront && fsize <= MAX_COVER_BYTES)
         if (!interesting) {
             skipFully(stream, fsize.toLong())
@@ -371,12 +377,15 @@ internal fun LocalAudioMetadataParser.parseMp3Stream(
     val n = readUpTo(stream, peek, 0, 10)
     var id3 = Id3Parsed()
     var audioStartOffset = 0L
+    var hadId3Tag = false
 
-    if (n == 10 && matchAscii(peek, 0, "ID3")) {
+    if (n == 10 && matchAscii(peek, 0, "ID3") && isValidSynchsafe32(peek, 6)) {
+        hadId3Tag = true
         val major = peek[3].toInt() and 0xFF
         val flags = peek[5].toInt() and 0xFF
         val tagSize = decodeSynchsafe32(peek, 6)
-        val totalTagBytes = 10 + tagSize
+        val footerSize = if (major >= 4 && (flags and 0x10) != 0) 10 else 0
+        val totalTagBytes = 10L + tagSize.toLong() + footerSize.toLong()
         val wholeUnsyncV23 = ((flags and 0x80) != 0) && major < 4
         if (tagSize in 1..MAX_ID3_TAG_BYTES) {
             id3 = if (tagSize > 32 * 1024 && (major == 3 || major == 4) && !wholeUnsyncV23) {
@@ -385,26 +394,47 @@ internal fun LocalAudioMetadataParser.parseMp3Stream(
                 val body = readExactBytes(stream, tagSize)
                 if (body != null) parseId3v2BodyBytes(body, 0, body.size, major, flags) else Id3Parsed()
             }
-            audioStartOffset = totalTagBytes.toLong()
+            if (footerSize > 0) skipFully(stream, footerSize.toLong())
+            audioStartOffset = totalTagBytes
         } else {
-            skipFully(stream, tagSize.toLong().coerceAtLeast(0L))
-            audioStartOffset = totalTagBytes.toLong()
+            skipFully(stream, tagSize.toLong().coerceAtLeast(0L) + footerSize.toLong())
+            audioStartOffset = totalTagBytes
         }
     } else {
         stream.reset()
+    }
+
+    // 带 ID3v2 头的 FLAC 文件修复：跳过/解析 ID3v2 标签后若紧接 "fLaC" 同步头，转交 FLAC 流式解析器并保留 ID3 回退元数据
+    if (hadId3Tag) {
+        stream.mark(8)
+        val postId3Probe = ByteArray(4)
+        val postRead = readUpTo(stream, postId3Probe, 0, 4)
+        stream.reset()
+        if (postRead == 4 && matchAscii(postId3Probe, 0, "fLaC")) {
+            val flacMeta = parseFlacStream(stream, (fileSizeBytes - audioStartOffset).coerceAtLeast(0L))
+            return flacMeta.copy(
+                title = flacMeta.title.ifBlank { id3.title },
+                artist = flacMeta.artist.ifBlank { id3.artist },
+                album = flacMeta.album.ifBlank { id3.album },
+                year = flacMeta.year.ifBlank { id3.year },
+                embeddedLyric = flacMeta.embeddedLyric.ifBlank { id3.lyric },
+                coverBytes = flacMeta.coverBytes ?: id3.coverBytes
+            )
+        }
     }
 
     // 复用线程局部 64KB 缓冲扫描首个有效 MPEG 帧头提取采样率与码率
     val scanBuf = MP3_SCAN_BUF_TL.get()!!
     val scanned = readUpTo(stream, scanBuf, 0, scanBuf.size)
     val mpeg = parseFirstMpegFrame(scanBuf, scanned, (fileSizeBytes - audioStartOffset).coerceAtLeast(0L))
+    val resolvedFormat = if (fallbackFormat == "FLAC" && mpeg.sampleRateHz > 0) "MP3" else fallbackFormat
 
     return ParsedLocalAudioMetadata(
         title = id3.title,
         artist = id3.artist,
         album = id3.album,
         year = id3.year,
-        format = fallbackFormat,
+        format = resolvedFormat,
         sampleRateHz = mpeg.sampleRateHz,
         bitDepth = 0,
         bitrateKbps = mpeg.bitrateKbps,
@@ -416,11 +446,11 @@ internal fun LocalAudioMetadataParser.parseMp3Stream(
 }
 
 internal fun LocalAudioMetadataParser.parseId3v2TagBytes(tagBytes: ByteArray): Id3Parsed {
-    if (tagBytes.size < 10 || !matchAscii(tagBytes, 0, "ID3")) return Id3Parsed()
+    if (tagBytes.size < 10 || !matchAscii(tagBytes, 0, "ID3") || !isValidSynchsafe32(tagBytes, 6)) return Id3Parsed()
     val major = tagBytes[3].toInt() and 0xFF
     val flags = tagBytes[5].toInt() and 0xFF
     val declaredTagSize = decodeSynchsafe32(tagBytes, 6)
-    val endLimit = min(tagBytes.size, 10 + declaredTagSize)
+    val endLimit = min(tagBytes.size.toLong(), 10L + declaredTagSize.toLong()).toInt()
     return parseId3v2BodyBytes(tagBytes, 10, endLimit, major, flags)
 }
 
@@ -447,9 +477,9 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
         bodyEnd = rawEnd
     }
 
-    if (hasExtendedHeader && pos + 4 <= bodyEnd) {
-        val extSize = if (major >= 4) decodeSynchsafe32(bodyBytes, pos) else readInt32BE(bodyBytes, pos) + 4
-        if (extSize in 4..(bodyEnd - pos)) pos += extSize
+    if (hasExtendedHeader && bodyEnd - pos >= 4) {
+        val extSizeLong = if (major >= 4) decodeSynchsafe32(bodyBytes, pos).toLong() else readInt32BE(bodyBytes, pos).toLong() + 4L
+        if (extSizeLong in 4L..(bodyEnd - pos).toLong()) pos += extSizeLong.toInt()
     }
 
     var title = ""
@@ -463,7 +493,8 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
 
     if (major == 2) {
         // ID3v2.2: 3B frameId + 3B size
-        while (pos + 6 <= bodyEnd) {
+        var frameGuard = 0
+        while (bodyEnd - pos >= 6 && frameGuard++ < 4096) {
             if (bodyBytes[pos] == 0.toByte()) break
             val b0 = bodyBytes[pos].toInt() and 0xFF
             val b1 = bodyBytes[pos + 1].toInt() and 0xFF
@@ -472,23 +503,23 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
                 ((bodyBytes[pos + 4].toInt() and 0xFF) shl 8) or
                 (bodyBytes[pos + 5].toInt() and 0xFF)
             pos += 6
-            if (fsize <= 0 || pos + fsize > bodyEnd) break
+            if (fsize <= 0 || fsize > bodyEnd - pos) break
             val fStart = pos
             val fEnd = pos + fsize
             pos = fEnd
             val fid3 = (b0 shl 16) or (b1 shl 8) or b2
             when (fid3) {
-                0x545432 /* TT2 */ -> if (title.isBlank()) title = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
-                0x545031 /* TP1 */ -> if (artist.isBlank()) artist = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd, joinMulti = true)
-                0x545032 /* TP2 */ -> if (albumArtist.isBlank()) albumArtist = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd, joinMulti = true)
-                0x54414C /* TAL */ -> if (album.isBlank()) album = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
-                0x545945 /* TYE */ -> if (year.isBlank()) year = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
-                0x554C54 /* ULT */ -> {
+                0x545432 /* TT2 */ -> if (fsize <= MAX_TEXT_METADATA_BYTES && title.isBlank()) title = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
+                0x545031 /* TP1 */ -> if (fsize <= MAX_TEXT_METADATA_BYTES && artist.isBlank()) artist = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd, joinMulti = true)
+                0x545032 /* TP2 */ -> if (fsize <= MAX_TEXT_METADATA_BYTES && albumArtist.isBlank()) albumArtist = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd, joinMulti = true)
+                0x54414C /* TAL */ -> if (fsize <= MAX_TEXT_METADATA_BYTES && album.isBlank()) album = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
+                0x545945 /* TYE */ -> if (fsize <= MAX_TEXT_METADATA_BYTES && year.isBlank()) year = decodeId3TextFrameSlice(bodyBytes, fStart, fEnd)
+                0x554C54 /* ULT */ -> if (fsize <= MAX_TEXT_METADATA_BYTES) {
                     val text = decodeId3UsltFrameSlice(bodyBytes, fStart, fEnd)
                     if (text.isNotBlank() && lyric.isBlank()) lyric = text
                 }
                 0x504943 /* PIC */ -> {
-                    if (!coverIsFront) {
+                    if (!coverIsFront && fsize <= MAX_COVER_BYTES) {
                         val (pt, img) = decodeId3PicV22Slice(bodyBytes, fStart, fEnd)
                         if (img != null && (pt == 3 || coverBytes == null)) {
                             coverBytes = img
@@ -500,7 +531,8 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
         }
     } else {
         // ID3v2.3 / ID3v2.4: 4B frameId + 4B size + 2B flags，按 32-bit 整数字面量零分配匹配并直接切片读取
-        while (pos + 10 <= bodyEnd) {
+        var frameGuard = 0
+        while (bodyEnd - pos >= 10 && frameGuard++ < 4096) {
             val c0 = bodyBytes[pos].toInt() and 0xFF
             if (c0 == 0) break
             val c1 = bodyBytes[pos + 1].toInt() and 0xFF
@@ -512,7 +544,7 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
             var fsize = if (major >= 4) decodeSynchsafe32(bodyBytes, pos + 4) else readInt32BE(bodyBytes, pos + 4)
             val frameFlags = readUInt16BE(bodyBytes, pos + 8)
             pos += 10
-            if (fsize <= 0 || pos + fsize > bodyEnd) {
+            if (fsize <= 0 || fsize > bodyEnd - pos) {
                 if (major >= 4) {
                     val altSize = readInt32BE(bodyBytes, pos - 6)
                     if (altSize in 1..(bodyEnd - pos)) {
@@ -524,8 +556,8 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
             val rawFrameEnd = pos + fsize
             pos = rawFrameEnd
 
-            // 仅对关心的帧执行切片解析与按需去非同步化；其余无关帧 0 拷贝跳过
-            val interesting = fid4 == 0x54495432 /* TIT2 */ ||
+            // 仅对关心的帧执行切片解析与按需去非同步化；文本帧严格按 MAX_TEXT_METADATA_BYTES 限流，其余无关帧 0 拷贝跳过
+            val isTextOrLyricFrame = fid4 == 0x54495432 /* TIT2 */ ||
                 fid4 == 0x54504531 /* TPE1 */ ||
                 fid4 == 0x54504532 /* TPE2 */ ||
                 fid4 == 0x54414C42 /* TALB */ ||
@@ -533,7 +565,8 @@ private fun LocalAudioMetadataParser.parseId3v2BodyBytes(
                 fid4 == 0x54594552 /* TYER */ ||
                 fid4 == 0x55534C54 /* USLT */ ||
                 fid4 == 0x53594C54 /* SYLT */ ||
-                fid4 == 0x54585858 /* TXXX */ ||
+                fid4 == 0x54585858 /* TXXX */
+            val interesting = (isTextOrLyricFrame && fsize <= MAX_TEXT_METADATA_BYTES) ||
                 (fid4 == 0x41504943 /* APIC */ && !coverIsFront && fsize <= MAX_COVER_BYTES)
             if (!interesting) continue
 
@@ -678,7 +711,7 @@ private fun LocalAudioMetadataParser.decodeId3SyltFrameSlice(buf: ByteArray, sta
         val nextTerm = findTerminatorStart(buf, pos, end, isTwoByte)
         val text = decodeId3String(enc, buf, pos, nextTerm - pos).trim()
         val afterTerm = nextTerm + if (isTwoByte) 2 else 1
-        if (afterTerm + 4 > end) break
+        if (end - afterTerm < 4) break
         val ms = readUInt32BE(buf, afterTerm)
         pos = afterTerm + 4
         if (text.isNotBlank()) {
@@ -753,7 +786,7 @@ internal fun LocalAudioMetadataParser.parseFirstMpegFrame(buf: ByteArray, len: I
     val brV2L3 = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
 
     var i = 0
-    while (i + 4 <= len) {
+    while (len - i >= 4) {
         val b0 = buf[i].toInt() and 0xFF
         val b1 = buf[i + 1].toInt() and 0xFF
         if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) {
@@ -784,7 +817,7 @@ internal fun LocalAudioMetadataParser.parseFirstMpegFrame(buf: ByteArray, len: I
                     val xingOffset = i + 4 + sideInfoSize
                     var durationMs = 0L
                     var effectiveBr = br
-                    if (xingOffset + 12 <= len &&
+                    if (len - xingOffset >= 12 &&
                         (matchAscii(buf, xingOffset, "Xing") || matchAscii(buf, xingOffset, "Info"))
                     ) {
                         val xingFlags = readInt32BE(buf, xingOffset + 4)

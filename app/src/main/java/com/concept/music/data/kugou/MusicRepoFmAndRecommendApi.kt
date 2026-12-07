@@ -6,17 +6,35 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicInteger
+
+private fun MusicApiRepository.isAccountContextUnchanged(
+    initialCtx: AccountContext?,
+    initialUserId: String?
+): Boolean {
+    return if (initialCtx != null) {
+        accounts.isCurrent(initialCtx)
+    } else {
+        accounts.state.value.currentId == initialUserId && accounts.context() == null
+    }
+}
 
 internal suspend fun MusicApiRepository.collectUserTasteSeeds(): List<Song> = coroutineScope {
     // 严格界定刷新边界：若已有口味种子缓存，直接复用，绝不在刷新随心听时重拉每日推荐或用户歌单列表
     if (userTasteSeedsCache.isNotEmpty()) {
         return@coroutineScope userTasteSeedsCache.toList()
     }
-    val session = accounts.context()?.session
+    val initialCtx = accounts.context()
+    val initialUserId = accounts.state.value.currentId
+    val session = initialCtx?.session
     val recent = if (session != null) {
-        runCatching { latestListenSongs(pageSize = 30) }.getOrDefault(emptyList())
+        suspendRunCatching { latestListenSongs(pageSize = 30) }.getOrDefault(emptyList())
     } else emptyList()
+    if (!isAccountContextUnchanged(initialCtx, initialUserId)) {
+        return@coroutineScope emptyList()
+    }
     val combined = recent
         .filter { it.hash.isNotBlank() && it.title != "未知歌曲" }
         .distinctBy { it.hash.ifBlank { it.id }.lowercase() }
@@ -76,7 +94,8 @@ internal suspend fun MusicApiRepository.recallPersonalFmStreamImpl(
         method = "POST",
         headers = mapOf("x-router" to "persnfm.service.kugou.com"),
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val parsed = parseSongs(response.data)
     return if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -119,7 +138,8 @@ internal suspend fun MusicApiRepository.recallAiSeedRecommendImpl(seedSongs: Lis
         body = body,
         headers = mapOf("x-router" to "songlistairec.kugou.com"),
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val parsed = parseSongs(response.data)
     return if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -143,7 +163,8 @@ internal suspend fun MusicApiRepository.recallConceptAiSongsImpl(page: Int): Lis
         session = session,
         body = body,
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val parsed = parseSongs(response.data)
     return if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -195,7 +216,8 @@ internal suspend fun MusicApiRepository.recallLegacySingleCardImpl(cardId: Strin
         ),
         body = body,
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val parsed = parseSongs(response.data)
     return if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -214,7 +236,8 @@ internal suspend fun MusicApiRepository.recallEverydayStyleSongsImpl(tagIds: Str
         query = mapOf("tagids" to tagIds),
         body = JsonObject(),
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val parsed = parseSongs(response.data)
     return if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -225,7 +248,9 @@ internal suspend fun MusicApiRepository.personalFmImpl(
     mode: String = "normal",
     poolId: Int = 0
 ): List<Song> = coroutineScope {
-    val session = accounts.context()?.session
+    val initialCtx = accounts.context()
+    val initialUserId = accounts.state.value.currentId
+    val session = initialCtx?.session
     val d = device()
     val clientTime = System.currentTimeMillis() / 1000
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
@@ -244,7 +269,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
     }
 
     // 获取用户真实的听歌口味种子（用于「熟悉」模式的相似风味锚定，以及「尝鲜」模式的常听歌手反向避让）
-    val allUserSeeds = runCatching { collectUserTasteSeeds() }.getOrDefault(emptyList())
+    val allUserSeeds = suspendRunCatching { collectUserTasteSeeds() }.getOrDefault(emptyList())
     val exactSeedHashes = allUserSeeds.flatMap { it.allLowercaseHashes() }.toHashSet()
     val habitualArtistsLower = allUserSeeds
         .flatMap { it.artist.split("、", "/", "&", ",") }
@@ -259,17 +284,16 @@ internal suspend fun MusicApiRepository.personalFmImpl(
         .toHashSet()
     val blockedArtistsLower = LocalBlacklistFilter.blockedArtistNamesSnapshot()
 
-    val rotatedSeeds = if (allUserSeeds.isNotEmpty()) {
-        val filteredSeeds = allUserSeeds.filterNot { LocalBlacklistFilter.isBlocked(it) }
-        val activeSeeds = filteredSeeds.ifEmpty { allUserSeeds }
-        val offset = (batchIdx * 7) % activeSeeds.size
+    val activeSeeds = allUserSeeds.filterNot { LocalBlacklistFilter.isBlocked(it) }
+    val rotatedSeeds = if (activeSeeds.isNotEmpty()) {
+        val offset = ((batchIdx and Int.MAX_VALUE) * 7) % activeSeeds.size
         (activeSeeds.drop(offset) + activeSeeds.take(offset)).take(12)
     } else emptyList()
 
     // 1. 引擎一：module/personal_fm.js (POST /v2/personal_recommend, x-router: persnfm.service.kugou.com)
     val pfmDeferreds = (0..1).map { subIdx ->
         async {
-            runCatching {
+            suspendRunCatching {
                 val anchorSong = if (coercedPool == 2) null else (rotatedSeeds.getOrNull(subIdx * 3) ?: lastPersonalFmSong)
                 val reqPoolId = when (coercedPool) {
                     1 -> 1 // 严格锁定熟悉曲池
@@ -313,7 +337,8 @@ internal suspend fun MusicApiRepository.personalFmImpl(
                     method = "POST",
                     headers = mapOf("x-router" to "persnfm.service.kugou.com"),
                     sign = true,
-                    includeDefaultParams = true
+                    includeDefaultParams = true,
+                    idempotent = true
                 ).requireSuccess()
                 val parsed = parseSongs(response.data)
                 if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -324,11 +349,11 @@ internal suspend fun MusicApiRepository.personalFmImpl(
     // 2. 引擎二：module/ai_recommend.js (/recommend, songlistairec.kugou.com) — 熟悉/平衡模式核心协同过滤相似曲风召回
     val aiSeedRecDef = async {
         if (coercedPool == 2) return@async emptyList<Song>()
-        runCatching {
+        suspendRunCatching {
             val seedIds = rotatedSeeds.mapNotNull { s ->
                 s.albumAudioId.takeIf { it > 0L } ?: s.audioId.takeIf { it > 0L }
             }.distinct().take(10)
-            if (seedIds.isEmpty()) return@runCatching emptyList<Song>()
+            if (seedIds.isEmpty()) return@suspendRunCatching emptyList<Song>()
             val recSourceArr = JsonArray().apply {
                 seedIds.forEach { idNum ->
                     add(JsonObject().apply { addProperty("ID", idNum) })
@@ -355,7 +380,8 @@ internal suspend fun MusicApiRepository.personalFmImpl(
                 body = body,
                 headers = mapOf("x-router" to "songlistairec.kugou.com"),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             val parsed = parseSongs(response.data)
             if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -364,7 +390,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
 
     // 3. 引擎三：module/ai_recommend_song.js (/concepts/v1/ai/recommend_song) — 尝鲜模式下深入长尾探索页码
     val conceptAiSongDef = async {
-        runCatching {
+        suspendRunCatching {
             val targetPage = if (coercedPool == 2) ((batchIdx % 6) + 3) else ((batchIdx % 5) + 1)
             val body = json(
                 "apiver" to 2,
@@ -378,7 +404,8 @@ internal suspend fun MusicApiRepository.personalFmImpl(
                 session = session,
                 body = body,
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             val parsed = parseSongs(response.data)
             if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -387,7 +414,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
 
     // 4. 引擎四：module/top_card.js (/singlecardrec.service/v1/single_card_recommend)
     val singleCardDef = async {
-        runCatching {
+        suspendRunCatching {
             val cardId = when (coercedPool) {
                 1 -> "1" // 熟悉品味卡
                 2 -> "3" // 新鲜探索卡
@@ -432,7 +459,8 @@ internal suspend fun MusicApiRepository.personalFmImpl(
                 ),
                 body = body,
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             val parsed = parseSongs(response.data)
             if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -441,7 +469,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
 
     // 5. 引擎五：module/everyday_style_recommend.js — 尝鲜模式下主动注入跨流派异质风格标签
     val styleRecDef = async {
-        runCatching {
+        suspendRunCatching {
             val tagArg = if (coercedPool == 2) {
                 val g1 = discoveryStyleTagGroups[batchIdx % discoveryStyleTagGroups.size]
                 val g2 = discoveryStyleTagGroups[(batchIdx + 3) % discoveryStyleTagGroups.size]
@@ -454,7 +482,8 @@ internal suspend fun MusicApiRepository.personalFmImpl(
                 query = mapOf("tagids" to tagArg),
                 body = JsonObject(),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             val parsed = parseSongs(response.data)
             if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
@@ -466,7 +495,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
         if (coercedPool != 2) return@async emptyList<Song>()
         val channels = listOf("jazz_lofi", "folk", "rnb", "rock", "indie")
         val ch = channels[batchIdx % channels.size]
-        runCatching { fmSongs(ch, size = 16, forceNextBatch = true) }.getOrDefault(emptyList())
+        suspendRunCatching { fmSongs(ch, size = 16, forceNextBatch = true) }.getOrDefault(emptyList())
     }
 
     val collected = mutableListOf<Song>()
@@ -489,6 +518,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
             val key = s.hash.ifBlank { s.id }.lowercase()
             if (key.isBlank() || s.title == "未知歌曲") continue
             if (LocalBlacklistFilter.isBlocked(s)) continue
+            if (com.concept.music.data.recommendation.PersonalRecommendationEngine.isUnplayableCandidate(s)) continue
             if (blockedArtistsLower.isNotEmpty() && s.artist.split("、", "/", "&", ",").any { it.trim().lowercase() in blockedArtistsLower }) continue
             if (seenPersonalFmHashes.contains(key)) continue
             if (rejectRecentSeeds && s.allLowercaseHashes().any { it in exactSeedHashes }) continue
@@ -583,8 +613,12 @@ internal suspend fun MusicApiRepository.personalFmImpl(
     }
 
     val diversified = diversifyArtistOrder(collected.take(size))
-    val enriched = runCatching { enrichSongsPrivilegeLite(diversified) }.getOrDefault(diversified)
-    val finalClean = LocalBlacklistFilter.filterSongs(enriched).ifEmpty { enriched }
+    val enriched = suspendRunCatching { enrichSongsPrivilegeLite(diversified) }.getOrDefault(diversified)
+    val finalClean = LocalBlacklistFilter.filterSongs(enriched)
+        .filterNot { com.concept.music.data.recommendation.PersonalRecommendationEngine.isUnplayableCandidate(it) }
+    if (!isAccountContextUnchanged(initialCtx, initialUserId)) {
+        return@coroutineScope emptyList()
+    }
     for (s in finalClean) {
         val key = s.hash.ifBlank { s.id }.lowercase()
         if (key.isNotBlank()) seenPersonalFmHashes.add(key)
@@ -611,50 +645,77 @@ internal suspend fun MusicApiRepository.guessYouLikeImpl(
     val seedHashes = effectiveSeeds.flatMap { it.allLowercaseHashes() }.toHashSet()
     val results = mutableListOf<Song>()
 
+    val safeBatch = batchIndex and Int.MAX_VALUE
     if (noveltyMode) {
-        val tags = listOf("KOREA", "EUROPE_AMERICA", "JAPAN", "CANTONESE", "TODAY")
-        val chosenTag = tags[batchIndex % tags.size]
+        val tags = listOf("JPKR", "WESTERN", "CANTON", "CHINESE")
+        val chosenTag = tags[safeBatch % tags.size]
         val freshExpressDef = async {
-            runCatching {
-                newSongExpress(chosenTag, size = minSize + 8, page = (batchIndex % 3) + 1)
+            suspendRunCatching {
+                newSongExpress(chosenTag, size = minSize + 8, page = (safeBatch % 3) + 1)
             }.getOrDefault(emptyList())
         }
         val altFmDef = async {
             val altChannels = listOf("jazz_lofi", "folk", "rnb", "rock")
-            runCatching {
-                fmSongs(altChannels[(batchIndex + 1) % altChannels.size], size = minSize, forceNextBatch = true)
+            suspendRunCatching {
+                fmSongs(altChannels[(safeBatch + 1) % altChannels.size], size = minSize, forceNextBatch = true)
             }.getOrDefault(emptyList())
         }
         results.addAll(altFmDef.await())
         results.addAll(freshExpressDef.await())
     } else {
-        val userArtists = effectiveSeeds
+        val artistIdByLower = LinkedHashMap<String, Pair<String, String>>()
+        effectiveSeeds
             .filterNot { LocalBlacklistFilter.isBlocked(it) }
-            .flatMap { s ->
-                s.artist.split("、", "/", "&", ",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() && it != "未知歌手" && it != "群星" }
-                    .map { name -> name to s.artistId }
+            .forEach { s ->
+                val splitNames = com.concept.music.data.recommendation.PersonalTasteProfileRepository
+                    .splitNormalizedArtists(s.artist)
+                val primaryId = s.artistId.trim()
+                    .takeIf { it.isNotBlank() && it != "0" && !it.contains(",") }
+                    .orEmpty()
+                splitNames.forEachIndexed { idx, name ->
+                    val lower = name.lowercase()
+                    val resolvedId = if (idx == 0) primaryId else ""
+                    val prev = artistIdByLower[lower]
+                    if (prev == null || (prev.second.isEmpty() && resolvedId.isNotEmpty())) {
+                        artistIdByLower[lower] = name to resolvedId
+                    }
+                }
             }
-            .distinctBy { it.first.lowercase() }
+        val userArtists = artistIdByLower.values.toList()
 
         if (userArtists.isNotEmpty()) {
             val chosenArtists = (0 until 3.coerceAtMost(userArtists.size)).map { idx ->
-                userArtists[(batchIndex * 3 + idx) % userArtists.size]
+                userArtists[(safeBatch * 3 + idx) % userArtists.size]
             }
             // 选择第 2~4 页深层好歌或最新作品，避免只推最常听的 Top 3 老歌
-            val deepPage = ((batchIndex % 3) + 2)
+            val deepPage = ((safeBatch % 3) + 2)
             val artistDefs = chosenArtists.map { (artistName, artistId) ->
                 async {
                     val byId = if (artistId.isNotBlank() && artistId != "0") {
-                        runCatching {
-                            artistSongs(artistId, sort = if (batchIndex % 2 == 0) "new" else "hot", page = deepPage, pageSize = 15)
+                        suspendRunCatching {
+                            artistSongs(artistId, sort = if (safeBatch % 2 == 0) "new" else "hot", page = deepPage, pageSize = 15)
                         }.getOrDefault(emptyList()).ifEmpty {
-                            runCatching { artistSongs(artistId, sort = "new", page = 1, pageSize = 15) }.getOrDefault(emptyList())
+                            suspendRunCatching { artistSongs(artistId, sort = "new", page = 1, pageSize = 15) }.getOrDefault(emptyList())
                         }
                     } else emptyList()
-                    if (byId.isNotEmpty()) byId
-                    else runCatching { searchSongs(artistName, page = deepPage, pageSize = 15).songs }.getOrDefault(emptyList())
+                    if (byId.isNotEmpty()) {
+                        byId
+                    } else {
+                        val searched = suspendRunCatching { searchSongs(artistName, page = deepPage, pageSize = 15).songs }.getOrDefault(emptyList())
+                        val nameLower = artistName.lowercase()
+                        val exact = searched.filter { song ->
+                            com.concept.music.data.recommendation.PersonalTasteProfileRepository
+                                .splitNormalizedArtistsLower(song.artist)
+                                .any { it == nameLower }
+                        }
+                        exact.ifEmpty {
+                            searched.filter { song ->
+                                com.concept.music.data.recommendation.PersonalTasteProfileRepository
+                                    .splitNormalizedArtistsLower(song.artist)
+                                    .any { it.contains(nameLower) || nameLower.contains(it) }
+                            }
+                        }
+                    }
                 }
             }
             val lists = artistDefs.map { it.await() }
@@ -672,14 +733,25 @@ internal suspend fun MusicApiRepository.guessYouLikeImpl(
         k.isNotBlank() &&
             !seenPersonalFmHashes.contains(k) &&
             !LocalBlacklistFilter.isBlocked(s) &&
+            !com.concept.music.data.recommendation.PersonalRecommendationEngine.isUnplayableCandidate(s) &&
             s.allLowercaseHashes().none { it in seedHashes }
     }.distinctBy { it.hash.ifBlank { it.id }.lowercase() }
 
     if (filtered.size >= minSize) return@coroutineScope filtered
 
-    val fallbackNew = runCatching {
-        newSongExpress("TODAY", size = minSize + 10, page = (batchIndex % 3) + 1)
-    }.getOrDefault(emptyList()).filterNot { LocalBlacklistFilter.isBlocked(it) }
+    val fallbackTag = if (noveltyMode) {
+        val tags = listOf("WESTERN", "JPKR", "CANTON", "CHINESE")
+        tags[safeBatch % tags.size]
+    } else {
+        "CHINESE"
+    }
+    val fallbackNew = suspendRunCatching {
+        newSongExpress(fallbackTag, size = minSize + 10, page = (safeBatch % 3) + 1)
+    }.getOrDefault(emptyList())
+        .filterNot {
+            LocalBlacklistFilter.isBlocked(it) ||
+                com.concept.music.data.recommendation.PersonalRecommendationEngine.isUnplayableCandidate(it)
+        }
     (filtered + fallbackNew).distinctBy { it.hash.ifBlank { it.id }.lowercase() }
 }
 
@@ -712,7 +784,7 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
 
     val rcmdDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/v1/rcmd_list",
                 method = "POST",
@@ -731,14 +803,15 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
                 ),
                 headers = mapOf("x-router" to "fm.service.kugou.com"),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             parseFmChannelsFromResponse(response.data, defaultCategory = "热门推荐")
         }.getOrNull().orEmpty()
     }
 
     val classDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/v1/class_fm_song",
                 method = "POST",
@@ -756,14 +829,15 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
                 ),
                 headers = mapOf("x-router" to "fm.service.kugou.com"),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             ).requireSuccess()
             parseFmChannelsFromResponse(response.data, defaultCategory = "曲风流派")
         }.getOrNull().orEmpty()
     }
 
     val timeDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/v1/time_fm_info",
                 method = "GET",
@@ -820,7 +894,7 @@ internal suspend fun MusicApiRepository.fmChannelsImpl(): List<FmChannel> = coro
         } else {
             fallbackBudget++
             async {
-                val fallbackCover = runCatching {
+                val fallbackCover = suspendRunCatching {
                     fmChannelInitialSongsMap[fm.id]?.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
                         ?: searchPlaylists(fm.name, page = 1, pageSize = 2)
                             .firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
@@ -1034,7 +1108,7 @@ private suspend fun MusicApiRepository.fetchOfficialFmOffsetBatch(
     session: KugouSession?,
     mid: String,
     uidNum: Long
-): List<Song> = runCatching {
+): List<Song> = suspendRunCatching {
     val fmDataArr = JsonArray().apply {
         add(JsonObject().apply {
             addProperty("fmid", fmid)
@@ -1065,7 +1139,8 @@ private suspend fun MusicApiRepository.fetchOfficialFmOffsetBatch(
             "Content-Type" to "application/json"
         ),
         sign = true,
-        includeDefaultParams = true
+        includeDefaultParams = true,
+        idempotent = true
     ).requireSuccess()
     val songs = mutableListOf<Song>()
     val dataArr = response.data.arr("data") ?: response.body.arr("data")
@@ -1081,7 +1156,7 @@ private suspend fun MusicApiRepository.fetchEverydayStyleRecommendSongs(
     session: KugouSession?
 ): List<Song> {
     if (styleTagId.isBlank()) return emptyList()
-    return runCatching {
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/everydayrec.service/everyday_style_recommend",
             method = "POST",
@@ -1089,7 +1164,8 @@ private suspend fun MusicApiRepository.fetchEverydayStyleRecommendSongs(
             query = mapOf("tagids" to styleTagId),
             body = JsonObject(),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
         parseSongs(response.data)
     }.getOrDefault(emptyList())
@@ -1105,7 +1181,7 @@ private suspend fun MusicApiRepository.fetchOfficialCategoryPlaylistSongs(
     clientTime: Long
 ): List<Song> {
     if (categoryId <= 0) return emptyList()
-    return runCatching {
+    return suspendRunCatching {
         val specialRecommend = JsonObject().apply {
             addProperty("withtag", 1)
             addProperty("withsong", 1)
@@ -1139,7 +1215,8 @@ private suspend fun MusicApiRepository.fetchOfficialCategoryPlaylistSongs(
             body = body,
             headers = mapOf("x-router" to "specialrec.service.kugou.com"),
             sign = true,
-            includeDefaultParams = true
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
         val specialList = response.data.obj("data")?.objects("special_list")
             ?.ifEmpty { response.data.objects("special_list") }
@@ -1365,10 +1442,11 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
         var attempt = 0
         val maxAttempts = minOf(4, keywordRotations.size + 1)
         while (collected.size < size && attempt < maxAttempts) {
+            currentCoroutineContext().ensureActive()
             val kwIndex = (batchIndex + attempt) % keywordRotations.size
             val currentKeyword = keywordRotations[kwIndex]
             val currentPage = (((batchIndex + attempt) / keywordRotations.size) % 6) + 1
-            val searched = runCatching {
+            val searched = suspendRunCatching {
                 searchSongs(currentKeyword, page = currentPage, pageSize = 30).songs
             }.getOrDefault(emptyList())
             collectSongs(searched)
@@ -1385,7 +1463,7 @@ internal suspend fun MusicApiRepository.fmSongsImpl(
     }
 
     val rawFinal = diversifyArtistOrder(collected.take(size))
-    val finalSongs = runCatching { enrichSongsPrivilegeLite(rawFinal) }.getOrDefault(rawFinal)
+    val finalSongs = suspendRunCatching { enrichSongsPrivilegeLite(rawFinal) }.getOrDefault(rawFinal)
     // 必须同时写入提权前 (rawFinal) 与提权后 (finalSongs) 的全维度指纹，彻底根治 hash 升级失配漏洞
     for (s in rawFinal) {
         s.fmDeduplicationKeys().forEach { seenSet.add(it) }

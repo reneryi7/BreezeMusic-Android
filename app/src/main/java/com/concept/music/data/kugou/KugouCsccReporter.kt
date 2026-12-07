@@ -57,6 +57,7 @@ object KugouCsccReporter {
     private val scope = CoroutineScope(serialDispatcher + SupervisorJob())
 
     private data class CsccSession(
+        val userId: String,
         val cookie: String,
         val clientTime: Long,
         val serverStr: String,
@@ -78,6 +79,15 @@ object KugouCsccReporter {
     internal var eventObserverForTest: ((eventType: String, song: Song, durationMs: Long, state: String) -> Unit)? = null
 
     /**
+     * 切换账号或退出登录时立即清空缓存 CSCC 会话，杜绝跨账号会话复写或误记时长。
+     */
+    fun onAccountChanged() {
+        cachedSession = null
+        currentPlayingSongId = null
+        songStartTimeMs = 0L
+    }
+
+    /**
      * 歌曲开始播放时上报 start 事件
      */
     fun onSongStart(song: Song) {
@@ -87,12 +97,20 @@ object KugouCsccReporter {
         eventObserverForTest?.invoke("start", song, 0L, "开始播放")
         if (eventObserverForTest != null) return
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) return
+        val lockedContext = runCatching { VipManager.accounts.context() }.getOrNull() ?: return
 
         scope.launch {
+            if (!VipManager.accounts.isCurrent(lockedContext)) return@launch
             val mixSongId = resolveMixSongId(song)
-            if (mixSongId > 0L) {
-                runCatching {
-                    sendEvent(mixSongId = mixSongId, isStart = true, durationMs = 0L, state = "开始播放")
+            if (mixSongId > 0L && VipManager.accounts.isCurrent(lockedContext)) {
+                suspendRunCatching {
+                    sendEvent(
+                        accountContext = lockedContext,
+                        mixSongId = mixSongId,
+                        isStart = true,
+                        durationMs = 0L,
+                        state = "开始播放"
+                    )
                 }.onFailure {
                     if (BuildConfig.DEBUG) Log.w(TAG, "CSCC start 上报失败")
                 }
@@ -125,18 +143,21 @@ object KugouCsccReporter {
         eventObserverForTest?.invoke("end", song, actualPlayedMs, state)
         if (eventObserverForTest != null) return
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) return
+        val lockedContext = runCatching { VipManager.accounts.context() }.getOrNull() ?: return
 
         scope.launch {
+            if (!VipManager.accounts.isCurrent(lockedContext)) return@launch
             val mixSongId = resolveMixSongId(song)
-            if (mixSongId > 0L) {
-                runCatching {
+            if (mixSongId > 0L && VipManager.accounts.isCurrent(lockedContext)) {
+                suspendRunCatching {
                     val settled = sendEvent(
+                        accountContext = lockedContext,
                         mixSongId = mixSongId,
                         isStart = false,
                         durationMs = actualPlayedMs,
                         state = state
                     )
-                    if (settled) {
+                    if (settled && VipManager.accounts.isCurrent(lockedContext)) {
                         if (BuildConfig.DEBUG) {
                             Log.d(TAG, "CSCC end 上报成功: 时长=${actualPlayedMs / 1000}秒, state=$state")
                         }
@@ -166,7 +187,7 @@ object KugouCsccReporter {
             HEX_HASH_REGEX.matches(cleanHash) &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)
         ) {
-            return@withContext runCatching {
+            return@withContext suspendRunCatching {
                 val url = "https://m.kugou.com/app/i/getSongInfo.php".toHttpUrl().newBuilder()
                     .addQueryParameter("cmd", "playInfo")
                     .addQueryParameter("hash", cleanHash)
@@ -174,19 +195,33 @@ object KugouCsccReporter {
                 val req = Request.Builder().url(url).build()
                 client.newCall(req).execute().use { resp ->
                     val bodyStr = SecurityGuards.readBoundedUtf8(resp.body, MAX_CSCC_RESPONSE_BYTES)
-                    val json = JsonParser.parseString(bodyStr).asJsonObject
-                    json.get("audio_id")?.asLong ?: json.get("songid")?.asLong ?: 0L
+                    val json = runCatching { JsonParser.parseString(bodyStr) }.getOrNull().asSafeJsonObject()
+                    json?.longVal("album_audio_id")
+                        ?: json?.longVal("mixsongid")
+                        ?: json?.longVal("audio_id")
+                        ?: json?.longVal("songid")
+                        ?: 0L
                 }
             }.getOrDefault(0L)
         }
         0L
     }
 
-    private suspend fun getOrCreateSession(device: DeviceIdentity): CsccSession = withContext(serialDispatcher) {
+    private suspend fun getOrCreateSession(
+        device: DeviceIdentity,
+        accountContext: AccountContext
+    ): CsccSession = withContext(serialDispatcher) {
+        if (!VipManager.accounts.isCurrent(accountContext)) {
+            throw CancellationException("账号已切换")
+        }
+        val expectedUid = accountContext.session.userId
         val now = System.currentTimeMillis()
         val session = cachedSession
-        if (session != null && session.expireTime > now) {
+        if (session != null && session.userId == expectedUid && session.expireTime > now) {
             return@withContext session
+        }
+        if (session != null && session.userId != expectedUid) {
+            cachedSession = null
         }
 
         // 1. POST /v3/qrydid（使用结构化 JsonObject 序列化防注入）
@@ -215,8 +250,8 @@ object KugouCsccReporter {
 
         val deviceId = client.newCall(qryReq).execute().use { resp ->
             val bodyStr = SecurityGuards.readBoundedUtf8(resp.body, MAX_CSCC_RESPONSE_BYTES)
-            val json = JsonParser.parseString(bodyStr).asJsonObject
-            json.getAsJsonObject("data")?.get("deviceid")?.asString
+            val json = runCatching { JsonParser.parseString(bodyStr) }.getOrNull().asSafeJsonObject()
+            json?.obj("data")?.text("deviceid")?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("CSCC 未返回有效 deviceid")
         }
 
@@ -238,23 +273,37 @@ object KugouCsccReporter {
         val genReq = Request.Builder().url(genUrl).build()
         val newSession = client.newCall(genReq).execute().use { resp ->
             val bodyStr = SecurityGuards.readBoundedUtf8(resp.body, MAX_CSCC_RESPONSE_BYTES)
-            val json = JsonParser.parseString(bodyStr).asJsonObject
-            val encDataB64 = json.get("data")?.asString ?: throw IllegalStateException("CSCC gen 响应数据无效")
+            val json = runCatching { JsonParser.parseString(bodyStr) }.getOrNull().asSafeJsonObject()
+            val encDataB64 = json?.text("data")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("CSCC gen 响应数据无效")
             val encDataBytes = Base64.getDecoder().decode(encDataB64)
             val iv = device.guid.padEnd(16, '0').take(16).toByteArray(Charsets.UTF_8)
             val key = field2.toByteArray(Charsets.UTF_8)
             val decBytes = aesCbcDecrypt(encDataBytes, key, iv)
-            val decJson = JsonParser.parseString(String(decBytes, Charsets.UTF_8)).asJsonObject
+            val decJson = runCatching { JsonParser.parseString(String(decBytes, Charsets.UTF_8)) }
+                .getOrNull().asSafeJsonObject()
+                ?: throw IllegalStateException("CSCC gen 解密响应非有效 JSON 对象")
+
+            val cookie = decJson.text("cookie")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("CSCC gen 缺少 cookie")
+            val clientTime = decJson.longVal("clienttime")
+                ?: throw IllegalStateException("CSCC gen 缺少 clienttime")
+            val serverStr = decJson.text("serverstr")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("CSCC gen 缺少 serverstr")
 
             CsccSession(
-                cookie = decJson.get("cookie").asString,
-                clientTime = decJson.get("clienttime").asLong,
-                serverStr = decJson.get("serverstr").asString,
+                userId = expectedUid,
+                cookie = cookie,
+                clientTime = clientTime,
+                serverStr = serverStr,
                 field2 = field2,
                 expireTime = now + 25 * 60 * 1000L
             )
         }
 
+        if (!VipManager.accounts.isCurrent(accountContext)) {
+            throw CancellationException("账号已切换")
+        }
         cachedSession = newSession
         newSession
     }
@@ -267,16 +316,19 @@ object KugouCsccReporter {
     }
 
     private suspend fun postPacketWithRetry(
+        accountContext: AccountContext,
         device: DeviceIdentity,
         userId: String,
         businessId: Int,
         fieldsBuilder: (nowMs: Long, nowSec: Long) -> String
     ): Boolean {
+        if (!VipManager.accounts.isCurrent(accountContext)) return false
         val elapsedSinceLast = System.currentTimeMillis() - lastPostWallMs
         if (elapsedSinceLast in 0L..349L) {
             delay(350L - elapsedSinceLast)
         }
-        val session1 = getOrCreateSession(device)
+        if (!VipManager.accounts.isCurrent(accountContext)) return false
+        val session1 = getOrCreateSession(device, accountContext)
         val sec1 = nextPacketEpochSec()
         val ms1 = sec1 * 1000L + (System.currentTimeMillis() % 1000L)
         lastPostWallMs = System.currentTimeMillis()
@@ -286,7 +338,8 @@ object KugouCsccReporter {
         // 会话过期或被拒绝时自动清理缓存会话并重试一次
         cachedSession = null
         delay(450L)
-        val session2 = getOrCreateSession(device)
+        if (!VipManager.accounts.isCurrent(accountContext)) return false
+        val session2 = getOrCreateSession(device, accountContext)
         val sec2 = nextPacketEpochSec()
         val ms2 = sec2 * 1000L + (System.currentTimeMillis() % 1000L)
         lastPostWallMs = System.currentTimeMillis()
@@ -294,6 +347,7 @@ object KugouCsccReporter {
     }
 
     private suspend fun sendEvent(
+        accountContext: AccountContext,
         mixSongId: Long,
         isStart: Boolean,
         durationMs: Long,
@@ -302,29 +356,33 @@ object KugouCsccReporter {
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
             return@withContext false
         }
-        val sessionContext = VipManager.accounts.context() ?: return@withContext false
-        val session = sessionContext.session
+        if (!VipManager.accounts.isCurrent(accountContext)) {
+            return@withContext false
+        }
+        val session = accountContext.session
         val device = VipManager.device()
         val userId = session.userId
         val durationSec = (durationMs / 1000L).coerceAtLeast(10L)
 
         if (isStart) {
-            postPacketWithRetry(device, userId, 10048) { nowMs, _ ->
+            postPacketWithRetry(accountContext, device, userId, 10048) { nowMs, _ ->
                 "type_id=20431&action=play&fo3=3878,4320,4326,5747,5749,7229,7289,7863&spt=0&sty=手动&mixsongid=$mixSongId&source=46&ivar1=1&fo=/专辑播放页&mid=${device.mid}&uuid=${device.guid}&ss1=1&ss2=1&ss3=${md5(UUID.randomUUID().toString())}&sys=14&mod=${device.dev}&channelid=18&ip=0.0.0.0&net=1&ver=$CSCC_VERSION&gitversion=7aa8a76&time=$nowMs&userid=$userId"
             }
         } else {
             // 1. 核心播放结算事件 (10048 / type_id=4)，酷狗云端仅对 state=完整播放 累加 d_sec
-            val settled10048 = postPacketWithRetry(device, userId, 10048) { nowMs, _ ->
+            val settled10048 = postPacketWithRetry(accountContext, device, userId, 10048) { nowMs, _ ->
                 "type_id=4&action=play&fo3=3878,4320,4326,5747,5749,7229,7289,7863&duration=$durationMs&svar3=0&svar2=0&fo=我的音乐/主态/自建歌单/RU&sty=手动&state=完整播放&mixsongid=$mixSongId&source=46&ivar3=0&type=1&fs=1.0&ivar1=1&mid=${device.mid}&uuid=${device.guid}&ss1=1&ss2=1&sys=14&mod=${device.dev}&channelid=18&ip=0.0.0.0&net=1&ver=$CSCC_VERSION&gitversion=7aa8a76&time=$nowMs&userid=$userId&ss3=${md5(UUID.randomUUID().toString())}"
             }
 
             // 2. 对齐 KuGouMusicApi (user_listen_report.js)：上报 30025 单曲听歌明细与 12904 听歌时长心跳
             val detailState = if (state == "完整播放") "播放完成" else "切换歌曲"
-            runCatching {
-                postPacketWithRetry(device, userId, 30025) { nowMs, _ ->
+            suspendRunCatching {
+                if (!VipManager.accounts.isCurrent(accountContext)) return@suspendRunCatching
+                postPacketWithRetry(accountContext, device, userId, 30025) { nowMs, _ ->
                     "type_id=30025&time=$nowMs&mid=${device.mid}&uuid=${device.guid}&Check=0&net=1&ver=$CSCC_VERSION&channelid=18&mod=${device.dev}&sys=14&userid=$userId&gitversion=8767fd9&ip=0.0.0.0&action=play&ivar1=1&ivar3=0&svar1=音频&svar2=0&svar3=0&svar6=正式播放&svar8=-1&svar9=否&svar10=未知&svar12=否&svar16=默认音质&svar20=音乐&svar21=否&svar22=无&svar24=2&svar28=-999&svar34=手动切歌&svar38=原始&svar39=关&svar40=0&svar41=主包&svar42=1&svar43=0&svar44=1&svar47=无效果&svar60=普通歌曲&svar61=关闭&svar66=0&svar81=否&svar86=0&svar93=0&svar102=${nowMs - durationMs}&svar103=$nowMs&svar106=1&svar128=否&svar133=已登录&svar138=长按&bvar1=$durationSec&bvar2=1&bvar5=$durationSec&bvar9=$durationSec&duration=$durationMs&mxid=$mixSongId&source=2&sty=手动&state=$detailState&play_Check=1&fo=搜索/搜索结果页&fo3=3149,3366,4455,6377&fs=1.0&ss1=1&ss2=1&ss3=${md5(UUID.randomUUID().toString())}"
                 }
-                postPacketWithRetry(device, userId, 12904) { nowMs, nowSec ->
+                if (!VipManager.accounts.isCurrent(accountContext)) return@suspendRunCatching
+                postPacketWithRetry(accountContext, device, userId, 12904) { nowMs, nowSec ->
                     "type_id=12904&time=$nowMs&mid=${device.mid}&uuid=${device.guid}&Check=0&net=1&ver=$CSCC_VERSION&channelid=18&mod=${device.dev}&sys=14&userid=$userId&gitversion=8767fd9&ip=0.0.0.0&ivar1=$durationSec&ivar2=1&ivar4=0&ivar5=${nowSec - durationSec}&ivar6=$nowSec&ivar7=$durationSec&ivar9=1&svar1=音频&svar3=音乐&svar4=概念版&svar5=手动播放&svar7=否&svar8=前台&svar9=主应用&svar10=扬声器&svar14=否&svar19=未知&mxid=$mixSongId&source=2&fo=搜索/搜索结果页&fo3=3149,3366,4455,6377&ss1=1&ss2=1&ss3=${md5(UUID.randomUUID().toString())}"
                 }
             }
@@ -378,12 +436,14 @@ object KugouCsccReporter {
 
         return client.newCall(postReq).execute().use { resp ->
             val bodyStr = SecurityGuards.readBoundedUtf8(resp.body, MAX_CSCC_RESPONSE_BYTES)
-            val ok = runCatching {
-                val obj = JsonParser.parseString(bodyStr).asJsonObject
-                val status = obj.get("status")?.asInt ?: if (resp.isSuccessful) 1 else 0
-                val errcode = obj.get("errcode")?.asInt ?: 0
+            val obj = runCatching { JsonParser.parseString(bodyStr) }.getOrNull().asSafeJsonObject()
+            val ok = if (obj != null) {
+                val status = obj.number("status") ?: if (resp.isSuccessful) 1 else 0
+                val errcode = obj.number("errcode") ?: 0
                 status == 1 && errcode == 0
-            }.getOrDefault(resp.isSuccessful)
+            } else {
+                resp.isSuccessful
+            }
             if (BuildConfig.DEBUG) {
                 Log.d(TAG, "CSCC businessId=$businessId 响应码: ${resp.code}, ok=$ok")
             }

@@ -13,7 +13,7 @@ internal suspend fun MusicApiRepository.resolveCommentMixSongIdImpl(song: Song):
     var mixSongId = song.albumAudioId.takeIf { it > 0 } ?: song.audioId.takeIf { it > 0 } ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L } ?: 0L
     val cleanHash = song.hash.trim().lowercase()
     if (mixSongId <= 0 && cleanHash.isNotBlank()) {
-        runCatching {
+        suspendRunCatching {
             val infoResp = transport.callAdvanced(
                 path = "/app/i/getSongInfo.php",
                 host = "https://m.kugou.com",
@@ -21,11 +21,11 @@ internal suspend fun MusicApiRepository.resolveCommentMixSongIdImpl(song: Song):
                 sign = false,
                 includeDefaultParams = false
             )
-            val resolvedMixId = infoResp.data.number("album_audio_id")?.toLong()
-                ?: infoResp.data.number("mixsongid")?.toLong()
-                ?: infoResp.data.number("audio_id")?.toLong()
-                ?: infoResp.data.number("songid")?.toLong() ?: 0L
-            if (resolvedMixId > 0) mixSongId = resolvedMixId
+            val resolvedMixId = infoResp.data.longVal("album_audio_id")
+                ?: infoResp.data.longVal("mixsongid")
+                ?: infoResp.data.longVal("audio_id")
+                ?: infoResp.data.longVal("songid") ?: 0L
+            if (resolvedMixId > 0L) mixSongId = resolvedMixId
         }
     }
     return mixSongId
@@ -37,11 +37,11 @@ internal suspend fun MusicApiRepository.resolveCommentMixSongIdImpl(song: Song):
  */
 
 internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, resolvedMixId: Long = 0L): Int = coroutineScope {
-    val cacheKey = "${song.id}_${song.hash}".lowercase()
+    val cacheKey = songCommentCountKey(song)
     val mixSongId = resolvedMixId.takeIf { it > 0L } ?: resolveCommentMixSongId(song)
     val cleanHash = song.hash.trim().lowercase()
 
-    val countFromApi = runCatching {
+    val countFromApi = suspendRunCatching {
         val response = transport.call(
             path = "/mcomment/v1/cmt_count",
             method = "GET",
@@ -68,22 +68,21 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, re
     }.getOrDefault(0)
 
     if (countFromApi > 0) {
-        songCommentCountCache[cacheKey] = countFromApi
-        return@coroutineScope countFromApi
+        return@coroutineScope recordSongCommentCount(cacheKey, countFromApi)
     }
-    songCommentCountCache[cacheKey] ?: 0
+    getSongCommentCount(song)
 }
 
 internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: String = "hot", page: Int = 1, pageSize: Int = 30): List<SongComment> = coroutineScope {
-    val songCacheKey = "${song.id}_${song.hash}".lowercase()
+    val songCacheKey = songCommentCountKey(song)
     if (page == 1) {
-        // 切换歌曲或重新拉取第一页时必须立即重置上一首歌的评论计数缓存，杜绝评论数卡死不刷新
-        lastSongCommentCount = songCommentCountCache[songCacheKey] ?: 0
+        // 切换歌曲或重新拉取第一页时仅将活跃统计键切换为当前曲目，隔离不同曲目并发拉取避免跨歌串值
+        markActiveCommentSong(songCacheKey)
     }
     val mixSongId = resolveCommentMixSongId(song)
     val cleanHash = song.hash.trim().lowercase()
     if (mixSongId <= 0 && cleanHash.isBlank()) {
-        lastSongCommentCount = 0
+        recordSongCommentCount(songCacheKey, 0, resetIfZero = true)
         return@coroutineScope emptyList()
     }
     val extData = cleanHash.ifBlank { "0" }
@@ -112,7 +111,7 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
     }
 
     val classifyCommentsDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/cmt_classify_list",
                 method = "POST",
@@ -126,19 +125,19 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
                     "code" to "fc4be23b4e972707f36b8a828a93ba8a",
                     "sort_method" to (if (isHotTab) "1" else "2"),
                     "type" to (if (isHotTab) "1" else "2")
-                )
+                ),
+                idempotent = true
             )
             val parsedCount = extractTotalCount(response.data)
             if (parsedCount > 0) {
-                lastSongCommentCount = maxOf(lastSongCommentCount, parsedCount)
-                songCommentCountCache[songCacheKey] = lastSongCommentCount
+                recordSongCommentCount(songCacheKey, parsedCount)
             }
             parseCommentList(response.data, preferHotList = isHotTab, page = page)
         }.getOrDefault(emptyList())
     }
 
     val cmtListDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/cmtlist",
                 method = "POST",
@@ -153,12 +152,12 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
                     "show_hotword_list" to "1",
                     "extdata" to extData,
                     "code" to "fc4be23b4e972707f36b8a828a93ba8a"
-                )
+                ),
+                idempotent = true
             )
             val parsedCount = extractTotalCount(response.data)
             if (parsedCount > 0) {
-                lastSongCommentCount = maxOf(lastSongCommentCount, parsedCount)
-                songCommentCountCache[songCacheKey] = lastSongCommentCount
+                recordSongCommentCount(songCacheKey, parsedCount)
             }
             parseCommentList(response.data, preferHotList = isHotTab, page = page)
         }.getOrDefault(emptyList())
@@ -166,8 +165,7 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
 
     val explicitCount = countDef.await()
     if (explicitCount > 0) {
-        lastSongCommentCount = maxOf(lastSongCommentCount, explicitCount)
-        songCommentCountCache[songCacheKey] = lastSongCommentCount
+        recordSongCommentCount(songCacheKey, explicitCount)
     }
     val classifyList = classifyCommentsDef.await()
     val fallbackList = cmtListDef.await()
@@ -212,9 +210,8 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
             )
     }
 
-    if (lastSongCommentCount <= 0 && mergedRaw.isNotEmpty()) {
-        lastSongCommentCount = mergedRaw.size
-        songCommentCountCache[songCacheKey] = lastSongCommentCount
+    if (getSongCommentCount(song) <= 0 && mergedRaw.isNotEmpty()) {
+        recordSongCommentCount(songCacheKey, mergedRaw.size)
     }
 
     if (mixSongId > 0L) {
@@ -257,7 +254,7 @@ internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: Strin
     val repliesByParentId = coroutineScope {
         candidatesForReplyFetch.map { parentCmt ->
             async {
-                val fetchedReplies = runCatching {
+                val fetchedReplies = suspendRunCatching {
                     songCommentRepliesImpl(
                         song = song,
                         commentId = parentCmt.id,
@@ -339,23 +336,25 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
 
     // 1. 主通道与全量通道并发：预览模式单通道优先避免风暴，完整展开模式并发拉取压缩 RTT
     if (fastPreviewOnly) {
-        val hotReplyListPrimary = runCatching {
+        val hotReplyListPrimary = suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/hot_replylist",
                 method = "POST",
                 session = session,
-                query = buildFloorQuery(effectiveChildrenId)
+                query = buildFloorQuery(effectiveChildrenId),
+                idempotent = true
             )
             parseReplyItems(response.data, parentCommentId = commentId)
         }.getOrDefault(emptyList())
         mergeInto(hotReplyListPrimary)
         if (collected.isEmpty()) {
-            val v1Replies = runCatching {
+            val v1Replies = suspendRunCatching {
                 val response = transport.call(
                     path = "/mcomment/v1/replylist",
                     method = "POST",
                     session = session,
-                    query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
+                    query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6"),
+                    idempotent = true
                 )
                 parseReplyItems(response.data, parentCommentId = commentId)
             }.getOrDefault(emptyList())
@@ -365,23 +364,25 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
     }
 
     val hotReplyDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/hot_replylist",
                 method = "POST",
                 session = session,
-                query = buildFloorQuery(effectiveChildrenId)
+                query = buildFloorQuery(effectiveChildrenId),
+                idempotent = true
             )
             parseReplyItems(response.data, parentCommentId = commentId)
         }.getOrDefault(emptyList())
     }
     val v1RepliesDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/replylist",
                 method = "POST",
                 session = session,
-                query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6")
+                query = buildFloorQuery(effectiveChildrenId) + mapOf("ver" to "6"),
+                idempotent = true
             )
             parseReplyItems(response.data, parentCommentId = commentId)
         }.getOrDefault(emptyList())
@@ -390,12 +391,13 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
     mergeInto(v1RepliesDef.await())
 
     if (collected.isEmpty() && mixSongId > 0L && effectiveChildrenId != mixSongId.toString()) {
-        val fallbackByMixId = runCatching {
+        val fallbackByMixId = suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/hot_replylist",
                 method = "POST",
                 session = session,
-                query = buildFloorQuery(mixSongId.toString())
+                query = buildFloorQuery(mixSongId.toString()),
+                idempotent = true
             )
             parseReplyItems(response.data, parentCommentId = commentId)
         }.getOrDefault(emptyList())
@@ -404,18 +406,19 @@ internal suspend fun MusicApiRepository.songCommentRepliesImpl(
 
     if (collected.size < pageSize / 2) {
         val serviceHotDef = async {
-            runCatching {
+            suspendRunCatching {
                 val response = transport.call(
                     path = "/m.comment.service/v1/hot_replylist",
                     method = "POST",
                     session = session,
-                    query = buildFloorQuery(effectiveChildrenId)
+                    query = buildFloorQuery(effectiveChildrenId),
+                    idempotent = true
                 )
                 parseReplyItems(response.data, parentCommentId = commentId)
             }.getOrDefault(emptyList())
         }
         val v2RepliesDef = async {
-            runCatching {
+            suspendRunCatching {
                 val response = transport.call(
                     path = "/mcomment/v2/replylist",
                     method = "GET",
@@ -436,7 +439,7 @@ internal suspend fun MusicApiRepository.likeSongCommentImpl(song: Song, commentI
     val session = accounts.context()?.session ?: return false
     if (session.token.isBlank() || commentId.isBlank()) return false
     val mixSongId = song.albumAudioId.takeIf { it > 0 } ?: song.audioId.takeIf { it > 0 } ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L } ?: song.id.toLongOrNull() ?: 0L
-    return runCatching {
+    return suspendRunCatching {
         val response = transport.call(
             path = "/mcomment/v1/cmt_like",
             method = "POST",

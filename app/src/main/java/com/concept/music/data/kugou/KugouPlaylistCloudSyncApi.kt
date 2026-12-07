@@ -9,38 +9,50 @@ import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.StringReader
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private fun parseStrictJsonObject(raw: String): JsonObject? {
+    val trimmed = raw.trim()
+    if (trimmed.length < 2 || !trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+    return runCatching {
+        val reader = JsonReader(StringReader(trimmed)).apply { setStrictness(Strictness.STRICT) }
+        val parsed = JsonParser.parseReader(reader)
+        if (parsed.isJsonObject && reader.peek() == JsonToken.END_DOCUMENT) {
+            parsed.asSafeJsonObject()
+        } else {
+            null
+        }
+    }.getOrNull()
+}
+
 internal fun decodeEncryptedJsonResponse(rawBytes: ByteArray, aesKey: String): JsonObject? {
     if (rawBytes.isEmpty()) return null
     val utf8Text = String(rawBytes, Charsets.UTF_8).trim()
-    // 先尝试按合法明文 JSONObject 解析（避免仅靠首字节 '{'/'[' 误判，消除 ~0.78% 原始 AES 密文首字节碰撞）
-    if (utf8Text.startsWith("{")) {
-        val directObj = runCatching {
-            val parsed = JsonParser.parseString(utf8Text)
-            if (parsed.isJsonObject) parsed.asJsonObject else null
-        }.getOrNull()
-        if (directObj != null) return directObj
-    }
+    // 严格完整 JSON 文档校验替代脆弱的 startsWith("{") 判断，彻底消除 AES 密文首字节 1/256 撞 '{' 误判
+    parseStrictJsonObject(utf8Text)?.let { return it }
     val plain = runCatching { KugouSigner.playlistAesDecrypt(rawBytes, aesKey) }
         .getOrElse {
             runCatching { KugouSigner.playlistAesDecrypt(aesKey, utf8Text) }.getOrDefault(utf8Text)
         }
         .trim()
-    return runCatching {
-        val parsed = JsonParser.parseString(plain)
-        if (parsed.isJsonObject) parsed.asJsonObject else null
-    }.getOrNull()
+    return parseStrictJsonObject(plain)
+        ?: runCatching { JsonParser.parseString(plain) }.getOrNull().asSafeJsonObject()
 }
 
 /**
@@ -91,10 +103,7 @@ internal suspend fun MusicApiRepository.callCloudListEncrypted(
         device = d
     )
     val parsed = decodeEncryptedJsonResponse(rawBytes, aesKey)
-    val errCode = parsed?.number("err_code") ?: parsed?.number("error_code") ?: parsed?.number("errcode")
-    if (errCode == 20010) {
-        throw ApiFailure(20010, parsed?.text("error_msg") ?: "登录已过期")
-    }
+    parsed?.throwIfInvalidSession()
     parsed
 }
 
@@ -137,105 +146,113 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
     onProgress: ((List<Song>) -> Unit)? = null
 ): Pair<Long, List<Song>> {
     if (listId <= 0L) return 0L to emptyList()
-    val session = sessionOverride ?: accounts.context()?.session ?: return 0L to emptyList()
-    if (session.token.isBlank()) return 0L to emptyList()
 
-    val allSongs = mutableListOf<Song>()
-    val seenTrackKeys = HashSet<String>()
-    var resolvedListVer = 0L
-    val pageSize = 300
-    for (page in 1..40) {
-        val body = json(
-            "listid" to listId,
-            "userid" to session.userId,
-            "type" to type,
-            "page" to page,
-            "pagesize" to pageSize,
-            "area_code" to 1,
-            "allplatform" to 1,
-            "show_cover" to 1,
-            "token" to session.token
-        )
-        val resp = suspendRunCatching {
-            transport.callAdvanced(
-                path = "/v4/get_list_all_file_v3",
-                session = session,
-                method = "POST",
-                body = body,
-                headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
-                sign = true,
-                includeDefaultParams = true
+    suspend fun fetchWithSession(session: KugouSession): Pair<Long, List<Song>> {
+        if (session.token.isBlank()) return 0L to emptyList()
+        val allSongs = mutableListOf<Song>()
+        val seenTrackKeys = HashSet<String>()
+        var resolvedListVer = 0L
+        val pageSize = 300
+        for (page in 1..40) {
+            currentCoroutineContext().ensureActive()
+            val body = json(
+                "listid" to listId,
+                "userid" to session.userId,
+                "type" to type,
+                "page" to page,
+                "pagesize" to pageSize,
+                "area_code" to 1,
+                "allplatform" to 1,
+                "show_cover" to 1,
+                "token" to session.token
             )
-        }.getOrNull() ?: break
-        if (!resp.success) break
+            val resp = suspendRunCatching {
+                transport.callAdvanced(
+                    path = "/v4/get_list_all_file_v3",
+                    session = session,
+                    method = "POST",
+                    body = body,
+                    headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
+                    sign = true,
+                    includeDefaultParams = true,
+                    idempotent = true
+                ).throwIfInvalidSession()
+            }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull() ?: break
+            if (!resp.success) break
 
-        val dataObj = resp.data.obj("data") ?: resp.data
-        val ver = dataObj.longVal("list_ver")
-            ?: dataObj.longVal("ver")
-            ?: resp.data.longVal("list_ver")
-            ?: 0L
-        if (ver > resolvedListVer) resolvedListVer = ver
-        val expectedCount = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
-        val arr = dataObj.arr("info")
-            ?: dataObj.arr("list")
-            ?: dataObj.arr("lists")
-            ?: dataObj.arr("songs")
-            ?: resp.data.arr("info")
-            ?: resp.data.arr("list")
-            ?: break
-        if (arr.size() == 0) break
+            val dataObj = resp.data.obj("data") ?: resp.data
+            val ver = dataObj.longVal("list_ver")
+                ?: dataObj.longVal("ver")
+                ?: resp.data.longVal("list_ver")
+                ?: 0L
+            if (ver > resolvedListVer) resolvedListVer = ver
+            val expectedCount = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
+            val arr = dataObj.arr("info")
+                ?: dataObj.arr("list")
+                ?: dataObj.arr("lists")
+                ?: dataObj.arr("songs")
+                ?: resp.data.arr("info")
+                ?: resp.data.arr("list")
+                ?: break
+            if (arr.size() == 0) break
 
-        val rawPageSongs = mutableListOf<Song>()
-        val pageCloudMeta = ArrayList<Triple<Long, Long, Long>>(arr.size())
-        for (el in arr) {
-            if (!el.isJsonObject) continue
-            val obj = el.asJsonObject
-            val fid = obj.longVal("fileid") ?: obj.longVal("file_id") ?: 0L
-            val addSec = normalizePlaylistEpochSec(
-                obj.longVal("addtime") ?: obj.longVal("add_time") ?: obj.longVal("inlist_time") ?: obj.longVal("create_time")
-            )
-            val sortVal = (obj.longVal("sort") ?: obj.longVal("sort_id") ?: obj.longVal("order") ?: 0L).coerceAtLeast(0L)
-            val parsed = parseSong(obj).let { s ->
-                val cleanTitle = stripKnownAudioFileExtension(s.title)
-                s.copy(
-                    title = cleanTitle,
-                    fileId = if (fid > 0L) fid else s.fileId,
-                    addTimeSec = if (addSec > 0L) addSec else s.addTimeSec,
-                    cloudSortOrder = if (sortVal > 0L) sortVal else s.cloudSortOrder
+            val rawPageSongs = mutableListOf<Song>()
+            val pageCloudMeta = ArrayList<Triple<Long, Long, Long>>(arr.size())
+            for (el in arr) {
+                val obj = el.asSafeJsonObject() ?: continue
+                val fid = obj.longVal("fileid") ?: obj.longVal("file_id") ?: 0L
+                val addSec = normalizePlaylistEpochSec(
+                    obj.longVal("addtime") ?: obj.longVal("add_time") ?: obj.longVal("inlist_time") ?: obj.longVal("create_time")
                 )
+                val sortVal = (obj.longVal("sort") ?: obj.longVal("sort_id") ?: obj.longVal("order") ?: 0L).coerceAtLeast(0L)
+                val parsed = parseSong(obj).let { s ->
+                    val cleanTitle = stripKnownAudioFileExtension(s.title)
+                    s.copy(
+                        title = cleanTitle,
+                        fileId = if (fid > 0L) fid else s.fileId,
+                        addTimeSec = if (addSec > 0L) addSec else s.addTimeSec,
+                        cloudSortOrder = if (sortVal > 0L) sortVal else s.cloudSortOrder
+                    )
+                }
+                if (parsed.title.isNotBlank() || parsed.hash.isNotBlank()) {
+                    rawPageSongs.add(parsed)
+                    pageCloudMeta.add(Triple(parsed.fileId, parsed.addTimeSec, parsed.cloudSortOrder))
+                }
             }
-            if (parsed.title.isNotBlank() || parsed.hash.isNotBlank()) {
-                rawPageSongs.add(parsed)
-                pageCloudMeta.add(Triple(parsed.fileId, parsed.addTimeSec, parsed.cloudSortOrder))
+            if (rawPageSongs.isEmpty()) break
+            val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
+            var addedInPage = 0
+            enriched.forEachIndexed { idx, s ->
+                val meta = pageCloudMeta.getOrNull(idx)
+                val origFid = meta?.first ?: s.fileId
+                val origAddSec = meta?.second ?: s.addTimeSec
+                val origSort = meta?.third ?: s.cloudSortOrder
+                val restored = s.copy(
+                    title = stripKnownAudioFileExtension(s.title),
+                    fileId = if (origFid > 0L) origFid else s.fileId,
+                    addTimeSec = if (origAddSec > 0L) origAddSec else s.addTimeSec,
+                    cloudSortOrder = if (origSort > 0L) origSort else s.cloudSortOrder
+                )
+                val dedupeKey = if (origFid > 0L) "fid_$origFid" else restored.hash.ifBlank { restored.id }.lowercase(Locale.ROOT)
+                if (seenTrackKeys.add(dedupeKey)) {
+                    allSongs.add(restored)
+                    addedInPage++
+                }
             }
-        }
-        if (rawPageSongs.isEmpty()) break
-        val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
-        var addedInPage = 0
-        enriched.forEachIndexed { idx, s ->
-            val meta = pageCloudMeta.getOrNull(idx)
-            val origFid = meta?.first ?: s.fileId
-            val origAddSec = meta?.second ?: s.addTimeSec
-            val origSort = meta?.third ?: s.cloudSortOrder
-            val restored = s.copy(
-                title = stripKnownAudioFileExtension(s.title),
-                fileId = if (origFid > 0L) origFid else s.fileId,
-                addTimeSec = if (origAddSec > 0L) origAddSec else s.addTimeSec,
-                cloudSortOrder = if (origSort > 0L) origSort else s.cloudSortOrder
-            )
-            val dedupeKey = if (origFid > 0L) "fid_$origFid" else restored.hash.ifBlank { restored.id }.lowercase(Locale.ROOT)
-            if (seenTrackKeys.add(dedupeKey)) {
-                allSongs.add(restored)
-                addedInPage++
+            if (addedInPage > 0) {
+                onProgress?.invoke(sortCloudPlaylistTracksToOfficialOrder(allSongs))
             }
+            if (addedInPage == 0 || arr.size() < pageSize) break
+            if (expectedCount > 0 && allSongs.size >= expectedCount) break
         }
-        if (addedInPage > 0) {
-            onProgress?.invoke(sortCloudPlaylistTracksToOfficialOrder(allSongs))
-        }
-        if (addedInPage == 0 || arr.size() < pageSize) break
-        if (expectedCount > 0 && allSongs.size >= expectedCount) break
+        return resolvedListVer to sortCloudPlaylistTracksToOfficialOrder(allSongs)
     }
-    return resolvedListVer to sortCloudPlaylistTracksToOfficialOrder(allSongs)
+
+    if (sessionOverride != null) {
+        return fetchWithSession(sessionOverride)
+    }
+    if (accounts.context()?.session?.token.isNullOrBlank()) return 0L to emptyList()
+    return auth { ctx -> fetchWithSession(ctx.session) }
 }
 
 // =========================================================================
@@ -275,11 +292,15 @@ suspend fun MusicApiRepository.updatePlaylistInfo(
         }
     }
 
-    var resp = callCloudListEncrypted("/v1/modify_list", buildPayload(effectiveTotalVer, false))
+    var resp = suspendRunCatching {
+        callCloudListEncrypted("/v1/modify_list", buildPayload(effectiveTotalVer, false))
+    }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
     var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     if (resp == null || resp.number("status") != 1 || errCode != 0) {
         // 若 total_ver 过期或缺少默认 tags 字段，使用 total_ver=0 + tags 兜底重试一次
-        resp = callCloudListEncrypted("/v1/modify_list", buildPayload(0L, true))
+        resp = suspendRunCatching {
+            callCloudListEncrypted("/v1/modify_list", buildPayload(0L, true))
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
         errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     }
     return resp != null && resp.number("status") == 1 && errCode == 0
@@ -347,21 +368,15 @@ suspend fun MusicApiRepository.uploadPlaylistCustomCover(
                 if (!resp.isSuccessful) return@suspendRunCatching null
                 val rawBody = SecurityGuards.readBoundedUtf8(resp.body, SecurityGuards.MAX_API_RESPONSE_BYTES).trim()
                 if (rawBody.isEmpty()) return@suspendRunCatching null
-                val root = runCatching { JsonParser.parseString(rawBody) }.getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                val root = runCatching { JsonParser.parseString(rawBody) }.getOrNull().asSafeJsonObject()
                     ?: return@suspendRunCatching null
-                val successEl = root.get("IsSuccess")
-                val isSuccess = when {
-                    successEl == null || successEl.isJsonNull -> false
-                    successEl.isJsonPrimitive && successEl.asJsonPrimitive.isBoolean -> successEl.asBoolean
-                    successEl.isJsonPrimitive -> successEl.asString == "1" || successEl.asString.equals("true", ignoreCase = true)
-                    else -> false
-                }
+                val isSuccess = root.get("IsSuccess").asSafeBoolean() == true
                 if (!isSuccess) return@suspendRunCatching null
                 val fnEl = root.get("FileName")
                 val resolvedName = when {
                     fnEl == null || fnEl.isJsonNull -> ""
-                    fnEl.isJsonPrimitive -> fnEl.asString.trim()
-                    fnEl.isJsonArray && fnEl.asJsonArray.size() > 0 -> fnEl.asJsonArray[0].asString.trim()
+                    fnEl.isJsonPrimitive -> fnEl.asSafeString()?.trim().orEmpty()
+                    fnEl.isJsonArray -> fnEl.asSafeJsonArray()?.firstOrNull().asSafeString()?.trim().orEmpty()
                     else -> ""
                 }
                 resolvedName.takeIf { it.isNotBlank() }
@@ -489,7 +504,9 @@ suspend fun MusicApiRepository.syncPlaylistSongCoverOnCloud(
             addProperty("total_ver", totalVer)
             add("data", resourceArr)
         }
-        val resp = callCloudListEncrypted("/v1/modify_list_pic", payload)
+        val resp = suspendRunCatching {
+            callCloudListEncrypted("/v1/modify_list_pic", payload)
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
         val errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
         return resp != null && resp.number("status") == 1 && errCode == 0
     }
@@ -503,7 +520,7 @@ suspend fun MusicApiRepository.syncPlaylistSongCoverOnCloud(
     }
     val latestRemoteVer = suspendRunCatching {
         userPlaylists().firstOrNull { it.resolveEffectiveListId() == listId }?.totalVersion ?: 0L
-    }.getOrDefault(0L)
+    }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrDefault(0L)
     if (latestRemoteVer > 0L && triedVersions.add(latestRemoteVer) && attemptSync(latestRemoteVer)) {
         return true
     }
@@ -527,7 +544,7 @@ suspend fun MusicApiRepository.sortPlaylistTracks(
     if (effectiveListVer <= 0L || orderedSongs.any { it.fileId <= 0L }) {
         val (remoteVer, remoteTracks) = suspendRunCatching {
             fetchCloudPlaylistTracksWithVer(listId = listId, type = playlistType)
-        }.getOrDefault(0L to emptyList())
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrDefault(0L to emptyList())
         if (remoteVer > 0L) effectiveListVer = remoteVer
         for (t in remoteTracks) {
             if (t.fileId <= 0L) continue
@@ -567,11 +584,15 @@ suspend fun MusicApiRepository.sortPlaylistTracks(
         add("data", resourceArr)
     }
 
-    var resp = callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(effectiveListVer))
+    var resp = suspendRunCatching {
+        callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(effectiveListVer))
+    }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
     var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     if ((resp == null || resp.number("status") != 1 || errCode != 0) && effectiveListVer > 0L) {
         // 若云端返回版本冲突，使用 list_ver=0 强制覆盖重试一次
-        resp = callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(0L))
+        resp = suspendRunCatching {
+            callCloudListEncrypted("/v1/modify_song_sort", buildSortPayload(0L))
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
         errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     }
     return resp != null && resp.number("status") == 1 && errCode == 0
@@ -602,7 +623,9 @@ suspend fun MusicApiRepository.sortUserPlaylists(
         addProperty("total_ver", effectiveVer)
         add("data", resourceArr)
     }
-    val resp = callCloudListEncrypted("/v1/modify_list_sort", dataObj)
+    val resp = suspendRunCatching {
+        callCloudListEncrypted("/v1/modify_list_sort", dataObj)
+    }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
     val errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
     return resp != null && resp.number("status") == 1 && errCode == 0
 }

@@ -218,13 +218,13 @@ data class CoverTonalPalette(
     val hue: Float,
     val seedSaturation: Float
 ) {
-    val tone20: Color by lazy(LazyThreadSafetyMode.NONE) { tone(20) }
-    val tone30: Color by lazy(LazyThreadSafetyMode.NONE) { tone(30) }
-    val tone40: Color by lazy(LazyThreadSafetyMode.NONE) { tone(40) }
-    val tone50: Color by lazy(LazyThreadSafetyMode.NONE) { tone(50) }
-    val tone80: Color by lazy(LazyThreadSafetyMode.NONE) { tone(80) }
-    val tone90: Color by lazy(LazyThreadSafetyMode.NONE) { tone(90) }
-    val tone95: Color by lazy(LazyThreadSafetyMode.NONE) { tone(95) }
+    val tone20: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(20) }
+    val tone30: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(30) }
+    val tone40: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(40) }
+    val tone50: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(50) }
+    val tone80: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(80) }
+    val tone90: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(90) }
+    val tone95: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(95) }
     val tone100: Color = Color.White
 
     /**

@@ -384,10 +384,10 @@ fun SettingsScreen(
     }
 
     val masterListState = rememberLazyListState()
-    val detailListState = rememberLazyListState()
+    var activeDetailPaneScrolled by remember { mutableStateOf(false) }
     val isMasterDetailTopBarScrolled by remember(isMasterDetail) {
         derivedStateOf {
-            detailListState.canScrollBackward || masterListState.canScrollBackward
+            activeDetailPaneScrolled || masterListState.canScrollBackward
         }
     }
 
@@ -827,10 +827,16 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                         )
 
+                                        val isCarLoudnessTakeover = carInterconnectState.isCarModeActive &&
+                                            carInterconnectState.cabinAcousticMode != com.concept.music.service.CarCabinAcousticMode.DIRECT_BYPASS
                                         SettingToggleRow(
                                             title = "音量均衡",
-                                            subtitle = "自动平衡不同歌曲的音量大小，切歌不再忽大忽小",
-                                            checked = volumeNormalization,
+                                            subtitle = if (isCarLoudnessTakeover) {
+                                                "车载座舱路噪响度接管中（${carInterconnectState.cabinAcousticMode.label}已临时启用，切至原车直通或下车自动还原）"
+                                            } else {
+                                                "自动平衡不同歌曲的音量大小，切歌不再忽大忽小"
+                                            },
+                                            checked = if (isCarLoudnessTakeover) audioEffectState.volumeNormalizationEnabled else volumeNormalization,
                                             onCheckedChange = { viewModel.setVolumeNormalization(it) }
                                         )
 
@@ -1394,10 +1400,13 @@ fun SettingsScreen(
                                 }
 
                                 item(key = "sleep_timer_card") {
-                                    // 独立局部订阅每秒倒计时，避免外层 SettingsScreen 重组
+                                    // 独立局部订阅每秒倒计时与所选预设，避免外层 SettingsScreen 重组
                                     val sleepTimerRemainingSec by remember(viewModel) {
                                         viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
                                     }.collectAsState(initial = viewModel.uiState.value.sleepTimerRemainingSec)
+                                    val sleepTimerSelectedPresetMinutes by remember(viewModel) {
+                                        viewModel.uiState.map { it.sleepTimerSelectedPresetMinutes }.distinctUntilChanged()
+                                    }.collectAsState(initial = viewModel.uiState.value.sleepTimerSelectedPresetMinutes)
                                     val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
                                     val sleepStatusText = when {
                                         sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
@@ -1436,8 +1445,7 @@ fun SettingsScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             listOf(15, 30, 45, 60).forEach { mins ->
-                                                val targetSec = mins * 60L
-                                                val isPresetActive = sleepTimerRemainingSec in (targetSec - 14 * 60L).coerceAtLeast(1L)..targetSec
+                                                val isPresetActive = sleepTimerRemainingSec > 0L && sleepTimerSelectedPresetMinutes == mins
                                                 ConceptBorderlessChoicePill(
                                                     selected = isPresetActive,
                                                     label = "${mins}分钟",
@@ -1614,7 +1622,8 @@ fun SettingsScreen(
                             SettingsCategory.CAR_INTERCONNECT -> {
                                 item {
                                     SettingsCarInterconnectSection(
-                                        onSyncLyricOffset = { viewModel.notifyCarLyricOffsetChanged() }
+                                        onSyncLyricOffset = { viewModel.notifyCarLyricOffsetChanged() },
+                                        onOpenPermissions = { selectCategoryAction(SettingsCategory.PERMISSIONS) }
                                     )
                                 }
                             }
@@ -1703,13 +1712,21 @@ fun SettingsScreen(
                                     )
                                 },
                                 label = "MasterDetailRightPaneTransition"
-                            ) { (cat, isChangelogPage, isDownloadHistoryPage) ->
+                            ) { paneState ->
+                                val (cat, isChangelogPage, isDownloadHistoryPage) = paneState
+                                val paneListState = rememberLazyListState()
+                                LaunchedEffect(paneListState, paneState, detailTransitionState) {
+                                    if (paneState == detailTransitionState) {
+                                        snapshotFlow { paneListState.canScrollBackward }
+                                            .collect { activeDetailPaneScrolled = it }
+                                    }
+                                }
                                 renderDetailCategoryPane(
                                     Modifier.fillMaxSize(),
                                     cat,
                                     isChangelogPage,
                                     isDownloadHistoryPage,
-                                    detailListState
+                                    paneListState
                                 )
                             }
                         }

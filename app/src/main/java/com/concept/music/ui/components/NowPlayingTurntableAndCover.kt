@@ -67,97 +67,101 @@ import kotlin.math.pow
  * - 大于等于 1000 用 k 为单位保留一位小数（如 1.1k）
  * - 大于等于 10000 用 w 为单位保留一位小数（如 1.2w）
  */
-private val bakedVinylDiscCache = java.util.concurrent.ConcurrentHashMap<Int, ImageBitmap>()
+private val bakedVinylDiscLock = Any()
+@Volatile
+private var bakedVinylDiscTexture: ImageBitmap? = null
 
-private fun getOrBakeVinylDiscTexture(scaleQuantized: Int): ImageBitmap {
-    bakedVinylDiscCache[scaleQuantized]?.let { return it }
-    if (bakedVinylDiscCache.size > 4) {
-        bakedVinylDiscCache.clear()
-    }
-    val texSize = 384
-    val bitmap = android.graphics.Bitmap.createBitmap(texSize, texSize, android.graphics.Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val cx = texSize / 2f
-    val cy = texSize / 2f
-    val radius = texSize / 2f
+private fun getOrBakeVinylDiscTexture(): ImageBitmap {
+    bakedVinylDiscTexture?.let { return it }
+    synchronized(bakedVinylDiscLock) {
+        bakedVinylDiscTexture?.let { return it }
+        val texSize = 384
+        val bitmap = android.graphics.Bitmap.createBitmap(texSize, texSize, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        val cx = texSize / 2f
+        val cy = texSize / 2f
+        val radius = texSize / 2f
 
-    val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
-    fillPaint.shader = android.graphics.RadialGradient(
-        cx,
-        cy,
-        radius,
-        intArrayOf(0xFF1E222B.toInt(), 0xFF101217.toInt(), 0xFF08090C.toInt()),
-        floatArrayOf(0f, 0.55f, 1f),
-        android.graphics.Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(cx, cy, radius, fillPaint)
-
-    val sheenPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    sheenPaint.shader = android.graphics.SweepGradient(
-        cx,
-        cy,
-        intArrayOf(
-            Color.White.copy(alpha = 0.01f).toArgb(),
-            Color.White.copy(alpha = 0.11f).toArgb(),
-            Color.White.copy(alpha = 0.01f).toArgb(),
-            Color.White.copy(alpha = 0.01f).toArgb(),
-            Color.White.copy(alpha = 0.11f).toArgb(),
-            Color.White.copy(alpha = 0.01f).toArgb(),
-            Color.White.copy(alpha = 0.01f).toArgb()
-        ),
-        floatArrayOf(0.00f, 0.08f, 0.16f, 0.50f, 0.58f, 0.66f, 1.00f)
-    )
-    canvas.drawCircle(cx, cy, radius * 0.98f, sheenPaint)
-
-    val groovePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE
-    }
-    val innerR = radius * 0.64f
-    val outerR = radius * 0.95f
-    val step = (outerR - innerR) / 14f
-    val pxScale = texSize / 266f
-    for (i in 0..13) {
-        val r = innerR + i * step
-        val alpha = when {
-            i == 0 || i == 13 -> 0.12f
-            i % 4 == 0 -> 0.09f
-            else -> 0.035f
-        }
-        groovePaint.color = Color.White.copy(alpha = alpha).toArgb()
-        groovePaint.strokeWidth = (if (i % 4 == 0) 1.1f else 0.6f) * pxScale
-        canvas.drawCircle(cx, cy, r, groovePaint)
-    }
-
-    val rimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE
-        strokeWidth = 2.0f * pxScale
-        shader = android.graphics.LinearGradient(
-            0f,
-            0f,
-            texSize.toFloat(),
-            texSize.toFloat(),
-            intArrayOf(
-                VipGold.copy(alpha = 0.65f).toArgb(),
-                ConceptPrimary.copy(alpha = 0.45f).toArgb(),
-                VipGold.copy(alpha = 0.65f).toArgb()
-            ),
-            null,
+        val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
+        fillPaint.shader = android.graphics.RadialGradient(
+            cx,
+            cy,
+            radius,
+            intArrayOf(0xFF1E222B.toInt(), 0xFF101217.toInt(), 0xFF08090C.toInt()),
+            floatArrayOf(0f, 0.55f, 1f),
             android.graphics.Shader.TileMode.CLAMP
         )
-    }
-    canvas.drawCircle(cx, cy, radius * 0.625f, rimPaint)
+        canvas.drawCircle(cx, cy, radius, fillPaint)
 
-    val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-        runCatching { bitmap.copy(android.graphics.Bitmap.Config.HARDWARE, false) }
-            .getOrNull()
-            ?.also { bitmap.recycle() }
-            ?: bitmap
-    } else {
-        bitmap
+        val sheenPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        sheenPaint.shader = android.graphics.SweepGradient(
+            cx,
+            cy,
+            intArrayOf(
+                Color.White.copy(alpha = 0.01f).toArgb(),
+                Color.White.copy(alpha = 0.11f).toArgb(),
+                Color.White.copy(alpha = 0.01f).toArgb(),
+                Color.White.copy(alpha = 0.01f).toArgb(),
+                Color.White.copy(alpha = 0.11f).toArgb(),
+                Color.White.copy(alpha = 0.01f).toArgb(),
+                Color.White.copy(alpha = 0.01f).toArgb()
+            ),
+            floatArrayOf(0.00f, 0.08f, 0.16f, 0.50f, 0.58f, 0.66f, 1.00f)
+        )
+        canvas.drawCircle(cx, cy, radius * 0.98f, sheenPaint)
+
+        val groovePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+        val innerR = radius * 0.64f
+        val outerR = radius * 0.95f
+        val step = (outerR - innerR) / 14f
+        val pxScale = texSize / 266f
+        for (i in 0..13) {
+            val r = innerR + i * step
+            val alpha = when {
+                i == 0 || i == 13 -> 0.12f
+                i % 4 == 0 -> 0.09f
+                else -> 0.035f
+            }
+            groovePaint.color = Color.White.copy(alpha = alpha).toArgb()
+            groovePaint.strokeWidth = (if (i % 4 == 0) 1.1f else 0.6f) * pxScale
+            canvas.drawCircle(cx, cy, r, groovePaint)
+        }
+
+        val rimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2.0f * pxScale
+            shader = android.graphics.LinearGradient(
+                0f,
+                0f,
+                texSize.toFloat(),
+                texSize.toFloat(),
+                intArrayOf(
+                    VipGold.copy(alpha = 0.65f).toArgb(),
+                    ConceptPrimary.copy(alpha = 0.45f).toArgb(),
+                    VipGold.copy(alpha = 0.65f).toArgb()
+                ),
+                null,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(cx, cy, radius * 0.625f, rimPaint)
+
+        val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            android.os.Build.VERSION.SDK_INT < 34
+        ) {
+            runCatching { bitmap.copy(android.graphics.Bitmap.Config.HARDWARE, false) }
+                .getOrNull()
+                ?.also { bitmap.recycle() }
+                ?: bitmap
+        } else {
+            bitmap
+        }
+        val img = finalBitmap.asImageBitmap()
+        bakedVinylDiscTexture = img
+        return img
     }
-    val img = finalBitmap.asImageBitmap()
-    bakedVinylDiscCache[scaleQuantized] = img
-    return img
 }
 
 @Composable
@@ -233,8 +237,8 @@ internal fun MasterVinylTurntableView(
                 .background(outerGlowBrush)
         )
 
-        val bakedVinylBitmap = remember((s * 10f).roundToInt()) {
-            getOrBakeVinylDiscTexture((s * 10f).roundToInt())
+        val bakedVinylBitmap = remember {
+            getOrBakeVinylDiscTexture()
         }
 
         Box(
@@ -617,9 +621,11 @@ internal fun rememberRoundedCoverMotionState(
         label = "squareCoverScale"
     )
 
+    val isScreenActiveAndVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
+    val effectiveActiveAndVisible = activeAndVisible && isScreenActiveAndVisible
     val coverReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    LaunchedEffect(isPlaying, songKey, activeAndVisible, coverReducedMotion) {
-        if (!activeAndVisible || coverReducedMotion) return@LaunchedEffect
+    LaunchedEffect(isPlaying, songKey, effectiveActiveAndVisible, coverReducedMotion) {
+        if (!effectiveActiveAndVisible || coverReducedMotion) return@LaunchedEffect
         val twoPi = ROUNDED_COVER_TWO_PI_RAD
         if (isPlaying) {
             hasEverPlayedRef[0] = true
@@ -703,12 +709,18 @@ internal fun rememberRoundedCoverMotionState(
  *   0 SW Path Mask 增长、0 每帧 JNI 分配、0 Compose 重组，且兼容硬件与软件 Canvas。
  */
 internal class RoundedCoverShaderCache {
-    private var lastPrimaryArgb: Int = 0
-    private var lastSecondaryArgb: Int = 0
+    private var lastPrimaryQuantArgb: Int = 0
+    private var lastSecondaryQuantArgb: Int = 0
+    private var lastColorBakeNanos: Long = 0L
     private var lastWidth: Float = -1f
     private var lastHeight: Float = -1f
     private var lastCornerPx: Float = -1f
     private var lastDensity: Float = -1f
+
+    companion object {
+        private const val RGB_QUANTIZE_MASK: Int = 0xFFF8F8F8.toInt()
+        private const val MIN_COLOR_REBAKE_INTERVAL_NANOS: Long = 80_000_000L
+    }
 
     private var shadowShader: android.graphics.RadialGradient? = null
     private var surfaceSheenShader: android.graphics.LinearGradient? = null
@@ -777,30 +789,50 @@ internal class RoundedCoverShaderCache {
     var prismVioletArgb: Int = 0
         private set
 
+    fun hasPendingColorUpdate(
+        accentPrimary: Color,
+        accentSecondary: Color
+    ): Boolean {
+        if (shadowShader == null) return false
+        val pQuant = accentPrimary.toArgb() and RGB_QUANTIZE_MASK
+        val sQuant = accentSecondary.toArgb() and RGB_QUANTIZE_MASK
+        return pQuant != lastPrimaryQuantArgb || sQuant != lastSecondaryQuantArgb
+    }
+
     fun ensurePrepared(
         w: Float,
         h: Float,
         cornerPx: Float,
         density: Float,
         accentPrimary: Color,
-        accentSecondary: Color
+        accentSecondary: Color,
+        forceRebuild: Boolean = false
     ) {
-        val pArgb = accentPrimary.toArgb()
-        val sArgb = accentSecondary.toArgb()
+        val pQuant = accentPrimary.toArgb() and RGB_QUANTIZE_MASK
+        val sQuant = accentSecondary.toArgb() and RGB_QUANTIZE_MASK
         val geometrySame = kotlin.math.abs(w - lastWidth) < 0.5f &&
             kotlin.math.abs(h - lastHeight) < 0.5f &&
             kotlin.math.abs(cornerPx - lastCornerPx) < 0.5f &&
             kotlin.math.abs(density - lastDensity) < 0.01f
         if (shadowShader != null &&
-            pArgb == lastPrimaryArgb &&
-            sArgb == lastSecondaryArgb &&
+            pQuant == lastPrimaryQuantArgb &&
+            sQuant == lastSecondaryQuantArgb &&
             geometrySame
         ) {
             return
         }
+        val nowNanos = System.nanoTime()
+        if (!forceRebuild &&
+            shadowShader != null &&
+            geometrySame &&
+            (nowNanos - lastColorBakeNanos) < MIN_COLOR_REBAKE_INTERVAL_NANOS
+        ) {
+            return
+        }
         val needRebakeHaloGeometry = bakedSoftHaloBitmap == null || !geometrySame
-        lastPrimaryArgb = pArgb
-        lastSecondaryArgb = sArgb
+        lastColorBakeNanos = nowNanos
+        lastPrimaryQuantArgb = pQuant
+        lastSecondaryQuantArgb = sQuant
         lastWidth = w
         lastHeight = h
         lastCornerPx = cornerPx
@@ -1181,6 +1213,16 @@ internal fun StaticRoundedSquareCoverView(
         isPlaying = isPlaying,
         songKey = coverUrl
     )
+    // 颜色渐变结束后补绘一次最终帧：避免暂停/减弱动效时因 80ms 重烘焙节流凝固在中间过渡色
+    val finalColorSyncRevision = remember { mutableIntStateOf(0) }
+    val primaryQuantKey = accentColor.toArgb() and 0xFFF8F8F8.toInt()
+    val secondaryQuantKey = secondaryAccentColor.toArgb() and 0xFFF8F8F8.toInt()
+    LaunchedEffect(primaryQuantKey, secondaryQuantKey, resolvedMotionState) {
+        kotlinx.coroutines.delay(96L)
+        if (resolvedMotionState.shaderCache.hasPendingColorUpdate(accentColor, secondaryAccentColor)) {
+            finalColorSyncRevision.intValue++
+        }
+    }
 
     // 100% 延迟至 graphicsLayer / drawBehind / drawWithContent 绘制阶段读取相位与缩放，120Hz 播放全程 0 次重组
     Box(
@@ -1193,6 +1235,8 @@ internal fun StaticRoundedSquareCoverView(
                 clip = false
             }
             .drawBehind {
+                @Suppress("UNUSED_VARIABLE")
+                val syncRev = finalColorSyncRevision.intValue
                 drawRoundedCoverEdgeDispersionHalo(
                     cornerPx = cornerRadius.toPx(),
                     accentPrimary = accentColor,
@@ -1207,6 +1251,8 @@ internal fun StaticRoundedSquareCoverView(
             .clip(RoundedCornerShape(cornerRadius))
             .background(Color(0xFF151A26))
             .drawWithContent {
+                @Suppress("UNUSED_VARIABLE")
+                val syncRev = finalColorSyncRevision.intValue
                 drawContent()
                 drawRoundedCoverPrismaticRim(
                     cornerPx = cornerRadius.toPx(),

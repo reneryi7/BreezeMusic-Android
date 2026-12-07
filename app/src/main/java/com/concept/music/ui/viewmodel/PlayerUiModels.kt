@@ -115,6 +115,7 @@ data class PlayerUiState(
     val lyricFontSize: Float = 24f,
     val lyricTranslationScale: Float = 0.84f,
     val motionOrientationPermissionEnabled: Boolean = true,
+    val audioHardwarePermissionEnabled: Boolean = true,
     val lyricAlignment: LyricAlignment = LyricAlignment.LEFT,
     val lyricWordByWord: Boolean = true,
     val lyricBlurEnabled: Boolean = true,
@@ -129,6 +130,7 @@ data class PlayerUiState(
     val playbackPitch: Float = 1.0f,
     val linkPitchToSpeed: Boolean = false,
     val sleepTimerRemainingSec: Long = 0L,
+    val sleepTimerSelectedPresetMinutes: Int = 0,
     val sleepStopAfterCurrentSong: Boolean = false,
     val sleepPendingStopAtTrackEnd: Boolean = false,
     val climaxModeEnabled: Boolean = false,
@@ -168,9 +170,10 @@ data class PlayerUiState(
 ) {
     val effectiveLyricOffsetMs: Long
         get() {
-            val hwAllowed = com.concept.music.service.AppPermissionManager.isPermissionEnabled(
-                com.concept.music.service.AppPermissionType.AUDIO_HARDWARE
-            )
+            val hwAllowed = audioHardwarePermissionEnabled &&
+                com.concept.music.service.AppPermissionManager.isPermissionEnabled(
+                    com.concept.music.service.AppPermissionType.AUDIO_HARDWARE
+                )
             val deviceOffset = when {
                 !hwAllowed -> 0L
                 isCarModeActive -> carLyricOffsetMs

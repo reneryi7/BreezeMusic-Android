@@ -55,6 +55,9 @@ fun FocusPodBottomSheet(
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnDismissStart by rememberUpdatedState(onDismissStart)
+    val latestOnPlaySceneMusic by rememberUpdatedState(onPlaySceneMusic)
     LaunchedEffect(Unit) {
         FocusPodManager.init(context)
     }
@@ -93,8 +96,8 @@ fun FocusPodBottomSheet(
     val inLibraryPageCardMode = adaptiveInfo.isLargeScreenDevice
 
     ConceptAnimatedOverlaySheet(
-        onDismiss = onDismiss,
-        onDismissStart = onDismissStart,
+        onDismiss = { latestOnDismiss() },
+        onDismissStart = { latestOnDismissStart() },
         isLandscape = inLibraryPageCardMode,
         contentAlignment = if (inLibraryPageCardMode) Alignment.Center else Alignment.BottomCenter,
         zIndex = 88f
@@ -268,6 +271,11 @@ fun FocusPodBottomSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             var isDraggingAmbientSlider by remember { mutableStateOf(false) }
+            LaunchedEffect(selectedSection) {
+                if (selectedSection != 1) {
+                    isDraggingAmbientSlider = false
+                }
+            }
 
             AnimatedContent(
                 targetState = selectedSection,
@@ -479,7 +487,7 @@ fun FocusPodBottomSheet(
                                 Toast.makeText(context, "已结束心流专注", Toast.LENGTH_SHORT).show()
                             } else {
                                 FocusPodManager.startFocusPod { sceneId ->
-                                    onPlaySceneMusic(sceneId)
+                                    latestOnPlaySceneMusic(sceneId)
                                 }
                                 Toast.makeText(context, "已开启 ${state.selectedPreset.title}", Toast.LENGTH_SHORT).show()
                             }
@@ -673,6 +681,28 @@ fun FocusPodBottomSheet(
                                             fontSize = 12.5.sp
                                         )
                                     }
+                                    val sliderInteraction = remember(channel) {
+                                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                                    }
+                                    LaunchedEffect(sliderInteraction) {
+                                        sliderInteraction.interactions.collect { interaction ->
+                                            when (interaction) {
+                                                is androidx.compose.foundation.interaction.DragInteraction.Start,
+                                                is androidx.compose.foundation.interaction.PressInteraction.Press -> {
+                                                    isDraggingAmbientSlider = true
+                                                }
+                                                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                                                is androidx.compose.foundation.interaction.DragInteraction.Cancel,
+                                                is androidx.compose.foundation.interaction.PressInteraction.Release,
+                                                is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
+                                                    isDraggingAmbientSlider = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                    DisposableEffect(channel) {
+                                        onDispose { isDraggingAmbientSlider = false }
+                                    }
                                     Slider(
                                         value = lvl,
                                         onValueChange = {
@@ -682,6 +712,7 @@ fun FocusPodBottomSheet(
                                         onValueChangeFinished = {
                                             isDraggingAmbientSlider = false
                                         },
+                                        interactionSource = sliderInteraction,
                                         valueRange = 0f..1f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = podAccent,

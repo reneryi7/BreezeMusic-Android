@@ -1,9 +1,11 @@
 package com.concept.music.ui.navigation
 
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContentScope
@@ -321,16 +323,48 @@ private fun NavGraphBuilder.spatialComposable(
     }
 }
 
+internal enum class GlobalDismissableSheetKey {
+    ACTION_SHEET,
+    PLAYLIST_SORT,
+    SONG_SHARE,
+    PLAYLIST_SHARE
+}
+
+internal fun resolveSongByPendingManualLyricId(
+    songId: String,
+    currentSong: Song?,
+    queue: List<Song>,
+    localTracks: List<com.concept.music.data.model.LocalAudioTrack>
+): Song? {
+    val clean = songId.trim()
+    if (clean.isBlank()) return null
+    val normalizedRaw = clean.removePrefix("local_")
+    if (currentSong != null &&
+        (currentSong.id == clean || currentSong.id.removePrefix("local_") == normalizedRaw)
+    ) {
+        return currentSong
+    }
+    queue.firstOrNull {
+        it.id == clean || it.id.removePrefix("local_") == normalizedRaw
+    }?.let { return it }
+    localTracks.firstOrNull {
+        it.id == clean || it.id == normalizedRaw || "local_${it.id}" == clean
+    }?.let { return it.toSong() }
+    return null
+}
+
 @Stable
-internal class MainOverlayStateHolder {
-    val showNowPlayingState = mutableStateOf(false)
+internal class MainOverlayStateHolder(
+    val showNowPlayingState: MutableState<Boolean> = mutableStateOf(false),
+    val showCommentsScreenState: MutableState<Boolean> = mutableStateOf(false),
+    val showViperEffectOverlayState: MutableState<Boolean> = mutableStateOf(false),
+    val pendingManualLyricBindSongIdState: MutableState<String?> = mutableStateOf(null)
+) {
     val nowPlayingDismissedByGestureState = mutableStateOf(false)
     val isNowPlayingDraggingState = mutableStateOf(false)
     val nowPlayingInnerBackInterceptorState = mutableStateOf<(() -> Boolean)?>(null)
     val showGlobalQueueSheetState = mutableStateOf(false)
-    val showCommentsScreenState = mutableStateOf(false)
     val activeResourceCommentTargetState = mutableStateOf<ResourceCommentOverlayTarget?>(null)
-    val showViperEffectOverlayState = mutableStateOf(false)
     val reopenNowPlayingAtBackStackIdState = mutableStateOf<String?>(null)
     val reopenNowPlayingSameRouteEntryIdState = mutableStateOf<String?>(null)
     val actionSheetSongState = mutableStateOf<Song?>(null)
@@ -340,16 +374,79 @@ internal class MainOverlayStateHolder {
     val detailSheetSongState = mutableStateOf<Song?>(null)
     val songToDownloadState = mutableStateOf<Song?>(null)
     val songToShareState = mutableStateOf<Song?>(null)
-    val songPendingManualLyricBindState = mutableStateOf<Song?>(null)
     val playlistToShareState = mutableStateOf<Playlist?>(null)
     val detectedSharedTargetState = mutableStateOf<ResolvedSharedMusicTarget?>(null)
     val multiArtistPickerSongState = mutableStateOf<Song?>(null)
     val isHomeSubSheetOpenState = mutableStateOf(false)
     val isLibrarySubSheetOpenState = mutableStateOf(false)
     val globalPlaylistSortIsCreatedByMeState = mutableStateOf<Boolean?>(null)
-    val isGlobalSheetDismissingState = mutableStateOf(false)
+    val dismissingGlobalSheetsState = mutableStateOf<Set<GlobalDismissableSheetKey>>(emptySet())
+    var pendingEntityNavigationJob: Job? = null
+
+    fun cancelPendingEntityNavigation() {
+        pendingEntityNavigationJob?.cancel()
+        pendingEntityNavigationJob = null
+    }
+
+    fun onGlobalSheetOpened(key: GlobalDismissableSheetKey) {
+        val current = dismissingGlobalSheetsState.value
+        if (key in current) {
+            dismissingGlobalSheetsState.value = current - key
+        }
+    }
+
+    fun onGlobalSheetDismissStart(key: GlobalDismissableSheetKey) {
+        val current = dismissingGlobalSheetsState.value
+        if (key !in current) {
+            dismissingGlobalSheetsState.value = current + key
+        }
+    }
+
+    fun onGlobalSheetDismissed(key: GlobalDismissableSheetKey) {
+        val current = dismissingGlobalSheetsState.value
+        if (key in current) {
+            dismissingGlobalSheetsState.value = current - key
+        }
+    }
+
+    fun pruneStaleDismissingSheets() {
+        val current = dismissingGlobalSheetsState.value
+        if (current.isEmpty()) return
+        val cleaned = current.filter { key ->
+            when (key) {
+                GlobalDismissableSheetKey.ACTION_SHEET -> actionSheetSongState.value != null
+                GlobalDismissableSheetKey.PLAYLIST_SORT -> globalPlaylistSortIsCreatedByMeState.value != null
+                GlobalDismissableSheetKey.SONG_SHARE -> songToShareState.value != null
+                GlobalDismissableSheetKey.PLAYLIST_SHARE -> playlistToShareState.value != null
+            }
+        }.toSet()
+        if (cleaned != current) {
+            dismissingGlobalSheetsState.value = cleaned
+        }
+    }
+
+    /**
+     * 统计当前活跃且未进入离场动画的全局抽屉/弹窗数量：
+     * - 支持连环抽屉切换（如歌曲菜单跳转分享/歌单/下载抽屉）与多抽屉叠加，只要仍有任一活跃抽屉未退场，底栏绝不闪现。
+     */
+    fun activeUndismissingGlobalSheetCount(): Int {
+        val dismissing = dismissingGlobalSheetsState.value
+        var count = 0
+        if (actionSheetSongState.value != null && GlobalDismissableSheetKey.ACTION_SHEET !in dismissing) count++
+        if (globalPlaylistSortIsCreatedByMeState.value != null && GlobalDismissableSheetKey.PLAYLIST_SORT !in dismissing) count++
+        if (songToShareState.value != null && GlobalDismissableSheetKey.SONG_SHARE !in dismissing) count++
+        if (playlistToShareState.value != null && GlobalDismissableSheetKey.PLAYLIST_SHARE !in dismissing) count++
+        if (songToAddToPlaylistState.value != null) count++
+        if (showCreatePlaylistFromGlobalState.value) count++
+        if (detailSheetSongState.value != null) count++
+        if (songToDownloadState.value != null) count++
+        if (detectedSharedTargetState.value != null) count++
+        if (multiArtistPickerSongState.value != null) count++
+        return count
+    }
 
     fun dismissTransientGlobalOverlays(clearReopenMarks: Boolean = true) {
+        cancelPendingEntityNavigation()
         showCommentsScreenState.value = false
         showViperEffectOverlayState.value = false
         activeResourceCommentTargetState.value = null
@@ -365,7 +462,7 @@ internal class MainOverlayStateHolder {
         detectedSharedTargetState.value = null
         multiArtistPickerSongState.value = null
         globalPlaylistSortIsCreatedByMeState.value = null
-        isGlobalSheetDismissingState.value = false
+        dismissingGlobalSheetsState.value = emptySet()
         if (clearReopenMarks) {
             reopenNowPlayingAtBackStackIdState.value = null
             reopenNowPlayingSameRouteEntryIdState.value = null
@@ -483,7 +580,23 @@ internal fun MainAppScaffold(
 
     // 将 likedSongs / playlists / followedArtists 下沉至实际消费的叶子作用域订阅，避免冷启动曲库水合触发 MainContent 根级重组
 
-    val overlayState = remember { MainOverlayStateHolder() }
+    val savedShowNowPlayingState = rememberSaveable { mutableStateOf(false) }
+    val savedShowCommentsScreenState = rememberSaveable { mutableStateOf(false) }
+    val savedShowViperEffectOverlayState = rememberSaveable { mutableStateOf(false) }
+    val savedPendingManualLyricBindSongIdState = rememberSaveable { mutableStateOf<String?>(null) }
+    val overlayState = remember(
+        savedShowNowPlayingState,
+        savedShowCommentsScreenState,
+        savedShowViperEffectOverlayState,
+        savedPendingManualLyricBindSongIdState
+    ) {
+        MainOverlayStateHolder(
+            showNowPlayingState = savedShowNowPlayingState,
+            showCommentsScreenState = savedShowCommentsScreenState,
+            showViperEffectOverlayState = savedShowViperEffectOverlayState,
+            pendingManualLyricBindSongIdState = savedPendingManualLyricBindSongIdState
+        )
+    }
     var showNowPlaying by overlayState.showNowPlayingState
     var showGlobalQueueSheet by overlayState.showGlobalQueueSheetState
     var showCommentsScreen by overlayState.showCommentsScreenState
@@ -498,39 +611,50 @@ internal fun MainAppScaffold(
     var detailSheetSong by overlayState.detailSheetSongState
     var songToDownload by overlayState.songToDownloadState
     var songToShare by overlayState.songToShareState
-    var songPendingManualLyricBind by overlayState.songPendingManualLyricBindState
+    var pendingManualLyricBindSongId by overlayState.pendingManualLyricBindSongIdState
     var playlistToShare by overlayState.playlistToShareState
     var detectedSharedTarget by overlayState.detectedSharedTargetState
     var multiArtistPickerSong by overlayState.multiArtistPickerSongState
     var isHomeSubSheetOpen by overlayState.isHomeSubSheetOpenState
     var isLibrarySubSheetOpen by overlayState.isLibrarySubSheetOpenState
     var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
-    var isGlobalSheetDismissing by overlayState.isGlobalSheetDismissingState
+    val safeNavigate: (String) -> Boolean = { route ->
+        navController.safeNavigate(route)
+    }
+    val openSongActionSheet: (Song, (() -> Unit)?) -> Unit = { song, removeCallback ->
+        overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.ACTION_SHEET)
+        actionSheetSong = song
+        actionSheetRemoveCallback = removeCallback
+    }
     val manualLyricFilePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val target = songPendingManualLyricBind
-        songPendingManualLyricBind = null
-        if (uri != null && target != null) {
-            libraryViewModel.bindLocalLyricToSong(target.id, uri) { ok, msg ->
+        val targetSongId = pendingManualLyricBindSongId?.trim()?.takeIf { it.isNotBlank() }
+        pendingManualLyricBindSongId = null
+        if (uri != null && targetSongId != null) {
+            val restoredTarget = resolveSongByPendingManualLyricId(
+                songId = targetSongId,
+                currentSong = musicPlayerViewModel.uiState.value.currentSong,
+                queue = musicPlayerViewModel.uiState.value.playlistQueue,
+                localTracks = libraryViewModel.localTracks.value
+            )
+            val effectiveSongId = restoredTarget?.id ?: targetSongId
+            libraryViewModel.bindLocalLyricToSong(effectiveSongId, uri) { ok, msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 if (ok) {
-                    musicPlayerViewModel.reloadCurrentSongLyric(target.id)
+                    musicPlayerViewModel.reloadCurrentSongLyric(effectiveSongId)
                 }
             }
         }
     }
 
     val hasGlobalExtendedSheet = globalPlaylistSortIsCreatedByMe != null
-    val hasAnyGlobalDismissableSheet = hasGlobalExtendedSheet ||
-        actionSheetSong != null ||
-        songToShare != null ||
-        playlistToShare != null
-    LaunchedEffect(hasAnyGlobalDismissableSheet) {
-        if (!hasAnyGlobalDismissableSheet) isGlobalSheetDismissing = false
+    LaunchedEffect(actionSheetSong, globalPlaylistSortIsCreatedByMe, songToShare, playlistToShare) {
+        overlayState.pruneStaleDismissingSheets()
     }
+    val hasActiveGlobalSheet = overlayState.activeUndismissingGlobalSheetCount() > 0
     val isMainSubSheetOpen = isHomeSubSheetOpen || isLibrarySubSheetOpen ||
-        (hasAnyGlobalDismissableSheet && !isGlobalSheetDismissing) ||
+        hasActiveGlobalSheet ||
         activeResourceCommentTarget != null
 
     val isNavContentCoveredByGlobalOverlay = hasBlockingGlobalOverlayForNavContent(
@@ -554,7 +678,7 @@ internal fun MainAppScaffold(
 
     val mainScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val incomingIntentShareText by MainActivity.incomingSharedTextFlow.collectAsState()
+    val incomingIntentShareEvent by MainActivity.incomingSharedTextFlow.collectAsState()
     val openNowPlayingRequestToken by MainActivity.openNowPlayingRequestFlow.collectAsState()
     val openWidgetStudioRequest by MainActivity.openWidgetStudioRequestFlow.collectAsState()
     val openAudioRecognizeRequestToken by MainActivity.openAudioRecognizeRequestFlow.collectAsState()
@@ -565,7 +689,7 @@ internal fun MainAppScaffold(
         MainActivity.openAudioRecognizeRequestFlow.value = 0L
         showNowPlaying = false
         overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
-        navController.navigate("audio_recognize") { launchSingleTop = true }
+        safeNavigate("audio_recognize")
     }
 
     // 0b. 响应桌面长按小组件「编辑/设置」：直达设置 → 桌面小组件
@@ -573,7 +697,7 @@ internal fun MainAppScaffold(
         if (openWidgetStudioRequest == null) return@LaunchedEffect
         showNowPlaying = false
         overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
-        navController.navigate("settings") { launchSingleTop = true }
+        safeNavigate("settings")
     }
 
     // 0. 响应桌面小组件点击：直达全屏沉浸播放页（清理残留浮层与陈旧返回标记，支持冷启动等待队列水合后自动滑出）
@@ -629,29 +753,20 @@ internal fun MainAppScaffold(
         }
     }
 
-    // 协程 Flow 零重组监听当前曲目与「我喜欢」列表变更，实时刷新系统媒体通知/锁屏/控制中心/流体云红心与桌面小组件
-    LaunchedEffect(musicPlayerViewModel, libraryViewModel, context) {
-        kotlinx.coroutines.flow.combine(
-            musicPlayerViewModel.uiState.map { it.currentSong }.distinctUntilChanged(),
-            libraryViewModel.likedSongs
-        ) { activeSong, likedList ->
-            activeSong != null && libraryViewModel.isSongLiked(activeSong, likedList)
-        }.distinctUntilChanged().collect { isLikedNow ->
-            com.concept.music.service.PlaybackCoordinator.updateCurrentSongFavoriteState(isLikedNow)
-            com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
-                context = context.applicationContext,
-                isFavorite = isLikedNow
-            )
-        }
-    }
-
-    // 1. 响应系统分享菜单 (ACTION_SEND) 传入的酷狗分享链接
-    LaunchedEffect(incomingIntentShareText) {
-        val raw = incomingIntentShareText ?: return@LaunchedEffect
-        MainActivity.incomingSharedTextFlow.value = null
+    // 1. 响应系统分享菜单 (ACTION_SEND / ACTION_VIEW) 传入的酷狗分享链接（基于唯一 eventId 防同内容二次分享被 StateFlow 吞掉）
+    LaunchedEffect(incomingIntentShareEvent) {
+        val event = incomingIntentShareEvent ?: return@LaunchedEffect
+        MainActivity.incomingSharedTextFlow.compareAndSet(event, null)
+        val raw = event.text
         com.concept.music.service.AppPermissionManager.markClipboardTextHandled(raw)
         val resolved = withContext(Dispatchers.IO) {
-            runCatching { VipManager.music.resolveSharedMusicText(raw) }.getOrNull()
+            try {
+                VipManager.music.resolveSharedMusicText(raw)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         }
         if (resolved != null) {
             detectedSharedTarget = resolved
@@ -684,7 +799,13 @@ internal fun MainAppScaffold(
                     }
                     com.concept.music.service.AppPermissionManager.markClipboardTextHandled(clipText)
                     val resolved = withContext(Dispatchers.IO) {
-                        runCatching { VipManager.music.resolveSharedMusicText(clipText) }.getOrNull()
+                        try {
+                            VipManager.music.resolveSharedMusicText(clipText)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
                     }
                     if (resolved != null) {
                         detectedSharedTarget = resolved
@@ -715,20 +836,17 @@ internal fun MainAppScaffold(
                 arg == rawAlbumArg || arg == android.net.Uri.decode(rawAlbumArg)
             }
 
-        showCommentsScreen = false
-        showViperEffectOverlay = false
+        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
+        showNowPlaying = false
         if (isSameArtist || isSameAlbum) {
             if (wasInPlayer) {
                 reopenNowPlayingSameRouteEntryId = currentEntry?.id
-                showNowPlaying = false
             }
         } else {
             if (wasInPlayer) {
                 reopenNowPlayingAtBackStackId = currentEntry?.id
-                reopenNowPlayingSameRouteEntryId = null
-                showNowPlaying = false
             }
-            navController.navigate(targetRoute) { launchSingleTop = true }
+            safeNavigate(targetRoute)
         }
     }
 
@@ -788,7 +906,16 @@ internal fun MainAppScaffold(
         selectedMainTab = 0
     }
 
+    // 路由切换、主 Tab 切换或全屏播放页开关变化时自动取消在途的慢速歌手/专辑解析任务，杜绝过时结果劫持导航
+    LaunchedEffect(navBackStackEntry?.id, selectedMainTab, showNowPlaying) {
+        overlayState.cancelPendingEntityNavigation()
+    }
+    DisposableEffect(overlayState) {
+        onDispose { overlayState.cancelPendingEntityNavigation() }
+    }
+
     val navigateToSingleArtist: (String, String?) -> Unit = { artistName, preResolvedId ->
+        overlayState.cancelPendingEntityNavigation()
         val cleanId = preResolvedId?.trim().orEmpty()
         if (cleanId.isNotBlank() && cleanId != "0") {
             openSubRouteFromContext("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(cleanId)}")
@@ -798,20 +925,38 @@ internal fun MainAppScaffold(
                 Toast.makeText(context, "未获取到歌手信息", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "正在进入「$cleanArtist」主页...", Toast.LENGTH_SHORT).show()
-                mainScope.launch {
+                val startEntryId = navController.currentBackStackEntry?.id
+                val startTab = selectedMainTab
+                val startInNowPlaying = showNowPlaying
+                val job = mainScope.launch {
                     val resolvedId = withContext(Dispatchers.IO) {
-                        runCatching {
+                        try {
                             VipManager.music.searchArtists(cleanArtist, page = 1, pageSize = 5)
                                 .firstOrNull { it.id.isNotBlank() && it.id != "0" }
                                 ?.id
-                        }.getOrNull()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    coroutineContext.ensureActive()
+                    if (navController.currentBackStackEntry?.id != startEntryId ||
+                        selectedMainTab != startTab ||
+                        showNowPlaying != startInNowPlaying
+                    ) {
+                        return@launch
+                    }
+                    if (overlayState.pendingEntityNavigationJob === coroutineContext[Job]) {
+                        overlayState.pendingEntityNavigationJob = null
                     }
                     if (!resolvedId.isNullOrBlank()) {
                         openSubRouteFromContext("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(resolvedId)}")
-                    } else {
+                    } else if (isActive) {
                         Toast.makeText(context, "未找到「$cleanArtist」的歌手主页", Toast.LENGTH_SHORT).show()
                     }
                 }
+                overlayState.pendingEntityNavigationJob = job
             }
         }
     }
@@ -827,14 +972,18 @@ internal fun MainAppScaffold(
     }
 
     val navigateToSongAlbum: (Song) -> Unit = { targetSong ->
+        overlayState.cancelPendingEntityNavigation()
         val directAlbumId = targetSong.albumId.trim()
         if (directAlbumId.isNotBlank() && directAlbumId != "0") {
             openSubRouteFromContext("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(directAlbumId)}")
         } else {
             Toast.makeText(context, "正在定位所属专辑...", Toast.LENGTH_SHORT).show()
-            mainScope.launch {
+            val startEntryId = navController.currentBackStackEntry?.id
+            val startTab = selectedMainTab
+            val startInNowPlaying = showNowPlaying
+            val job = mainScope.launch {
                 val resolvedAlbumId = withContext(Dispatchers.IO) {
-                    runCatching {
+                    try {
                         val (_, metaAlbumId) = VipManager.music.resolveSongAlbumMeta(targetSong)
                         if (metaAlbumId.isNotBlank() && metaAlbumId != "0") {
                             metaAlbumId
@@ -853,14 +1002,29 @@ internal fun MainAppScaffold(
                                     ?.id
                             }
                         }
-                    }.getOrNull()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                coroutineContext.ensureActive()
+                if (navController.currentBackStackEntry?.id != startEntryId ||
+                    selectedMainTab != startTab ||
+                    showNowPlaying != startInNowPlaying
+                ) {
+                    return@launch
+                }
+                if (overlayState.pendingEntityNavigationJob === coroutineContext[Job]) {
+                    overlayState.pendingEntityNavigationJob = null
                 }
                 if (!resolvedAlbumId.isNullOrBlank()) {
                     openSubRouteFromContext("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(resolvedAlbumId)}")
-                } else {
+                } else if (isActive) {
                     Toast.makeText(context, "该曲目暂无关联专辑详情", Toast.LENGTH_SHORT).show()
                 }
             }
+            overlayState.pendingEntityNavigationJob = job
         }
     }
 
@@ -891,8 +1055,10 @@ internal fun MainAppScaffold(
     }
 
     val openLogin: () -> Unit = {
+        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
+        showNowPlaying = false
         libraryViewModel.openLogin()
-        navController.navigate("login") { launchSingleTop = true }
+        safeNavigate("login")
     }
 
     val isSubDetail = currentRoute.startsWith("playlist_detail") ||
@@ -948,39 +1114,36 @@ internal fun MainAppScaffold(
             },
             onSearchClick = {
                 searchViewModel.resetTabToDefault()
-                navController.navigate("search") { launchSingleTop = true }
+                safeNavigate("search")
             },
             onRecognizeClick = {
-                navController.navigate("audio_recognize") { launchSingleTop = true }
+                safeNavigate("audio_recognize")
             },
             onOpenDailyRecommend = {
-                navController.navigate("daily_recommend") { launchSingleTop = true }
+                safeNavigate("daily_recommend")
             },
             onOpenNewSongExpress = {
-                navController.navigate("new_song_express") { launchSingleTop = true }
+                safeNavigate("new_song_express")
             },
             onOpenRank = { rankId ->
-                navController.navigate("rank_detail/$rankId") { launchSingleTop = true }
+                safeNavigate("rank_detail/$rankId")
             },
             onOpenRadio = { channelId ->
                 val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
-                navController.navigate("radio_station/$target") { launchSingleTop = true }
+                safeNavigate("radio_station/$target")
             },
             currentSong = currentSong,
             isPlaying = isPlaying,
             onTogglePlayPause = { musicPlayerViewModel.togglePlayPause() },
             onSongMoreClick = { song ->
-                actionSheetSong = song
-                actionSheetRemoveCallback = null
+                openSongActionSheet(song, null)
             },
             isOverlayOpen = baseHomeOverlayOpen || !isTabActive,
             onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
             personalFmAutoAppendEnabled = personalFmAutoAppendEnabled,
             onSetPersonalFmAutoAppendEnabled = { musicPlayerViewModel.setPersonalFmAutoAppendEnabled(it) },
             onOpenRecommendationPreference = {
-                navController.navigate("settings?category=${SettingsCategory.RECOMMENDATION_PREFERENCE.name}&direct=true") {
-                    launchSingleTop = true
-                }
+                safeNavigate("settings?category=${SettingsCategory.RECOMMENDATION_PREFERENCE.name}&direct=true")
             },
             modifier = paneModifier
         )
@@ -990,40 +1153,40 @@ internal fun MainAppScaffold(
         LibraryScreen(
             viewModel = libraryViewModel,
             onLogin = openLogin,
-            onAccounts = { navController.navigate("accounts") { launchSingleTop = true } },
+            onAccounts = { safeNavigate("accounts") },
             onOpenPlaylist = { playlistId ->
-                navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
+                safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}")
             },
             onOpenSearch = {
                 searchViewModel.resetTabToDefault()
-                navController.navigate("search") { launchSingleTop = true }
+                safeNavigate("search")
             },
             onOpenSettings = {
-                navController.navigate("settings") { launchSingleTop = true }
+                safeNavigate("settings")
             },
             onOpenDownloadQueue = {
-                navController.navigate("download_queue") { launchSingleTop = true }
+                safeNavigate("download_queue")
             },
             onOpenVipCenter = {
-                navController.navigate("vip_center") { launchSingleTop = true }
+                safeNavigate("vip_center")
             },
             onOpenArtist = { artistId ->
-                navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
+                safeNavigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}")
             },
             onOpenAlbum = { albumId ->
-                navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
+                safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
             },
             onPlaySong = { song, list ->
                 musicPlayerViewModel.playSong(song, list)
             },
             onOpenCloudDisk = {
-                navController.navigate("cloud_disk") { launchSingleTop = true }
+                safeNavigate("cloud_disk")
             },
             onOpenListenRank = {
-                navController.navigate("listen_rank") { launchSingleTop = true }
+                safeNavigate("listen_rank")
             },
             onOpenPlaylistSortSheet = { isCreated ->
-                isGlobalSheetDismissing = false
+                overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.PLAYLIST_SORT)
                 globalPlaylistSortIsCreatedByMe = isCreated
             },
             isOverlayOpen = baseHomeOverlayOpen || !isTabActive,
@@ -1205,8 +1368,7 @@ internal fun MainAppScaffold(
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         }
                     )
                 }
@@ -1221,8 +1383,7 @@ internal fun MainAppScaffold(
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         }
                     )
                 }
@@ -1249,8 +1410,7 @@ internal fun MainAppScaffold(
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         },
                         onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
                     )
@@ -1279,8 +1439,7 @@ internal fun MainAppScaffold(
                         currentSong = currentSong,
                         isPlaying = isPlaying,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         }
                     )
                 }
@@ -1295,7 +1454,13 @@ internal fun MainAppScaffold(
                 ) {
                     LaunchedEffect(Unit) {
                         selectedMainTab = 1
-                        navController.popBackStack(Screen.Discover.route, inclusive = false)
+                        val popped = navController.popBackStack(Screen.Discover.route, inclusive = false)
+                        if (!popped) {
+                            navController.safeNavigate(Screen.Discover.route) {
+                                popUpTo(Screen.Library.route) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1320,11 +1485,10 @@ internal fun MainAppScaffold(
                             Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
                         },
                         onOpenSongActions = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         },
                         onOpenDownloadSettings = {
-                            navController.navigate("settings") { launchSingleTop = true }
+                            safeNavigate("settings")
                         },
                         onLocalLyricsUpdated = {
                             musicPlayerViewModel.reloadCurrentSongLyric()
@@ -1350,8 +1514,7 @@ internal fun MainAppScaffold(
                             navigateToSongArtist(probeSong)
                         },
                         onOpenSongMore = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         }
                     )
                 }
@@ -1397,7 +1560,7 @@ internal fun MainAppScaffold(
                         viewModel = musicPlayerViewModel,
                         onBackClick = { safePopForEntry(backStackEntry.id) },
                         onOpenViperEffect = {
-                            navController.navigate("viper_effect") { launchSingleTop = true }
+                            safeNavigate("viper_effect")
                         },
                         initialCategory = initialCategory,
                         returnDirectlyFromInitialCategory = directReturn
@@ -1443,10 +1606,10 @@ internal fun MainAppScaffold(
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song, removeCallback ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = removeCallback
+                            openSongActionSheet(song, removeCallback)
                         },
                         onSharePlaylist = { targetPlaylist ->
+                            overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.PLAYLIST_SHARE)
                             playlistToShare = targetPlaylist
                         },
                         onOpenPlaylistComments = { targetPlaylist ->
@@ -1466,7 +1629,7 @@ internal fun MainAppScaffold(
                             }
                         },
                         onOpenDownloadSettings = {
-                            navController.navigate("settings") { launchSingleTop = true }
+                            safeNavigate("settings")
                         },
                         onSubSheetOpenChanged = { isLibrarySubSheetOpen = it }
                     )
@@ -1483,8 +1646,7 @@ internal fun MainAppScaffold(
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         },
                         onOpenAlbumComments = { targetAlbumId, title, subtitle, coverUrl ->
                             activeResourceCommentTarget = ResourceCommentOverlayTarget(
@@ -1520,12 +1682,11 @@ internal fun MainAppScaffold(
                             musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
                         },
                         onAlbumClick = { albumId ->
-                            navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
+                            safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         },
                         isFollowed = isArtistFollowed,
                         onToggleFollow = { artistItem ->
@@ -1546,21 +1707,20 @@ internal fun MainAppScaffold(
                             showNowPlaying = true
                         },
                         onAlbumClick = { albumId ->
-                            navController.navigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}") { launchSingleTop = true }
+                            safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
                         },
                         onPlaylistClick = { playlistId ->
-                            navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
+                            safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}")
                         },
                         onArtistClick = { artistId ->
-                            navController.navigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}") { launchSingleTop = true }
+                            safeNavigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}")
                         },
                         onRecognizeClick = {
-                            navController.navigate("audio_recognize") { launchSingleTop = true }
+                            safeNavigate("audio_recognize")
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         }
                     )
                 }
@@ -1581,12 +1741,11 @@ internal fun MainAppScaffold(
                             Toast.makeText(context, "已加入下一首播放：${song.title}", Toast.LENGTH_SHORT).show()
                         },
                         onSongMoreClick = { song ->
-                            actionSheetSong = song
-                            actionSheetRemoveCallback = null
+                            openSongActionSheet(song, null)
                         },
                         onOpenSearch = {
                             searchViewModel.resetTabToDefault()
-                            navController.navigate("search") { launchSingleTop = true }
+                            safeNavigate("search")
                         },
                         currentSong = currentSong
                     )
@@ -1644,7 +1803,10 @@ internal fun MainAppScaffold(
                         if (navRoute != Screen.Discover.route) {
                             reopenNowPlayingAtBackStackId = null
                             reopenNowPlayingSameRouteEntryId = null
-                            navController.popBackStack(Screen.Discover.route, inclusive = false)
+                            val popped = navController.popBackStack(Screen.Discover.route, inclusive = false)
+                            if (!popped) {
+                                safeNavigate(Screen.Discover.route)
+                            }
                         }
                         if (selectedMainTab != targetTab) {
                             selectedMainTab = targetTab
@@ -1737,11 +1899,11 @@ internal fun MainAppScaffold(
             navigateToSongArtist = navigateToSongArtist,
             navigateToSongAlbum = navigateToSongAlbum,
             onLaunchManualLyricPicker = { targetSong ->
-                songPendingManualLyricBind = targetSong
+                pendingManualLyricBindSongId = targetSong.id
                 runCatching {
                     manualLyricFilePicker.launch(arrayOf("*/*"))
                 }.onFailure {
-                    songPendingManualLyricBind = null
+                    pendingManualLyricBindSongId = null
                     Toast.makeText(context, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
                 }
             }

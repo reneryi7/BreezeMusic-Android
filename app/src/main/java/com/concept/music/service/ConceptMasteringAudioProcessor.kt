@@ -14,6 +14,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/** 音频浮点样本安全净化：拦截 NaN / ±Infinity 并钳位至标准 PCM [-1f, 1f]，彻底杜绝滤波器中毒与 roundToInt 崩溃。 */
+internal inline fun sanitizeSample(v: Float): Float = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
+
+private inline fun sanitizeSampleDouble(v: Double): Double = if (v.isFinite()) v.coerceIn(-1.0, 1.0) else 0.0
 /**
  * 概念版发烧级 64-bit 实时 PCM 母带音频处理器 (ConceptMasteringAudioProcessor v2.0)：
  * 直接在 Media3 音频解码管线内对 16-bit / 24-bit / 32-bit / Float PCM 实施零杂音、高动态余量数字信号处理：
@@ -136,6 +141,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     private var wetMixStepPerFrame: Double = 0.0
     private var lastCarCabinActiveForXfade: Boolean = false
     private var lastSpatialStageActiveForXfade: Boolean = false
+    private var cachedAntiClipForXfade: Boolean = false
+    private var cachedCarRightGainForXfade: Float = 1.0f
+    private var cachedPhaseStepForXfade: Double = 0.0
 
     companion object {
         private const val BLOCK_FRAMES = 512
@@ -224,6 +232,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         wetMixStepPerFrame = 0.0
         lastCarCabinActiveForXfade = false
         lastSpatialStageActiveForXfade = false
+        cachedAntiClipForXfade = false
+        cachedCarRightGainForXfade = 1.0f
+        cachedPhaseStepForXfade = 0.0
 
         val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
         if (latestAntiPop != lastSeenAntiPopVersion) {
@@ -309,17 +320,23 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             lastConfigVersion = -1L
         }
         AudioRhythmTelemetry.limiterGainReductionDb = 0f
+        cachedAntiClipForXfade = false
+        cachedCarRightGainForXfade = 1.0f
+        cachedPhaseStepForXfade = 0.0
     }
 
-    private fun updateDspCoefficientsIfNeeded(state: AudioEffectState, sampleRate: Int) {
-        val currentVer = AudioEffectManager.dspConfigVersion.get()
-        if (currentVer == lastConfigVersion && sampleRate == lastConfiguredSampleRate) return
-        lastConfigVersion = currentVer
+    private fun updateDspCoefficientsIfNeeded(
+        versionSnapshot: Long,
+        state: AudioEffectState,
+        carOverlay: CarCabinDspOverlay,
+        sampleRate: Int
+    ) {
+        if (versionSnapshot == lastConfigVersion && sampleRate == lastConfiguredSampleRate) return
+        lastConfigVersion = versionSnapshot
         lastConfiguredSampleRate = sampleRate
 
-        val sr = sampleRate.coerceAtLeast(44100)
+        val sr = sampleRate.coerceIn(8000, 384000)
         val dspActive = state.isEnabled && state.currentPreset != EffectPreset.OFF && !state.isAbBypassActive
-        val carOverlay = AudioEffectManager.carCabinOverlay
         val carCabinActive = carOverlay.active && !state.isAbBypassActive
 
         if (!dspActive && !carCabinActive && !state.equalLoudnessCompensation) {
@@ -403,13 +420,13 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        // 高通 (HPF) 与低通 (LPF) 边界滤波器配置
-        if (dspActive && state.highPassCutoffHz in 20..120) {
+        // 高通 (HPF) 与低通 (LPF) 边界滤波器配置（超 Nyquist 安全旁路）
+        if (dspActive && state.highPassCutoffHz in 20..120 && state.highPassCutoffHz.toDouble() < sr * 0.45) {
             hpfFilter.configureHighPass(state.highPassCutoffHz.toDouble(), sr, q = 0.7071)
         } else {
             hpfFilter.setBypass()
         }
-        if (dspActive && state.lowPassCutoffHz in 8000 until 19500) {
+        if (dspActive && state.lowPassCutoffHz in 8000 until 19500 && state.lowPassCutoffHz.toDouble() < sr * 0.45) {
             lpfFilter.configureLowPass(state.lowPassCutoffHz.toDouble(), sr, q = 0.7071)
         } else {
             lpfFilter.setBypass()
@@ -490,11 +507,17 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             carRoadBassFilter.configureLowShelf(62.0, sr, carOverlay.roadNoiseSubBoostDb.toDouble() * lowOverlapScale, slope = 0.85)
             carDoorAntiBoomFilter.configurePeaking(235.0, sr, carOverlay.doorAntiBoomCutDb.toDouble(), q = 1.65)
             carStageLiftFilter.configurePeaking(3450.0, sr, carOverlay.stageLiftDb.toDouble() * vocalOverlapScale, q = 1.15)
-            activeCarLeftItdDelaySamples = if (carOverlay.leftChannelItdDelayMs > 0.05f) {
-                ((carOverlay.leftChannelItdDelayMs / 1000f) * sr).roundToInt().coerceIn(0, maxCarItdSamples - 4)
+            val rawItdSamples = (carOverlay.leftChannelItdDelayMs / 1000f) * sr
+            activeCarLeftItdDelaySamples = if (carOverlay.leftChannelItdDelayMs.isFinite() &&
+                carOverlay.leftChannelItdDelayMs > 0.05f &&
+                rawItdSamples.isFinite()
+            ) {
+                rawItdSamples.roundToInt().coerceIn(0, maxCarItdSamples - 4)
             } else 0
-            cachedCarRightLinearGain = if (abs(carOverlay.rightDistanceTrimDb) > 0.05f) {
-                (10.0.pow(carOverlay.rightDistanceTrimDb.toDouble() / 20.0)).toFloat().coerceIn(0.75f, 1.35f)
+            cachedCarRightLinearGain = if (carOverlay.rightDistanceTrimDb.isFinite() && abs(carOverlay.rightDistanceTrimDb) > 0.05f) {
+                (10.0.pow(carOverlay.rightDistanceTrimDb.toDouble() / 20.0)).toFloat().let {
+                    if (it.isFinite()) it.coerceIn(0.75f, 1.35f) else 1.0f
+                }
             } else 1.0f
             hasActiveCarCabinFilter = !carRoadBassFilter.isBypass || !carDoorAntiBoomFilter.isBypass || !carStageLiftFilter.isBypass
         } else {
@@ -550,7 +573,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             maxCascadeBoostDb = 3.0
         }
 
-        val preampDb = if (dspActive) state.preampGainDb.toDouble() else 0.0
+        val preampDb = if (dspActive && state.preampGainDb.isFinite()) state.preampGainDb.toDouble().coerceIn(-12.0, 12.0) else 0.0
         val loudnessDb = if (dspActive) (state.loudnessGainMb / 100.0).coerceIn(0.0, 15.0) * 0.45 else 0.0
         val totalBoostPeakDb = maxCascadeBoostDb + maxOf(0.0, preampDb)
         val headroomPadDb = if (state.antiClippingEnabled && totalBoostPeakDb > 3.2) {
@@ -636,13 +659,13 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             count++
             frameIdx += stride
         }
-        telLpBass = lpBass
-        telLpMid = lpMid
+        telLpBass = if (lpBass.isFinite()) lpBass else 0f
+        telLpMid = if (lpMid.isFinite()) lpMid else 0f
 
         if (count > 0) {
-            val rawBass = (sqrt(sumBassSq / count) * 4.2f).coerceIn(0f, 1f)
-            val rawMid = (sqrt(sumMidSq / count) * 4.8f).coerceIn(0f, 1f)
-            val rawHigh = (sqrt(sumHighSq / count) * 6.5f).coerceIn(0f, 1f)
+            val rawBass = (sqrt((sumBassSq / count).coerceAtLeast(0f)) * 4.2f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val rawMid = (sqrt((sumMidSq / count).coerceAtLeast(0f)) * 4.8f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val rawHigh = (sqrt((sumHighSq / count).coerceAtLeast(0f)) * 6.5f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
 
             val bassAttack = if (rawBass > telSmoothBass) 0.42f else 0.14f
             val midAttack = if (rawMid > telSmoothMid) 0.38f else 0.16f
@@ -686,7 +709,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
-        val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(44100)
+        val sampleRate = inputAudioFormat.sampleRate.coerceIn(8000, 384000)
         val encoding = inputAudioFormat.encoding
         val channels = inputAudioFormat.channelCount
 
@@ -696,15 +719,17 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             sampleRhythmTelemetryFromBuffer(inputBuffer, encoding, channels, sampleRate)
         }
 
+        // Acquire-Release 严格定序：先读版本哨兵再读 state 与 carCabinOverlay，根除参数更新永久丢失
+        val versionSnapshot = AudioEffectManager.dspConfigVersion.get()
         val state = AudioEffectManager.state.value
-        val balance = state.channelBalance.coerceIn(-1f, 1f)
-        val dspActive = state.isEnabled && state.currentPreset != EffectPreset.OFF && !state.isAbBypassActive
         val carOverlay = AudioEffectManager.carCabinOverlay
+        val balance = if (state.channelBalance.isFinite()) state.channelBalance.coerceIn(-1f, 1f) else 0f
+        val dspActive = state.isEnabled && state.currentPreset != EffectPreset.OFF && !state.isAbBypassActive
         val carCabinActive = carOverlay.active && !state.isAbBypassActive
         val eqLoudnessComp = state.equalLoudnessCompensation && !state.isAbBypassActive
         val volNorm = state.volumeNormalizationEnabled && !state.isAbBypassActive
         val antiClip = state.antiClippingEnabled && (dspActive || carCabinActive || eqLoudnessComp || volNorm)
-        val focusDuckGain = PlaybackService.audioFocusDuckGain.coerceIn(0.15f, 1.0f)
+        val focusDuckGain = PlaybackService.audioFocusDuckGain.let { if (it.isFinite()) it.coerceIn(0.15f, 1.0f) else 1.0f }
 
         val carInterconnect = CarSessionManager.state.value
         val smartNavDuckActive = carInterconnect.isCarModeActive && carInterconnect.smartNavDuckingEnabled
@@ -859,8 +884,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         sR *= fadeGain
                         rampPos++
                     }
-                    out.putShort((sL.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
-                    out.putShort((sR.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    out.putShort((sanitizeSample(sL) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    out.putShort((sanitizeSample(sR) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
                     f++
                 }
             } else {
@@ -903,16 +928,16 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         sR *= fadeGain
                         rampPos++
                     }
-                    writeNormalizedSample(out, sL.coerceIn(-1f, 1f), encoding)
+                    writeNormalizedSample(out, sanitizeSample(sL), encoding)
                     if (channels == 2) {
-                        writeNormalizedSample(out, sR.coerceIn(-1f, 1f), encoding)
+                        writeNormalizedSample(out, sanitizeSample(sR), encoding)
                     }
                     f++
                 }
             }
-            smoothedEnvelope = env
-            currentNormGain = normG
-            limiterEnvelope = if (abs(limEnv) < 1e-18f) 0f else limEnv
+            smoothedEnvelope = if (env.isFinite()) env else 0.22f
+            currentNormGain = if (normG.isFinite()) normG else 1.0f
+            limiterEnvelope = if (!limEnv.isFinite() || abs(limEnv) < 1e-18f) 0f else limEnv
             currentWetMix = wetMix
             antiPopRampPos = rampPos
             AudioRhythmTelemetry.limiterGainReductionDb = if (minFastGr < 0.999f) {
@@ -932,7 +957,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             wetMixStepPerFrame = xfadeStep
         } else {
             val prevMode = lastPipelineMode
-            updateDspCoefficientsIfNeeded(state, sampleRate)
+            updateDspCoefficientsIfNeeded(versionSnapshot, state, carOverlay, sampleRate)
             val nextSpatialStage = channels == 2 && (cachedWidthFactor > 0.01f || cachedCrossfeedMix > 0.01f || cachedDepthMix > 0.01f)
             val modeEnteredFullDsp = hasProcessedFramesSinceFlush && (prevMode == PIPELINE_BYPASS || prevMode == PIPELINE_FAST_VOL_NORM)
             val majorTopologyToggled = hasProcessedFramesSinceFlush && prevMode == PIPELINE_FULL_DSP && (
@@ -982,12 +1007,25 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
         val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
         val preGain = cachedLinearPreampAndLoudnessGain
-        val carRightGain = if (carCabinActive) cachedCarRightLinearGain else 1.0f
+        // 64ms 淡出期间保持 antiClip、carRightGain 与 phaseStep 连续，防止淡出瞬间丢失限制器或声像跳变爆音
+        val effectiveAntiClip: Boolean
+        val carRightGain: Float
+        val phaseStep: Double
+        if (fadingOutFromFullDsp) {
+            effectiveAntiClip = antiClip || cachedAntiClipForXfade
+            carRightGain = cachedCarRightGainForXfade
+            phaseStep = cachedPhaseStepForXfade
+        } else {
+            effectiveAntiClip = antiClip
+            carRightGain = if (carCabinActive) cachedCarRightLinearGain else 1.0f
+            val rotSpeed = if (dspActive) state.surroundRotationSpeed else 0
+            phaseStep = if (rotSpeed > 0) (2.0 * PI * (0.20 + rotSpeed * 0.016)) / sampleRate else 0.0
+            cachedAntiClipForXfade = effectiveAntiClip
+            cachedCarRightGainForXfade = carRightGain
+            cachedPhaseStepForXfade = phaseStep
+        }
         val targetLeftBaseGain = (if (balance > 0f) (1f - balance).coerceIn(0f, 1f) else 1f) * preGain
         val targetRightBaseGain = (if (balance < 0f) (1f + balance).coerceIn(0f, 1f) else 1f) * preGain * carRightGain
-
-        val rotSpeed = if (dspActive) state.surroundRotationSpeed else 0
-        val phaseStep = if (rotSpeed > 0) (2.0 * PI * (0.20 + rotSpeed * 0.016)) / sampleRate else 0.0
 
         val sideLpAlpha = cachedSideLowpassAlpha
         val crossfeedAlpha = cachedCrossfeedAlpha
@@ -1026,8 +1064,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val hasNavDuckFilter = !navSpectralDuckFilter.isBypass
         val rotCosStep = if (hasRotationStage) cos(phaseStep) else 1.0
         val rotSinStep = if (hasRotationStage) sin(phaseStep) else 0.0
-        val minVolClamp = if (dspActive || carCabinActive) 0.78f else 0.65f
-        val maxVolClamp = if (dspActive || carCabinActive) 1.24f else 1.45f
+        val minVolClamp = if (dspActive || carCabinActive || fadingOutFromFullDsp) 0.78f else 0.65f
+        val maxVolClamp = if (dspActive || carCabinActive || fadingOutFromFullDsp) 1.24f else 1.45f
 
         val bL = blockL
         val bR = blockR
@@ -1095,11 +1133,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                     bR[i] = rawR * (common * sRGain.toDouble())
                     i++
                 }
-                smoothedEnvelope = env
-                currentNormGain = normG
-                smoothLeftGain = sLGain
-                smoothRightGain = sRGain
-                currentDuckEnvelope = duckEnv
+                smoothedEnvelope = if (env.isFinite()) env else 0.22f
+                currentNormGain = if (normG.isFinite()) normG else 1.0f
+                smoothLeftGain = if (sLGain.isFinite()) sLGain else 1.0f
+                smoothRightGain = if (sRGain.isFinite()) sRGain else 1.0f
+                currentDuckEnvelope = if (duckEnv.isFinite()) duckEnv.coerceIn(0.15f, 1.0f) else 1.0f
             }
 
             if (hasNavDuckFilter) {
@@ -1195,9 +1233,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         i++
                     }
                     haasWriteIdx = hWrite
-                    sideLowpass = if (abs(sLp) < 1e-18f) 0f else sLp
-                    crossfeedLpL = if (abs(cfLpL) < 1e-18f) 0f else cfLpL
-                    crossfeedLpR = if (abs(cfLpR) < 1e-18f) 0f else cfLpR
+                    sideLowpass = if (!sLp.isFinite() || abs(sLp) < 1e-18f) 0f else sLp
+                    crossfeedLpL = if (!cfLpL.isFinite() || abs(cfLpL) < 1e-18f) 0f else cfLpL
+                    crossfeedLpR = if (!cfLpR.isFinite() || abs(cfLpR) < 1e-18f) 0f else cfLpR
                 }
 
                 // 6. 360° 动态轨迹声场旋转（复相量递推振荡器：块首算 1 次 cos/sin，循环内零三角函数）
@@ -1228,7 +1266,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
 
             // 8. 双声道耦合真包络峰值限制器（纯 Double 域运算，零 Float↔Double 往返转换）
-            if (antiClip) {
+            if (effectiveAntiClip) {
                 var limEnv = limiterEnvelope.toDouble()
                 val limAttD = limAttackCoeff.toDouble()
                 val limRelD = limReleaseCoeff.toDouble()
@@ -1238,6 +1276,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 while (i < n) {
                     var outL = bL[i]
                     var outR = bR[i]
+                    if (!outL.isFinite()) outL = 0.0
+                    if (!outR.isFinite()) outR = 0.0
                     val aL = if (outL < 0.0) -outL else outL
                     val aR = if (outR < 0.0) -outR else outR
                     val peak = if (aL >= aR) aL else aR
@@ -1254,13 +1294,16 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         bL[i] = outL
                         bR[i] = outR
                     } else if (peak > 0.94) {
-                        if (aL > 0.94) bL[i] = softLimit(outL.toFloat()).toDouble()
-                        if (aR > 0.94) bR[i] = softLimit(outR.toFloat()).toDouble()
+                        if (aL > 0.94) bL[i] = softLimit(outL.toFloat()).toDouble() else bL[i] = outL
+                        if (aR > 0.94) bR[i] = softLimit(outR.toFloat()).toDouble() else bR[i] = outR
+                    } else {
+                        bL[i] = outL
+                        bR[i] = outR
                     }
                     i++
                 }
-                maxGainReductionLinear = minGrD.toFloat()
-                limiterEnvelope = if (abs(limEnv) < 1e-18) 0f else limEnv.toFloat()
+                maxGainReductionLinear = if (minGrD.isFinite()) minGrD.toFloat() else 1.0f
+                limiterEnvelope = if (!limEnv.isFinite() || abs(limEnv) < 1e-18) 0f else limEnv.toFloat()
             }
 
             // 8.5 管线热切换 64ms 样本级干湿平滑过渡（Raised-Cosine 曲线，消除透传↔母带/拓宽器/车载声学切换爆音）
@@ -1350,14 +1393,14 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 if (channels == 2) {
                     var i = 0
                     while (i < frames) {
-                        dstL[i] = buf.float.coerceIn(-1f, 1f).toDouble()
-                        dstR[i] = buf.float.coerceIn(-1f, 1f).toDouble()
+                        dstL[i] = sanitizeSample(buf.float).toDouble()
+                        dstR[i] = sanitizeSample(buf.float).toDouble()
                         i++
                     }
                 } else {
                     var i = 0
                     while (i < frames) {
-                        val v = buf.float.coerceIn(-1f, 1f).toDouble()
+                        val v = sanitizeSample(buf.float).toDouble()
                         dstL[i] = v
                         dstR[i] = v
                         i++
@@ -1434,10 +1477,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 if (channels == 2) {
                     var i = 0
                     while (i < frames) {
-                        var vL = srcL[i]
-                        if (vL > 1.0) vL = 1.0 else if (vL < -1.0) vL = -1.0
-                        var vR = srcR[i]
-                        if (vR > 1.0) vR = 1.0 else if (vR < -1.0) vR = -1.0
+                        val vL = sanitizeSampleDouble(srcL[i])
+                        val vR = sanitizeSampleDouble(srcR[i])
                         out.putShort((vL * 32767.0 + if (vL >= 0.0) 0.5 else -0.5).toInt().toShort())
                         out.putShort((vR * 32767.0 + if (vR >= 0.0) 0.5 else -0.5).toInt().toShort())
                         i++
@@ -1445,8 +1486,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 } else {
                     var i = 0
                     while (i < frames) {
-                        var mono = (srcL[i] + srcR[i]) * 0.5
-                        if (mono > 1.0) mono = 1.0 else if (mono < -1.0) mono = -1.0
+                        val mono = sanitizeSampleDouble((srcL[i] + srcR[i]) * 0.5)
                         out.putShort((mono * 32767.0 + if (mono >= 0.0) 0.5 else -0.5).toInt().toShort())
                         i++
                     }
@@ -1456,14 +1496,14 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 if (channels == 2) {
                     var i = 0
                     while (i < frames) {
-                        out.putFloat(srcL[i].toFloat().coerceIn(-1f, 1f))
-                        out.putFloat(srcR[i].toFloat().coerceIn(-1f, 1f))
+                        out.putFloat(sanitizeSample(srcL[i].toFloat()))
+                        out.putFloat(sanitizeSample(srcR[i].toFloat()))
                         i++
                     }
                 } else {
                     var i = 0
                     while (i < frames) {
-                        out.putFloat(((srcL[i] + srcR[i]) * 0.5).toFloat().coerceIn(-1f, 1f))
+                        out.putFloat(sanitizeSample(((srcL[i] + srcR[i]) * 0.5).toFloat()))
                         i++
                     }
                 }
@@ -1472,11 +1512,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 if (channels == 2) {
                     var i = 0
                     while (i < frames) {
-                        val vL = (srcL[i].coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        val vL = (sanitizeSampleDouble(srcL[i]) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
                         out.put((vL and 0xFF).toByte())
                         out.put(((vL shr 8) and 0xFF).toByte())
                         out.put(((vL shr 16) and 0xFF).toByte())
-                        val vR = (srcR[i].coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        val vR = (sanitizeSampleDouble(srcR[i]) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
                         out.put((vR and 0xFF).toByte())
                         out.put(((vR shr 8) and 0xFF).toByte())
                         out.put(((vR shr 16) and 0xFF).toByte())
@@ -1485,7 +1525,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 } else {
                     var i = 0
                     while (i < frames) {
-                        val v = (((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        val v = (sanitizeSampleDouble((srcL[i] + srcR[i]) * 0.5) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
                         out.put((v and 0xFF).toByte())
                         out.put(((v shr 8) and 0xFF).toByte())
                         out.put(((v shr 16) and 0xFF).toByte())
@@ -1497,14 +1537,14 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 if (channels == 2) {
                     var i = 0
                     while (i < frames) {
-                        out.putInt((srcL[i].coerceIn(-1.0, 1.0) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
-                        out.putInt((srcR[i].coerceIn(-1.0, 1.0) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
+                        out.putInt((sanitizeSampleDouble(srcL[i]) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
+                        out.putInt((sanitizeSampleDouble(srcR[i]) * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
                         i++
                     }
                 } else {
                     var i = 0
                     while (i < frames) {
-                        val mono = ((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0)
+                        val mono = sanitizeSampleDouble((srcL[i] + srcR[i]) * 0.5)
                         out.putInt((mono * 2147483647.0).roundToInt().coerceIn(Int.MIN_VALUE, Int.MAX_VALUE))
                         i++
                     }
@@ -1514,11 +1554,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 var i = 0
                 while (i < frames) {
                     if (channels == 1) {
-                        val mono = ((srcL[i] + srcR[i]) * 0.5).coerceIn(-1.0, 1.0)
+                        val mono = sanitizeSampleDouble((srcL[i] + srcR[i]) * 0.5)
                         out.putShort((mono * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
                     } else {
-                        out.putShort((srcL[i].coerceIn(-1.0, 1.0) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
-                        out.putShort((srcR[i].coerceIn(-1.0, 1.0) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                        out.putShort((sanitizeSampleDouble(srcL[i]) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                        out.putShort((sanitizeSampleDouble(srcR[i]) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
                     }
                     i++
                 }
@@ -1535,7 +1575,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             ((b2 shl 16) or (b1 shl 8) or b0).toFloat() / 8388608f
         }
         C.ENCODING_PCM_32BIT -> (buf.getInt(pos).toDouble() * INV_2147483648).toFloat()
-        C.ENCODING_PCM_FLOAT -> buf.getFloat(pos).coerceIn(-1f, 1f)
+        C.ENCODING_PCM_FLOAT -> sanitizeSample(buf.getFloat(pos))
         else -> buf.getShort(pos).toFloat() / 32768f
     }
 
@@ -1549,12 +1589,12 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             sample24.toFloat() / 8388608f
         }
         C.ENCODING_PCM_32BIT -> (buf.int.toDouble() / 2147483648.0).toFloat()
-        C.ENCODING_PCM_FLOAT -> buf.float.coerceIn(-1f, 1f)
+        C.ENCODING_PCM_FLOAT -> sanitizeSample(buf.float)
         else -> buf.short.toFloat() / 32768f
     }
 
     private fun writeNormalizedSample(out: ByteBuffer, sample: Float, encoding: Int) {
-        val clamped = sample.coerceIn(-1f, 1f)
+        val clamped = sanitizeSample(sample)
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
                 out.putShort((clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
@@ -1579,6 +1619,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     }
 
     internal fun softLimit(x: Float): Float {
+        if (!x.isFinite()) return 0f
         val threshold = 0.94f
         val absX = abs(x)
         if (absX <= threshold) return x

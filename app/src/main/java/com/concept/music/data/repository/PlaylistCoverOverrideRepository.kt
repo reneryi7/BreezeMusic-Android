@@ -3,6 +3,7 @@ package com.concept.music.data.repository
 import android.content.Context
 import android.content.SharedPreferences
 import com.concept.music.data.model.Playlist
+import com.concept.music.util.AtomicFilePersistence
 import com.concept.music.util.SecurityGuards
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 歌单与「我喜欢」本机自定义封面覆盖仓库（按账号隔离，严格限定于应用私有 custom_playlist_covers 目录）：
@@ -123,10 +125,16 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         if (keys.isEmpty()) return null
         val primaryKey = keys.first()
         val safeToken = SecurityGuards.sanitizeStagingToken(primaryKey, fallback = "playlist")
-        val targetFile = SecurityGuards.resolveSafeChildFile(dir, "cover_${safeToken}_${System.currentTimeMillis()}.jpg")
+        val uniqueSeq = coverFileSeq.incrementAndGet()
+        val targetFile = SecurityGuards.resolveSafeChildFile(
+            dir,
+            "cover_${safeToken}_${System.currentTimeMillis()}_$uniqueSeq.jpg"
+        )
 
         return runCatching {
-            targetFile.writeBytes(jpegBytes)
+            AtomicFilePersistence.writeFileAtomically(targetFile) { fos ->
+                fos.write(jpegBytes)
+            }
             val newUri = toStandardFileUriString(targetFile)
             verifiedManagedFiles[newUri] = targetFile
             invalidateManagedCoverCache(newUri)
@@ -145,7 +153,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             val stillReferenced = updated.values.toHashSet()
             prevFilesToDelete.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
-                    verifiedManagedFiles.remove(oldPath)
+                    collectCacheKeysForUriOrPath(oldPath).forEach { verifiedManagedFiles.remove(it) }
                     invalidateManagedCoverCache(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
@@ -178,7 +186,7 @@ class PlaylistCoverOverrideRepository(context: Context?) {
             val stillReferenced = updated.values.toHashSet()
             removedUris.forEach { oldPath ->
                 if (oldPath !in stillReferenced) {
-                    verifiedManagedFiles.remove(oldPath)
+                    collectCacheKeysForUriOrPath(oldPath).forEach { verifiedManagedFiles.remove(it) }
                     invalidateManagedCoverCache(oldPath)
                     runCatching { resolveManagedCoverFile(ctx, oldPath)?.delete() }
                 }
@@ -218,13 +226,39 @@ class PlaylistCoverOverrideRepository(context: Context?) {
         private const val PREFS_NAME = "concept_playlist_cover_overrides"
         internal const val COVER_DIR_NAME = "custom_playlist_covers"
         private val MISSING_SENTINEL = File("")
+        private val coverFileSeq = AtomicLong(0L)
         private val verifiedManagedFileCache = java.util.concurrent.ConcurrentHashMap<String, File>()
+
+        private fun collectCacheKeysForUriOrPath(uriOrPath: String): Set<String> {
+            val trimmed = uriOrPath.trim()
+            if (trimmed.isEmpty()) return emptySet()
+            val keys = LinkedHashSet<String>(8)
+            keys.add(trimmed)
+            val file = runCatching {
+                if (trimmed.startsWith("file:", ignoreCase = true)) {
+                    File(java.net.URI(trimmed))
+                } else {
+                    File(trimmed)
+                }
+            }.getOrNull() ?: return keys
+            val canonical = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+            keys.add(file.path)
+            keys.add(file.absolutePath)
+            keys.add(canonical.path)
+            keys.add(file.toURI().toString())
+            keys.add(canonical.toURI().toString())
+            keys.add(toStandardFileUriString(file))
+            keys.add(toStandardFileUriString(canonical))
+            return keys
+        }
 
         internal fun invalidateManagedCoverCache(uriOrPath: String? = null) {
             if (uriOrPath.isNullOrBlank()) {
                 verifiedManagedFileCache.clear()
             } else {
-                verifiedManagedFileCache.remove(uriOrPath.trim())
+                collectCacheKeysForUriOrPath(uriOrPath).forEach { key ->
+                    verifiedManagedFileCache.remove(key)
+                }
             }
         }
 

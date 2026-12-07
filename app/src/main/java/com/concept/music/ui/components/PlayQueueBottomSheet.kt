@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -73,8 +74,18 @@ import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.PlayMode
 import com.concept.music.ui.viewmodel.SavedPlayQueue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+
+private class QueueDragRuntimeState {
+    var edgeScrollJob: Job? = null
+    var settleDropJob: Job? = null
+    var activeEdgeVelocityPx: Float = 0f
+    var pointerViewportY: Float = Float.NaN
+}
 
 /**
  * 计算队列抽屉顶部「当前序号」在常规播放、后台追加与实时拖拽排序下的精确索引，
@@ -157,6 +168,7 @@ fun QueueBottomSheet(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var isSettlingDrop by remember { mutableStateOf(false) }
     val settleDropAnim = remember { Animatable(0f) }
+    val dragRuntime = remember { QueueDragRuntimeState() }
     val rowHeightPx = with(density) { 56.5.dp.toPx() }
 
     val isReorderActive = dragStartIndex != null
@@ -180,6 +192,24 @@ fun QueueBottomSheet(
         return (visible.firstOrNull()?.size?.toFloat() ?: rowHeightPx).coerceAtLeast(36f)
     }
 
+    fun stopQueueEdgeScroll() {
+        dragRuntime.activeEdgeVelocityPx = 0f
+        dragRuntime.edgeScrollJob?.cancel()
+        dragRuntime.edgeScrollJob = null
+    }
+
+    fun cancelQueueDrag() {
+        stopQueueEdgeScroll()
+        dragRuntime.settleDropJob?.cancel()
+        dragRuntime.settleDropJob = null
+        dragStartIndex = null
+        dragTargetIndex = null
+        dragWorkingQueue = null
+        dragOffsetY = 0f
+        dragRuntime.pointerViewportY = Float.NaN
+        isSettlingDrop = false
+    }
+
     fun updateDragTargetFromOffset() {
         val startIdx = dragStartIndex ?: return
         val working = dragWorkingQueue ?: latestActiveQueue
@@ -196,9 +226,92 @@ fun QueueBottomSheet(
         dragTargetIndex = (startIdx + currentShift).coerceIn(0, working.lastIndex)
     }
 
-    fun startQueueDrag(index: Int) {
+    fun updateQueueEdgeScrollVelocity() {
+        val startIdx = dragStartIndex ?: run {
+            stopQueueEdgeScroll()
+            return
+        }
+        val layoutInfo = listState.layoutInfo
+        val vpStart = layoutInfo.viewportStartOffset.toFloat()
+        val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+        if (vpEnd <= vpStart) {
+            dragRuntime.activeEdgeVelocityPx = 0f
+            return
+        }
+        val stridePx = resolveRowStridePx()
+        val effectivePointerY = if (!dragRuntime.pointerViewportY.isNaN()) {
+            dragRuntime.pointerViewportY
+        } else {
+            val startItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == startIdx }
+            if (startItemInfo != null) {
+                (startItemInfo.offset + dragOffsetY + startItemInfo.size / 2f).also {
+                    dragRuntime.pointerViewportY = it
+                }
+            } else {
+                dragRuntime.activeEdgeVelocityPx = 0f
+                return
+            }
+        }
+        val maxEdgeZonePx = ((vpEnd - vpStart) * 0.32f).coerceAtLeast(44f)
+        val edgeZonePx = (stridePx * 1.25f).coerceIn(56f, maxEdgeZonePx)
+        dragRuntime.activeEdgeVelocityPx = when {
+            effectivePointerY < vpStart + edgeZonePx && listState.canScrollBackward -> {
+                val ratio = ((vpStart + edgeZonePx - effectivePointerY) / edgeZonePx).coerceIn(0.15f, 1f)
+                -(10f + 16f * ratio)
+            }
+            effectivePointerY > vpEnd - edgeZonePx && listState.canScrollForward -> {
+                val ratio = ((effectivePointerY - (vpEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1f)
+                (10f + 16f * ratio)
+            }
+            else -> 0f
+        }
+        if (dragRuntime.activeEdgeVelocityPx != 0f && dragRuntime.edgeScrollJob?.isActive != true) {
+            dragRuntime.edgeScrollJob = coroutineScope.launch {
+                var lastFrameNanos = 0L
+                while (isActive && dragStartIndex != null && !isSettlingDrop && dragRuntime.activeEdgeVelocityPx != 0f) {
+                    val frameNanos = withFrameNanos { it }
+                    val dtMs = if (lastFrameNanos == 0L) {
+                        8.33f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000f).coerceIn(2f, 34f)
+                    }
+                    lastFrameNanos = frameNanos
+                    val step = dragRuntime.activeEdgeVelocityPx * (dtMs / 16.6667f)
+                    val consumed = listState.scrollBy(step)
+                    if (consumed != 0f && dragStartIndex != null && !isSettlingDrop) {
+                        val sIdx = dragStartIndex ?: break
+                        val working = dragWorkingQueue ?: latestActiveQueue
+                        if (working.isEmpty()) break
+                        val rowStride = resolveRowStridePx()
+                        dragOffsetY = (dragOffsetY + consumed).coerceIn(
+                            -sIdx * rowStride - rowStride * 0.25f,
+                            (working.lastIndex - sIdx) * rowStride + rowStride * 0.25f
+                        )
+                        updateDragTargetFromOffset()
+                        updateQueueEdgeScrollVelocity()
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    fun startQueueDrag(index: Int, initialTouchOffsetInItemY: Float? = null) {
         val snapshot = latestQueue
         if (isSettlingDrop || index !in snapshot.indices) return
+        stopQueueEdgeScroll()
+        dragRuntime.settleDropJob?.cancel()
+        dragRuntime.settleDropJob = null
+        val layoutInfo = listState.layoutInfo
+        val startItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+        dragRuntime.pointerViewportY = if (startItemInfo != null) {
+            val localOffset = initialTouchOffsetInItemY?.coerceIn(0f, startItemInfo.size.toFloat())
+                ?: (startItemInfo.size / 2f)
+            startItemInfo.offset + localOffset
+        } else {
+            (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+        }
         dragWorkingQueue = snapshot
         dragWorkingCurrentIndex = latestCurrentIndex
         dragStartIndex = index
@@ -210,74 +323,78 @@ fun QueueBottomSheet(
         val startIdx = dragStartIndex ?: return
         val working = dragWorkingQueue ?: latestActiveQueue
         if (isSettlingDrop || working.isEmpty()) return
+        val layoutInfo = listState.layoutInfo
+        val vpStart = layoutInfo.viewportStartOffset.toFloat()
+        val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+        if (dragRuntime.pointerViewportY.isNaN()) {
+            val startItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == startIdx }
+            dragRuntime.pointerViewportY = if (startItemInfo != null) {
+                startItemInfo.offset + dragOffsetY + startItemInfo.size / 2f
+            } else {
+                (vpStart + vpEnd) / 2f
+            }
+        }
+        dragRuntime.pointerViewportY = (dragRuntime.pointerViewportY + deltaY).coerceIn(vpStart - 120f, vpEnd + 120f)
         dragOffsetY += deltaY
         val stridePx = resolveRowStridePx()
         val minOffsetPx = -startIdx * stridePx
         val maxOffsetPx = (working.lastIndex - startIdx) * stridePx
         dragOffsetY = dragOffsetY.coerceIn(minOffsetPx - stridePx * 0.25f, maxOffsetPx + stridePx * 0.25f)
         updateDragTargetFromOffset()
-
-        val visibleItems = listState.layoutInfo.visibleItemsInfo
-        val startItemInfo = visibleItems.firstOrNull { it.index == startIdx }
-        if (startItemInfo != null) {
-            val viewportStart = listState.layoutInfo.viewportStartOffset
-            val viewportEnd = listState.layoutInfo.viewportEndOffset
-            val draggedCenterY = startItemInfo.offset + dragOffsetY + startItemInfo.size / 2f
-            val edgeZonePx = stridePx * 1.1f
-            if (draggedCenterY < viewportStart + edgeZonePx && listState.canScrollBackward) {
-                coroutineScope.launch {
-                    val consumed = listState.scrollBy(-14f)
-                    if (consumed != 0f && dragStartIndex != null && !isSettlingDrop) {
-                        dragOffsetY += consumed
-                        updateDragTargetFromOffset()
-                    }
-                }
-            } else if (draggedCenterY > viewportEnd - edgeZonePx && listState.canScrollForward) {
-                coroutineScope.launch {
-                    val consumed = listState.scrollBy(14f)
-                    if (consumed != 0f && dragStartIndex != null && !isSettlingDrop) {
-                        dragOffsetY += consumed
-                        updateDragTargetFromOffset()
-                    }
-                }
-            }
-        }
+        updateQueueEdgeScrollVelocity()
     }
 
     fun finishQueueDrag() {
         val startIdx = dragStartIndex ?: return
+        if (isSettlingDrop) return
+        stopQueueEdgeScroll()
         val working = dragWorkingQueue ?: latestActiveQueue
-        if (working.isEmpty()) {
-            dragStartIndex = null
-            dragTargetIndex = null
-            dragWorkingQueue = null
-            dragOffsetY = 0f
-            isSettlingDrop = false
+        if (working.isEmpty() || startIdx !in working.indices) {
+            cancelQueueDrag()
             return
         }
         val targetIdx = (dragTargetIndex ?: startIdx).coerceIn(0, working.lastIndex)
-        if (isSettlingDrop) return
         val stridePx = resolveRowStridePx()
         val targetSettleOffsetPx = (targetIdx - startIdx) * stridePx
         isSettlingDrop = true
-        coroutineScope.launch {
-            settleDropAnim.snapTo(dragOffsetY)
-            settleDropAnim.animateTo(
-                targetValue = targetSettleOffsetPx,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+        dragRuntime.settleDropJob?.cancel()
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                settleDropAnim.snapTo(dragOffsetY)
+                settleDropAnim.animateTo(
+                    targetValue = targetSettleOffsetPx,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
-            )
-            if (startIdx in working.indices && targetIdx in working.indices && startIdx != targetIdx) {
-                onMoveQueueItem(startIdx, targetIdx)
+                val liveQueue = latestQueue
+                if (startIdx in liveQueue.indices && targetIdx in liveQueue.indices && startIdx != targetIdx) {
+                    onMoveQueueItem(startIdx, targetIdx)
+                }
+            } finally {
+                dragStartIndex = null
+                dragTargetIndex = null
+                dragWorkingQueue = null
+                dragOffsetY = 0f
+                dragRuntime.pointerViewportY = Float.NaN
+                isSettlingDrop = false
+                if (dragRuntime.settleDropJob === coroutineContext[Job]) {
+                    dragRuntime.settleDropJob = null
+                }
             }
-            dragStartIndex = null
-            dragTargetIndex = null
-            dragWorkingQueue = null
-            dragOffsetY = 0f
-            isSettlingDrop = false
         }
+        dragRuntime.settleDropJob = job
+        job.start()
+    }
+
+    LaunchedEffect(showRecentDeckPage, queue.isEmpty()) {
+        if (showRecentDeckPage || queue.isEmpty()) {
+            cancelQueueDrag()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { cancelQueueDrag() }
     }
 
     val isDark = isConceptDarkTheme()
@@ -455,7 +572,10 @@ fun QueueBottomSheet(
                             active = showRecentDeckPage,
                             count = recentQueues.size.coerceAtMost(5),
                             accentColor = accentColor,
-                            onClick = { showRecentDeckPage = !showRecentDeckPage }
+                            onClick = {
+                                cancelQueueDrag()
+                                showRecentDeckPage = !showRecentDeckPage
+                            }
                         )
 
                         QueueUnifiedPlayModeSmallButton(
@@ -478,7 +598,10 @@ fun QueueBottomSheet(
                                 color = Color(0xFFFF6B6B).copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .height(32.dp)
-                                    .softClickable(onClick = onClear)
+                                    .softClickable(onClick = {
+                                        cancelQueueDrag()
+                                        onClear()
+                                    })
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -682,6 +805,7 @@ fun QueueBottomSheet(
                                 val isTabletQueue = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
                                 LazyColumn(
                                     state = listState,
+                                    userScrollEnabled = !isReorderActive,
                                     modifier = Modifier.heightIn(
                                         max = when {
                                             isTabletQueue && isLandscape -> 440.dp
@@ -703,6 +827,11 @@ fun QueueBottomSheet(
                                         val isUnavailable = item.copyrightUnavailable
                                         val isDraggingThis = isReorderActive && index == activeStartIdx
                                         val currentIdxState by rememberUpdatedState(index)
+                                        val pinnableContainer = LocalPinnableContainer.current
+                                        DisposableEffect(isDraggingThis, pinnableContainer) {
+                                            val handle = if (isDraggingThis) pinnableContainer?.pin() else null
+                                            onDispose { handle?.release() }
+                                        }
 
                                         // 仅在拖拽排序激活时读取 listState.layoutInfo 行步距，避免 120Hz 常规滚动触发全可见行重组
                                         val stridePx = if (isReorderActive) resolveRowStridePx() else 0f
@@ -777,8 +906,8 @@ fun QueueBottomSheet(
                                                 )
                                                 .pointerInput(itemKey) {
                                                     detectDragGesturesAfterLongPress(
-                                                        onDragStart = {
-                                                            startQueueDrag(currentIdxState)
+                                                        onDragStart = { startOffset ->
+                                                            startQueueDrag(currentIdxState, startOffset.y)
                                                         },
                                                         onDrag = { change, dragAmount ->
                                                             change.consume()

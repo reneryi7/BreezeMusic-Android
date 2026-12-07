@@ -94,7 +94,7 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         add("resource", resourceArr)
                     }
 
-                    runCatching {
+                    suspendRunCatching {
                         val resp = transport.callAdvanced(
                             path = "/v2/get_res_privilege/lite",
                             method = "POST",
@@ -102,7 +102,8 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                             body = body,
                             headers = mapOf("x-router" to "media.store.kugou.com"),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val dataArr = resp.body.arr("data") ?: resp.data.arr("data") ?: resp.data.arr("resource")
                         val items = dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
@@ -137,7 +138,7 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             }
             val preAlbumJobs = preKnownMissingAlbumIds.chunked(45).map { chunk ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val itemArr = JsonArray().apply {
                             chunk.forEach { aid ->
                                 add(JsonObject().apply {
@@ -162,7 +163,8 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                                 "kg-tid" to "255"
                             ),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
@@ -205,9 +207,9 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
         // 对齐 privilege_lite.js oggOf(quality, resource):
         // 概念版 128 优先取 trans_param.ogg_128_hash / ogg_128_filesize (level=1)，320 支持 trans_param.ogg_320_hash / ogg_320_filesize
         val ogg128Hash = transParam?.text("ogg_128_hash")?.takeIf { isValidHash(it) }.orEmpty()
-        val ogg128Size = (transParam?.number("ogg_128_filesize") ?: 0).toLong()
+        val ogg128Size = transParam?.longVal("ogg_128_filesize") ?: 0L
         val ogg320Hash = transParam?.text("ogg_320_hash")?.takeIf { isValidHash(it) }.orEmpty()
-        val ogg320Size = (transParam?.number("ogg_320_filesize") ?: 0).toLong()
+        val ogg320Size = transParam?.longVal("ogg_320_filesize") ?: 0L
 
         var stdHash = ogg128Hash.ifBlank { s.hash128 }
         var mp3StdHash = s.mp3Hash128.takeIf { isValidHash(it) }.orEmpty()
@@ -518,7 +520,8 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
         )
 
         val resolvedAlbumAudioId = s.albumAudioId.takeIf { it > 0L && it != s.audioId }
-            ?: privObj.number("album_audio_id")?.toLong()?.takeIf { it > 0L }
+            ?: privObj.longVal("album_audio_id")?.takeIf { it > 0L }
+            ?: privObj.longVal("mixsongid")?.takeIf { it > 0L }
             ?: s.albumAudioId
 
         s.copy(
@@ -585,7 +588,7 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
         coroutineScope {
             entityIds.chunked(40).map { chunk ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val dataArr = JsonArray().apply {
                             chunk.forEach { entityId ->
                                 add(JsonObject().apply { addProperty("entity_id", entityId) })
@@ -605,16 +608,17 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
                                 "kg-tid" to "36"
                             ),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { item ->
                             val baseObj = item.obj("base") ?: item
                             val albObj = item.obj("album_info")
-                            val aaid = baseObj.number("album_audio_id")?.toLong()
-                                ?: item.number("album_audio_id")?.toLong()
-                                ?: item.number("entity_id")?.toLong()
-                                ?: baseObj.number("audio_id")?.toLong() ?: 0L
+                            val aaid = baseObj.longVal("album_audio_id")
+                                ?: item.longVal("album_audio_id")
+                                ?: item.longVal("entity_id")
+                                ?: baseObj.longVal("audio_id") ?: 0L
                             val aid = (albObj?.text("album_id") ?: baseObj.text("album_id") ?: item.text("album_id") ?: "")
                                 .trim().takeIf { it != "0" }.orEmpty()
                             val aName = cleanResolvedAlbumName(
@@ -646,7 +650,7 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
         coroutineScope {
             val albumJobs = missingAlbumIds.chunked(45).map { chunk ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val itemArr = JsonArray().apply {
                             chunk.forEach { aid ->
                                 add(JsonObject().apply {
@@ -671,7 +675,8 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
                                 "kg-tid" to "255"
                             ),
                             sign = true,
-                            includeDefaultParams = true
+                            includeDefaultParams = true,
+                            idempotent = true
                         )
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
@@ -769,12 +774,12 @@ internal suspend fun MusicApiRepository.resolveSongAlbumMetaImpl(song: Song): Pa
         return@withContext cachedName to initialAid
     }
 
-    val batchEnriched = runCatching { enrichSongsAlbumNamesBatch(listOf(song)).firstOrNull() }.getOrNull() ?: song
+    val batchEnriched = suspendRunCatching { enrichSongsAlbumNamesBatch(listOf(song)).firstOrNull() }.getOrNull() ?: song
     var resolvedName = cleanResolvedAlbumName(batchEnriched.album)
     var resolvedAid = batchEnriched.albumId.trim().takeIf { it != "0" }.orEmpty()
 
     if (resolvedName.isBlank() && resolvedAid.isNotBlank()) {
-        val detail = runCatching { albumDetail(resolvedAid) }.getOrNull()
+        val detail = suspendRunCatching { albumDetail(resolvedAid) }.getOrNull()
         val detailName = cleanResolvedAlbumName(detail?.name)
         if (detailName.isNotBlank()) {
             resolvedName = detailName
@@ -783,7 +788,7 @@ internal suspend fun MusicApiRepository.resolveSongAlbumMetaImpl(song: Song): Pa
     }
 
     if (resolvedName.isBlank() && (song.hash.isNotBlank() || song.albumAudioId > 0L || song.audioId > 0L)) {
-        val privEnriched = runCatching { enrichSongsPrivilegeLite(listOf(batchEnriched)).firstOrNull() }.getOrNull()
+        val privEnriched = suspendRunCatching { enrichSongsPrivilegeLite(listOf(batchEnriched)).firstOrNull() }.getOrNull()
         if (privEnriched != null) {
             if (resolvedName.isBlank()) resolvedName = cleanResolvedAlbumName(privEnriched.album)
             if (resolvedAid.isBlank()) resolvedAid = privEnriched.albumId.trim().takeIf { it != "0" }.orEmpty()
@@ -791,7 +796,7 @@ internal suspend fun MusicApiRepository.resolveSongAlbumMetaImpl(song: Song): Pa
     }
 
     if (resolvedName.isBlank() && resolvedAid.isNotBlank()) {
-        val detail = runCatching { albumDetail(resolvedAid) }.getOrNull()
+        val detail = suspendRunCatching { albumDetail(resolvedAid) }.getOrNull()
         val detailName = cleanResolvedAlbumName(detail?.name)
         if (detailName.isNotBlank()) {
             resolvedName = detailName

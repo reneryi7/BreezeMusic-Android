@@ -7,6 +7,7 @@ import com.concept.music.data.kugou.fetchYouthTagCardRecommend
 import com.concept.music.data.kugou.isAccompanimentSong
 import com.concept.music.data.kugou.isCoverOrRemixSong
 import com.concept.music.data.kugou.isLiveVersionSong
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.concept.music.data.repository.LocalListenStatsRepository
@@ -14,6 +15,8 @@ import com.concept.music.data.repository.SongIdentityIndex
 import com.concept.music.data.repository.isSameMusicTrack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -276,14 +279,14 @@ class PersonalRecommendationEngine {
         }
 
         /**
-         * enrich 后二次安全过滤：剔除硬屏蔽与无版权/不可播条目，并支持从安全备选补位与非空兜底。
+         * enrich 后二次安全过滤：严格剔除硬屏蔽与无版权/不可播条目，支持从安全备选补位；
+         * 过滤后为空时严格返回空列表，绝不对已拉黑、明确屏蔽（weight == 0）或无版权不可播曲目兜底放行。
          */
         internal fun filterSafePlayableSongs(
             enriched: List<Song>,
             backupEnriched: List<Song> = emptyList(),
             targetSize: Int = enriched.size,
-            isHardBlockedFn: (Song) -> Boolean = { false },
-            fallbackIfEmpty: Boolean = true
+            isHardBlockedFn: (Song) -> Boolean = { false }
         ): List<Song> {
             if (enriched.isEmpty() && backupEnriched.isEmpty()) return emptyList()
             val cap = targetSize.coerceAtLeast(1)
@@ -313,7 +316,7 @@ class PersonalRecommendationEngine {
                     tryAdd(song)
                 }
             }
-            return if (result.isEmpty() && fallbackIfEmpty) enriched else result
+            return result
         }
     }
 
@@ -475,7 +478,17 @@ class PersonalRecommendationEngine {
         random: Random = Random.Default
     ): List<Song> = coroutineScope {
         val targetSize = size.coerceIn(1, 40)
-        val batchIdx = batchCursor.getAndIncrement()
+        val batchIdx = batchCursor.getAndIncrement() and Int.MAX_VALUE
+        val initialAccountCtx = musicRepo.accounts.context()
+        val initialAccountId = musicRepo.accounts.state.value.currentId
+        fun isAccountUnchanged(): Boolean {
+            return if (initialAccountCtx != null) {
+                musicRepo.accounts.isCurrent(initialAccountCtx)
+            } else {
+                musicRepo.accounts.state.value.currentId == initialAccountId &&
+                    musicRepo.accounts.context() == null
+            }
+        }
         val preference = preferenceRepo.currentPreference(userId)
 
         val snapshot = tasteProfileRepo.buildScoringSnapshot(
@@ -492,7 +505,7 @@ class PersonalRecommendationEngine {
         val effectiveSeeds = if (snapshot.topTasteSeeds.isNotEmpty()) {
             snapshot.topTasteSeeds
         } else {
-            runCatching { musicRepo.latestListenSongs(pageSize = 30) }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.latestListenSongs(pageSize = 30) }.getOrDefault(emptyList())
         }
         val rotatedSeeds = if (effectiveSeeds.isNotEmpty()) {
             val offset = (batchIdx * 7) % effectiveSeeds.size
@@ -502,7 +515,7 @@ class PersonalRecommendationEngine {
         // 1. 模式感知多路并发召回（非尝鲜模式优先将未拉黑的续播上下文锚点注入 pfmDef1，pfmDef2 维持全局口味锚定）
         val pfmAnchor = resolvePersonalFmPrimaryAnchor(mode, contextAnchorSong, rotatedSeeds)
         val pfmDef1 = async {
-            runCatching {
+            suspendRunCatching {
                 musicRepo.recallPersonalFmStream(
                     mode = mode,
                     anchorSong = pfmAnchor,
@@ -512,7 +525,7 @@ class PersonalRecommendationEngine {
             }.getOrDefault(emptyList())
         }
         val pfmDef2 = async {
-            runCatching {
+            suspendRunCatching {
                 musicRepo.recallPersonalFmStream(
                     mode = mode,
                     anchorSong = if (mode == RecommendationMode.DISCOVERY) null else rotatedSeeds.getOrNull(3),
@@ -523,11 +536,11 @@ class PersonalRecommendationEngine {
         }
         val cfDef = async {
             if (mode == RecommendationMode.DISCOVERY || rotatedSeeds.isEmpty()) return@async emptyList<Song>()
-            runCatching { musicRepo.recallAiSeedRecommend(rotatedSeeds) }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.recallAiSeedRecommend(rotatedSeeds) }.getOrDefault(emptyList())
         }
         val conceptAiDef = async {
             val page = if (mode == RecommendationMode.DISCOVERY) ((batchIdx % 6) + 3) else ((batchIdx % 5) + 1)
-            runCatching { musicRepo.recallConceptAiSongs(page = page) }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.recallConceptAiSongs(page = page) }.getOrDefault(emptyList())
         }
         val youthCardDef = async {
             val cardId = when (mode) {
@@ -535,11 +548,11 @@ class PersonalRecommendationEngine {
                 RecommendationMode.DISCOVERY -> if (batchIdx % 2 == 0) 3004 else 3005
                 RecommendationMode.BALANCED -> if (batchIdx % 2 == 0) 3001 else 3004
             }
-            runCatching { musicRepo.fetchYouthSingleCardRecommend(cardId = cardId, pageSize = 30) }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.fetchYouthSingleCardRecommend(cardId = cardId, pageSize = 30) }.getOrDefault(emptyList())
         }
         val youthBlindBoxDef = async {
             if (mode == RecommendationMode.FAMILIAR) return@async emptyList<Song>()
-            runCatching { musicRepo.fetchYouthTagCardRecommend() }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.fetchYouthTagCardRecommend() }.getOrDefault(emptyList())
         }
         val legacySingleCardDef = async {
             val cardId = when (mode) {
@@ -547,7 +560,7 @@ class PersonalRecommendationEngine {
                 RecommendationMode.DISCOVERY -> "3"
                 RecommendationMode.BALANCED -> ((batchIdx % 2) + 1).toString()
             }
-            runCatching {
+            suspendRunCatching {
                 musicRepo.recallLegacySingleCard(
                     cardId = cardId,
                     seedSongs = if (mode == RecommendationMode.DISCOVERY) emptyList() else rotatedSeeds.take(6)
@@ -556,7 +569,7 @@ class PersonalRecommendationEngine {
         }
         val styleDef = async {
             val tagArg = resolveEverydayStyleTagArg(mode, preference, snapshot, batchIdx)
-            runCatching { musicRepo.recallEverydayStyleSongs(tagArg) }.getOrDefault(emptyList())
+            suspendRunCatching { musicRepo.recallEverydayStyleSongs(tagArg) }.getOrDefault(emptyList())
         }
         val artistDeepCutDef = async {
             if (mode == RecommendationMode.DISCOVERY) return@async emptyList<Song>()
@@ -589,6 +602,8 @@ class PersonalRecommendationEngine {
             )
         }
 
+        currentCoroutineContext().ensureActive()
+        if (!isAccountUnchanged()) return@coroutineScope emptyList()
         val dedupedCandidates = aggregator.build()
         val uniqueSongs = dedupedCandidates.map { it.song }
         val metaByPrimaryKey = tagCache.enrichAndResolveBatch(uniqueSongs, musicRepo)
@@ -597,6 +612,8 @@ class PersonalRecommendationEngine {
         }
 
         // 3. 精排、硬约束拦截、分桶配比与轻量 MMR 多样性重排
+        currentCoroutineContext().ensureActive()
+        if (!isAccountUnchanged()) return@coroutineScope emptyList()
         val selected = rankAndSelectRecallCandidates(
             candidates = dedupedCandidates,
             metaResolver = metaResolver,
@@ -609,18 +626,17 @@ class PersonalRecommendationEngine {
             random = random
         )
 
-        val enriched = runCatching { musicRepo.enrichSongsPrivilegeLite(selected) }.getOrDefault(selected)
+        val enriched = suspendRunCatching { musicRepo.enrichSongsPrivilegeLite(selected) }.getOrDefault(selected)
         val isHardBlockedCheck: (Song) -> Boolean = { song ->
             preferenceRepo.isHardBlocked(song, metaResolver(song), preference)
         }
 
-        // 二次安全核查硬屏蔽并过滤无版权/不可播条目；若数量不足 targetSize，则从剩余安全候选补位并保持非空兜底
+        // 二次安全核查硬屏蔽并过滤无版权/不可播条目；若数量不足 targetSize，则从剩余安全候选补位，绝不对黑名单/屏蔽/无版权兜底放行
         val safePrimary = filterSafePlayableSongs(
             enriched = enriched,
             backupEnriched = emptyList(),
             targetSize = targetSize,
-            isHardBlockedFn = isHardBlockedCheck,
-            fallbackIfEmpty = false
+            isHardBlockedFn = isHardBlockedCheck
         )
         val finalSafe = if (safePrimary.size >= targetSize) {
             safePrimary
@@ -657,7 +673,9 @@ class PersonalRecommendationEngine {
                 emptyList()
             }
             val backupEnriched = if (backupSelected.isNotEmpty()) {
-                runCatching { musicRepo.enrichSongsPrivilegeLite(backupSelected) }.getOrDefault(backupSelected)
+                currentCoroutineContext().ensureActive()
+                if (!isAccountUnchanged()) return@coroutineScope emptyList()
+                suspendRunCatching { musicRepo.enrichSongsPrivilegeLite(backupSelected) }.getOrDefault(backupSelected)
             } else {
                 emptyList()
             }
@@ -665,12 +683,14 @@ class PersonalRecommendationEngine {
                 enriched = enriched,
                 backupEnriched = backupEnriched,
                 targetSize = targetSize,
-                isHardBlockedFn = isHardBlockedCheck,
-                fallbackIfEmpty = true
+                isHardBlockedFn = isHardBlockedCheck
             )
         }
 
-        tasteProfileRepo.markRecommendedShown(userId, finalSafe, nowMs = nowMs)
+        if (!isAccountUnchanged()) return@coroutineScope emptyList()
+        if (finalSafe.isNotEmpty()) {
+            tasteProfileRepo.markRecommendedShown(userId, finalSafe, nowMs = nowMs)
+        }
         finalSafe
     }
 
@@ -1322,25 +1342,57 @@ class PersonalRecommendationEngine {
         batchIdx: Int,
         musicRepo: MusicApiRepository
     ): List<Song> = coroutineScope {
-        val artists = seeds
-            .flatMap { s ->
-                PersonalTasteProfileRepository.splitNormalizedArtists(s.artist).map { it to s.artistId }
+        currentCoroutineContext().ensureActive()
+        val artistIdByLower = LinkedHashMap<String, Pair<String, String>>()
+        for (s in seeds) {
+            val splitNames = PersonalTasteProfileRepository.splitNormalizedArtists(s.artist)
+            val primaryArtistId = s.artistId.trim()
+                .takeIf { it.isNotBlank() && it != "0" && !it.contains(",") }
+                .orEmpty()
+            splitNames.forEachIndexed { idx, name ->
+                val lower = name.lowercase(Locale.ROOT)
+                // 合唱曲目仅首位主歌手可绑定 s.artistId，合作歌手一律不套用主歌手 ID 而走名称精确检索
+                val resolvedId = if (idx == 0) primaryArtistId else ""
+                val prev = artistIdByLower[lower]
+                if (prev == null || (prev.second.isEmpty() && resolvedId.isNotEmpty())) {
+                    artistIdByLower[lower] = name to resolvedId
+                }
             }
-            .distinctBy { it.first.lowercase(Locale.ROOT) }
-        if (artists.isEmpty()) return@coroutineScope emptyList()
-        val chosen = (0 until minOf(3, artists.size)).map { i ->
-            artists[(batchIdx * 3 + i) % artists.size]
         }
-        val deepPage = (batchIdx % 3) + 2
+        val artists = artistIdByLower.values.toList()
+        if (artists.isEmpty()) return@coroutineScope emptyList()
+        val safeBatch = batchIdx and Int.MAX_VALUE
+        val chosen = (0 until minOf(3, artists.size)).map { i ->
+            artists[(safeBatch * 3 + i) % artists.size]
+        }
+        val deepPage = (safeBatch % 3) + 2
         val lists = chosen.map { (name, artistId) ->
             async {
+                currentCoroutineContext().ensureActive()
                 val byId = if (artistId.isNotBlank() && artistId != "0") {
-                    runCatching {
-                        musicRepo.artistSongs(artistId, sort = if (batchIdx % 2 == 0) "new" else "hot", page = deepPage, pageSize = 15)
+                    suspendRunCatching {
+                        musicRepo.artistSongs(artistId, sort = if (safeBatch % 2 == 0) "new" else "hot", page = deepPage, pageSize = 15)
                     }.getOrDefault(emptyList())
                 } else emptyList()
-                if (byId.isNotEmpty()) byId
-                else runCatching { musicRepo.searchSongs(name, page = deepPage, pageSize = 15).songs }.getOrDefault(emptyList())
+                if (byId.isNotEmpty()) {
+                    byId
+                } else {
+                    currentCoroutineContext().ensureActive()
+                    val searched = suspendRunCatching {
+                        musicRepo.searchSongs(name, page = deepPage, pageSize = 15).songs
+                    }.getOrDefault(emptyList())
+                    val nameLower = name.lowercase(Locale.ROOT)
+                    val exactMatches = searched.filter { song ->
+                        PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist).any { it == nameLower }
+                    }
+                    exactMatches.ifEmpty {
+                        searched.filter { song ->
+                            PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist).any {
+                                it.contains(nameLower) || nameLower.contains(it)
+                            }
+                        }
+                    }
+                }
             }
         }.map { it.await() }
         val merged = mutableListOf<Song>()
@@ -1354,7 +1406,8 @@ class PersonalRecommendationEngine {
     /**
      * 每日推荐硬屏蔽离线/兼容过滤工具：
      * - 线上「今日每日推荐」采用原貌完整展示策略（`HomeViewModel` 不执行端侧删歌，保持与云端及桌面端一致的完整推荐体验）；
-     * - 本方法仅作离线工具与既有兼容能力保留：仅剔除权重 = 0（屏蔽）的语种/内容形态与黑名单歌曲/歌手，绝不改写历史日推快照，并提供非空兜底。
+     * - 本方法仅作离线工具与既有兼容能力保留：严格剔除权重 = 0（屏蔽）的语种/内容形态、黑名单歌曲/歌手以及无版权不可播条目，
+     *   绝不改写历史日推快照，且全部命中拦截时严格返回空列表（绝不兜底放行）。
      */
     suspend fun filterDailyRecommendHardBlocked(
         songs: List<Song>,
@@ -1364,25 +1417,26 @@ class PersonalRecommendationEngine {
         tagCache: SongTagMetadataCache
     ): List<Song> {
         if (songs.isEmpty()) return songs
+        val playableSongs = songs.filterNot(::isUnplayableCandidate)
+        if (playableSongs.isEmpty()) return emptyList()
         val pref = preferenceRepo.currentPreference(userId)
         val hasAnyHardBlock = pref.blockedCodes().isNotEmpty() ||
             pref.inactiveSingers.isNotEmpty() ||
             preferenceRepo.uiState.value.totalBlacklistCount > 0 ||
             LocalBlacklistFilter.hasAnyEntries()
-        if (!hasAnyHardBlock) return songs
+        if (!hasAnyHardBlock) return playableSongs
 
         val metaMap = if (musicRepo != null) {
-            runCatching {
-                tagCache.enrichAndResolveBatch(songs, musicRepo)
+            suspendRunCatching {
+                tagCache.enrichAndResolveBatch(playableSongs, musicRepo)
             }.getOrDefault(emptyMap())
         } else {
             emptyMap()
         }
 
-        val filtered = songs.filterNot { song ->
+        return playableSongs.filterNot { song ->
             val meta = metaMap[tagCache.songPrimaryKey(song)] ?: tagCache.resolveFast(song)
             preferenceRepo.isHardBlocked(song, meta, pref)
         }
-        return filtered.ifEmpty { songs }
     }
 }

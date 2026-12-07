@@ -17,6 +17,10 @@ import kotlinx.coroutines.launch
  * - 使用单线程串行 IO 调度器保序落盘。
  */
 class SearchHistoryRepository(context: Context? = null) {
+    companion object {
+        const val MAX_HISTORY_ITEMS = 50
+    }
+
     private val appCtx: Context? = try { context?.applicationContext } catch (_: Exception) { null }
     private val prefs: SharedPreferences? by lazy {
         try {
@@ -32,31 +36,46 @@ class SearchHistoryRepository(context: Context? = null) {
     private var memoryCache = mutableListOf<String>()
     private var loadedFromDisk = false
 
+    private fun sanitizeAndTrim(raw: Iterable<*>?): MutableList<String> {
+        if (raw == null) return mutableListOf()
+        val cleaned = LinkedHashSet<String>(MAX_HISTORY_ITEMS)
+        for (item in raw) {
+            val text = (item as? String)?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                cleaned.add(text)
+                if (cleaned.size >= MAX_HISTORY_ITEMS) break
+            }
+        }
+        return cleaned.toMutableList()
+    }
+
     @Synchronized
     fun get(): List<String> {
         if (loadedFromDisk) return memoryCache.toList()
-        return runCatching {
-            val sp = prefs ?: run {
-                loadedFromDisk = true
-                return memoryCache.toList()
-            }
+        try {
+            val sp = prefs ?: return memoryCache.toList()
             val json = sp.getString("history_keywords", "[]") ?: "[]"
-            val list: List<String> = if (json.isBlank() || json == "[]") {
+            val parsed: List<String?>? = if (json.isBlank() || json == "[]") {
                 emptyList()
             } else {
-                KugouSigner.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) ?: emptyList()
+                KugouSigner.gson.fromJson(json, object : TypeToken<List<String?>>() {}.type)
             }
-            memoryCache = list.toMutableList()
+            memoryCache = sanitizeAndTrim(parsed)
+        } catch (_: Throwable) {
+            memoryCache = mutableListOf()
+        } finally {
+            // 即使磁盘 JSON 损坏解析失败也标记已加载，避免每次 get() 重复读盘报错
             loadedFromDisk = true
-            memoryCache.toList()
-        }.getOrDefault(memoryCache.toList())
+        }
+        return memoryCache.toList()
     }
 
     @Synchronized
     fun save(items: List<String>) {
-        val snapshot = items.toList()
-        memoryCache = snapshot.toMutableList()
+        val cleaned = sanitizeAndTrim(items)
+        memoryCache = cleaned
         loadedFromDisk = true
+        val snapshot = cleaned.toList()
         ioScope.launch {
             runCatching {
                 prefs?.edit()?.putString("history_keywords", KugouSigner.gson.toJson(snapshot))?.apply()

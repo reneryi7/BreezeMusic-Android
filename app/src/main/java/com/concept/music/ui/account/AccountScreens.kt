@@ -77,7 +77,7 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val hostView = LocalView.current
     DisposableEffect(context, hostView) {
-        val window = (context as? android.app.Activity)?.window
+        val window = context.findActivity()?.window
         SecurityGuards.acquireSensitiveWindowProtection(window, hostView)
         onDispose {
             SecurityGuards.releaseSensitiveWindowProtection(window, hostView)

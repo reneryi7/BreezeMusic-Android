@@ -51,6 +51,7 @@ import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.CloudSongItem
 import com.concept.music.data.model.Song
 import com.concept.music.service.AppPermissionManager
+import com.concept.music.service.AppPermissionType
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.BatchSongDownloadDialog
@@ -114,6 +115,7 @@ internal fun CloudDiskTabContent(
     onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val isDark = LocalIsDarkTheme.current
     val adaptive = LocalConceptAdaptiveInfo.current
     val summary by viewModel.cloudDiskSummary.collectAsState()
@@ -149,23 +151,37 @@ internal fun CloudDiskTabContent(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.enqueueCloudUploadFromUris(context, uris) { msg ->
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.enqueueCloudUploadFromUris(appContext, uris) { msg ->
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     val launchDeviceAudioPicker: () -> Unit = {
-        runCatching {
-            uploadFilePickerLauncher.launch(CLOUD_UPLOAD_AUDIO_MIME_TYPES)
-        }.onFailure {
-            Toast.makeText(context, "当前设备未找到系统音频文件选择器", Toast.LENGTH_SHORT).show()
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.LOCAL_AUDIO_IMPORT)) {
+            Toast.makeText(
+                appContext,
+                "已在权限管理中关闭「本地音乐与目录扫描」权限，请先在「设置 -> 权限管理」中开启后再上传本地音频",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            runCatching {
+                uploadFilePickerLauncher.launch(CLOUD_UPLOAD_AUDIO_MIME_TYPES)
+            }.onFailure {
+                Toast.makeText(appContext, "当前设备未找到系统音频文件选择器", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     val openLocalLibraryPicker: () -> Unit = {
-        if (localTracks.isEmpty()) {
-            Toast.makeText(context, "本地曲库暂无已扫描曲目，请先在「本地音乐」导入目录或直接选择手机文件", Toast.LENGTH_LONG).show()
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.LOCAL_AUDIO_IMPORT)) {
+            Toast.makeText(
+                appContext,
+                "已在权限管理中关闭「本地音乐与目录扫描」权限，请先在「设置 -> 权限管理」中开启后再上传本地音频",
+                Toast.LENGTH_LONG
+            ).show()
+        } else if (localTracks.isEmpty()) {
+            Toast.makeText(appContext, "本地曲库暂无已扫描曲目，请先在「本地音乐」导入目录或直接选择手机文件", Toast.LENGTH_LONG).show()
         } else {
             showLocalLibraryUploadPicker = true
         }
@@ -330,8 +346,8 @@ internal fun CloudDiskTabContent(
                             cyanAccent = cyanAccent,
                             isDark = isDark,
                             onRetryTask = { taskId ->
-                                viewModel.retryCloudUploadTask(context, taskId) { msg ->
-                                    if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                viewModel.retryCloudUploadTask(appContext, taskId) { msg ->
+                                    if (msg.isNotBlank()) Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
                                 }
                             },
                             onCancelTask = { viewModel.cancelCloudUploadTask(it) },
@@ -570,7 +586,7 @@ internal fun CloudDiskTabContent(
                 val toDelete = targets
                 pendingDeleteItems = null
                 viewModel.deleteCloudSongsBatch(toDelete) { ok, msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
                     if (ok && selectionMode) {
                         onSelectionModeChange(false)
                         onSelectedKvIdsChange(emptySet())
@@ -594,7 +610,7 @@ internal fun CloudDiskTabContent(
                 onSelectPlaylist = { pl ->
                     batchAddToPlaylistSongs = null
                     viewModel.addSongsToPlaylistBatch(pl, songsToAdd) { _, msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
                     }
                     if (selectionMode) {
                         onSelectionModeChange(false)
@@ -611,7 +627,7 @@ internal fun CloudDiskTabContent(
             onDismiss = { showCreatePlaylistForBatch = false },
             onConfirmWithCallback = { name, onDone ->
                 viewModel.createPlaylist(name) { ok, msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
                     onDone(ok)
                     if (ok) showCreatePlaylistForBatch = false
                 }
@@ -650,8 +666,8 @@ internal fun CloudDiskTabContent(
             onDismiss = { showLocalLibraryUploadPicker = false },
             onConfirmUpload = { chosenTracks ->
                 showLocalLibraryUploadPicker = false
-                viewModel.enqueueCloudUploadFromLocalTracks(context, chosenTracks) { msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                viewModel.enqueueCloudUploadFromLocalTracks(appContext, chosenTracks) { msg ->
+                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         )

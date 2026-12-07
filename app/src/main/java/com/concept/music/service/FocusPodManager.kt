@@ -12,7 +12,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 enum class FocusPreset(
     val id: String,
@@ -54,12 +56,24 @@ data class FocusPodState(
 
 object FocusPodManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val podLock = Any()
+    private val podSessionSeq = AtomicLong(0L)
     private var prefs: SharedPreferences? = null
+
+    @Volatile
     private var timerJob: Job? = null
+
+    @Volatile
     private var ambientObserverJob: Job? = null
 
     @Volatile
+    private var currentStatsDay: String = ""
+
+    @Volatile
     private var previousSyncWithMusicBeforePod: Boolean? = null
+
+    @Volatile
+    private var prePodAmbientMasterEnabled: Boolean? = null
 
     @Volatile
     private var ambientTakenOverByPod: Boolean = false
@@ -79,12 +93,14 @@ object FocusPodManager {
     }
 
     private fun ensureAmbientTracksObserver() {
-        if (ambientObserverJob?.isActive == true) return
-        ambientObserverJob = scope.launch {
-            AmbientSoundManager.state.collect { amb ->
-                val names = extractActiveAmbientTrackNames(amb)
-                _state.update { cur ->
-                    if (cur.activeTracks == names) cur else cur.copy(activeTracks = names)
+        synchronized(podLock) {
+            if (ambientObserverJob?.isActive == true) return
+            ambientObserverJob = scope.launch {
+                AmbientSoundManager.state.collect { amb ->
+                    val names = extractActiveAmbientTrackNames(amb)
+                    _state.update { cur ->
+                        if (cur.activeTracks == names) cur else cur.copy(activeTracks = names)
+                    }
                 }
             }
         }
@@ -93,32 +109,49 @@ object FocusPodManager {
     private fun nowElapsedMs(): Long =
         runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L).takeIf { it > 0L } ?: System.currentTimeMillis()
 
+    /**
+     * 校验当前日期是否跨午夜进入新一天；若跨日则推进内存追踪日期并返回 true（由调用方归零昨日统计并落盘）。
+     */
+    private fun checkAndAdvanceStatsDay(currentDay: String = today()): Boolean = synchronized(podLock) {
+        val savedDay = currentStatsDay.ifBlank { prefs?.getString("stats_day", "").orEmpty() }
+        val rolledOver = savedDay.isNotBlank() && savedDay != currentDay
+        currentStatsDay = currentDay
+        rolledOver
+    }
+
     fun init(context: Context) {
         ensureAmbientTracksObserver()
-        if (prefs != null) return
-        val p = context.applicationContext.getSharedPreferences("concept_focus_pod", Context.MODE_PRIVATE)
-        prefs = p
-        val savedDay = p.getString("stats_day", "") ?: ""
-        val currentDay = today()
-        val podsToday = if (savedDay == currentDay) p.getInt("pods_today", 0) else 0
-        val minsToday = if (savedDay == currentDay) p.getInt("mins_today", 0) else 0
-        val autoAmbient = p.getBoolean("auto_ambient", true)
-        val autoScene = p.getBoolean("auto_scene_music", true)
-        val savedPresetName = p.getString("selected_preset", FocusPreset.POMODORO_25.name)
-        val savedPreset = runCatching { FocusPreset.valueOf(savedPresetName ?: FocusPreset.POMODORO_25.name) }
-            .getOrDefault(FocusPreset.POMODORO_25)
-        val activeTrackNames = extractActiveAmbientTrackNames(AmbientSoundManager.state.value)
+        runCatching { AmbientSoundManager.init(context) }
+        synchronized(podLock) {
+            if (prefs != null) return
+            val p = context.applicationContext.getSharedPreferences("concept_focus_pod", Context.MODE_PRIVATE)
+            prefs = p
+            val savedDay = p.getString("stats_day", "") ?: ""
+            val currentDay = today()
+            currentStatsDay = currentDay
+            val podsToday = if (savedDay == currentDay) p.getInt("pods_today", 0) else 0
+            val minsToday = if (savedDay == currentDay) p.getInt("mins_today", 0) else 0
+            val autoAmbient = p.getBoolean("auto_ambient", true)
+            val autoScene = p.getBoolean("auto_scene_music", true)
+            val savedPresetName = p.getString("selected_preset", FocusPreset.POMODORO_25.name)
+            val savedPreset = runCatching { FocusPreset.valueOf(savedPresetName ?: FocusPreset.POMODORO_25.name) }
+                .getOrDefault(FocusPreset.POMODORO_25)
+            val activeTrackNames = extractActiveAmbientTrackNames(AmbientSoundManager.state.value)
 
-        _state.value = FocusPodState(
-            selectedPreset = savedPreset,
-            remainingSeconds = savedPreset.minutes * 60L,
-            totalSeconds = savedPreset.minutes * 60L,
-            autoMixAmbient = autoAmbient,
-            autoPlaySceneMusic = autoScene,
-            completedPodsToday = podsToday,
-            totalFocusMinutesToday = minsToday,
-            activeTracks = activeTrackNames
-        )
+            _state.value = FocusPodState(
+                selectedPreset = savedPreset,
+                remainingSeconds = savedPreset.minutes * 60L,
+                totalSeconds = savedPreset.minutes * 60L,
+                autoMixAmbient = autoAmbient,
+                autoPlaySceneMusic = autoScene,
+                completedPodsToday = podsToday,
+                totalFocusMinutesToday = minsToday,
+                activeTracks = activeTrackNames
+            )
+            if (savedDay.isNotBlank() && savedDay != currentDay) {
+                saveStats(pods = 0, mins = 0, statsDay = currentDay)
+            }
+        }
     }
 
     fun selectPreset(preset: FocusPreset) {
@@ -144,71 +177,132 @@ object FocusPodManager {
     }
 
     fun startFocusPod(onPlaySceneRequested: ((String) -> Unit)? = null) {
-        timerJob?.cancel()
-        val preset = _state.value.selectedPreset
-        val durationSec = preset.minutes * 60L
-        _state.update {
-            it.copy(
-                isRunning = true,
-                totalSeconds = durationSec,
-                remainingSeconds = durationSec
-            )
-        }
+        val startDay = today()
+        val rolledOverAtStart = checkAndAdvanceStatsDay(startDay)
+        val myPodSession: Long
+        val preset: FocusPreset
+        val durationSec: Long
+        val shouldAutoMixAmbient: Boolean
+        val shouldAutoPlaySceneMusic: Boolean
 
-        if (_state.value.autoMixAmbient) {
-            if (!ambientTakenOverByPod) {
-                previousSyncWithMusicBeforePod = AmbientSoundManager.state.value.syncWithMusic
+        synchronized(podLock) {
+            myPodSession = podSessionSeq.incrementAndGet()
+            timerJob?.cancel()
+            timerJob = null
+            val currentSnap = _state.value
+            preset = currentSnap.selectedPreset
+            durationSec = preset.minutes * 60L
+            shouldAutoMixAmbient = currentSnap.autoMixAmbient
+            shouldAutoPlaySceneMusic = currentSnap.autoPlaySceneMusic
+
+            _state.update { cur ->
+                cur.copy(
+                    isRunning = true,
+                    totalSeconds = durationSec,
+                    remainingSeconds = durationSec,
+                    completedPodsToday = if (rolledOverAtStart) 0 else cur.completedPodsToday,
+                    totalFocusMinutesToday = if (rolledOverAtStart) 0 else cur.totalFocusMinutesToday
+                )
+            }
+
+            if (shouldAutoMixAmbient && !ambientTakenOverByPod) {
+                val ambSnap = AmbientSoundManager.state.value
+                previousSyncWithMusicBeforePod = ambSnap.syncWithMusic
+                prePodAmbientMasterEnabled = ambSnap.masterEnabled
                 ambientTakenOverByPod = true
             }
-            AmbientSoundManager.setCoexistWithAppMusic(_state.value.autoPlaySceneMusic)
+        }
+
+        if (rolledOverAtStart) {
+            saveStats(pods = 0, mins = 0, statsDay = startDay)
+        }
+        if (shouldAutoMixAmbient) {
+            AmbientSoundManager.setCoexistWithAppMusic(shouldAutoPlaySceneMusic)
             AmbientSoundManager.setSyncWithMusic(false)
             AmbientSoundManager.applyQuickScene(preset.ambientSceneKey)
         }
-        if (_state.value.autoPlaySceneMusic) {
+        if (shouldAutoPlaySceneMusic) {
             onPlaySceneRequested?.invoke(preset.sceneId)
         }
 
-        timerJob = scope.launch {
-            val startMs = nowElapsedMs()
-            val endMs = startMs + durationSec * 1000L
-            var recordedMinutes = 0L
+        synchronized(podLock) {
+            if (podSessionSeq.get() != myPodSession) return
+            timerJob = scope.launch {
+                val startMs = nowElapsedMs()
+                val endMs = startMs + durationSec * 1000L
+                var recordedMinutes = 0L
 
-            while (_state.value.remainingSeconds > 0L) {
-                delay(1_000L)
-                val now = nowElapsedMs()
-                val nextRem = if (now > startMs) {
-                    ((endMs - now + 999L) / 1000L).coerceIn(0L, durationSec)
-                } else {
-                    (_state.value.remainingSeconds - 1L).coerceAtLeast(0L)
+                while (isActive && podSessionSeq.get() == myPodSession && _state.value.remainingSeconds > 0L) {
+                    delay(1_000L)
+                    if (!isActive || podSessionSeq.get() != myPodSession) return@launch
+                    val now = nowElapsedMs()
+                    val nextRem = if (now > startMs) {
+                        ((endMs - now + 999L) / 1000L).coerceIn(0L, durationSec)
+                    } else {
+                        (_state.value.remainingSeconds - 1L).coerceAtLeast(0L)
+                    }
+                    val elapsedMinutes = (durationSec - nextRem) / 60L
+                    val deltaMinutes = (elapsedMinutes - recordedMinutes).coerceAtLeast(0L).toInt()
+                    if (deltaMinutes > 0) {
+                        recordedMinutes = elapsedMinutes
+                    }
+                    val tickDay = today()
+                    val rolledOverOnTick = checkAndAdvanceStatsDay(tickDay)
+                    var statsToPersist: Pair<Int, Int>? = null
+                    _state.update { cur ->
+                        val basePods = if (rolledOverOnTick) 0 else cur.completedPodsToday
+                        val baseMins = if (rolledOverOnTick) 0 else cur.totalFocusMinutesToday
+                        val newMins = baseMins + deltaMinutes
+                        if (rolledOverOnTick || deltaMinutes > 0) {
+                            statsToPersist = basePods to newMins
+                        }
+                        cur.copy(
+                            remainingSeconds = nextRem,
+                            completedPodsToday = basePods,
+                            totalFocusMinutesToday = newMins
+                        )
+                    }
+                    // 写盘副作用移出 _state.update lambda，避免 CAS 重试导致重复写盘或状态竞态
+                    statsToPersist?.let { (pods, mins) ->
+                        saveStats(pods = pods, mins = mins, statsDay = tickDay)
+                    }
                 }
-                val elapsedMinutes = (durationSec - nextRem) / 60L
-                val deltaMinutes = (elapsedMinutes - recordedMinutes).coerceAtLeast(0L).toInt()
-                if (deltaMinutes > 0) {
-                    recordedMinutes = elapsedMinutes
-                }
+
+                if (!isActive || podSessionSeq.get() != myPodSession) return@launch
+                val finishDay = today()
+                val rolledOverOnFinish = checkAndAdvanceStatsDay(finishDay)
+                var finishStatsToPersist: Pair<Int, Int>? = null
                 _state.update { cur ->
-                    val newMins = cur.totalFocusMinutesToday + deltaMinutes
-                    if (deltaMinutes > 0) saveStats(cur.completedPodsToday, newMins)
-                    cur.copy(remainingSeconds = nextRem, totalFocusMinutesToday = newMins)
+                    val basePods = if (rolledOverOnFinish) 0 else cur.completedPodsToday
+                    val baseMins = if (rolledOverOnFinish) 0 else cur.totalFocusMinutesToday
+                    val newPods = basePods + 1
+                    finishStatsToPersist = newPods to baseMins
+                    cur.copy(
+                        isRunning = false,
+                        remainingSeconds = preset.minutes * 60L,
+                        completedPodsToday = newPods,
+                        totalFocusMinutesToday = baseMins
+                    )
                 }
+                finishStatsToPersist?.let { (pods, mins) ->
+                    saveStats(pods = pods, mins = mins, statsDay = finishDay)
+                }
+                synchronized(podLock) {
+                    if (podSessionSeq.get() == myPodSession) {
+                        timerJob = null
+                    }
+                }
+                releasePodAmbientTakeover()
             }
-
-            _state.update { cur ->
-                val newPods = cur.completedPodsToday + 1
-                saveStats(newPods, cur.totalFocusMinutesToday)
-                cur.copy(
-                    isRunning = false,
-                    remainingSeconds = preset.minutes * 60L,
-                    completedPodsToday = newPods
-                )
-            }
-            releasePodAmbientTakeover()
         }
     }
 
     fun stopFocusPod() {
-        timerJob?.cancel()
-        timerJob = null
+        synchronized(podLock) {
+            podSessionSeq.incrementAndGet()
+            timerJob?.cancel()
+            timerJob = null
+        }
         val preset = _state.value.selectedPreset
         _state.update {
             it.copy(
@@ -220,17 +314,24 @@ object FocusPodManager {
     }
 
     private fun releasePodAmbientTakeover() {
-        if (!ambientTakenOverByPod) return
-        ambientTakenOverByPod = false
+        val restoreSync: Boolean?
+        val restoreMaster: Boolean
+        synchronized(podLock) {
+            if (!ambientTakenOverByPod) return
+            ambientTakenOverByPod = false
+            restoreSync = previousSyncWithMusicBeforePod
+            previousSyncWithMusicBeforePod = null
+            restoreMaster = prePodAmbientMasterEnabled ?: false
+            prePodAmbientMasterEnabled = null
+        }
         AmbientSoundManager.setCoexistWithAppMusic(false)
-        previousSyncWithMusicBeforePod?.let { AmbientSoundManager.setSyncWithMusic(it) }
-        previousSyncWithMusicBeforePod = null
-        AmbientSoundManager.setMasterEnabled(false)
+        restoreSync?.let { AmbientSoundManager.setSyncWithMusic(it) }
+        AmbientSoundManager.setMasterEnabled(restoreMaster)
     }
 
-    private fun saveStats(pods: Int, mins: Int) {
+    private fun saveStats(pods: Int, mins: Int, statsDay: String = today()) {
         prefs?.edit()
-            ?.putString("stats_day", today())
+            ?.putString("stats_day", statsDay)
             ?.putInt("pods_today", pods)
             ?.putInt("mins_today", mins)
             ?.apply()

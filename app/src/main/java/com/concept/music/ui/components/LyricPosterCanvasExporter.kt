@@ -1,7 +1,9 @@
 package com.concept.music.ui.components
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -19,12 +21,24 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.clip
+import androidx.core.content.ContextCompat
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.concept.music.data.model.LyricLine
 import com.concept.music.data.model.Song
+import kotlinx.coroutines.CancellationException
 import kotlin.math.max
+
+internal const val POSTER_MAX_EXPORT_HEIGHT_PX = 4800
+
+internal fun hasGalleryWritePermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE
+    ) == PackageManager.PERMISSION_GRANTED
+}
 
 /**
  * 2K 超清 (2160 × 3120+) 海报离屏渲染引擎：
@@ -43,6 +57,9 @@ internal suspend fun renderAndSavePosterToGallery(
     showWaveform: Boolean,
     dateStr: String
 ): Uri? {
+    if (!hasGalleryWritePermission(context)) {
+        return null
+    }
     val cleanAlbum = resolveCleanPosterAlbumName(song)
     val logicalWidth = POSTER_BASE_LOGICAL_WIDTH
 
@@ -86,21 +103,37 @@ internal suspend fun renderAndSavePosterToGallery(
         (lyricsStartY + measuredLyricsHeight + bottomReservedHeight).toInt()
     )
 
-    val bitmapWidth = (logicalWidth * POSTER_EXPORT_SCALE).toInt()
-    val bitmapHeight = (logicalHeight * POSTER_EXPORT_SCALE).toInt()
-    val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    canvas.scale(POSTER_EXPORT_SCALE, POSTER_EXPORT_SCALE)
-
-    // 加载高分辨率封面位图（优先尝试升级后的 1000px 高清封面，若失败则回退原 coverUrl）
+    // 先完成封面下载，再按高度安全上限计算缩放并分配最终海报 Bitmap，杜绝加载中持有超大画布引发 OOM
     val coverBitmap: Bitmap? = if (song.coverUrl.isNotBlank()) {
         val highResUrl = upgradePosterCoverUrl(song.coverUrl)
         loadPosterCoverBitmap(context, highResUrl)
             ?: if (highResUrl != song.coverUrl) loadPosterCoverBitmap(context, song.coverUrl) else null
     } else null
 
-    val width = logicalWidth
-    val height = logicalHeight
+    val maxBitmapWidthPx = (POSTER_BASE_LOGICAL_WIDTH * POSTER_EXPORT_SCALE).toInt()
+    val maxBitmapHeightPx = POSTER_MAX_EXPORT_HEIGHT_PX
+    val safeLogicalWidth = logicalWidth.coerceAtLeast(1)
+    val safeLogicalHeight = logicalHeight.coerceAtLeast(1)
+    val exportScale = minOf(
+        POSTER_EXPORT_SCALE,
+        maxBitmapWidthPx.toFloat() / safeLogicalWidth.toFloat(),
+        maxBitmapHeightPx.toFloat() / safeLogicalHeight.toFloat()
+    ).coerceIn(0.5f, POSTER_EXPORT_SCALE)
+    val bitmapWidth = (safeLogicalWidth * exportScale).toInt().coerceIn(1, maxBitmapWidthPx)
+    val bitmapHeight = (safeLogicalHeight * exportScale).toInt().coerceIn(1, maxBitmapHeightPx)
+
+    val bitmap = try {
+        Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
+    } catch (_: OutOfMemoryError) {
+        return null
+    }
+
+    return try {
+        val canvas = Canvas(bitmap)
+        canvas.scale(exportScale, exportScale)
+
+        val width = logicalWidth
+        val height = logicalHeight
 
     // 1. 底层背景
     val bgPaint = newHiResPaint().apply {
@@ -694,33 +727,42 @@ internal suspend fun renderAndSavePosterToGallery(
         }
     }
 
-    val resolver = context.contentResolver
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "BreezePoster_${template.name}_${System.currentTimeMillis()}.png")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        if (Build.VERSION.SDK_INT >= 29) {
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ConceptMusic")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "BreezePoster_${template.name}_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ConceptMusic")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
         }
-    }
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: run {
-        if (!bitmap.isRecycled) bitmap.recycle()
-        return null
-    }
-    return try {
-        resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val uri = runCatching {
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return null
+
+        try {
+            val out = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("无法打开相册输出流")
+            val compressed = out.use { stream ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                if (ok) stream.flush()
+                ok
+            }
+            if (!compressed) {
+                throw IllegalStateException("海报 PNG 编码写入失败")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            }
+            uri
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            if (t is CancellationException) throw t
+            null
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-        }
-        uri
-    } catch (_: Exception) {
-        resolver.delete(uri, null, null)
-        null
     } finally {
         if (!bitmap.isRecycled) {
-            bitmap.recycle()
+            runCatching { bitmap.recycle() }
         }
     }
 }
@@ -731,7 +773,7 @@ private fun newHiResPaint(): Paint = Paint(
 
 private suspend fun loadPosterCoverBitmap(context: Context, url: String): Bitmap? {
     if (url.isBlank()) return null
-    return runCatching {
+    return try {
         val req = ImageRequest.Builder(context)
             .data(url)
             .size(1600, 1600)
@@ -739,7 +781,11 @@ private suspend fun loadPosterCoverBitmap(context: Context, url: String): Bitmap
             .build()
         val res = context.imageLoader.execute(req)
         ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-    }.getOrNull()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        null
+    }
 }
 
 private fun drawCenterCropBitmap(canvas: Canvas, bitmap: Bitmap, dstRect: RectF) {

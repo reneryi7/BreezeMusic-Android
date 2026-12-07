@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 手机端车载互联、蓝牙四分类自动识别与上下车状态快照自愈协调中心：
@@ -67,16 +68,75 @@ object CarSessionManager {
     @Volatile
     private var isInitialized: Boolean = false
     private val activeProjectionCounts = LinkedHashMap<String, Int>()
-    private val temporarilyDismissedBluetoothKeys = LinkedHashSet<String>()
+    private val temporarilyDismissedBluetoothKeys: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
     private var temporarilyDismissedProjection: Boolean = false
     private var pendingSnapshotCache: PreCarEverydaySnapshot? = null
+    @Volatile
+    private var userManuallyModifiedVolNormInCarSession: Boolean = false
 
     @Volatile
     private var isUiModeCar: Boolean = false
 
+    @Volatile
     var onCarModeChangedCallback: ((isActive: Boolean) -> Unit)? = null
+    @Volatile
     var onApplyAudioFocusModeCallback: ((AudioFocusMode) -> Unit)? = null
+    @Volatile
     var onTriggerCarAutoPlayCallback: ((Context) -> Unit)? = null
+
+    private data class PendingCarDispatch(
+        val clearCarCabinOverlay: Boolean = false,
+        val applyCarCabinOverlay: CarCabinDspOverlay? = null,
+        val transientVolNormForCar: Boolean? = null,
+        val restoreEverydaySnapshot: PreCarEverydaySnapshot? = null,
+        val applyAudioFocusMode: AudioFocusMode? = null,
+        val steeringWheelZeroLatency: Boolean? = null,
+        val carModeChangedTo: Boolean? = null,
+        val triggerAutoPlayContext: Context? = null
+    )
+
+    private fun dispatchPendingCarEffects(dispatch: PendingCarDispatch?) {
+        if (dispatch == null) return
+        if (dispatch.clearCarCabinOverlay) {
+            runCatching { AudioEffectManager.clearCarCabinOverlay() }
+        }
+        dispatch.applyCarCabinOverlay?.let { overlay ->
+            runCatching { AudioEffectManager.applyCarCabinOverlay(overlay) }
+        }
+        dispatch.transientVolNormForCar?.let { volNorm ->
+            runCatching { AudioEffectManager.setVolumeNormalizationTransientForCar(volNorm) }
+        }
+        dispatch.restoreEverydaySnapshot?.let { snapshot ->
+            runCatching { AudioEffectManager.restoreFromEverydaySnapshot(snapshot) }
+        }
+        dispatch.applyAudioFocusMode?.let { mode ->
+            runCatching {
+                onApplyAudioFocusModeCallback?.invoke(mode)
+                    ?: PlaybackService.updateAudioFocusMode(mode)
+            }
+        }
+        dispatch.steeringWheelZeroLatency?.let { enabled ->
+            runCatching { PlaybackService.updateSteeringWheelZeroLatency(enabled) }
+        }
+        dispatch.carModeChangedTo?.let { isActive ->
+            runCatching { onCarModeChangedCallback?.invoke(isActive) }
+        }
+        dispatch.triggerAutoPlayContext?.let { ctx ->
+            runCatching { onTriggerCarAutoPlayCallback?.invoke(ctx) }
+        }
+    }
+
+    /**
+     * 供 `PlaybackService.onCreate()` 车机冷启动同步读取已持久化偏好，
+     * 避开 Application 延迟 650ms 初始化窗口内读到默认值 `true` 强行覆写用户焦点设置的竞态。
+     */
+    internal fun readPersistedSmartNavDuckingEnabled(context: Context): Boolean {
+        val appCtx = context.applicationContext ?: context
+        val p = prefs ?: runCatching {
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        return p?.getBoolean(KEY_SMART_DUCK_ENABLED, true) ?: _state.value.smartNavDuckingEnabled
+    }
 
     private val _state = MutableStateFlow(CarInterconnectState())
     val state: StateFlow<CarInterconnectState> = _state.asStateFlow()
@@ -132,7 +192,8 @@ object CarSessionManager {
         val appCtx = context.applicationContext ?: context
         // 在无 CarSessionManager 外层锁的前提下预热 AudioEffectManager，避免与 PlaybackService/Application 形成交叉锁争抢
         AudioEffectManager.init(appCtx)
-        val firstInit = synchronized(this) {
+        var standaloneDispatch: PendingCarDispatch? = null
+        val firstInit: Boolean? = synchronized(this) {
             if (prefs == null) {
                 prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             }
@@ -141,16 +202,19 @@ object CarSessionManager {
                     isInitialized = true
                     loadPersistedSettings()
                 }
-                activateStandaloneCarSessionInternal()
-                return
-            }
-            if (isInitialized) {
+                standaloneDispatch = activateStandaloneCarSessionLocked()
+                null
+            } else if (isInitialized) {
                 false
             } else {
                 isInitialized = true
                 loadPersistedSettings()
                 true
             }
+        }
+        if (firstInit == null) {
+            dispatchPendingCarEffects(standaloneDispatch)
+            return
         }
         // 将系统 UiMode / AudioManager / Bluetooth Binder 扫描保持在同步锁外部执行
         if (firstInit) {
@@ -172,6 +236,7 @@ object CarSessionManager {
         temporarilyDismissedBluetoothKeys.clear()
         temporarilyDismissedProjection = false
         pendingSnapshotCache = null
+        userManuallyModifiedVolNormInCarSession = false
         isUiModeCar = false
         onCarModeChangedCallback = null
         onApplyAudioFocusModeCallback = null
@@ -182,30 +247,41 @@ object CarSessionManager {
     }
 
     internal fun initWithSharedPreferencesForTest(testPrefs: SharedPreferences) {
-        prefs = testPrefs
-        isInitialized = true
-        synchronized(activeProjectionCounts) {
-            activeProjectionCounts.clear()
+        val dispatch: PendingCarDispatch? = synchronized(this) {
+            prefs = testPrefs
+            isInitialized = true
+            synchronized(activeProjectionCounts) {
+                activeProjectionCounts.clear()
+            }
+            temporarilyDismissedBluetoothKeys.clear()
+            temporarilyDismissedProjection = false
+            pendingSnapshotCache = null
+            userManuallyModifiedVolNormInCarSession = false
+            isUiModeCar = false
+            _state.value = CarInterconnectState()
+            loadPersistedSettings()
+            when {
+                !isPhoneCarFeatureSupported() -> {
+                    _state.value = _state.value.copy(featureEnabled = false, isCarModeActive = false)
+                    PendingCarDispatch(clearCarCabinOverlay = true)
+                }
+                isStandaloneCarFlavor() -> {
+                    activateStandaloneCarSessionLocked()
+                }
+                else -> {
+                    // 冷启动自愈校验：若未连接任何车机但存在遗留快照，立即回滚日常音效与焦点
+                    consumePendingEverydaySnapshotLocked()
+                }
+            }
         }
-        temporarilyDismissedBluetoothKeys.clear()
-        temporarilyDismissedProjection = false
-        pendingSnapshotCache = null
-        isUiModeCar = false
-        _state.value = CarInterconnectState()
-        loadPersistedSettings()
-        if (!isPhoneCarFeatureSupported()) {
-            _state.value = _state.value.copy(featureEnabled = false, isCarModeActive = false)
-            AudioEffectManager.clearCarCabinOverlay()
-        } else if (isStandaloneCarFlavor()) {
-            activateStandaloneCarSessionInternal()
-        } else {
-            // 冷启动自愈校验：若未连接任何车机但存在遗留快照，立即回滚日常音效与焦点
-            restoreEverydaySnapshotIfPending()
-        }
+        dispatchPendingCarEffects(dispatch)
     }
 
-    private fun activateStandaloneCarSessionInternal() {
+    private fun activateStandaloneCarSessionLocked(): PendingCarDispatch {
         val wasActive = _state.value.isCarModeActive
+        if (!wasActive) {
+            userManuallyModifiedVolNormInCarSession = false
+        }
         _state.update {
             it.copy(
                 featureEnabled = true,
@@ -215,10 +291,9 @@ object CarSessionManager {
                 pendingPromptCandidate = null
             )
         }
-        syncActiveCarParametersToAudioEngine()
-        if (!wasActive) {
-            onCarModeChangedCallback?.invoke(true)
-        }
+        return buildActiveCarAudioDispatchLocked().copy(
+            carModeChangedTo = if (!wasActive) true else null
+        )
     }
 
     private fun loadPersistedSettings() {
@@ -504,89 +579,92 @@ object CarSessionManager {
         return true
     }
 
-    @Synchronized
     private fun evaluateAndApplyCarSession(
         context: Context?,
         newlyAddedBluetooth: Boolean,
         isInitialBoot: Boolean
     ) {
-        if (isStandaloneCarFlavor()) {
-            activateStandaloneCarSessionInternal()
-            return
-        }
-        val cur = _state.value
-        val wasActive = cur.isCarModeActive
+        val dispatch: PendingCarDispatch = synchronized(this) {
+            if (isStandaloneCarFlavor()) {
+                return@synchronized activateStandaloneCarSessionLocked()
+            }
+            val cur = _state.value
+            val wasActive = cur.isCarModeActive
 
-        if (!isPhoneCarFeatureSupported() || !cur.featureEnabled) {
-            deactivateCarSessionInternal(clearManualPreview = true)
-            return
-        }
+            if (!isPhoneCarFeatureSupported() || !cur.featureEnabled) {
+                return@synchronized deactivateCarSessionLocked(clearManualPreview = true)
+            }
 
-        val projectionPkg = synchronized(activeProjectionCounts) {
-            activeProjectionCounts.entries.firstOrNull { it.value > 0 }?.key
-        }
-        // 清理已断开连接设备的临时退出标记，确保下次重新上车连接时自动恢复感知
-        if (temporarilyDismissedBluetoothKeys.isNotEmpty()) {
-            val activeKeysAndNames = buildSet {
-                cur.currentBluetoothSinks.forEach { s ->
-                    add(s.deviceKey)
-                    cur.knownDevices.filter { matchesDeviceRecord(it, s) }.forEach { add(it.deviceKey) }
+            val projectionPkg = synchronized(activeProjectionCounts) {
+                activeProjectionCounts.entries.firstOrNull { it.value > 0 }?.key
+            }
+            // 清理已断开连接设备的临时退出标记，确保下次重新上车连接时自动恢复感知
+            if (temporarilyDismissedBluetoothKeys.isNotEmpty()) {
+                val activeKeysAndNames = buildSet {
+                    cur.currentBluetoothSinks.forEach { s ->
+                        add(s.deviceKey)
+                        cur.knownDevices.filter { matchesDeviceRecord(it, s) }.forEach { add(it.deviceKey) }
+                    }
                 }
+                temporarilyDismissedBluetoothKeys.retainAll(activeKeysAndNames)
             }
-            temporarilyDismissedBluetoothKeys.retainAll(activeKeysAndNames)
-        }
-        if (projectionPkg == null && !isUiModeCar) {
-            temporarilyDismissedProjection = false
-        }
+            if (projectionPkg == null && !isUiModeCar) {
+                temporarilyDismissedProjection = false
+            }
 
-        val activeCarSink = if (AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)) {
-            // 优先匹配已手动认证为车机的设备；其次自动响应明确识别为 CAR_HEAD_UNIT 且未被手动标记为普通外设的设备
-            val manuallyConfirmed = cur.currentBluetoothSinks.firstOrNull { sink ->
-                val matchedRecord = cur.knownDevices.firstOrNull { rec ->
-                    rec.classification == CarDeviceClassification.CONFIRMED_CAR && matchesDeviceRecord(rec, sink)
+            val activeCarSink = if (AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)) {
+                // 优先匹配已手动认证为车机的设备；其次自动响应明确识别为 CAR_HEAD_UNIT 且未被手动标记为普通外设的设备
+                val manuallyConfirmed = cur.currentBluetoothSinks.firstOrNull { sink ->
+                    val matchedRecord = cur.knownDevices.firstOrNull { rec ->
+                        rec.classification == CarDeviceClassification.CONFIRMED_CAR && matchesDeviceRecord(rec, sink)
+                    }
+                    matchedRecord != null &&
+                        sink.deviceKey !in temporarilyDismissedBluetoothKeys &&
+                        matchedRecord.deviceKey !in temporarilyDismissedBluetoothKeys
                 }
-                matchedRecord != null &&
-                    sink.deviceKey !in temporarilyDismissedBluetoothKeys &&
-                    matchedRecord.deviceKey !in temporarilyDismissedBluetoothKeys
+                manuallyConfirmed ?: cur.currentBluetoothSinks.firstOrNull { sink ->
+                    val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
+                    matchedRecord == null &&
+                        sink.detectedCategory == BluetoothDeviceCategory.CAR_HEAD_UNIT &&
+                        sink.deviceKey !in temporarilyDismissedBluetoothKeys
+                }
+            } else null
+
+            val effectiveProjectionPkg = if (temporarilyDismissedProjection) null else projectionPkg
+            val effectiveUiModeCar = isUiModeCar && !temporarilyDismissedProjection
+
+            // 全面取消未知蓝牙与首次连接弹窗打扰：耳机/音箱/手表/未知外设静默按常规外设运行，可在设置页随时一键改标
+            val nextPrompt: PendingCarPromptCandidate? = null
+
+            val (targetSource, targetDeviceName) = when {
+                activeCarSink != null -> CarConnectionSource.CONFIRMED_BLUETOOTH to activeCarSink.displayName
+                effectiveProjectionPkg != null -> CarConnectionSource.PROJECTION_HOST to resolveFriendlyHostName(effectiveProjectionPkg)
+                effectiveUiModeCar -> CarConnectionSource.PROJECTION_HOST to "车载系统投屏"
+                cur.manualPreviewActive -> CarConnectionSource.MANUAL_PREVIEW to "车载声学预览"
+                else -> CarConnectionSource.NONE to ""
             }
-            manuallyConfirmed ?: cur.currentBluetoothSinks.firstOrNull { sink ->
-                val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
-                matchedRecord == null &&
-                    sink.detectedCategory == BluetoothDeviceCategory.CAR_HEAD_UNIT &&
-                    sink.deviceKey !in temporarilyDismissedBluetoothKeys
+
+            if (targetSource != CarConnectionSource.NONE) {
+                val baseDispatch = activateCarSessionLocked(
+                    source = targetSource,
+                    deviceName = targetDeviceName,
+                    pendingPrompt = null
+                )
+                val autoPlayCtx = if (!wasActive && !isInitialBoot && newlyAddedBluetooth &&
+                    targetSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
+                    _state.value.autoPlayOnCarConnect &&
+                    context != null
+                ) {
+                    context
+                } else {
+                    null
+                }
+                baseDispatch.copy(triggerAutoPlayContext = autoPlayCtx)
+            } else {
+                deactivateCarSessionLocked(clearManualPreview = false, nextPrompt = nextPrompt)
             }
-        } else null
-
-        val effectiveProjectionPkg = if (temporarilyDismissedProjection) null else projectionPkg
-        val effectiveUiModeCar = isUiModeCar && !temporarilyDismissedProjection
-
-        // 全面取消未知蓝牙与首次连接弹窗打扰：耳机/音箱/手表/未知外设静默按常规外设运行，可在设置页随时一键改标
-        val nextPrompt: PendingCarPromptCandidate? = null
-
-        val (targetSource, targetDeviceName) = when {
-            activeCarSink != null -> CarConnectionSource.CONFIRMED_BLUETOOTH to activeCarSink.displayName
-            effectiveProjectionPkg != null -> CarConnectionSource.PROJECTION_HOST to resolveFriendlyHostName(effectiveProjectionPkg)
-            effectiveUiModeCar -> CarConnectionSource.PROJECTION_HOST to "车载系统投屏"
-            cur.manualPreviewActive -> CarConnectionSource.MANUAL_PREVIEW to "车载声学预览"
-            else -> CarConnectionSource.NONE to ""
         }
-
-        if (targetSource != CarConnectionSource.NONE) {
-            activateCarSessionInternal(
-                source = targetSource,
-                deviceName = targetDeviceName,
-                pendingPrompt = null
-            )
-            if (!wasActive && !isInitialBoot && newlyAddedBluetooth &&
-                targetSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
-                _state.value.autoPlayOnCarConnect &&
-                context != null
-            ) {
-                onTriggerCarAutoPlayCallback?.invoke(context)
-            }
-        } else {
-            deactivateCarSessionInternal(clearManualPreview = false, nextPrompt = nextPrompt)
-        }
+        dispatchPendingCarEffects(dispatch)
     }
 
     private fun resolveFriendlyHostName(pkg: String): String = when {
@@ -601,12 +679,15 @@ object CarSessionManager {
         else -> "车联中控"
     }
 
-    private fun activateCarSessionInternal(
+    private fun activateCarSessionLocked(
         source: CarConnectionSource,
         deviceName: String,
         pendingPrompt: PendingCarPromptCandidate?
-    ) {
+    ): PendingCarDispatch {
         val wasActive = _state.value.isCarModeActive
+        if (!wasActive) {
+            userManuallyModifiedVolNormInCarSession = false
+        }
         captureEverydaySnapshotIfNeeded()
 
         _state.update {
@@ -618,20 +699,17 @@ object CarSessionManager {
             )
         }
 
-        syncActiveCarParametersToAudioEngine()
-        if (!wasActive) {
-            onCarModeChangedCallback?.invoke(true)
-        }
+        return buildActiveCarAudioDispatchLocked().copy(
+            carModeChangedTo = if (!wasActive) true else null
+        )
     }
 
-    private fun deactivateCarSessionInternal(
+    private fun deactivateCarSessionLocked(
         clearManualPreview: Boolean,
         nextPrompt: PendingCarPromptCandidate? = null
-    ) {
+    ): PendingCarDispatch {
         val wasActive = _state.value.isCarModeActive
-        AudioEffectManager.clearCarCabinOverlay()
-        PlaybackService.updateSteeringWheelZeroLatency(false)
-        restoreEverydaySnapshotIfPending()
+        val restored = consumePendingEverydaySnapshotLocked()
 
         _state.update {
             it.copy(
@@ -642,43 +720,52 @@ object CarSessionManager {
                 pendingPromptCandidate = nextPrompt
             )
         }
-        if (wasActive) {
-            onCarModeChangedCallback?.invoke(false)
-        }
+        return PendingCarDispatch(
+            clearCarCabinOverlay = true,
+            steeringWheelZeroLatency = false,
+            restoreEverydaySnapshot = restored?.restoreEverydaySnapshot,
+            applyAudioFocusMode = restored?.applyAudioFocusMode,
+            carModeChangedTo = if (wasActive) false else null
+        )
     }
 
-    private fun syncActiveCarParametersToAudioEngine() {
+    private fun buildActiveCarAudioDispatchLocked(): PendingCarDispatch {
         val cur = _state.value
         if (!cur.isCarModeActive) {
-            AudioEffectManager.clearCarCabinOverlay()
-            PlaybackService.updateSteeringWheelZeroLatency(false)
-            return
-        }
-        AudioEffectManager.applyCarCabinOverlay(
-            CarCabinDspOverlay(
-                active = cur.cabinAcousticMode != CarCabinAcousticMode.DIRECT_BYPASS,
-                mode = cur.cabinAcousticMode,
-                leftChannelItdDelayMs = cur.cabinAcousticMode.leftItdDelayMs,
-                rightDistanceTrimDb = cur.cabinAcousticMode.rightDistanceTrimDb,
-                stageLiftDb = cur.cabinAcousticMode.stageLiftDb,
-                roadNoiseSubBoostDb = cur.cabinAcousticMode.roadNoiseSubBoostDb,
-                doorAntiBoomCutDb = cur.cabinAcousticMode.doorAntiBoomCutDb,
-                stereoWidthBoost = cur.cabinAcousticMode.stereoWidthBoost
+            return PendingCarDispatch(
+                clearCarCabinOverlay = true,
+                steeringWheelZeroLatency = false
             )
+        }
+        val overlay = CarCabinDspOverlay(
+            active = cur.cabinAcousticMode != CarCabinAcousticMode.DIRECT_BYPASS,
+            mode = cur.cabinAcousticMode,
+            leftChannelItdDelayMs = cur.cabinAcousticMode.leftItdDelayMs,
+            rightDistanceTrimDb = cur.cabinAcousticMode.rightDistanceTrimDb,
+            stageLiftDb = cur.cabinAcousticMode.stageLiftDb,
+            roadNoiseSubBoostDb = cur.cabinAcousticMode.roadNoiseSubBoostDb,
+            doorAntiBoomCutDb = cur.cabinAcousticMode.doorAntiBoomCutDb,
+            stereoWidthBoost = cur.cabinAcousticMode.stereoWidthBoost
         )
-        // 车载模式下自动启用跨曲目响度均衡（避免行车途中不同音源音量忽大忽小）；切至「原车音响直通」时还原上车前响度开关
-        if (cur.cabinAcousticMode != CarCabinAcousticMode.DIRECT_BYPASS) {
-            AudioEffectManager.setVolumeNormalizationTransientForCar(true)
+        // 车载模式下自动启用跨曲目响度均衡（避免行车途中不同音源音量忽大忽小）；切至「原车音响直通」时还原上车前响度开关。
+        // 若用户已在本次车载会话中手动修改过音量均衡，尊重用户手动选择不再覆写。
+        val transientVolNorm = if (!userManuallyModifiedVolNormInCarSession) {
+            if (cur.cabinAcousticMode != CarCabinAcousticMode.DIRECT_BYPASS) {
+                true
+            } else {
+                pendingSnapshotCache?.volumeNormalization
+                    ?: AudioEffectManager.state.value.volumeNormalizationEnabled
+            }
         } else {
-            val originalVolNorm = pendingSnapshotCache?.volumeNormalization
-                ?: AudioEffectManager.state.value.volumeNormalizationEnabled
-            AudioEffectManager.setVolumeNormalizationTransientForCar(originalVolNorm)
+            null
         }
-        if (cur.smartNavDuckingEnabled) {
-            onApplyAudioFocusModeCallback?.invoke(AudioFocusMode.DUCK)
-                ?: PlaybackService.updateAudioFocusMode(AudioFocusMode.DUCK)
-        }
-        PlaybackService.updateSteeringWheelZeroLatency(cur.steeringWheelZeroLatencyEnabled)
+        val focusMode = if (cur.smartNavDuckingEnabled) AudioFocusMode.DUCK else null
+        return PendingCarDispatch(
+            applyCarCabinOverlay = overlay,
+            transientVolNormForCar = transientVolNorm,
+            applyAudioFocusMode = focusMode,
+            steeringWheelZeroLatency = cur.steeringWheelZeroLatencyEnabled
+        )
     }
 
     private fun captureEverydaySnapshotIfNeeded() {
@@ -735,30 +822,53 @@ object CarSessionManager {
         }
     }
 
-    private fun restoreEverydaySnapshotIfPending() {
-        val p = prefs ?: return
+    /**
+     * 标记用户在本次车载会话期间手动调整了「音量均衡」：
+     * 后续座舱切换以及下车（或进程重启后）恢复日常快照时均保留该手动选择，不再被上车前旧值覆写。
+     */
+    @Synchronized
+    fun onUserManualVolumeNormalizationChanged() {
+        if (!_state.value.isCarModeActive) return
+        userManuallyModifiedVolNormInCarSession = true
+        val manualVolNorm = AudioEffectManager.state.value.volumeNormalizationEnabled
+        val existing = pendingSnapshotCache
+            ?: prefs?.getString(KEY_PENDING_SNAPSHOT_JSON, null)?.let { parseValidEverydaySnapshot(it) }
+        if (existing != null && existing.volumeNormalization != manualVolNorm) {
+            val updated = existing.copy(volumeNormalization = manualVolNorm)
+            pendingSnapshotCache = updated
+            runCatching {
+                prefs?.edit()?.putString(KEY_PENDING_SNAPSHOT_JSON, KugouSigner.gson.toJson(updated))?.apply()
+            }
+        }
+    }
+
+    private fun consumePendingEverydaySnapshotLocked(): PendingCarDispatch? {
+        val preserveManualVolNorm = userManuallyModifiedVolNormInCarSession
+        userManuallyModifiedVolNormInCarSession = false
+        val p = prefs ?: return null
         val rawJson = p.getString(KEY_PENDING_SNAPSHOT_JSON, null)
         if (rawJson.isNullOrBlank()) {
             pendingSnapshotCache = null
-            return
+            return null
         }
         val snapshot = parseValidEverydaySnapshot(rawJson)
         runCatching {
             p.edit().remove(KEY_PENDING_SNAPSHOT_JSON).apply()
         }
         pendingSnapshotCache = null
-        if (snapshot != null) {
-            runCatching {
-                AudioEffectManager.restoreFromEverydaySnapshot(snapshot)
-            }
-            val restoredFocus = runCatching {
-                AudioFocusMode.valueOf((snapshot.audioFocusModeName as String?).orEmpty())
-            }.getOrDefault(AudioFocusMode.EXCLUSIVE)
-            runCatching {
-                onApplyAudioFocusModeCallback?.invoke(restoredFocus)
-                    ?: PlaybackService.updateAudioFocusMode(restoredFocus)
-            }
+        if (snapshot == null) return null
+        val effectiveSnapshot = if (preserveManualVolNorm) {
+            snapshot.copy(volumeNormalization = AudioEffectManager.state.value.volumeNormalizationEnabled)
+        } else {
+            snapshot
         }
+        val restoredFocus = runCatching {
+            AudioFocusMode.valueOf((effectiveSnapshot.audioFocusModeName as String?).orEmpty())
+        }.getOrDefault(AudioFocusMode.EXCLUSIVE)
+        return PendingCarDispatch(
+            restoreEverydaySnapshot = effectiveSnapshot,
+            applyAudioFocusMode = restoredFocus
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -857,51 +967,60 @@ object CarSessionManager {
      * - 已认证车机蓝牙：仅记录本次连接会话临时跳过，绝不篡改或移除「我的车机」白名单，断开重连后自动恢复感知；
      * - 车联投屏 / 系统车机模式：标记本次投屏会话临时退出，断开投屏重连后自动恢复。
      */
-    @Synchronized
     fun disconnectCurrentCarSessionTemporarily(context: Context?) {
-        val cur = _state.value
-        if (cur.manualPreviewActive) {
-            _state.update { it.copy(manualPreviewActive = false) }
-        }
-        cur.currentBluetoothSinks.forEach { sink ->
-            val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
-            val isManualCar = matchedRecord?.classification == CarDeviceClassification.CONFIRMED_CAR
-            val isAutoCar = matchedRecord == null && sink.detectedCategory == BluetoothDeviceCategory.CAR_HEAD_UNIT
-            if (isManualCar || isAutoCar) {
-                temporarilyDismissedBluetoothKeys.add(sink.deviceKey)
-                if (matchedRecord != null) {
-                    temporarilyDismissedBluetoothKeys.add(matchedRecord.deviceKey)
+        synchronized(this) {
+            val cur = _state.value
+            if (cur.manualPreviewActive) {
+                _state.update { it.copy(manualPreviewActive = false) }
+            }
+            cur.currentBluetoothSinks.forEach { sink ->
+                val matchedRecord = cur.knownDevices.firstOrNull { rec -> matchesDeviceRecord(rec, sink) }
+                val isManualCar = matchedRecord?.classification == CarDeviceClassification.CONFIRMED_CAR
+                val isAutoCar = matchedRecord == null && sink.detectedCategory == BluetoothDeviceCategory.CAR_HEAD_UNIT
+                if (isManualCar || isAutoCar) {
+                    temporarilyDismissedBluetoothKeys.add(sink.deviceKey)
+                    if (matchedRecord != null) {
+                        temporarilyDismissedBluetoothKeys.add(matchedRecord.deviceKey)
+                    }
                 }
             }
-        }
-        val hasActiveProjection = synchronized(activeProjectionCounts) {
-            activeProjectionCounts.values.any { it > 0 }
-        }
-        if (hasActiveProjection || isUiModeCar) {
-            temporarilyDismissedProjection = true
+            val hasActiveProjection = synchronized(activeProjectionCounts) {
+                activeProjectionCounts.values.any { it > 0 }
+            }
+            if (hasActiveProjection || isUiModeCar) {
+                temporarilyDismissedProjection = true
+            }
         }
         evaluateAndApplyCarSession(context, newlyAddedBluetooth = false, isInitialBoot = false)
     }
 
     fun setCabinAcousticMode(mode: CarCabinAcousticMode) {
-        prefs?.edit()?.putString(KEY_CABIN_MODE, mode.name)?.apply()
-        _state.update { it.copy(cabinAcousticMode = mode) }
-        if (_state.value.isCarModeActive) {
-            syncActiveCarParametersToAudioEngine()
+        val dispatch = synchronized(this) {
+            prefs?.edit()?.putString(KEY_CABIN_MODE, mode.name)?.apply()
+            _state.update { it.copy(cabinAcousticMode = mode) }
+            if (_state.value.isCarModeActive) {
+                buildActiveCarAudioDispatchLocked()
+            } else {
+                null
+            }
         }
+        dispatchPendingCarEffects(dispatch)
     }
 
     fun setSmartNavDuckingEnabled(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_SMART_DUCK_ENABLED, enabled)?.apply()
-        _state.update { it.copy(smartNavDuckingEnabled = enabled) }
-        if (_state.value.isCarModeActive) {
-            if (enabled) {
-                onApplyAudioFocusModeCallback?.invoke(AudioFocusMode.DUCK)
-                    ?: PlaybackService.updateAudioFocusMode(AudioFocusMode.DUCK)
+        val targetFocus = synchronized(this) {
+            prefs?.edit()?.putBoolean(KEY_SMART_DUCK_ENABLED, enabled)?.apply()
+            _state.update { it.copy(smartNavDuckingEnabled = enabled) }
+            if (_state.value.isCarModeActive) {
+                if (enabled) AudioFocusMode.DUCK else resolveEverydayFocusModeFallback()
             } else {
-                val restoredFocus = resolveEverydayFocusModeFallback()
-                onApplyAudioFocusModeCallback?.invoke(restoredFocus)
-                    ?: PlaybackService.updateAudioFocusMode(restoredFocus)
+                null
+            }
+        }
+        if (targetFocus != null) {
+            runCatching {
+                onApplyAudioFocusModeCallback?.invoke(targetFocus)
+                    ?: PlaybackService.updateAudioFocusMode(targetFocus)
             }
             AudioEffectManager.dspConfigVersion.incrementAndGet()
         }

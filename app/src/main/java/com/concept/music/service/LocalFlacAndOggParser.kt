@@ -138,7 +138,7 @@ internal fun LocalAudioMetadataParser.parseVorbisCommentBytes(buf: ByteArray): V
     var pos = 0
     val vendorLen = readInt32LE(buf, pos)
     pos += 4
-    if (vendorLen < 0 || pos + vendorLen + 4 > buf.size) return VorbisParsed()
+    if (vendorLen < 0 || buf.size - pos < 4 || vendorLen > buf.size - pos - 4) return VorbisParsed()
     pos += vendorLen
     val count = readInt32LE(buf, pos).coerceIn(0, 4096)
     pos += 4
@@ -152,10 +152,10 @@ internal fun LocalAudioMetadataParser.parseVorbisCommentBytes(buf: ByteArray): V
     var picBytes: ByteArray? = null
 
     for (i in 0 until count) {
-        if (pos + 4 > buf.size) break
+        if (buf.size - pos < 4) break
         val len = readInt32LE(buf, pos)
         pos += 4
-        if (len < 0 || pos + len > buf.size) break
+        if (len < 0 || len > buf.size - pos) break
         val entry = String(buf, pos, len, Charsets.UTF_8)
         pos += len
         val eqIdx = entry.indexOf('=')
@@ -192,14 +192,14 @@ internal fun LocalAudioMetadataParser.parseFlacPictureBlock(buf: ByteArray): Pai
     var pos = 0
     val picType = readInt32BE(buf, pos); pos += 4
     val mimeLen = readInt32BE(buf, pos); pos += 4
-    if (mimeLen < 0 || pos + mimeLen + 4 > buf.size) return picType to null
+    if (mimeLen < 0 || buf.size - pos < 4 || mimeLen > buf.size - pos - 4) return picType to null
     pos += mimeLen
     val descLen = readInt32BE(buf, pos); pos += 4
-    if (descLen < 0 || pos + descLen + 20 > buf.size) return picType to null
+    if (descLen < 0 || buf.size - pos < 20 || descLen > buf.size - pos - 20) return picType to null
     pos += descLen
     pos += 16 // width, height, depth, indexed colors
     val dataLen = readInt32BE(buf, pos); pos += 4
-    if (dataLen <= 0 || dataLen > MAX_COVER_BYTES || pos + dataLen > buf.size) return picType to null
+    if (dataLen <= 0 || dataLen > MAX_COVER_BYTES || dataLen > buf.size - pos) return picType to null
     return picType to buf.copyOfRange(pos, pos + dataLen)
 }
 
@@ -240,17 +240,17 @@ internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSi
     val packets = ByteArrayOutputStream(minOf(n, 65536))
     var pos = 0
     var pageCount = 0
-    while (pos + 27 <= n && pageCount++ < 16) {
+    while (n - pos >= 27 && pageCount++ < 16) {
         if (!matchAscii(buf, pos, "OggS")) break
         val segCount = buf[pos + 26].toInt() and 0xFF
         val segTableStart = pos + 27
-        if (segTableStart + segCount > n) break
+        if (segCount > n - segTableStart) break
         var bodyLen = 0
         for (s in 0 until segCount) {
             bodyLen += buf[segTableStart + s].toInt() and 0xFF
         }
         val bodyStart = segTableStart + segCount
-        if (bodyStart + bodyLen > n) break
+        if (bodyLen < 0 || bodyLen > n - bodyStart) break
         packets.write(buf, bodyStart, bodyLen)
         pos = bodyStart + bodyLen
     }
@@ -261,7 +261,7 @@ internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSi
     var comments = VorbisParsed()
 
     val vorbisIdIdx = indexOfBytes(combined, VORBIS_ID_HEADER)
-    if (vorbisIdIdx >= 0 && vorbisIdIdx + 16 <= combined.size) {
+    if (vorbisIdIdx >= 0 && combined.size - vorbisIdIdx >= 16) {
         sampleRate = readInt32LE(combined, vorbisIdIdx + 12)
     }
     val opusHeadIdx = indexOfBytes(combined, OPUS_HEAD_MARKER)
@@ -273,10 +273,10 @@ internal fun LocalAudioMetadataParser.parseOggStream(stream: InputStream, fileSi
     val vorbisCommentIdx = indexOfBytes(combined, VORBIS_COMMENT_HEADER)
     val opusTagsIdx = indexOfBytes(combined, OPUS_TAGS_MARKER)
     when {
-        vorbisCommentIdx >= 0 && vorbisCommentIdx + 15 <= combined.size -> {
+        vorbisCommentIdx >= 0 && combined.size - vorbisCommentIdx >= 15 -> {
             comments = parseVorbisCommentBytes(combined.copyOfRange(vorbisCommentIdx + 7, combined.size))
         }
-        opusTagsIdx >= 0 && opusTagsIdx + 16 <= combined.size -> {
+        opusTagsIdx >= 0 && combined.size - opusTagsIdx >= 16 -> {
             comments = parseVorbisCommentBytes(combined.copyOfRange(opusTagsIdx + 8, combined.size))
         }
     }

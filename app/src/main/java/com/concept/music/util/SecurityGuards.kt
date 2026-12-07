@@ -37,6 +37,12 @@ object SecurityGuards {
     val publicOnlyDns: Dns
         get() = NetworkSecurityGuards.publicOnlyDns
 
+    fun clearPublicDnsCache() =
+        NetworkSecurityGuards.clearPublicDnsCache()
+
+    fun registerNetworkChangeDnsInvalidation(context: Context) =
+        NetworkSecurityGuards.registerNetworkChangeDnsInvalidation(context)
+
     fun isNonPublicInetAddress(address: InetAddress): Boolean =
         NetworkSecurityGuards.isNonPublicInetAddress(address)
 

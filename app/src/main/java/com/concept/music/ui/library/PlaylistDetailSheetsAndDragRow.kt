@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -91,6 +92,20 @@ internal fun InlineDraggableSongRow(
     val isDragged = isActiveReorder && reorderState.dragStartIndex == idx
     val targetNeighborShiftPx = reorderState.targetNeighborShiftPxForIndex(idx)
     val displayOrderIdx = reorderState.displayOrderIndexFor(idx)
+    val latestSaving by rememberUpdatedState(saving)
+    val latestResolveLiveIndex by rememberUpdatedState(onResolveLiveIndex)
+    val latestOnHapticStart by rememberUpdatedState(onHapticStart)
+
+    val pinnableContainer = LocalPinnableContainer.current
+    DisposableEffect(isDragged, pinnableContainer) {
+        val handle = if (isDragged) pinnableContainer?.pin() else null
+        onDispose { handle?.release() }
+    }
+    LaunchedEffect(saving) {
+        if (saving && isDragged) {
+            reorderState.cancelDrag()
+        }
+    }
 
     // 对标 PlayQueueBottomSheet：每行独立 Animatable 弹簧平滑让位，告别生硬阶跃
     val neighborOffsetAnim = remember(entry.stableKey) { Animatable(0f) }
@@ -141,11 +156,11 @@ internal fun InlineDraggableSongRow(
             .semantics {
                 contentDescription = "${song.title}，${song.artist}，第 ${displayOrderIdx + 1} 首，共 $totalCount 首"
                 customActions = buildList {
-                    if (idx > 0) {
+                    if (!saving && idx > 0) {
                         add(CustomAccessibilityAction("置顶") { onMoveItem(idx, 0); true })
                         add(CustomAccessibilityAction("上移一位") { onMoveItem(idx, idx - 1); true })
                     }
-                    if (idx < totalCount - 1) {
+                    if (!saving && idx < totalCount - 1) {
                         add(CustomAccessibilityAction("下移一位") { onMoveItem(idx, idx + 1); true })
                     }
                 }
@@ -157,19 +172,23 @@ internal fun InlineDraggableSongRow(
             orderIndex = displayOrderIdx + 1,
             isReorderMode = true,
             isDraggingRow = isDragged,
-            dragHandleModifier = Modifier.pointerInput(entry.stableKey, totalCount, saving) {
+            dragHandleModifier = Modifier.pointerInput(entry.stableKey, saving) {
                 if (saving) return@pointerInput
                 detectDragGestures(
                     onDragStart = {
-                        val liveIdx = onResolveLiveIndex(entry.stableKey)
-                        if (liveIdx >= 0) {
-                            onHapticStart()
-                            reorderState.startDrag(liveIdx)
+                        if (!latestSaving) {
+                            val liveIdx = latestResolveLiveIndex(entry.stableKey)
+                            if (liveIdx >= 0) {
+                                latestOnHapticStart()
+                                reorderState.startDrag(liveIdx)
+                            }
                         }
                     },
                     onDrag = { change, dragAmount ->
-                        change.consume()
-                        reorderState.onDragDelta(dragAmount.y)
+                        if (!latestSaving) {
+                            change.consume()
+                            reorderState.onDragDelta(dragAmount.y)
+                        }
                     },
                     onDragEnd = { reorderState.finishDrag() },
                     onDragCancel = { reorderState.finishDrag() }

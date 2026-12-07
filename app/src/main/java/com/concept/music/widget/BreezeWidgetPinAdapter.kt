@@ -16,6 +16,8 @@ import android.os.Process
 import android.provider.Settings
 import android.widget.RemoteViews
 import com.concept.music.util.SecurityGuards
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 主流国产与原生 Android ROM 识别枚举（用于桌面小组件一键添加适配与权限引导）
@@ -94,6 +96,26 @@ object BreezeWidgetPinAdapter {
 
     @Volatile
     private var cachedCurrentRom: WidgetHostRom? = null
+
+    private val systemPropertyCache = ConcurrentHashMap<String, String>()
+
+    private val systemPropertiesGetMethod: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching {
+            Class.forName("android.os.SystemProperties")
+                .getMethod("get", String::class.java, String::class.java)
+        }.getOrNull()
+    }
+
+    private val appOpsCheckOpNoThrowMethod: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching {
+            AppOpsManager::class.java.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java
+            )
+        }.getOrNull()
+    }
 
     fun detectCurrentRom(): WidgetHostRom {
         cachedCurrentRom?.let { return it }
@@ -222,12 +244,7 @@ object BreezeWidgetPinAdapter {
         return runCatching {
             val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
                 ?: return WidgetPinPermissionState.UNKNOWN
-            val method = AppOpsManager::class.java.getMethod(
-                "checkOpNoThrow",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                String::class.java
-            )
+            val method = appOpsCheckOpNoThrowMethod ?: return WidgetPinPermissionState.UNKNOWN
             val mode = method.invoke(appOps, opCode, Process.myUid(), context.packageName) as? Int
             when (mode) {
                 AppOpsManager.MODE_ALLOWED -> WidgetPinPermissionState.GRANTED
@@ -579,10 +596,11 @@ object BreezeWidgetPinAdapter {
     }
 
     private fun readSystemProperty(key: String): String {
-        return runCatching {
-            val clazz = Class.forName("android.os.SystemProperties")
-            val get = clazz.getMethod("get", String::class.java, String::class.java)
-            (get.invoke(null, key, "") as? String)?.trim().orEmpty()
-        }.getOrDefault("")
+        return systemPropertyCache.computeIfAbsent(key) { propKey ->
+            runCatching {
+                val get = systemPropertiesGetMethod ?: return@runCatching ""
+                (get.invoke(null, propKey, "") as? String)?.trim().orEmpty()
+            }.getOrDefault("")
+        }
     }
 }

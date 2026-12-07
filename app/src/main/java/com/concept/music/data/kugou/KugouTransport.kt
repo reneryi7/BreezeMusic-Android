@@ -4,7 +4,9 @@ import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -12,6 +14,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Clock
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -189,11 +194,21 @@ interface KugouTransport {
     suspend fun call(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
         body: JsonObject? = null, host: String = "https://gateway.kugou.com", method: String = "GET",
         web: Boolean = false, headers: Map<String, String> = emptyMap(), device: DeviceIdentity? = null): ApiResponse
+    suspend fun call(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
+        body: JsonObject? = null, host: String = "https://gateway.kugou.com", method: String = "GET",
+        web: Boolean = false, headers: Map<String, String> = emptyMap(), device: DeviceIdentity? = null,
+        idempotent: Boolean): ApiResponse =
+        call(path, session, query, body, host, method, web, headers, device)
     suspend fun callAdvanced(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
         body: JsonObject? = null, host: String = "https://gateway.kugou.com", method: String = "GET",
         web: Boolean = false, headers: Map<String, String> = emptyMap(), device: DeviceIdentity? = null,
         sign: Boolean = true, includeDefaultParams: Boolean = true): ApiResponse =
         call(path, session, query, body, host, method, web, headers, device)
+    suspend fun callAdvanced(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
+        body: JsonObject? = null, host: String = "https://gateway.kugou.com", method: String = "GET",
+        web: Boolean = false, headers: Map<String, String> = emptyMap(), device: DeviceIdentity? = null,
+        sign: Boolean = true, includeDefaultParams: Boolean = true, idempotent: Boolean): ApiResponse =
+        callAdvanced(path, session, query, body, host, method, web, headers, device, sign, includeDefaultParams)
     suspend fun callRaw(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
         rawBody: String? = null, host: String = "https://gateway.kugou.com", method: String = "POST",
         headers: Map<String, String> = emptyMap(), sign: Boolean = true, includeDefaultParams: Boolean = true,
@@ -203,10 +218,20 @@ interface KugouTransport {
         headers: Map<String, String> = emptyMap(), sign: Boolean = true, includeDefaultParams: Boolean = true,
         device: DeviceIdentity? = null): ByteArray =
         callRaw(path, session, query, rawBody, host, method, headers, sign, includeDefaultParams, device)
+    suspend fun requestRawBytes(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
+        rawBody: String? = null, host: String = "https://gateway.kugou.com", method: String = "POST",
+        headers: Map<String, String> = emptyMap(), sign: Boolean = true, includeDefaultParams: Boolean = true,
+        device: DeviceIdentity? = null, idempotent: Boolean): ByteArray =
+        requestRawBytes(path, session, query, rawBody, host, method, headers, sign, includeDefaultParams, device)
     suspend fun requestBinaryBytes(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
         rawBodyBytes: ByteArray? = null, host: String = "https://gateway.kugou.com", method: String = "POST",
         headers: Map<String, String> = emptyMap(), sign: Boolean = false, includeDefaultParams: Boolean = false,
         device: DeviceIdentity? = null): ByteArray = ByteArray(0)
+    suspend fun requestBinaryBytes(path: String, session: KugouSession? = null, query: Map<String, String> = emptyMap(),
+        rawBodyBytes: ByteArray? = null, host: String = "https://gateway.kugou.com", method: String = "POST",
+        headers: Map<String, String> = emptyMap(), sign: Boolean = false, includeDefaultParams: Boolean = false,
+        device: DeviceIdentity? = null, idempotent: Boolean): ByteArray =
+        requestBinaryBytes(path, session, query, rawBodyBytes, host, method, headers, sign, includeDefaultParams, device)
 }
 
 class DirectKugouTransport(
@@ -464,6 +489,28 @@ class DirectKugouTransport(
             return false
         }
 
+        internal fun isDefaultIdempotentMethod(method: String): Boolean =
+            method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
+
+        /**
+         * 判断异常是否明确发生在请求体发出前的 DNS/TCP 建连阶段（仅 ConnectException / UnknownHostException）：
+         * 读超时 (SocketTimeoutException) 及响应期 I/O 异常均视为服务端可能已处理请求，非幂等写请求严禁重放。
+         */
+        internal fun isPreTransmissionConnectError(error: Throwable?): Boolean {
+            var cur = error
+            var depth = 0
+            var foundConnectOrDns = false
+            while (cur != null && depth < 8) {
+                if (cur is SocketTimeoutException) return false
+                if (cur is ConnectException || cur is UnknownHostException) {
+                    foundConnectOrDns = true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return foundConnectOrDns
+        }
+
         internal fun isNonRetryableSecurityOrPermissionError(error: Throwable?): Boolean {
             var cur = error
             var depth = 0
@@ -480,17 +527,36 @@ class DirectKugouTransport(
 
     override suspend fun call(path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
         host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?) =
-        callAdvanced(path, session, query, body, host, method, web, headers, device, sign = true, includeDefaultParams = true)
+        callAdvanced(
+            path, session, query, body, host, method, web, headers, device,
+            sign = true, includeDefaultParams = true, idempotent = isDefaultIdempotentMethod(method)
+        )
+
+    override suspend fun call(path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+        host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+        idempotent: Boolean) =
+        callAdvanced(
+            path, session, query, body, host, method, web, headers, device,
+            sign = true, includeDefaultParams = true, idempotent = idempotent
+        )
 
     override suspend fun callAdvanced(path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
         host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
-        sign: Boolean, includeDefaultParams: Boolean): ApiResponse = withContext(Dispatchers.IO) {
+        sign: Boolean, includeDefaultParams: Boolean): ApiResponse =
+        callAdvanced(
+            path, session, query, body, host, method, web, headers, device,
+            sign = sign, includeDefaultParams = includeDefaultParams, idempotent = isDefaultIdempotentMethod(method)
+        )
+
+    override suspend fun callAdvanced(path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+        host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+        sign: Boolean, includeDefaultParams: Boolean, idempotent: Boolean): ApiResponse = withContext(Dispatchers.IO) {
         val allowCleartext = !hasSensitiveCredentials(session, query, body, null)
         val rawCandidates = buildCandidateEndpoints(host, headers, allowCleartextFallback = allowCleartext)
         val rawHostLower = runCatching { host.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
         val isLoopbackHost = NetworkClientProvider.isLocalLoopbackOrJvmMockHost(rawHostLower)
-        // 对仅单一节点的公网域名赋予 1 次轻量瞬时网络抖动重试；本地回环 Mock 单测保持严格单次调用不引入重试副作用
-        val candidateEndpoints = if (rawCandidates.size == 1 && !isLoopbackHost) {
+        // 仅对幂等请求且单一节点的公网域名赋予 1 次轻量瞬时网络抖动重试；非幂等写请求与本地回环 Mock 单测严禁自动双倍重放
+        val candidateEndpoints = if (idempotent && rawCandidates.size == 1 && !isLoopbackHost) {
             rawCandidates + rawCandidates
         } else {
             rawCandidates
@@ -499,6 +565,7 @@ class DirectKugouTransport(
         var lastGatewayResponse: ApiResponse? = null
 
         for ((index, endpoint) in candidateEndpoints.withIndex()) {
+            currentCoroutineContext().ensureActive()
             val (candidateHost, candidateHeaders) = endpoint
             try {
                 val resp = executeSingleCall(
@@ -514,7 +581,7 @@ class DirectKugouTransport(
                     sign = sign,
                     includeDefaultParams = includeDefaultParams
                 )
-                if (index < candidateEndpoints.lastIndex && shouldFailoverToNextEndpoint(resp)) {
+                if (idempotent && index < candidateEndpoints.lastIndex && shouldFailoverToNextEndpoint(resp)) {
                     lastGatewayResponse = resp
                     delay(140L * (index + 1))
                     continue
@@ -523,9 +590,12 @@ class DirectKugouTransport(
             } catch (e: IOException) {
                 if (isNonRetryableSecurityOrPermissionError(e)) throw e
                 lastError = e
-                if (index < candidateEndpoints.lastIndex) {
-                    delay(150L * (index + 1))
+                val canFailover = index < candidateEndpoints.lastIndex &&
+                    (idempotent || isPreTransmissionConnectError(e))
+                if (!canFailover) {
+                    throw e
                 }
+                delay(150L * (index + 1))
             }
         }
         lastGatewayResponse?.let { return@withContext it }
@@ -599,8 +669,8 @@ class DirectKugouTransport(
                     }
                 }
                 override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        try {
+                    try {
+                        response.use {
                             val bodyString = SecurityGuards.readBoundedUtf8(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
                             val root = JsonParser.parseString(bodyString)
                             if (!root.isJsonObject) throw IOException("酷狗返回了无法识别的响应")
@@ -610,8 +680,11 @@ class DirectKugouTransport(
                                 ?: rootObj.nonBlankText("ssa_code")
                             val result = ApiResponse(rootObj, headerOrBodySsa, it.code)
                             if (continuation.isActive) continuation.resume(result)
-                        } catch (e: Exception) {
-                            if (continuation.isActive) continuation.resumeWithException(IOException("酷狗响应解析失败，请稍后重试", e))
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            val ex = if (t is Exception) IOException("酷狗响应解析失败，请稍后重试", t) else t
+                            continuation.resumeWithException(ex)
                         }
                     }
                 }
@@ -626,7 +699,15 @@ class DirectKugouTransport(
 
     override suspend fun requestRawBytes(path: String, session: KugouSession?, query: Map<String, String>,
         rawBody: String?, host: String, method: String, headers: Map<String, String>,
-        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?): ByteArray = withContext(Dispatchers.IO) {
+        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?): ByteArray =
+        requestRawBytes(
+            path, session, query, rawBody, host, method, headers, sign, includeDefaultParams, device,
+            idempotent = isDefaultIdempotentMethod(method)
+        )
+
+    override suspend fun requestRawBytes(path: String, session: KugouSession?, query: Map<String, String>,
+        rawBody: String?, host: String, method: String, headers: Map<String, String>,
+        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?, idempotent: Boolean): ByteArray = withContext(Dispatchers.IO) {
         if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.NETWORK_ACCESS)) {
             throw IOException("已关闭「网络访问与网络状态检测」权限，无法加载在线数据（可在设置-权限管理中重新开启）")
         }
@@ -651,6 +732,7 @@ class DirectKugouTransport(
         var lastException: IOException? = null
 
         for ((index, endpoint) in candidates.withIndex()) {
+            currentCoroutineContext().ensureActive()
             val (candidateHost, candidateHeaders) = endpoint
             val originalHostName = runCatching { candidateHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
             val safeHost = enforceHttpsForSensitiveHost(candidateHost, session, params, syntheticBodyMarker)
@@ -688,16 +770,22 @@ class DirectKugouTransport(
                             }
                         }
                         override fun onResponse(call: Call, response: Response) {
-                            response.use {
-                                try {
+                            try {
+                                response.use {
                                     if (!it.isSuccessful) {
                                         throw IOException("HTTP ${it.code} for ${url.encodedPath}")
                                     }
                                     val bytes = SecurityGuards.readBoundedBytes(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
                                     if (continuation.isActive) continuation.resume(bytes)
-                                } catch (e: Exception) {
-                                    val ioEx = e as? IOException ?: IOException("酷狗响应读取失败", e)
-                                    if (continuation.isActive) continuation.resumeWithException(ioEx)
+                                }
+                            } catch (t: Throwable) {
+                                if (continuation.isActive) {
+                                    val ex = when (t) {
+                                        is IOException -> t
+                                        is Exception -> IOException("酷狗响应读取失败", t)
+                                        else -> t
+                                    }
+                                    continuation.resumeWithException(ex)
                                 }
                             }
                         }
@@ -706,9 +794,12 @@ class DirectKugouTransport(
             } catch (e: IOException) {
                 if (isNonRetryableSecurityOrPermissionError(e)) throw e
                 lastException = e
-                if (index < candidates.lastIndex) {
-                    delay(150L * (index + 1))
+                val canFailover = index < candidates.lastIndex &&
+                    (idempotent || isPreTransmissionConnectError(e))
+                if (!canFailover) {
+                    throw e
                 }
+                delay(150L * (index + 1))
             }
         }
         throw lastException ?: IOException("网络连接失败，请检查网络后重试")
@@ -716,7 +807,15 @@ class DirectKugouTransport(
 
     override suspend fun requestBinaryBytes(path: String, session: KugouSession?, query: Map<String, String>,
         rawBodyBytes: ByteArray?, host: String, method: String, headers: Map<String, String>,
-        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?): ByteArray = withContext(Dispatchers.IO) {
+        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?): ByteArray =
+        requestBinaryBytes(
+            path, session, query, rawBodyBytes, host, method, headers, sign, includeDefaultParams, device,
+            idempotent = isDefaultIdempotentMethod(method)
+        )
+
+    override suspend fun requestBinaryBytes(path: String, session: KugouSession?, query: Map<String, String>,
+        rawBodyBytes: ByteArray?, host: String, method: String, headers: Map<String, String>,
+        sign: Boolean, includeDefaultParams: Boolean, device: DeviceIdentity?, idempotent: Boolean): ByteArray = withContext(Dispatchers.IO) {
         if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.NETWORK_ACCESS)) {
             throw IOException("已关闭「网络访问与网络状态检测」权限，无法加载在线数据（可在设置-权限管理中重新开启）")
         }
@@ -732,10 +831,10 @@ class DirectKugouTransport(
         if (sign) {
             params["signature"] = KugouSigner.signatureBytes(params, bodyBytes, web = false)
         }
-        val safeHost = enforceHttpsForSensitiveHost(host, session, params, if (bodyBytes.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null)
-        val hasSensitiveCreds = hasSensitiveCredentials(session, params, if (bodyBytes.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null)
+        val syntheticBodyMarker = if (bodyBytes.isNotEmpty()) JsonObject().apply { addProperty("params", "1") } else null
+        val hasSensitiveCreds = hasSensitiveCredentials(session, params, syntheticBodyMarker)
         val candidates = buildCandidateEndpoints(
-            rawHost = safeHost,
+            rawHost = host,
             baseHeaders = headers,
             allowCleartextFallback = !hasSensitiveCreds
         )
@@ -748,17 +847,31 @@ class DirectKugouTransport(
             httpClient
         }
 
-        for ((candidateHost, candidateHeaders) in candidates) {
-            val url = candidateHost.toHttpUrl().newBuilder().addPathSegments(path.trimStart('/')).apply {
+        for ((index, endpoint) in candidates.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val (candidateHost, candidateHeaders) = endpoint
+            val originalHostName = runCatching { candidateHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
+            val safeHost = enforceHttpsForSensitiveHost(candidateHost, session, params, syntheticBodyMarker)
+            val safeHostName = runCatching { safeHost.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault("")
+            val effectiveHeaders = if (safeHostName == "gateway.kugou.com" &&
+                originalHostName.isNotBlank() &&
+                originalHostName != "gateway.kugou.com" &&
+                candidateHeaders.keys.none { it.equals("x-router", ignoreCase = true) }
+            ) {
+                LinkedHashMap(candidateHeaders).apply { put("x-router", originalHostName) }
+            } else {
+                candidateHeaders
+            }
+            val url = safeHost.toHttpUrl().newBuilder().addPathSegments(path.trimStart('/')).apply {
                 params.forEach { (key, value) -> addQueryParameter(key, value) }
             }.build()
-            val contentType = candidateHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "application/octet-stream"
+            val contentType = effectiveHeaders.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "application/octet-stream"
             val request = Request.Builder().url(url)
                 .header("User-Agent", "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi")
                 .header("dfid", d.dfid).header("mid", d.mid).header("clienttime", params["clienttime"] ?: clock.instant().epochSecond.toString())
                 .header("kg-rc", "1").header("kg-thash", "5d816a0").header("kg-rec", "1")
                 .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F")
-                .apply { candidateHeaders.forEach { (key, value) -> header(key, value) } }
+                .apply { effectiveHeaders.forEach { (key, value) -> header(key, value) } }
                 .method(method, if (isBodylessMethod) null else bodyBytes.toRequestBody(contentType.toMediaType()))
                 .build()
             try {
@@ -773,16 +886,22 @@ class DirectKugouTransport(
                             }
                         }
                         override fun onResponse(call: Call, response: Response) {
-                            response.use {
-                                try {
+                            try {
+                                response.use {
                                     if (!it.isSuccessful) {
                                         throw IOException("HTTP ${it.code} for ${url.encodedPath}")
                                     }
                                     val bytes = SecurityGuards.readBoundedBytes(it.body, SecurityGuards.MAX_API_RESPONSE_BYTES)
                                     if (continuation.isActive) continuation.resume(bytes)
-                                } catch (e: Exception) {
-                                    val ioEx = e as? IOException ?: IOException("酷狗响应读取失败", e)
-                                    if (continuation.isActive) continuation.resumeWithException(ioEx)
+                                }
+                            } catch (t: Throwable) {
+                                if (continuation.isActive) {
+                                    val ex = when (t) {
+                                        is IOException -> t
+                                        is Exception -> IOException("酷狗响应读取失败", t)
+                                        else -> t
+                                    }
+                                    continuation.resumeWithException(ex)
                                 }
                             }
                         }
@@ -791,6 +910,12 @@ class DirectKugouTransport(
             } catch (e: IOException) {
                 if (isNonRetryableSecurityOrPermissionError(e)) throw e
                 lastException = e
+                val canFailover = index < candidates.lastIndex &&
+                    (idempotent || isPreTransmissionConnectError(e))
+                if (!canFailover) {
+                    throw e
+                }
+                delay(150L * (index + 1))
             }
         }
         throw lastException ?: IOException("网络连接失败，请检查网络后重试")

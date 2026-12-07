@@ -184,13 +184,24 @@ internal fun LibraryViewModel.createQrImpl() {
                         1 -> loginMutable.value = login.value.copy(qrStatus = "等待扫码")
                         2 -> loginMutable.value = login.value.copy(qrStatus = "已扫码，请在酷狗音乐 App 确认")
                         4 -> {
-                            loginMutable.value = login.value.copy(busy = true, qrStatus = "授权成功，正在完成登录")
-                            val initial = auth.qrSession(result.data)
-                            // 对齐 repo_kugou_api/module/login_qr_check.js：酷狗扫码 (plat=4) 授权成功已直接获得有效 token，
-                            // 直接落盘生效，严禁再补刀调用 auth.refresh() (/v5/login_by_token, plat=1) 顶掉官方 App！
-                            finishLogin(initial)
-                            if (loginVisible) {
-                                loginMutable.value = login.value.copy(busy = false)
+                            loginMutable.value = login.value.copy(busy = true, qrStatus = "授权成功，正在完成登录", message = null)
+                            try {
+                                val initial = auth.qrSession(result.data)
+                                // 对齐 repo_kugou_api/module/login_qr_check.js：酷狗扫码 (plat=4) 授权成功已直接获得有效 token，
+                                // 直接落盘生效，严禁再补刀调用 auth.refresh() (/v5/login_by_token, plat=1) 顶掉官方 App！
+                                finishLogin(initial)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                loginMutable.value = login.value.copy(
+                                    qr = null,
+                                    qrStatus = "酷狗登录失败，请重新生成二维码",
+                                    message = e.message ?: "扫码登录失败，请重新生成二维码"
+                                )
+                            } finally {
+                                if (loginVisible) {
+                                    loginMutable.value = login.value.copy(busy = false)
+                                }
                             }
                             break
                         }

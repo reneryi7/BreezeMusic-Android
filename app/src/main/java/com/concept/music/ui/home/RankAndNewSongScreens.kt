@@ -788,12 +788,21 @@ fun RankDetailScreen(
                     enter = fadeIn() + scaleIn(initialScale = 0.85f),
                     exit = fadeOut() + scaleOut(targetScale = 0.85f)
                 ) {
-                    val headerCount = if (quickSwitchRanks.size > 1) 3 else 2
+                    val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
+                    val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
                     FilledIconButton(
                         onClick = {
                             if (playingRankSongIndex >= 0) {
                                 coroutineScope.launch {
-                                    val targetLazyIndex = (headerCount + playingRankSongIndex - 2).coerceAtLeast(0)
+                                    val targetRowIndex = if (isTwoColumnGrid) {
+                                        playingRankSongIndex / 2
+                                    } else {
+                                        playingRankSongIndex
+                                    }
+                                    val maxLazyIndex = (rankListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    val targetLazyIndex = (headerCount + targetRowIndex - 1)
+                                        .coerceAtLeast(0)
+                                        .let { idx -> if (maxLazyIndex > 0) idx.coerceAtMost(maxLazyIndex) else idx }
                                     rankListState.smoothFastScrollToItem(targetLazyIndex)
                                 }
                             }
@@ -980,8 +989,9 @@ internal fun RankGridPickerSheet(
                 label = "rankSheetCategoryTransition"
             ) { activeCat ->
                 val catRanks = remember(ranks, activeCat) {
-                    if (activeCat == "全部") ranks
+                    val filtered = if (activeCat == "全部") ranks
                     else ranks.filter { (it.category.ifBlank { "热门" }) == activeCat }
+                    filtered.distinctBy { it.rankId }
                 }
                 val rows = remember(catRanks) { catRanks.chunked(2) }
                 LazyColumn(
@@ -989,11 +999,11 @@ internal fun RankGridPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    items(
+                    itemsIndexed(
                         items = rows,
-                        key = { pair -> pair.joinToString("_") { it.rankId.toString() } },
-                        contentType = { "rank_sheet_pair_row" }
-                    ) { pair ->
+                        key = { rowIdx, pair -> "rank_row_${rowIdx}_${pair.joinToString("_") { it.rankId.toString() }}" },
+                        contentType = { _, _ -> "rank_sheet_pair_row" }
+                    ) { _, pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)

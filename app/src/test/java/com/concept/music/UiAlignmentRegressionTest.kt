@@ -1165,9 +1165,18 @@ class UiAlignmentRegressionTest {
     fun `权限管理七大权限公开说明与自主开关对功能影响验证`() {
         com.concept.music.service.AppPermissionManager.resetForTest()
         try {
+            val visiblePerms = com.concept.music.service.AppPermissionManager.visiblePermissions()
+            val expectedTotal = when {
+                BuildConfig.IS_CAR_FLAVOR -> 10
+                BuildConfig.IS_TABLET_FLAVOR -> 11
+                else -> 12
+            }
+            assertEquals(expectedTotal, visiblePerms.size)
+
             val initialState = com.concept.music.service.AppPermissionManager.state.value
-            assertEquals(12, initialState.totalCount)
-            assertEquals(11, initialState.enabledCount)
+            assertEquals(expectedTotal, initialState.totalCount)
+            assertEquals(expectedTotal - 1, initialState.enabledCount)
+            assertEquals(0, initialState.coreDisabledCount)
             assertFalse(
                 "音乐下载与歌词保存独立开关默认应为关闭状态，需用户手动开启",
                 initialState.isEnabled(com.concept.music.service.AppPermissionType.MUSIC_DOWNLOAD)
@@ -1220,11 +1229,51 @@ class UiAlignmentRegressionTest {
                 com.concept.music.service.AppPermissionType.MOTION_ORIENTATION,
                 false
             )
-            assertEquals(8, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+            val disabledVisibleCount = listOf(
+                com.concept.music.service.AppPermissionType.SYSTEM_OVERLAY,
+                com.concept.music.service.AppPermissionType.AUDIO_HARDWARE,
+                com.concept.music.service.AppPermissionType.MOTION_ORIENTATION
+            ).count { it in visiblePerms }
+            val afterDisableState = com.concept.music.service.AppPermissionManager.state.value
+            assertEquals(expectedTotal - 1 - disabledVisibleCount, afterDisableState.enabledCount)
+            assertEquals(disabledVisibleCount, afterDisableState.coreDisabledCount)
 
             // 4. 一键恢复开启全部权限
             com.concept.music.service.AppPermissionManager.enableAllPermissions(null)
-            assertEquals(12, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+            assertEquals(expectedTotal, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+            assertEquals(0, com.concept.music.service.AppPermissionManager.state.value.coreDisabledCount)
+
+            // 5. 交叉验证三端变体 visiblePermissions 与统计计数 100% 隔离一致 (phone=12 / tablet=11 / car=10)
+            com.concept.music.service.AppPermissionManager.resetForTest()
+            com.concept.music.service.AppPermissionManager.isTabletFlavorOverrideForTest = false
+            com.concept.music.service.AppPermissionManager.isCarFlavorOverrideForTest = false
+            assertEquals(12, com.concept.music.service.AppPermissionManager.visiblePermissions().size)
+            assertEquals(12, com.concept.music.service.AppPermissionManager.state.value.totalCount)
+            assertEquals(11, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+
+            com.concept.music.service.AppPermissionManager.isTabletFlavorOverrideForTest = true
+            com.concept.music.service.AppPermissionManager.isCarFlavorOverrideForTest = false
+            assertEquals(11, com.concept.music.service.AppPermissionManager.visiblePermissions().size)
+            assertFalse(
+                com.concept.music.service.AppPermissionType.BLUETOOTH_CAR_INTERCONNECT in
+                    com.concept.music.service.AppPermissionManager.visiblePermissions()
+            )
+            assertEquals(11, com.concept.music.service.AppPermissionManager.state.value.totalCount)
+            assertEquals(10, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
+
+            com.concept.music.service.AppPermissionManager.isTabletFlavorOverrideForTest = false
+            com.concept.music.service.AppPermissionManager.isCarFlavorOverrideForTest = true
+            assertEquals(10, com.concept.music.service.AppPermissionManager.visiblePermissions().size)
+            assertFalse(
+                com.concept.music.service.AppPermissionType.SYSTEM_OVERLAY in
+                    com.concept.music.service.AppPermissionManager.visiblePermissions()
+            )
+            assertFalse(
+                com.concept.music.service.AppPermissionType.BLUETOOTH_CAR_INTERCONNECT in
+                    com.concept.music.service.AppPermissionManager.visiblePermissions()
+            )
+            assertEquals(10, com.concept.music.service.AppPermissionManager.state.value.totalCount)
+            assertEquals(9, com.concept.music.service.AppPermissionManager.state.value.enabledCount)
         } finally {
             com.concept.music.service.AppPermissionManager.resetForTest()
         }

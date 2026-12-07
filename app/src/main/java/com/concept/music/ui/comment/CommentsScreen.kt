@@ -142,12 +142,14 @@ fun CommentsScreen(
     var commentInputText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
     var pendingDeleteComment by remember { mutableStateOf<SongComment?>(null) }
-    // 持久保持主评论列表滚动状态，从「查看全部回复」返回时 0ms 恢复原位不重排
-    val listState = rememberLazyListState()
+    // 按「最热 / 最新」分支各自独立持有 LazyListState，消除 AnimatedContent 转场双列表争抢滚动偏移
+    val hotListState = rememberLazyListState()
+    val newListState = rememberLazyListState()
+    val activeListState = if (currentType == "new") newListState else hotListState
 
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(activeListState) {
         derivedStateOf {
-            val layoutInfo = listState.layoutInfo
+            val layoutInfo = activeListState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             totalItems > 0 && lastVisibleIndex >= totalItems - 5
@@ -159,8 +161,8 @@ fun CommentsScreen(
         }
     }
 
-    val showScrollToTop by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 4 }
+    val showScrollToTop by remember(activeListState) {
+        derivedStateOf { activeListState.firstVisibleItemIndex > 4 }
     }
 
     // 方案 1A 真实暗幕压暗（彻底告别旧版 alpha = 0.48f 导致底层播放页透出的缺陷）
@@ -189,7 +191,7 @@ fun CommentsScreen(
                     }
                 }
         ) {
-            val isCommentsTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+            val isCommentsTopBarScrolled by remember(activeListState) { derivedStateOf { activeListState.canScrollBackward } }
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
@@ -371,7 +373,7 @@ fun CommentsScreen(
                                     onClick = {
                                         if (currentType != "hot") {
                                             onTabSelected("hot")
-                                            coroutineScope.launch { listState.scrollToItem(0) }
+                                            coroutineScope.launch { hotListState.scrollToItem(0) }
                                         }
                                     },
                                     label = {
@@ -396,7 +398,7 @@ fun CommentsScreen(
                                     onClick = {
                                         if (currentType != "new") {
                                             onTabSelected("new")
-                                            coroutineScope.launch { listState.scrollToItem(0) }
+                                            coroutineScope.launch { newListState.scrollToItem(0) }
                                         }
                                     },
                                     label = {
@@ -438,7 +440,8 @@ fun CommentsScreen(
                                 .weight(1f)
                                 .clipToBounds(),
                             label = "commentsSortTabTransition"
-                        ) { _ ->
+                        ) { tabType ->
+                        val listState = if (tabType == "new") newListState else hotListState
                         val commentListPhase = when {
                             loading && comments.isEmpty() -> 0
                             errorMessage != null && comments.isEmpty() -> 1
@@ -522,8 +525,8 @@ fun CommentsScreen(
                                     key = { idx, c -> "cmt_${c.id}_$idx" },
                                     contentType = { _, _ -> "root_comment_card" }
                                 ) { _, comment ->
-                                    LaunchedEffect(comment.id, comment.replyCount, comment.replies.size, enableFloorDetail) {
-                                        if (enableFloorDetail && comment.replyCount > 0 && comment.replies.isEmpty()) {
+                                    LaunchedEffect(tabType, currentType, comment.id, comment.replyCount, comment.replies.size, enableFloorDetail) {
+                                        if (tabType == currentType && enableFloorDetail && comment.replyCount > 0 && comment.replies.isEmpty()) {
                                             // 滑动零掉帧保护：若用户正在快速滑动评论列表，先防抖等待 180ms 并等待快速滚屏停歇，
                                             // 若评论项在高速滑屏中仅一闪而过则自动取消协程，避免滚屏中途并发数十个请求及高频回写重组
                                             if (listState.isScrollInProgress) {
@@ -625,7 +628,7 @@ fun CommentsScreen(
                         ) {
                             Surface(
                                 onClick = {
-                                    coroutineScope.launch { listState.smoothFastScrollToItem(0) }
+                                    coroutineScope.launch { activeListState.smoothFastScrollToItem(0) }
                                 },
                                 shape = CircleShape,
                                 color = ConceptPrimary,

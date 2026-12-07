@@ -244,7 +244,7 @@ object KugouCommentEmojiParser {
                 ) {
                     val code = trimmed.substring(openIdx + 4, codeEnd).lowercase()
                     val emoji = codeToEmoji[code]
-                        ?: fallbackEmojiPool[kotlin.math.abs(code.hashCode()) % fallbackEmojiPool.size]
+                        ?: fallbackEmojiPool[(code.hashCode() and Int.MAX_VALUE) % fallbackEmojiPool.size]
                     if (openIdx > copiedUpTo) sb.append(trimmed, copiedUpTo, openIdx)
                     sb.append(emoji)
                     changed = true

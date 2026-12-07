@@ -126,12 +126,14 @@ fun BreezeAppLogo(
     ) {
         if (showAmbientHalo) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                if (this.size.minDimension <= 0f) return@Canvas
+                val haloRadius = this.size.minDimension * 0.78f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = haloColors,
-                        radius = this.size.minDimension * 0.78f
+                        radius = haloRadius
                     ),
-                    radius = this.size.minDimension * 0.78f
+                    radius = haloRadius
                 )
             }
         }

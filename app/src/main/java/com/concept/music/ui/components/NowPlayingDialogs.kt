@@ -7,8 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +56,8 @@ internal fun QualitySelectDialog(
 ) {
     val context = LocalContext.current
     val validQualities = availableQualities.ifEmpty { listOf(AudioQuality.STANDARD) }
+    val configuration = LocalConfiguration.current
+    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -69,9 +74,12 @@ internal fun QualitySelectDialog(
             contentColor = textPrimary,
             shadowElevation = 24.dp,
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 400.dp)
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -79,7 +87,9 @@ internal fun QualitySelectDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -171,6 +181,8 @@ internal fun SleepTimerDialog(
     var stopAfterSong by remember(stopAfterCurrentSong) { mutableStateOf(stopAfterCurrentSong) }
     val presets = listOf(15, 30, 45, 60, 90)
     val isTimerRunning = remainingSec > 0L || pendingStopAtTrackEnd
+    val configuration = LocalConfiguration.current
+    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -187,9 +199,12 @@ internal fun SleepTimerDialog(
             contentColor = textPrimary,
             shadowElevation = 24.dp,
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -197,7 +212,9 @@ internal fun SleepTimerDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -345,6 +362,8 @@ internal fun SpeedPitchDialog(
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val speedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
@@ -362,9 +381,12 @@ internal fun SpeedPitchDialog(
             contentColor = textPrimary,
             shadowElevation = 24.dp,
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -372,7 +394,9 @@ internal fun SpeedPitchDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
@@ -577,6 +601,9 @@ fun ArtistSelectionFloatingDialog(
     var pendingSelection by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val panelShape = RoundedCornerShape(26.dp)
 
+    val configuration = LocalConfiguration.current
+    val maxArtistDialogHeight = minOf(480.dp, (configuration.screenHeightDp.dp * 0.86f).coerceAtLeast(240.dp))
+
     ConceptAnimatedOverlaySheet(
         onDismiss = {
             val chosen = pendingSelection
@@ -593,11 +620,13 @@ fun ArtistSelectionFloatingDialog(
     ) {
         Box(
             modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 18.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 14.dp)
                 .widthIn(max = 380.dp)
                 .fillMaxWidth(0.90f)
                 .wrapContentHeight()
-                .heightIn(max = 480.dp)
+                .heightIn(max = maxArtistDialogHeight)
                 .shadow(elevation = 28.dp, shape = panelShape)
                 .clip(panelShape)
                 .background(
@@ -679,6 +708,7 @@ fun ArtistSelectionFloatingDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = 340.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {

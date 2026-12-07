@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -52,18 +53,23 @@ object SystemLyricBridge {
     @Volatile
     private var screenStateReceiverRegistered: Boolean = false
     @Volatile
+    private var screenStateReceiver: android.content.BroadcastReceiver? = null
+    @Volatile
     internal var isScreenInteractiveCached: Boolean = true
         private set
 
     internal fun onScreenInteractiveStateChanged(interactive: Boolean) {
         isScreenInteractiveCached = interactive
+        if (interactive && _state.value.floatingCapsuleEnabled && overlayView == null && currentSongSnapshot != null) {
+            syncSystemOverlayWindow()
+        }
     }
 
     private fun ensureScreenStateMonitorRegistered(context: Context) {
-        if (screenStateReceiverRegistered) return
+        if (screenStateReceiverRegistered || screenStateReceiver != null) return
         synchronized(this) {
-            if (screenStateReceiverRegistered) return
-            val ctx = context.applicationContext
+            if (screenStateReceiverRegistered || screenStateReceiver != null) return
+            val ctx = context.applicationContext ?: context
             isScreenInteractiveCached = runCatching {
                 val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
                 pm?.isInteractive ?: true
@@ -76,8 +82,8 @@ object SystemLyricBridge {
                 val receiver = object : android.content.BroadcastReceiver() {
                     override fun onReceive(c: Context?, intent: Intent?) {
                         when (intent?.action) {
-                            Intent.ACTION_SCREEN_ON -> isScreenInteractiveCached = true
-                            Intent.ACTION_SCREEN_OFF -> isScreenInteractiveCached = false
+                            Intent.ACTION_SCREEN_ON -> onScreenInteractiveStateChanged(true)
+                            Intent.ACTION_SCREEN_OFF -> onScreenInteractiveStateChanged(false)
                         }
                     }
                 }
@@ -86,6 +92,7 @@ object SystemLyricBridge {
                 } else {
                     ctx.registerReceiver(receiver, filter)
                 }
+                screenStateReceiver = receiver
                 screenStateReceiverRegistered = true
             }
         }
@@ -118,6 +125,7 @@ object SystemLyricBridge {
     var onDesktopLyricNotificationStateChanged: (() -> Unit)? = null
 
     private var windowManager: WindowManager? = null
+    @Volatile
     private var overlayView: NativeDesktopLyricView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
@@ -160,21 +168,35 @@ object SystemLyricBridge {
             val modeName = p.getString("desktop_line_mode", DesktopLyricLineMode.DUAL_BILINGUAL.name)
                 ?: DesktopLyricLineMode.DUAL_BILINGUAL.name
 
-            _state.value = SystemLyricState(
-                floatingCapsuleEnabled = p.getBoolean("floating_capsule_enabled", false),
-                floatingCapsuleLocked = p.getBoolean("floating_capsule_locked", false),
-                systemOverlayActive = false,
-                desktopColorScheme = DesktopLyricColorScheme.fromPersistedName(schemeName),
-                desktopLineMode = runCatching { DesktopLyricLineMode.valueOf(modeName) }
-                    .getOrDefault(DesktopLyricLineMode.DUAL_BILINGUAL),
-                desktopFontSize = p.getFloat("desktop_font_size", 20f).coerceIn(15f, 26f),
-                desktopWidthFraction = 1.0f,
-                desktopBgAlpha = p.getFloat("desktop_bg_alpha", 0.68f).coerceIn(0f, 0.96f),
-                desktopAlignment = p.getInt("desktop_alignment", 0).coerceIn(0, 1),
-                desktopShowTranslation = p.getBoolean("desktop_show_translation", true),
-                savedOffsetX = 0f,
-                savedOffsetY = p.getFloat("desktop_offset_y", 140f)
-            )
+            val persistedEnabled = p.getBoolean("floating_capsule_enabled", false)
+            val initialEnabled = persistedEnabled &&
+                AppPermissionManager.isPermissionEnabled(AppPermissionType.SYSTEM_OVERLAY) &&
+                canDrawSystemOverlays(ctx)
+            val initialLocked = initialEnabled && p.getBoolean("floating_capsule_locked", false)
+
+            _state.update { cur ->
+                cur.copy(
+                    floatingCapsuleEnabled = initialEnabled,
+                    floatingCapsuleLocked = initialLocked,
+                    systemOverlayActive = false,
+                    desktopColorScheme = DesktopLyricColorScheme.fromPersistedName(schemeName),
+                    desktopLineMode = runCatching { DesktopLyricLineMode.valueOf(modeName) }
+                        .getOrDefault(DesktopLyricLineMode.DUAL_BILINGUAL),
+                    desktopFontSize = p.getFloat("desktop_font_size", 20f).coerceIn(15f, 26f),
+                    desktopWidthFraction = 1.0f,
+                    desktopBgAlpha = p.getFloat("desktop_bg_alpha", 0.68f).coerceIn(0f, 0.96f),
+                    desktopAlignment = p.getInt("desktop_alignment", 0).coerceIn(0, 1),
+                    desktopShowTranslation = p.getBoolean("desktop_show_translation", true),
+                    savedOffsetX = 0f,
+                    savedOffsetY = p.getFloat("desktop_offset_y", 140f)
+                )
+            }
+            if (persistedEnabled && !initialEnabled) {
+                p.edit()
+                    .putBoolean("floating_capsule_enabled", false)
+                    .putBoolean("floating_capsule_locked", false)
+                    .apply()
+            }
             isInitialized = true
         }
         syncSystemOverlayWindow()
@@ -240,10 +262,10 @@ object SystemLyricBridge {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
             if (!canDrawSystemOverlays(context)) {
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
         }
         setFloatingCapsuleEnabled(nextEnabled)
-        syncSystemOverlayWindow()
         val msg = if (nextEnabled) "已开启桌面歌词" else "已关闭桌面歌词"
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
@@ -285,6 +307,7 @@ object SystemLyricBridge {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
             if (!canDrawSystemOverlays(context)) {
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
             setFloatingCapsuleLocked(false)
             setFloatingCapsuleEnabled(true)
@@ -316,6 +339,7 @@ object SystemLyricBridge {
             PlaybackCoordinator.ensureDesktopLyricSongSnapshot(context)
             if (!canDrawSystemOverlays(context)) {
                 requestOverlayPermissionIfNeeded(context)
+                return
             }
             setFloatingCapsuleEnabled(true)
             setFloatingCapsuleLocked(true)
@@ -396,6 +420,7 @@ object SystemLyricBridge {
     fun syncProgressFromService(positionMs: Long, isPlaying: Boolean) {
         currentPositionMsSnapshot = (positionMs + lyricOffsetMsSnapshot).coerceAtLeast(0L)
         lastPositionSyncRealtimeMs = android.os.SystemClock.elapsedRealtime()
+        val playStateChanged = isPlayingSnapshot != isPlaying
         isPlayingSnapshot = isPlaying
         val lyric = currentLyricSnapshot
         if (lyric.lines.isNotEmpty()) {
@@ -404,19 +429,28 @@ object SystemLyricBridge {
                 currentLineIndexSnapshot = idx
             }
         }
-        if (_state.value.floatingCapsuleEnabled && isScreenInteractive()) {
+        val st = _state.value
+        if (!st.floatingCapsuleEnabled || !isScreenInteractive()) return
+        // 仅在悬浮窗已挂载或关键播放态切换时刷新，彻底消除无权限时每 160ms 高频跨进程 canDrawOverlays() Binder IPC
+        val mountedView = overlayView
+        if (mountedView != null) {
             mainHandler.post {
-                if (overlayView == null || currentSongSnapshot == null) {
+                if (currentSongSnapshot == null) {
                     syncSystemOverlayWindow()
+                } else {
+                    overlayView?.onPlaybackUpdated()
                 }
-                overlayView?.onPlaybackUpdated()
+            }
+        } else if (playStateChanged && isPlaying && currentSongSnapshot != null) {
+            mainHandler.post {
+                syncSystemOverlayWindow()
             }
         }
     }
 
     fun onHostResumed(context: Context) {
         appContext = context.applicationContext
-        if (_state.value.floatingCapsuleEnabled || overlayView != null) {
+        if (_state.value.floatingCapsuleEnabled || overlayView != null || _state.value.systemOverlayActive) {
             syncSystemOverlayWindow()
         }
     }
@@ -453,11 +487,14 @@ object SystemLyricBridge {
         val st = _state.value
         if (st.floatingCapsuleEnabled) {
             if (isScreenInteractive()) {
-                mainHandler.post {
-                    if (overlayView == null || song == null || songChanged) {
-                        syncSystemOverlayWindow()
+                val mounted = overlayView != null
+                if (mounted || songChanged || song == null) {
+                    mainHandler.post {
+                        if (song == null || (songChanged && overlayView == null)) {
+                            syncSystemOverlayWindow()
+                        }
+                        overlayView?.onPlaybackUpdated()
                     }
-                    overlayView?.onPlaybackUpdated()
                 }
             }
         } else if (overlayView != null || st.systemOverlayActive) {
@@ -481,12 +518,19 @@ object SystemLyricBridge {
         if (!coverUrl.isNullOrBlank()) {
             lastExtractedCoverUrl = coverUrl
         }
-        val cur = _state.value
-        if (cur.dynamicCoverPrimaryHex != normPrimary || cur.dynamicCoverSecondaryHex != normSecondary) {
-            _state.value = cur.copy(
-                dynamicCoverPrimaryHex = normPrimary,
-                dynamicCoverSecondaryHex = normSecondary
-            )
+        var changed = false
+        _state.update { cur ->
+            if (cur.dynamicCoverPrimaryHex != normPrimary || cur.dynamicCoverSecondaryHex != normSecondary) {
+                changed = true
+                cur.copy(
+                    dynamicCoverPrimaryHex = normPrimary,
+                    dynamicCoverSecondaryHex = normSecondary
+                )
+            } else {
+                cur
+            }
+        }
+        if (changed) {
             mainHandler.post {
                 overlayView?.postInvalidateOnAnimation()
             }
@@ -535,33 +579,42 @@ object SystemLyricBridge {
         if (playMode != null) {
             playModeSnapshot = playMode
         }
-        var current = _state.value
-        var changed = false
-        if (highlightTheme != null) {
-            val mappedScheme = DesktopLyricColorScheme.fromHighlightTheme(highlightTheme)
-            if (current.desktopColorScheme != mappedScheme) {
-                current = current.copy(desktopColorScheme = mappedScheme)
-                prefs?.edit()?.putString("desktop_color_scheme", mappedScheme.name)?.apply()
-                changed = true
-            }
-        }
+        val mappedScheme = highlightTheme?.let { DesktopLyricColorScheme.fromHighlightTheme(it) }
         val effectiveFontSize = inAppLyricFontSize ?: appLyricFontSize
-        if (effectiveFontSize != null) {
-            // 将全屏歌词字号 (18..34sp) 映射或同步至桌面歌词舒适字号区间 (15..26sp)
-            val mappedSize = (effectiveFontSize - 4f).coerceIn(15f, 26f)
-            if (abs(current.desktopFontSize - mappedSize) >= 0.4f) {
-                current = current.copy(desktopFontSize = mappedSize)
-                prefs?.edit()?.putFloat("desktop_font_size", mappedSize)?.apply()
-                changed = true
+        val mappedSize = effectiveFontSize?.let { (it - 4f).coerceIn(15f, 26f) }
+
+        var schemeToSave: DesktopLyricColorScheme? = null
+        var sizeToSave: Float? = null
+        var transToSave: Boolean? = null
+
+        _state.update { cur ->
+            var next = cur
+            if (mappedScheme != null && next.desktopColorScheme != mappedScheme) {
+                next = next.copy(desktopColorScheme = mappedScheme)
+                schemeToSave = mappedScheme
+            } else {
+                schemeToSave = null
             }
+            if (mappedSize != null && abs(next.desktopFontSize - mappedSize) >= 0.4f) {
+                next = next.copy(desktopFontSize = mappedSize)
+                sizeToSave = mappedSize
+            } else {
+                sizeToSave = null
+            }
+            if (showTranslation != null && next.desktopShowTranslation != showTranslation) {
+                next = next.copy(desktopShowTranslation = showTranslation)
+                transToSave = showTranslation
+            } else {
+                transToSave = null
+            }
+            next
         }
-        if (showTranslation != null && current.desktopShowTranslation != showTranslation) {
-            current = current.copy(desktopShowTranslation = showTranslation)
-            prefs?.edit()?.putBoolean("desktop_show_translation", showTranslation)?.apply()
-            changed = true
-        }
-        if (changed) {
-            _state.value = current
+        if (schemeToSave != null || sizeToSave != null || transToSave != null) {
+            prefs?.edit()?.apply {
+                schemeToSave?.let { putString("desktop_color_scheme", it.name) }
+                sizeToSave?.let { putFloat("desktop_font_size", it) }
+                transToSave?.let { putBoolean("desktop_show_translation", it) }
+            }?.apply()
         }
         refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
         mainHandler.post {
@@ -571,16 +624,26 @@ object SystemLyricBridge {
     }
 
     fun setFloatingCapsuleEnabled(enabled: Boolean) {
-        val effectiveEnabled = enabled && AppPermissionManager.isPermissionEnabled(AppPermissionType.SYSTEM_OVERLAY)
+        val ctx = appContext
+        val hasSystemOverlayPerm = ctx == null || canDrawSystemOverlays(ctx)
+        val effectiveEnabled = enabled &&
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.SYSTEM_OVERLAY) &&
+            hasSystemOverlayPerm
+        var savedEnabled = effectiveEnabled
+        var savedLocked = false
         // 关闭桌面歌词时自动重置锁定状态，避免下次开启时仍处于不可点击的锁定穿透态
-        val nextLocked = if (!effectiveEnabled) false else _state.value.floatingCapsuleLocked
-        _state.value = _state.value.copy(
-            floatingCapsuleEnabled = effectiveEnabled,
-            floatingCapsuleLocked = nextLocked
-        )
+        _state.update { cur ->
+            val nextLocked = if (!effectiveEnabled) false else cur.floatingCapsuleLocked
+            savedEnabled = effectiveEnabled
+            savedLocked = nextLocked
+            cur.copy(
+                floatingCapsuleEnabled = effectiveEnabled,
+                floatingCapsuleLocked = nextLocked
+            )
+        }
         prefs?.edit()
-            ?.putBoolean("floating_capsule_enabled", effectiveEnabled)
-            ?.putBoolean("floating_capsule_locked", nextLocked)
+            ?.putBoolean("floating_capsule_enabled", savedEnabled)
+            ?.putBoolean("floating_capsule_locked", savedLocked)
             ?.apply()
         syncSystemOverlayWindow()
         onDesktopLyricNotificationStateChanged?.invoke()
@@ -588,7 +651,7 @@ object SystemLyricBridge {
     }
 
     fun setFloatingCapsuleLocked(locked: Boolean) {
-        _state.value = _state.value.copy(floatingCapsuleLocked = locked)
+        _state.update { it.copy(floatingCapsuleLocked = locked) }
         prefs?.edit()?.putBoolean("floating_capsule_locked", locked)?.apply()
         mainHandler.post {
             if (locked) {
@@ -602,7 +665,7 @@ object SystemLyricBridge {
     }
 
     fun setDesktopColorScheme(scheme: DesktopLyricColorScheme, syncToApp: Boolean = true) {
-        _state.value = _state.value.copy(desktopColorScheme = scheme)
+        _state.update { it.copy(desktopColorScheme = scheme) }
         prefs?.edit()?.putString("desktop_color_scheme", scheme.name)?.apply()
         if (syncToApp) {
             onDesktopColorChangedCallback?.invoke(scheme.toHighlightTheme())
@@ -612,7 +675,7 @@ object SystemLyricBridge {
 
     fun setDesktopFontSize(sizeSp: Float, syncToApp: Boolean = true) {
         val clamped = sizeSp.coerceIn(15f, 26f)
-        _state.value = _state.value.copy(desktopFontSize = clamped)
+        _state.update { it.copy(desktopFontSize = clamped) }
         prefs?.edit()?.putFloat("desktop_font_size", clamped)?.apply()
         if (syncToApp) {
             onDesktopFontSizeChangedCallback?.invoke((clamped + 4f).coerceIn(18f, 34f))
@@ -623,12 +686,12 @@ object SystemLyricBridge {
         }
     }
 
+    @Deprecated("桌面歌词现已采用自适应全宽/平板半宽布局，宽度比例持久化键已废弃")
     fun setDesktopWidthFraction(context: Context, fraction: Float) = setDesktopWidthFraction(fraction)
 
-    fun setDesktopWidthFraction(fraction: Float) {
-        val clamped = fraction.coerceIn(0.68f, 0.96f)
-        _state.value = _state.value.copy(desktopWidthFraction = clamped)
-        prefs?.edit()?.putFloat("desktop_width_fraction", clamped)?.apply()
+    @Deprecated("桌面歌词现已采用自适应全宽/平板半宽布局，宽度比例持久化键已废弃")
+    fun setDesktopWidthFraction(@Suppress("UNUSED_PARAMETER") fraction: Float) {
+        // 兼容保留旧签名：不再写入废弃的 desktop_width_fraction 持久化键或篡改恒定全宽比例 1.0f
         mainHandler.post {
             updateSystemWindowWidth()
             overlayView?.requestLayout()
@@ -638,7 +701,7 @@ object SystemLyricBridge {
 
     fun saveDesktopPosition(offsetX: Float, offsetY: Float) {
         // 水平方向始终锁定为 0f（全宽居中），仅持久化垂直高度 Y
-        _state.value = _state.value.copy(savedOffsetX = 0f, savedOffsetY = offsetY)
+        _state.update { it.copy(savedOffsetX = 0f, savedOffsetY = offsetY) }
         prefs?.edit()
             ?.putFloat("desktop_offset_x", 0f)
             ?.putFloat("desktop_offset_y", offsetY)
@@ -689,15 +752,29 @@ object SystemLyricBridge {
             val shouldShow = st.floatingCapsuleEnabled && canOverlay && currentSongSnapshot != null
             if (!shouldShow) {
                 removeSystemOverlayViews()
-                if (_state.value.systemOverlayActive) {
-                    _state.value = _state.value.copy(systemOverlayActive = false)
+                if (st.floatingCapsuleEnabled && !canOverlay) {
+                    _state.update {
+                        it.copy(
+                            floatingCapsuleEnabled = false,
+                            floatingCapsuleLocked = false,
+                            systemOverlayActive = false
+                        )
+                    }
+                    prefs?.edit()
+                        ?.putBoolean("floating_capsule_enabled", false)
+                        ?.putBoolean("floating_capsule_locked", false)
+                        ?.apply()
+                    onDesktopLyricNotificationStateChanged?.invoke()
+                    PlaybackService.refreshMediaNotificationCustomLayout()
+                } else if (st.systemOverlayActive) {
+                    _state.update { it.copy(systemOverlayActive = false) }
                 }
                 return@post
             }
 
             if (overlayView != null) {
                 if (!_state.value.systemOverlayActive) {
-                    _state.value = _state.value.copy(systemOverlayActive = true)
+                    _state.update { it.copy(systemOverlayActive = true) }
                 }
                 applyOverlayLockFlags()
                 overlayView?.invalidate()
@@ -747,8 +824,10 @@ object SystemLyricBridge {
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                     x = 0
                     y = initialY
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                 }
 
@@ -756,6 +835,7 @@ object SystemLyricBridge {
                     context = ctx,
                     onVerticalDragDelta = { dy, isFinished ->
                         val curLp = overlayParams ?: return@NativeDesktopLyricView
+                        val curView = overlayView ?: return@NativeDesktopLyricView
                         val liveDm = ctx.resources.displayMetrics
                         val rawLiveW = liveDm.widthPixels.coerceAtLeast(720)
                         val liveW = if (com.concept.music.BuildConfig.IS_TABLET_FLAVOR) {
@@ -767,8 +847,7 @@ object SystemLyricBridge {
                         curLp.width = liveW
                         curLp.x = 0
                         curLp.y = (curLp.y + dy).roundToInt().coerceIn(32, (liveH - viewHeightOrDefault()).coerceAtLeast(80))
-                        runCatching { wm.updateViewLayout(overlayView, curLp) }
-                        if (isFinished) {
+                        if (safeUpdateOverlayLayout(wm, curView, curLp) && isFinished) {
                             saveDesktopPosition(0f, curLp.y.toFloat())
                         }
                     },
@@ -776,7 +855,7 @@ object SystemLyricBridge {
                         val curLp = overlayParams
                         val curView = overlayView
                         if (curLp != null && curView != null) {
-                            runCatching { wm.updateViewLayout(curView, curLp) }
+                            safeUpdateOverlayLayout(wm, curView, curLp)
                         }
                     }
                 )
@@ -784,12 +863,47 @@ object SystemLyricBridge {
                 wm.addView(view, lp)
                 overlayView = view
                 overlayParams = lp
-                _state.value = _state.value.copy(systemOverlayActive = true)
+                _state.update { it.copy(systemOverlayActive = true) }
                 applyOverlayLockFlags()
             }.onFailure {
                 removeSystemOverlayViews()
-                _state.value = _state.value.copy(systemOverlayActive = false)
+                _state.update { it.copy(systemOverlayActive = false) }
             }
+        }
+    }
+
+    private fun safeUpdateOverlayLayout(
+        wm: WindowManager,
+        view: NativeDesktopLyricView,
+        lp: WindowManager.LayoutParams
+    ): Boolean {
+        return runCatching {
+            wm.updateViewLayout(view, lp)
+            true
+        }.getOrElse {
+            removeSystemOverlayViews()
+            val ctx = appContext
+            val lostOverlayPerm = ctx != null && !canDrawSystemOverlays(ctx)
+            _state.update { cur ->
+                if (lostOverlayPerm) {
+                    cur.copy(
+                        floatingCapsuleEnabled = false,
+                        floatingCapsuleLocked = false,
+                        systemOverlayActive = false
+                    )
+                } else {
+                    cur.copy(systemOverlayActive = false)
+                }
+            }
+            if (lostOverlayPerm) {
+                prefs?.edit()
+                    ?.putBoolean("floating_capsule_enabled", false)
+                    ?.putBoolean("floating_capsule_locked", false)
+                    ?.apply()
+                onDesktopLyricNotificationStateChanged?.invoke()
+                PlaybackService.refreshMediaNotificationCustomLayout()
+            }
+            false
         }
     }
 
@@ -808,7 +922,7 @@ object SystemLyricBridge {
         }
         lp.width = screenW
         lp.x = 0
-        runCatching { wm.updateViewLayout(view, lp) }
+        safeUpdateOverlayLayout(wm, view, lp)
     }
 
     private fun applyOverlayLockFlags() {
@@ -829,7 +943,7 @@ object SystemLyricBridge {
         }
         if (lp.flags != targetFlags) {
             lp.flags = targetFlags
-            runCatching { wm.updateViewLayout(view, lp) }
+            safeUpdateOverlayLayout(wm, view, lp)
         }
     }
 

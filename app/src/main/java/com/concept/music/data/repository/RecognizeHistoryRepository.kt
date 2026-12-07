@@ -20,7 +20,14 @@ data class RecognizedSongRecord(
     val song: Song,
     val confidencePercent: Int = 0,
     val recognizedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): RecognizedSongRecord = RecognizedSongRecord(
+        song = ((song as Any?) as? Song)?.sanitizeFromJson() ?: Song(id = "", title = "", artist = ""),
+        confidencePercent = confidencePercent.coerceIn(0, 100),
+        recognizedAtMs = recognizedAtMs
+    )
+}
 
 /**
  * 听歌识曲本地历史记录仓库（上限 20 条，单线程串行 IO 落盘，零云端上传）
@@ -59,8 +66,10 @@ class RecognizeHistoryRepository(context: Context? = null) {
             if (json.isBlank() || json == "[]") {
                 emptyList()
             } else {
-                val listType = object : TypeToken<List<RecognizedSongRecord>>() {}.type
-                KugouSigner.gson.fromJson<List<RecognizedSongRecord>>(json, listType)
+                val listType = object : TypeToken<List<RecognizedSongRecord?>>() {}.type
+                KugouSigner.gson.fromJson<List<RecognizedSongRecord?>>(json, listType)
+                    ?.filterNotNull()
+                    ?.map { it.sanitizeFromJson() }
                     ?.filter { it.song.title.isNotBlank() }
                     .orEmpty()
             }

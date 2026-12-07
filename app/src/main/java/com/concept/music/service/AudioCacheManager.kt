@@ -8,6 +8,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -165,22 +166,22 @@ object AudioCacheManager {
 
         /**
          * 严格遵循 Media3 `SimpleCache` 单一锁约定（始终在持有 SimpleCache 锁的回调上下文内调用，不额外加锁，
-         * 彻底规避 `SimpleCache <-> Evictor` AB-BA 死锁），并基于淘汰前后状态进展判定防死循环。
+         * 彻底规避 `SimpleCache <-> Evictor` AB-BA 死锁）；遇到被锁分片无法即时删除时跳过该分片但保留追踪，
+         * 既杜绝死循环，又防止被锁分片逃逸为永不淘汰的幽灵文件。
          */
         fun evictCache(cache: Cache, requiredSpace: Long) {
             val limit = maxBytes
+            if (currentSize + requiredSpace <= limit || leastRecentlyUsed.isEmpty()) return
+            val skippedLocked = HashSet<CacheSpan>()
             while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
-                val oldest = leastRecentlyUsed.first()
+                val candidate = leastRecentlyUsed.firstOrNull { it !in skippedLocked } ?: break
                 val sizeBefore = currentSize
-                runCatching { cache.removeSpan(oldest) }
-                // 正常情况下 cache.removeSpan(oldest) 会同步触发 onSpanRemoved 移出 oldest 并扣减 currentSize；
-                // 若因分片被锁或异常未能触发 onSpanRemoved，则主动剔除追踪并同步扣减体积防止死循环与体积漂移
-                if (leastRecentlyUsed.isNotEmpty() && leastRecentlyUsed.first() === oldest && currentSize == sizeBefore) {
-                    if (leastRecentlyUsed.remove(oldest)) {
-                        currentSize = (currentSize - oldest.length).coerceAtLeast(0L)
-                    } else {
-                        break
-                    }
+                runCatching { cache.removeSpan(candidate) }
+                // 正常情况下 cache.removeSpan(candidate) 会同步触发 onSpanRemoved 移出 candidate 并扣减 currentSize；
+                // 若因分片被锁或异常未能触发 onSpanRemoved，则仅在本轮跳过该分片并保留其在 leastRecentlyUsed 与 currentSize 中的追踪，
+                // 继续淘汰下一个最旧可回收分片，待锁释放后仍能被后续淘汰正确回收。
+                if (candidate in leastRecentlyUsed && currentSize == sizeBefore) {
+                    skippedLocked.add(candidate)
                 }
             }
         }
@@ -194,6 +195,15 @@ object AudioCacheManager {
 
     @Volatile
     private var cacheDir: File? = null
+
+    @Volatile
+    private var sharedDataSourceFactory: DataSource.Factory? = null
+
+    @Volatile
+    private var cachedRemoteCacheFactory: CacheDataSource.Factory? = null
+
+    @Volatile
+    private var cachedRemoteFactoryBackingCache: SimpleCache? = null
 
     @Volatile
     private var deferredRefreshJob: Job? = null
@@ -228,12 +238,14 @@ object AudioCacheManager {
             .apply()
         scope.launch {
             runCatching {
-                val cache = getCache(appCtx)
+                val cache = getCacheOrNull(appCtx)
                 activeEvictor?.maxBytes = limit.maxBytes
-                // 仅通过 SimpleCache 外部入口裁剪，先获取 SimpleCache 锁再回调 Evictor，彻底杜绝 AB-BA 死锁
-                trimCacheToLimit(cache, limit.maxBytes)
+                if (cache != null) {
+                    // 仅通过 SimpleCache 外部入口裁剪，先获取 SimpleCache 锁再回调 Evictor，彻底杜绝 AB-BA 死锁
+                    trimCacheToLimit(cache, limit.maxBytes)
+                }
             }
-            refreshCacheSize(appCtx)
+            refreshCacheSize(appCtx, force = true)
         }
     }
 
@@ -267,7 +279,7 @@ object AudioCacheManager {
     fun isFullyCached(context: Context, cacheKey: String): Boolean {
         if (cacheKey.isBlank()) return false
         return runCatching {
-            val cache = getCache(context.applicationContext)
+            val cache = getCacheOrNull(context.applicationContext) ?: return@runCatching false
             val contentLength = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
                 cache.getContentMetadata(cacheKey)
             )
@@ -345,7 +357,7 @@ object AudioCacheManager {
     ): Boolean {
         if (cacheKey.isBlank()) return false
         return runCatching {
-            val cache = getCache(context.applicationContext)
+            val cache = getCacheOrNull(context.applicationContext) ?: return@runCatching false
             val metaLen = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
                 cache.getContentMetadata(cacheKey)
             )
@@ -358,21 +370,50 @@ object AudioCacheManager {
         }.getOrDefault(false)
     }
 
+    /**
+     * 带损坏索引自愈重建与极端磁盘异常安全降级的缓存获取入口：
+     * 首次构建遭遇 `Cache.CacheException` / IO / SQLite 损坏时清空损坏索引并重试一次；
+     * 若仍不可用（如只读/磁盘已满），返回 `null` 供上层安全降级直连上游播放。
+     */
+    @Synchronized
+    fun getCacheOrNull(context: Context): SimpleCache? {
+        simpleCache?.let { return it }
+        val appContext = context.applicationContext ?: context
+        val configuredLimit = runCatching { loadSavedCacheLimit(appContext) }.getOrDefault(defaultCacheLimit)
+        val dir = File(appContext.cacheDir, CACHE_DIR_NAME)
+        cacheDir = dir
+
+        fun buildOnce(): SimpleCache {
+            if (!dir.exists()) dir.mkdirs()
+            val evictor = DynamicLruCacheEvictor(configuredLimit.maxBytes).also { activeEvictor = it }
+            val dbProvider = StandaloneDatabaseProvider(appContext)
+            return SimpleCache(dir, evictor, dbProvider)
+        }
+
+        // 不再在冷启动 getCache() 内同步触发全盘 walkTopDown 扫盘，交由起播稳态后 scheduleDeferredCacheSizeRefresh 错峰执行
+        val firstAttempt = runCatching { buildOnce() }.getOrNull()
+        if (firstAttempt != null) {
+            simpleCache = firstAttempt
+            return firstAttempt
+        }
+
+        // 遇到 CacheException / IO 异常：清理损坏缓存索引目录后重建一次
+        runCatching {
+            dir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+            if (!dir.exists()) dir.mkdirs()
+        }
+        val rebuilt = runCatching { buildOnce() }.getOrNull()
+        if (rebuilt != null) {
+            simpleCache = rebuilt
+            return rebuilt
+        }
+        return null
+    }
+
     @Synchronized
     fun getCache(context: Context): SimpleCache {
-        simpleCache?.let { return it }
-        val appContext = context.applicationContext
-        val configuredLimit = loadSavedCacheLimit(appContext)
-        val dir = File(appContext.cacheDir, CACHE_DIR_NAME).apply {
-            if (!exists()) mkdirs()
-        }
-        cacheDir = dir
-        val evictor = DynamicLruCacheEvictor(configuredLimit.maxBytes).also { activeEvictor = it }
-        val dbProvider = StandaloneDatabaseProvider(appContext)
-        // 不再在冷启动 getCache() 内同步触发全盘 walkTopDown 扫盘，交由起播稳态后 scheduleDeferredCacheSizeRefresh 错峰执行
-        return SimpleCache(dir, evictor, dbProvider).also { cache ->
-            simpleCache = cache
-        }
+        return getCacheOrNull(context)
+            ?: throw Cache.CacheException("Audio stream cache unavailable after recovery attempt")
     }
 
     /**
@@ -384,6 +425,7 @@ object AudioCacheManager {
         @Volatile
         private var activeCall: okhttp3.Call? = null
         private var response: okhttp3.Response? = null
+        private var latestResponseHeaders: Map<String, List<String>> = emptyMap()
         private var inputStream: java.io.InputStream? = null
         private var opened = false
         private var bytesRemaining: Long = androidx.media3.common.C.LENGTH_UNSET.toLong()
@@ -421,8 +463,17 @@ object AudioCacheManager {
             )
             if (!resp.isSuccessful) {
                 val code = resp.code
+                val responseMessage = resp.message.takeIf { it.isNotBlank() }
+                val responseHeaders = runCatching { resp.headers.toMultimap() }.getOrDefault(emptyMap())
                 resp.close()
-                throw java.io.IOException("音频流请求失败 (HTTP $code)")
+                throw HttpDataSource.InvalidResponseCodeException(
+                    code,
+                    responseMessage,
+                    null,
+                    responseHeaders,
+                    dataSpec,
+                    ByteArray(0)
+                )
             }
 
             val body = resp.body ?: run {
@@ -430,6 +481,7 @@ object AudioCacheManager {
                 throw java.io.IOException("音频流响应体为空")
             }
             response = resp
+            latestResponseHeaders = runCatching { resp.headers.toMultimap() }.getOrDefault(emptyMap())
             currentUri = android.net.Uri.parse(resp.request.url.toString())
             val stream = body.byteStream()
             inputStream = stream
@@ -488,6 +540,8 @@ object AudioCacheManager {
 
         override fun getUri(): android.net.Uri? = currentUri
 
+        override fun getResponseHeaders(): Map<String, List<String>> = latestResponseHeaders
+
         override fun close() {
             val callToCancel = activeCall
             activeCall = null
@@ -499,6 +553,7 @@ object AudioCacheManager {
                 inputStream = null
                 runCatching { response?.close() }
                 response = null
+                latestResponseHeaders = emptyMap()
                 currentUri = null
                 if (opened) {
                     opened = false
@@ -575,57 +630,78 @@ object AudioCacheManager {
         }
     }
 
-    fun getDataSourceFactory(context: Context): DataSource.Factory {
-        val appCtx = context.applicationContext
-        val guardedUpstreamFactory = DataSource.Factory { SafeOkHttpAudioDataSource() }
+    private val guardedUpstreamFactory = DataSource.Factory { SafeOkHttpAudioDataSource() }
 
-        // 优先使用 MediaItem.setCustomCacheKey 注入的业务唯一键；兜底提取 query 中的 hash/quality/IsFreePart
-        val cacheKeyFactory = androidx.media3.datasource.cache.CacheKeyFactory { dataSpec ->
-            dataSpec.key?.takeIf { it.isNotBlank() && it != "kg_audio_" } ?: run {
-                val uri = dataSpec.uri
-                val queryHash = uri.getQueryParameter("hash")
-                if (!queryHash.isNullOrBlank()) {
-                    val q = uri.getQueryParameter("quality").orEmpty().ifBlank { "128" }
-                    val free = uri.getQueryParameter("IsFreePart") == "1" || uri.getQueryParameter("is_free_part") == "1"
-                    buildCacheKey(queryHash, q, free)
+    // 优先使用 MediaItem.setCustomCacheKey 注入的业务唯一键；兜底提取 query 中的 hash/quality/IsFreePart
+    private val sharedCacheKeyFactory = androidx.media3.datasource.cache.CacheKeyFactory { dataSpec ->
+        dataSpec.key?.takeIf { it.isNotBlank() && it != "kg_audio_" } ?: run {
+            val uri = dataSpec.uri
+            val queryHash = uri.getQueryParameter("hash")
+            if (!queryHash.isNullOrBlank()) {
+                val q = uri.getQueryParameter("quality").orEmpty().ifBlank { "128" }
+                val free = uri.getQueryParameter("IsFreePart") == "1" || uri.getQueryParameter("is_free_part") == "1"
+                buildCacheKey(queryHash, q, free)
+            } else {
+                val path = uri.path.orEmpty()
+                val fileName = path.substringAfterLast('/')
+                    .replace(CACHE_KEY_SLICE_SUFFIX_REGEX, "$1")
+                    .trim()
+                if (fileName.isNotBlank() && fileName != "priv_url" && fileName != "url" && fileName != "v2") {
+                    "kg_audio_$fileName"
                 } else {
-                    val path = uri.path.orEmpty()
-                    val fileName = path.substringAfterLast('/')
-                        .replace(CACHE_KEY_SLICE_SUFFIX_REGEX, "$1")
-                        .trim()
-                    if (fileName.isNotBlank() && fileName != "priv_url" && fileName != "url" && fileName != "v2") {
-                        "kg_audio_$fileName"
-                    } else {
-                        "kg_audio_${uri.toString().substringBefore('?').hashCode().toUInt().toString(16)}"
-                    }
+                    "kg_audio_${uri.toString().substringBefore('?').hashCode().toUInt().toString(16)}"
                 }
             }
         }
+    }
 
-        // 延迟至 ExoPlayer 后台 IO 线程真正访问远端流时才创建 CacheDataSource（不阻塞 PlaybackService.onCreate 主线程）
-        val remoteCacheFactoryLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-            val cache = getCache(appCtx)
-            // 使用 2MB 渐进分片大小（而非 32MB 单整片）：
-            // Media3 CacheDataSink 仅在写满单分片或正常 EOF close() 时才 commitFile 落盘；
-            // 缩小至 2MB 后，切歌短播数秒即已提交首段缓存，彻底避免进程退出导致 0 字节缓存回源重拉与残留大分片扫描抖动。
-            val cacheWriteDataSinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
-                .setCache(cache)
-                .setFragmentSize(2L * 1024L * 1024L)
-
-            CacheDataSource.Factory()
-                .setCache(cache)
-                .setCacheKeyFactory(cacheKeyFactory)
-                .setCacheWriteDataSinkFactory(cacheWriteDataSinkFactory)
-                .setUpstreamDataSourceFactory(guardedUpstreamFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    private fun resolveRemoteDataSource(appCtx: Context): DataSource {
+        val cache = getCacheOrNull(appCtx) ?: return guardedUpstreamFactory.createDataSource()
+        val existingFactory = cachedRemoteCacheFactory
+        if (existingFactory != null && cachedRemoteFactoryBackingCache === cache) {
+            return existingFactory.createDataSource()
         }
+        val factory = synchronized(this) {
+            val again = cachedRemoteCacheFactory
+            if (again != null && cachedRemoteFactoryBackingCache === cache) {
+                again
+            } else {
+                // 使用 2MB 渐进分片大小（而非 32MB 单整片）：
+                // Media3 CacheDataSink 仅在写满单分片或正常 EOF close() 时才 commitFile 落盘；
+                // 缩小至 2MB 后，切歌短播数秒即已提交首段缓存，彻底避免进程退出导致 0 字节缓存回源重拉与残留大分片扫描抖动。
+                val cacheWriteDataSinkFactory = androidx.media3.datasource.cache.CacheDataSink.Factory()
+                    .setCache(cache)
+                    .setFragmentSize(2L * 1024L * 1024L)
 
-        val localDirectFactory = DefaultDataSource.Factory(appCtx)
-        return DataSource.Factory {
-            SchemeRoutingDataSource(
-                localSource = localDirectFactory.createDataSource(),
-                remoteSourceFactory = { remoteCacheFactoryLazy.value.createDataSource() }
-            )
+                CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setCacheKeyFactory(sharedCacheKeyFactory)
+                    .setCacheWriteDataSinkFactory(cacheWriteDataSinkFactory)
+                    .setUpstreamDataSourceFactory(guardedUpstreamFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .also { created ->
+                        cachedRemoteCacheFactory = created
+                        cachedRemoteFactoryBackingCache = cache
+                    }
+            }
+        }
+        return factory.createDataSource()
+    }
+
+    fun getDataSourceFactory(context: Context): DataSource.Factory {
+        sharedDataSourceFactory?.let { return it }
+        val appCtx = context.applicationContext ?: context
+        return synchronized(this) {
+            sharedDataSourceFactory?.let { return@synchronized it }
+            val localDirectFactory = DefaultDataSource.Factory(appCtx)
+            // 延迟至 ExoPlayer 后台 IO 线程真正访问远端流时才创建 CacheDataSource（不阻塞 PlaybackService.onCreate 主线程），
+            // 并在播放器与 precacheAudioStream 之间全局复用同一个 DataSource.Factory 实例。
+            DataSource.Factory {
+                SchemeRoutingDataSource(
+                    localSource = localDirectFactory.createDataSource(),
+                    remoteSourceFactory = { resolveRemoteDataSource(appCtx) }
+                )
+            }.also { sharedDataSourceFactory = it }
         }
     }
 
@@ -644,9 +720,9 @@ object AudioCacheManager {
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext false
         }
-        val appCtx = context.applicationContext
+        val appCtx = context.applicationContext ?: context
         runCatching {
-            val cache = getCache(appCtx)
+            val cache = getCacheOrNull(appCtx) ?: return@runCatching false
             val alreadyCachedBytes = cache.getCachedBytes(cacheKey, 0L, maxBytes)
             if (alreadyCachedBytes >= (maxBytes * 0.85).toLong()) {
                 return@runCatching true
@@ -697,9 +773,10 @@ object AudioCacheManager {
     }
 
     private fun computeDetailedStats(appCtx: Context): DetailedCacheStats {
-        val cache = getCache(appCtx)
-        val audioBytes = (cache.cacheSpace.takeIf { it > 0L } ?: calculateDirSize(cacheDir)).coerceAtLeast(0L)
-        val audioTrackCount = runCatching { cache.keys.size }.getOrDefault(0)
+        val cache = getCacheOrNull(appCtx)
+        val audioBytes = ((cache?.cacheSpace?.takeIf { it > 0L }) ?: calculateDirSize(cacheDir)).coerceAtLeast(0L)
+        val audioTrackCount = runCatching { cache?.keys?.size ?: 0 }.getOrDefault(0)
+        val audioMaxBytes = _cacheLimit.value.maxBytes
 
         val imgDir = File(appCtx.cacheDir, IMAGE_CACHE_DIR_NAME)
         val imageDiskBytes = calculateDirSize(imgDir).coerceAtLeast(0L)
@@ -708,10 +785,10 @@ object AudioCacheManager {
         }.getOrDefault(0L).coerceAtLeast(0L)
 
         val swrDir = File(appCtx.cacheDir, SWR_CACHE_DIR_NAME)
-        val swrDirBytes = calculateDirSize(swrDir)
+        val swrDirBytes = calculateDirSize(swrDir).coerceAtLeast(0L)
         val swrFileCount = runCatching { swrDir.listFiles()?.count { it.isFile } ?: 0 }.getOrDefault(0)
         val swrPrefsFile = File(File(appCtx.applicationInfo.dataDir, "shared_prefs"), "concept_discover_swr_cache_v3.xml")
-        val swrPrefsBytes = if (swrPrefsFile.exists()) swrPrefsFile.length() else 0L
+        val swrPrefsBytes = if (swrPrefsFile.exists()) swrPrefsFile.length().coerceAtLeast(0L) else 0L
         val swrMetadataBytes = (swrDirBytes + swrPrefsBytes).coerceAtLeast(0L)
 
         val lyricMemCount = runCatching { VipManager.lyric.cachedEntryCount() }.getOrDefault(0)
@@ -725,9 +802,22 @@ object AudioCacheManager {
                 }
             }
         }
+        val safeOtherTempBytes = otherTempBytes.coerceAtLeast(0L)
 
         lastCacheStatsComputedAtMs = System.currentTimeMillis()
         return DetailedCacheStats(
+            audioCacheBytes = audioBytes,
+            audioCachedKeysCount = audioTrackCount,
+            audioCacheMaxBytes = audioMaxBytes,
+            imageDiskCacheBytes = imageDiskBytes,
+            imageMemoryCacheBytes = imageMemoryBytes,
+            swrPlaylistDiskBytes = swrDirBytes,
+            swrPlaylistCount = swrFileCount,
+            swrDiscoverBytes = swrPrefsBytes,
+            lyricCacheCount = lyricMemCount,
+            lyricEstimatedBytes = 0L,
+            runtimeMetaCacheCount = runtimeMetaCount,
+            webViewAndTempBytes = safeOtherTempBytes,
             audioBytes = audioBytes,
             audioTrackCount = audioTrackCount,
             imageDiskBytes = imageDiskBytes,
@@ -736,7 +826,7 @@ object AudioCacheManager {
             swrSnapshotCount = swrFileCount,
             lyricMemoryCount = lyricMemCount,
             runtimeMetaCount = runtimeMetaCount,
-            otherTempBytes = otherTempBytes.coerceAtLeast(0L)
+            otherTempBytes = safeOtherTempBytes
         )
     }
 
@@ -778,6 +868,20 @@ object AudioCacheManager {
      * 单独清理流媒体音频缓存 (`concept_audio_stream_cache`)
      */
     /**
+     * 精准剔除指定业务缓存键对应的音频磁盘分片（可挂起等待剔除完成，供纯后台坏缓存自愈刷新链前使用）
+     */
+    internal suspend fun evictCacheKey(context: Context, cacheKey: String) {
+        val safeKey = cacheKey.trim()
+        if (safeKey.isBlank()) return
+        val appCtx = context.applicationContext ?: context
+        withContext(Dispatchers.IO) {
+            runCatching {
+                getCacheOrNull(appCtx)?.removeResource(safeKey)
+            }
+        }
+    }
+
+    /**
      * 精准剔除指定业务缓存键对应的音频磁盘分片（用于解码/容器异常或半截损坏缓存自愈重试）
      */
     fun evictCacheKeyAsync(context: Context, cacheKey: String) {
@@ -786,7 +890,7 @@ object AudioCacheManager {
         val appCtx = context.applicationContext
         scope.launch {
             runCatching {
-                getCache(appCtx).removeResource(safeKey)
+                getCacheOrNull(appCtx)?.removeResource(safeKey)
             }
         }
     }
@@ -795,13 +899,24 @@ object AudioCacheManager {
         val appCtx = context.applicationContext
         scope.launch {
             val ok = runCatching {
-                val cache = getCache(appCtx)
-                cache.keys.toList().forEach { key ->
-                    runCatching { cache.removeResource(key) }
+                val cache = getCacheOrNull(appCtx)
+                if (cache != null) {
+                    cache.keys.toList().forEach { key ->
+                        runCatching { cache.removeResource(key) }
+                    }
+                } else {
+                    File(appCtx.cacheDir, CACHE_DIR_NAME).listFiles()?.forEach { child ->
+                        runCatching { child.deleteRecursively() }
+                    }
                 }
                 true
             }.getOrDefault(false)
-            val updated = _detailedStats.value.copy(audioBytes = 0L, audioTrackCount = 0)
+            val updated = _detailedStats.value.copy(
+                audioCacheBytes = 0L,
+                audioCachedKeysCount = 0,
+                audioBytes = 0L,
+                audioTrackCount = 0
+            )
             lastCacheStatsComputedAtMs = System.currentTimeMillis()
             _detailedStats.value = updated
             _cacheSizeBytes.value = updated.totalBytes
@@ -821,7 +936,12 @@ object AudioCacheManager {
                 runCatching { appCtx.imageLoader.diskCache?.clear() }
                 true
             }.getOrDefault(false)
-            val updated = _detailedStats.value.copy(imageDiskBytes = 0L, imageMemoryBytes = 0L)
+            val updated = _detailedStats.value.copy(
+                imageDiskCacheBytes = 0L,
+                imageMemoryCacheBytes = 0L,
+                imageDiskBytes = 0L,
+                imageMemoryBytes = 0L
+            )
             lastCacheStatsComputedAtMs = System.currentTimeMillis()
             _detailedStats.value = updated
             _cacheSizeBytes.value = updated.totalBytes
@@ -843,7 +963,13 @@ object AudioCacheManager {
                 }
                 true
             }.getOrDefault(false)
-            val updated = _detailedStats.value.copy(swrMetadataBytes = 0L, swrSnapshotCount = 0)
+            val updated = _detailedStats.value.copy(
+                swrPlaylistDiskBytes = 0L,
+                swrPlaylistCount = 0,
+                swrDiscoverBytes = 0L,
+                swrMetadataBytes = 0L,
+                swrSnapshotCount = 0
+            )
             lastCacheStatsComputedAtMs = System.currentTimeMillis()
             _detailedStats.value = updated
             _cacheSizeBytes.value = updated.totalBytes
@@ -867,7 +993,15 @@ object AudioCacheManager {
                 }
                 true
             }.getOrDefault(false)
-            val updated = _detailedStats.value.copy(lyricMemoryCount = 0, runtimeMetaCount = 0, otherTempBytes = 0L)
+            val updated = _detailedStats.value.copy(
+                lyricCacheCount = 0,
+                lyricEstimatedBytes = 0L,
+                runtimeMetaCacheCount = 0,
+                webViewAndTempBytes = 0L,
+                lyricMemoryCount = 0,
+                runtimeMetaCount = 0,
+                otherTempBytes = 0L
+            )
             lastCacheStatsComputedAtMs = System.currentTimeMillis()
             _detailedStats.value = updated
             _cacheSizeBytes.value = updated.totalBytes
@@ -884,10 +1018,16 @@ object AudioCacheManager {
         val appCtx = context.applicationContext
         scope.launch {
             val ok = runCatching {
-                val cache = getCache(appCtx)
-                val keys = cache.keys.toList()
-                keys.forEach { key ->
-                    runCatching { cache.removeResource(key) }
+                val cache = getCacheOrNull(appCtx)
+                if (cache != null) {
+                    val keys = cache.keys.toList()
+                    keys.forEach { key ->
+                        runCatching { cache.removeResource(key) }
+                    }
+                } else {
+                    File(appCtx.cacheDir, CACHE_DIR_NAME).listFiles()?.forEach { child ->
+                        runCatching { child.deleteRecursively() }
+                    }
                 }
                 runCatching { appCtx.imageLoader.memoryCache?.clear() }
                 runCatching { appCtx.imageLoader.diskCache?.clear() }
@@ -907,7 +1047,7 @@ object AudioCacheManager {
                 }
                 true
             }.getOrDefault(false)
-            val emptyStats = DetailedCacheStats()
+            val emptyStats = DetailedCacheStats(audioCacheMaxBytes = _cacheLimit.value.maxBytes)
             lastCacheStatsComputedAtMs = System.currentTimeMillis()
             _detailedStats.value = emptyStats
             _cacheSizeBytes.value = 0L

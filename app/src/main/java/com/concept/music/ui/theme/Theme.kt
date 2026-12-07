@@ -10,7 +10,9 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
+import android.util.DisplayMetrics
 import android.view.View
+import android.view.Window
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -528,8 +530,39 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 /**
  * 当全屏深色沉浸式层（如全屏播放页）覆盖在浅色主题之上时，动态同步系统状态栏与导航栏图标为浅色亮字，
  * 关闭后自动恢复当前主题对应的状态栏图标明暗度。
+ * 按 [Window] 实例通过 `WeakHashMap<Window, Int>` 隔离引用计数，杜绝多窗口或配置重建交叉污染与内存泄漏。
  */
-private var forceDarkBarsOverlayCount = 0
+private val forceDarkBarsLock = Any()
+private val forceDarkBarsOverlayCountByWindow = java.util.WeakHashMap<Window, Int>()
+
+internal fun acquireForceDarkBarsForWindow(window: Window?): Int {
+    if (window == null) return 0
+    return synchronized(forceDarkBarsLock) {
+        val next = (forceDarkBarsOverlayCountByWindow[window] ?: 0) + 1
+        forceDarkBarsOverlayCountByWindow[window] = next
+        next
+    }
+}
+
+internal fun releaseForceDarkBarsForWindow(window: Window?): Int {
+    if (window == null) return 0
+    return synchronized(forceDarkBarsLock) {
+        val next = ((forceDarkBarsOverlayCountByWindow[window] ?: 0) - 1).coerceAtLeast(0)
+        if (next == 0) {
+            forceDarkBarsOverlayCountByWindow.remove(window)
+        } else {
+            forceDarkBarsOverlayCountByWindow[window] = next
+        }
+        next
+    }
+}
+
+internal fun getForceDarkBarsCountForWindow(window: Window?): Int {
+    if (window == null) return 0
+    return synchronized(forceDarkBarsLock) {
+        forceDarkBarsOverlayCountByWindow[window] ?: 0
+    }
+}
 
 @Composable
 fun SystemBarAppearanceEffect(forceDarkBars: Boolean) {
@@ -537,16 +570,24 @@ fun SystemBarAppearanceEffect(forceDarkBars: Boolean) {
     val view = LocalView.current
     val isDarkTheme = LocalIsDarkTheme.current
     if (!view.isInEditMode) {
-        DisposableEffect(forceDarkBars, isDarkTheme) {
-            if (forceDarkBars) forceDarkBarsOverlayCount++
+        DisposableEffect(forceDarkBars, isDarkTheme, context, view) {
             val window = context.findActivity()?.window
+            val countNow = if (forceDarkBars) {
+                acquireForceDarkBarsForWindow(window)
+            } else {
+                getForceDarkBarsCountForWindow(window)
+            }
             val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-            val effectiveDark = forceDarkBarsOverlayCount > 0 || forceDarkBars || isDarkTheme
+            val effectiveDark = countNow > 0 || forceDarkBars || isDarkTheme
             controller?.isAppearanceLightStatusBars = !effectiveDark
             controller?.isAppearanceLightNavigationBars = !effectiveDark
             onDispose {
-                if (forceDarkBars) forceDarkBarsOverlayCount = (forceDarkBarsOverlayCount - 1).coerceAtLeast(0)
-                val stillDark = forceDarkBarsOverlayCount > 0 || isDarkTheme
+                val remaining = if (forceDarkBars) {
+                    releaseForceDarkBarsForWindow(window)
+                } else {
+                    getForceDarkBarsCountForWindow(window)
+                }
+                val stillDark = remaining > 0 || isDarkTheme
                 controller?.isAppearanceLightStatusBars = !stillDark
                 controller?.isAppearanceLightNavigationBars = !stillDark
             }
@@ -563,16 +604,18 @@ private const val PHONE_MIN_DENSITY_SCALE_RATIO = 0.65f
  * 手机版 416.8dp 黄金视觉比例自适应密度计算（仅 phone 变体生效，严禁影响 tablet / car）：
  * - 以实机 PGFM10（1240×2772 @ 476dpi → 416.8dp）为手机端统一视觉基准；
  * - 当手机物理短边折算逻辑宽度 < 416.8dp（如系统默认 560dpi = 354.3dp）时，将 density 平滑映射为 `shortSidePx / 416.8f`，
- *   使「默认缩放」与「小一档」呈现一致的最佳视觉比例，且横竖屏统一基于短边物理像素换算；
+ *   使「默认缩放」与「小一档」呈现一致的最佳视觉比例，且横竖屏统一基于物理短边像素换算；
+ * - 当处于分屏/自由窗等多窗口模式（`isInMultiWindowMode = true`）时直接跳过密度缩放，根治上下分屏坍缩至 0.65×；
  * - 当逻辑短边宽度 >= 416.8dp（小一档或更小）时保持原生 1.0x 密度完全不变；
  * - 对 fontScale 温和钳制在 0.90f..1.15f，兼顾缩放一致性与系统大字体可读性。
  */
 internal fun computeAdaptivePhoneDensity(
     baseDensity: Density,
     shortSidePx: Int,
-    isPhoneFlavor: Boolean
+    isPhoneFlavor: Boolean,
+    isInMultiWindowMode: Boolean = false
 ): Density {
-    if (!isPhoneFlavor || shortSidePx <= 0 || baseDensity.density <= 0f) {
+    if (!isPhoneFlavor || isInMultiWindowMode || shortSidePx <= 0 || baseDensity.density <= 0f) {
         return baseDensity
     }
     val clampedFontScale = baseDensity.fontScale.coerceIn(PHONE_MIN_FONT_SCALE, PHONE_MAX_FONT_SCALE)
@@ -595,9 +638,20 @@ internal fun resolveWindowShortSidePx(
     if (!isInEditMode) {
         val activity = runCatching { context.findActivity() }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {
-            val bounds = runCatching { activity.windowManager.currentWindowMetrics.bounds }.getOrNull()
+            // 使用 maximumWindowMetrics（物理屏幕最大边界而非分屏裁剪后的当前窗口），防止分屏高度误作短边
+            val bounds = runCatching { activity.windowManager.maximumWindowMetrics.bounds }.getOrNull()
             if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
                 return minOf(bounds.width(), bounds.height())
+            }
+        } else if (activity != null) {
+            val realMetrics = DisplayMetrics()
+            val gotReal = runCatching {
+                @Suppress("DEPRECATION")
+                activity.windowManager.defaultDisplay?.getRealMetrics(realMetrics)
+                realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0
+            }.getOrDefault(false)
+            if (gotReal) {
+                return minOf(realMetrics.widthPixels, realMetrics.heightPixels)
             }
         }
         val dm = runCatching { context.resources.displayMetrics }.getOrNull()
@@ -672,7 +726,7 @@ fun ConceptMusicTheme(
             val window = context.findActivity()?.window ?: return@SideEffect
             WindowCompat.setDecorFitsSystemWindows(window, false)
             val insetsController = WindowCompat.getInsetsController(window, view)
-            val effectiveDark = isDark || forceDarkBarsOverlayCount > 0
+            val effectiveDark = isDark || getForceDarkBarsCountForWindow(window) > 0
             insetsController.isAppearanceLightStatusBars = !effectiveDark
             insetsController.isAppearanceLightNavigationBars = !effectiveDark
         }
@@ -682,6 +736,13 @@ fun ConceptMusicTheme(
     val baseConfiguration = LocalConfiguration.current
     val isPhoneFlavor = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         !com.concept.music.BuildConfig.IS_CAR_FLAVOR
+    val isInMultiWindowMode = remember(baseConfiguration, context, view.isInEditMode) {
+        if (view.isInEditMode) {
+            false
+        } else {
+            runCatching { context.findActivity()?.isInMultiWindowMode == true }.getOrDefault(false)
+        }
+    }
     val shortSidePx = remember(baseConfiguration, baseDensity, context, view.isInEditMode) {
         resolveWindowShortSidePx(
             context = context,
@@ -690,11 +751,12 @@ fun ConceptMusicTheme(
             isInEditMode = view.isInEditMode
         )
     }
-    val adaptiveDensity = remember(baseDensity, shortSidePx, isPhoneFlavor) {
+    val adaptiveDensity = remember(baseDensity, shortSidePx, isPhoneFlavor, isInMultiWindowMode) {
         computeAdaptivePhoneDensity(
             baseDensity = baseDensity,
             shortSidePx = shortSidePx,
-            isPhoneFlavor = isPhoneFlavor
+            isPhoneFlavor = isPhoneFlavor,
+            isInMultiWindowMode = isInMultiWindowMode
         )
     }
     val effectiveConfiguration = remember(baseConfiguration, baseDensity, adaptiveDensity, isPhoneFlavor) {

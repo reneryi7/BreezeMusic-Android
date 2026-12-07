@@ -4,15 +4,20 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.widget.Toast
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
 import com.concept.music.util.SecurityGuards
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,11 +26,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+enum class DownloadPathUpdateOutcome {
+    APPLIED,
+    FALLBACK_TO_DEFAULT
+}
 
 /**
  * 酷狗概念版多音质音乐下载与元数据/高清封面/歌词内嵌管理器
@@ -54,11 +67,35 @@ object MusicDownloadManager {
     const val DEFAULT_AUDIO_DOWNLOAD_PATH = "/storage/emulated/0/Music/BreezeMusic"
     const val DEFAULT_LYRIC_DOWNLOAD_PATH = "/storage/emulated/0/Music/BreezeMusic/Lyrics"
 
+    private const val INVALID_PATH_SENTINEL = "__BREEZE_INVALID_EXPORT_PATH_SENTINEL__"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // 有界并发信号量：限制同时最多 2 路音频流下载与标签内嵌，避免批量下载数十首时触发接口限流或内存抖动
     private val downloadSemaphore = Semaphore(permits = 2)
+    private val enqueueLock = Any()
+    // 64 路按规范化目标路径分片的单飞写盘锁，避免两个并发下载协程交错写坏同一目标文件且零 Map 内存泄漏
+    private val targetPathMutexStripes = Array(64) { Mutex() }
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
+
+    private val activeTaskJobs = ConcurrentHashMap<String, Job>()
+    private val activeBatchJobs = java.util.Collections.synchronizedSet(HashSet<Job>())
+
+    private val mainToastHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
+
+    private fun showToastOnMain(context: Context?, message: String, duration: Int = Toast.LENGTH_SHORT) {
+        val targetCtx = context?.applicationContext ?: context ?: appContext ?: return
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            runCatching { Toast.makeText(targetCtx, message, duration).show() }
+        } else {
+            (mainToastHandler ?: Handler(mainLooper)).post {
+                runCatching { Toast.makeText(targetCtx, message, duration).show() }
+            }
+        }
+    }
 
     private val _config = MutableStateFlow(MusicDownloadConfig())
     val config = _config.asStateFlow()
@@ -116,7 +153,45 @@ object MusicDownloadManager {
         refreshShortcutBadgeState(triggerUnseenOnIdle = false)
     }
 
-    private val KUGOU_THUMB_SIZE_REGEX = Regex("""/(100|120|150|200|240|300|400|480)/""")
+    internal fun repairInterruptedRestoredTasks(restored: List<DownloadTaskItem>): Pair<List<DownloadTaskItem>, Boolean> {
+        var repairedAny = false
+        val normalized = restored.map { item ->
+            val status = item.status
+            @Suppress("SENSELESS_COMPARISON")
+            val isInterrupted = status == null || isActiveStatus(status)
+            if (isInterrupted) {
+                repairedAny = true
+                item.copy(
+                    status = DownloadTaskStatus.FAILED,
+                    errorMessage = "上次下载中断，可点击重试"
+                )
+            } else {
+                item
+            }
+        }
+        return normalized to repairedAny
+    }
+
+    internal fun normalizeTargetPathLockKey(dirPath: String, fileName: String): String {
+        val resolved = runCatching {
+            SecurityGuards.resolveSafeChildFile(File(dirPath), fileName).canonicalPath
+        }.getOrElse {
+            File(dirPath, fileName).absolutePath
+        }
+        return resolved.replace('\\', '/').lowercase(Locale.ROOT)
+    }
+
+    private suspend inline fun <T> withTargetPathLock(
+        dirPath: String,
+        fileName: String,
+        block: () -> T
+    ): T {
+        val key = normalizeTargetPathLockKey(dirPath, fileName)
+        val stripeIdx = (key.hashCode() and Int.MAX_VALUE) % targetPathMutexStripes.size
+        return targetPathMutexStripes[stripeIdx].withLock {
+            block()
+        }
+    }
 
     fun init(context: Context) {
         val ctx = context.applicationContext
@@ -161,16 +236,31 @@ object MusicDownloadManager {
         val historyJson = p.getString(KEY_HISTORY_JSON, null)
         if (!historyJson.isNullOrBlank()) {
             runCatching {
-                val type = object : TypeToken<List<DownloadTaskItem>>() {}.type
-                val restored: List<DownloadTaskItem>? = com.concept.music.data.kugou.KugouSigner.gson.fromJson(historyJson, type)
-                if (!restored.isNullOrEmpty()) {
-                    _tasks.value = restored.take(100)
+                val type = object : TypeToken<List<DownloadTaskItem?>>() {}.type
+                val restored: List<DownloadTaskItem?>? = com.concept.music.data.kugou.KugouSigner.gson.fromJson(historyJson, type)
+                val nonNullRestored = restored?.filterNotNull().orEmpty()
+                if (nonNullRestored.isNotEmpty()) {
+                    val (repairedTasks, repairedAny) = repairInterruptedRestoredTasks(nonNullRestored.take(100))
+                    _tasks.value = repairedTasks
+                    refreshShortcutBadgeState(triggerUnseenOnIdle = false)
+                    if (repairedAny) {
+                        persistTasksHistory()
+                    }
                 }
             }
         }
     }
 
     fun resetForTest() {
+        val batches = synchronized(activeBatchJobs) {
+            val copy = activeBatchJobs.toList()
+            activeBatchJobs.clear()
+            copy
+        }
+        batches.forEach { runCatching { it.cancel() } }
+        val jobs = activeTaskJobs.values.toList()
+        activeTaskJobs.clear()
+        jobs.forEach { runCatching { it.cancel() } }
         _config.value = MusicDownloadConfig()
         _tasks.value = emptyList()
         synchronized(sessionTrackedTaskIds) { sessionTrackedTaskIds.clear() }
@@ -232,24 +322,131 @@ object MusicDownloadManager {
         }.getOrNull()
     }
 
-    fun setDownloadDirectoryPath(path: String) {
-        val cleaned = SecurityGuards.sanitizeSafeExportDirectoryPath(
+    private fun updateDirectoryPathInternal(
+        context: Context?,
+        rawPath: String,
+        defaultPath: String,
+        isAudio: Boolean
+    ): DownloadPathUpdateOutcome {
+        val appCtx = context?.applicationContext ?: context ?: appContext
+        if (appCtx != null && appContext == null) {
+            appContext = appCtx
+        }
+        val effectivePrefs = prefs ?: appCtx?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.also {
+            prefs = it
+        }
+        val appDataDir = runCatching { appCtx?.dataDir?.absolutePath }.getOrNull()
+            ?: runCatching { appCtx?.applicationInfo?.dataDir }.getOrNull()
+        val probed = SecurityGuards.sanitizeSafeExportDirectoryPath(
+            rawPath = rawPath,
+            defaultPath = INVALID_PATH_SENTINEL,
+            appDataDirPath = appDataDir
+        )
+        val isFallback = probed == INVALID_PATH_SENTINEL
+        val resolvedPath = if (isFallback) defaultPath else probed
+        if (isAudio) {
+            _config.update { it.copy(downloadDirectoryPath = resolvedPath) }
+            effectivePrefs?.edit()?.putString(KEY_AUDIO_DIR, resolvedPath)?.apply()
+        } else {
+            _config.update { it.copy(lyricDirectoryPath = resolvedPath) }
+            effectivePrefs?.edit()?.putString(KEY_LYRIC_DIR, resolvedPath)?.apply()
+        }
+        return if (isFallback) {
+            DownloadPathUpdateOutcome.FALLBACK_TO_DEFAULT
+        } else {
+            DownloadPathUpdateOutcome.APPLIED
+        }
+    }
+
+    fun setDownloadDirectoryPathWithOutcome(context: Context, path: String): DownloadPathUpdateOutcome {
+        return updateDirectoryPathInternal(
+            context = context,
             rawPath = path,
             defaultPath = DEFAULT_AUDIO_DOWNLOAD_PATH,
-            appDataDirPath = runCatching { appContext?.dataDir?.absolutePath }.getOrNull()
+            isAudio = true
         )
-        _config.update { it.copy(downloadDirectoryPath = cleaned) }
-        prefs?.edit()?.putString(KEY_AUDIO_DIR, cleaned)?.apply()
+    }
+
+    fun setLyricDirectoryPathWithOutcome(context: Context, path: String): DownloadPathUpdateOutcome {
+        return updateDirectoryPathInternal(
+            context = context,
+            rawPath = path,
+            defaultPath = DEFAULT_LYRIC_DOWNLOAD_PATH,
+            isAudio = false
+        )
+    }
+
+    fun setDownloadDirectoryPath(path: String) {
+        updateDirectoryPathInternal(
+            context = appContext,
+            rawPath = path,
+            defaultPath = DEFAULT_AUDIO_DOWNLOAD_PATH,
+            isAudio = true
+        )
     }
 
     fun setLyricDirectoryPath(path: String) {
-        val cleaned = SecurityGuards.sanitizeSafeExportDirectoryPath(
+        updateDirectoryPathInternal(
+            context = appContext,
             rawPath = path,
             defaultPath = DEFAULT_LYRIC_DOWNLOAD_PATH,
-            appDataDirPath = runCatching { appContext?.dataDir?.absolutePath }.getOrNull()
+            isAudio = false
         )
-        _config.update { it.copy(lyricDirectoryPath = cleaned) }
-        prefs?.edit()?.putString(KEY_LYRIC_DIR, cleaned)?.apply()
+    }
+
+    /**
+     * 当用户在权限中心关闭「音乐下载与歌词保存」或「存储读写与相册导出」开关时，
+     * 立即中止全部进行中与排队中的下载协程并更新任务状态，彻底封堵权限关闭后继续写盘的旁路。
+     */
+    fun pauseAllByPermissionRevoked(context: Context) {
+        pauseAllByPermissionRevokedIfNeeded(context)
+    }
+
+    internal fun pauseAllByPermissionRevokedIfNeeded(context: Context?) {
+        val reason = "权限已关闭，下载任务已中止"
+        val batches = synchronized(activeBatchJobs) {
+            val copy = activeBatchJobs.toList()
+            activeBatchJobs.clear()
+            copy
+        }
+        batches.forEach { job ->
+            runCatching { job.cancel(CancellationException(reason)) }
+        }
+        val taskJobs = activeTaskJobs.values.toList()
+        activeTaskJobs.clear()
+        taskJobs.forEach { job ->
+            runCatching { job.cancel(CancellationException(reason)) }
+        }
+
+        var abortedAny = false
+        _tasks.update { list ->
+            list.map { item ->
+                if (isActiveStatus(item.status)) {
+                    abortedAny = true
+                    item.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        errorMessage = reason
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        if (abortedAny) {
+            refreshShortcutBadgeState(triggerUnseenOnIdle = false)
+            persistTasksHistory()
+            showToastOnMain(context, "下载或存储权限已关闭，已中止进行中的下载任务", Toast.LENGTH_SHORT)
+        }
+    }
+
+    private fun checkDownloadPermissionsDeniedReason(): String? {
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.MUSIC_DOWNLOAD)) {
+            return "已在权限管理中关闭「音乐下载与歌词保存」权限，下载已中止"
+        }
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.STORAGE_EXPORT)) {
+            return "已在权限管理中关闭「存储读写与相册导出」权限，下载已中止"
+        }
+        return null
     }
 
     fun resetDirectoriesToDefault() {
@@ -334,6 +531,8 @@ object MusicDownloadManager {
             .take(80)
             .ifBlank { "BreezeMusic_Track_${System.currentTimeMillis()}" }
     }
+
+    private val KUGOU_THUMB_SIZE_REGEX = Regex("""/(100|120|150|200|240|300|400|480)/""")
 
     /**
      * 将酷狗封面地址升级为高清封面 URL（优先 1000px，回退 480px，对齐 kgmusicbot 的 get_album_cover 逻辑与项目海报高清策略）
@@ -457,15 +656,15 @@ object MusicDownloadManager {
     ): Int {
         if (songs.isEmpty()) return 0
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
-            Toast.makeText(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT).show()
+            showToastOnMain(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT)
             return 0
         }
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.MUSIC_DOWNLOAD)) {
-            Toast.makeText(context, "音乐下载默认关闭，请先在「设置 - 权限管理」中手动开启「音乐下载与歌词保存」开关", Toast.LENGTH_LONG).show()
+            showToastOnMain(context, "音乐下载默认关闭，请先在「设置 - 权限管理」中手动开启「音乐下载与歌词保存」开关", Toast.LENGTH_LONG)
             return 0
         }
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.STORAGE_EXPORT)) {
-            Toast.makeText(context, "已在权限管理中关闭「存储读写与相册导出」权限，请先在设置-权限管理中开启", Toast.LENGTH_LONG).show()
+            showToastOnMain(context, "已在权限管理中关闭「存储读写与相册导出」权限，请先在设置-权限管理中开启", Toast.LENGTH_LONG)
             return 0
         }
         if (!AppPermissionManager.hasMusicDownloadStoragePermission(context)) {
@@ -476,43 +675,52 @@ object MusicDownloadManager {
             }
         }
 
-        val toEnqueue = filterPendingBatchDownloadSongs(songs)
-        if (toEnqueue.isEmpty()) {
-            Toast.makeText(context, "所选歌曲均已在下载队列中", Toast.LENGTH_SHORT).show()
+        val newTasks = synchronized(enqueueLock) {
+            val toEnqueue = filterPendingBatchDownloadSongs(songs, _tasks.value)
+            if (toEnqueue.isEmpty()) {
+                emptyList()
+            } else {
+                val batchBaseTs = System.currentTimeMillis()
+                toEnqueue.mapIndexed { idx, song ->
+                    val safeSongToken = SecurityGuards.sanitizeStagingToken(song.id.ifBlank { song.hash }, fallback = "song")
+                    DownloadTaskItem(
+                        taskId = "${safeSongToken}_${quality.apiValue}_${batchBaseTs}_$idx",
+                        song = song,
+                        requestedQuality = quality,
+                        status = DownloadTaskStatus.QUEUED,
+                        createdAtMs = batchBaseTs + idx
+                    )
+                }.also { created ->
+                    synchronized(sessionTrackedTaskIds) {
+                        created.forEach { sessionTrackedTaskIds.add(it.taskId) }
+                    }
+                    _tasks.update { created + it }
+                }
+            }
+        }
+        if (newTasks.isEmpty()) {
+            showToastOnMain(context, "所选歌曲均已在下载队列中", Toast.LENGTH_SHORT)
             return 0
         }
-
-        val batchBaseTs = System.currentTimeMillis()
-        val newTasks = toEnqueue.mapIndexed { idx, song ->
-            val safeSongToken = SecurityGuards.sanitizeStagingToken(song.id.ifBlank { song.hash }, fallback = "song")
-            DownloadTaskItem(
-                taskId = "${safeSongToken}_${quality.apiValue}_${batchBaseTs}_$idx",
-                song = song,
-                requestedQuality = quality,
-                status = DownloadTaskStatus.QUEUED,
-                createdAtMs = batchBaseTs + idx
-            )
-        }
-        synchronized(sessionTrackedTaskIds) {
-            newTasks.forEach { sessionTrackedTaskIds.add(it.taskId) }
-        }
-        _tasks.update { newTasks + it }
         refreshShortcutBadgeState(triggerUnseenOnIdle = false)
         val allCloudBatch = newTasks.all { it.song.isCloudSong }
         val qualityDesc = if (allCloudBatch) "云盘原文件" else quality.label
-        Toast.makeText(
+        showToastOnMain(
             context,
             "已将 ${newTasks.size} 首歌曲加入下载队列 ($qualityDesc)，可在「我的」页右上角或「设置 → 下载」查看进度",
             Toast.LENGTH_LONG
-        ).show()
+        )
 
-        val appCtx = context.applicationContext
-        scope.launch {
+        val appCtx = context.applicationContext ?: context
+        val batchJob = scope.launch {
             val outcomes = coroutineScope {
                 newTasks.map { task ->
-                    async {
+                    val deferred = async {
                         executeDownloadTask(appCtx, task, silentToasts = true)
                     }
+                    activeTaskJobs[task.taskId] = deferred
+                    deferred.invokeOnCompletion { activeTaskJobs.remove(task.taskId, deferred) }
+                    deferred
                 }.awaitAll()
             }
             val completedCnt = outcomes.count { it == DownloadTaskStatus.COMPLETED }
@@ -526,10 +734,10 @@ object MusicDownloadManager {
                 if (failedCnt > 0) parts.add("失败 $failedCnt 首")
                 append(parts.joinToString("，").ifBlank { "共处理 ${newTasks.size} 首" })
             }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(appCtx, summary, Toast.LENGTH_LONG).show()
-            }
+            showToastOnMain(appCtx, summary, Toast.LENGTH_LONG)
         }
+        activeBatchJobs.add(batchJob)
+        batchJob.invokeOnCompletion { activeBatchJobs.remove(batchJob) }
         return newTasks.size
     }
 
@@ -543,15 +751,15 @@ object MusicDownloadManager {
         onPermissionRequired: ((Array<String>) -> Unit)? = null
     ) {
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
-            Toast.makeText(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT).show()
+            showToastOnMain(context, "已在权限管理中关闭「网络访问」权限，无法下载音乐", Toast.LENGTH_SHORT)
             return
         }
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.MUSIC_DOWNLOAD)) {
-            Toast.makeText(context, "音乐下载默认关闭，请先在「设置 - 权限管理」中手动开启「音乐下载与歌词保存」开关", Toast.LENGTH_LONG).show()
+            showToastOnMain(context, "音乐下载默认关闭，请先在「设置 - 权限管理」中手动开启「音乐下载与歌词保存」开关", Toast.LENGTH_LONG)
             return
         }
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.STORAGE_EXPORT)) {
-            Toast.makeText(context, "已在权限管理中关闭「存储读写与相册导出」权限，请先在设置-权限管理中开启", Toast.LENGTH_LONG).show()
+            showToastOnMain(context, "已在权限管理中关闭「存储读写与相册导出」权限，请先在设置-权限管理中开启", Toast.LENGTH_LONG)
             return
         }
         if (!AppPermissionManager.hasMusicDownloadStoragePermission(context)) {
@@ -562,29 +770,44 @@ object MusicDownloadManager {
             }
         }
 
-        val safeSongToken = SecurityGuards.sanitizeStagingToken(song.id.ifBlank { song.hash }, fallback = "song")
-        val taskId = "${safeSongToken}_${quality.apiValue}_${System.currentTimeMillis()}"
-        val newTask = DownloadTaskItem(
-            taskId = taskId,
-            song = song,
-            requestedQuality = quality,
-            status = DownloadTaskStatus.QUEUED
-        )
-        synchronized(sessionTrackedTaskIds) {
-            sessionTrackedTaskIds.add(newTask.taskId)
+        val newTask = synchronized(enqueueLock) {
+            val deduped = filterPendingBatchDownloadSongs(listOf(song), _tasks.value)
+            if (deduped.isEmpty()) {
+                null
+            } else {
+                val safeSongToken = SecurityGuards.sanitizeStagingToken(song.id.ifBlank { song.hash }, fallback = "song")
+                val taskId = "${safeSongToken}_${quality.apiValue}_${System.currentTimeMillis()}"
+                DownloadTaskItem(
+                    taskId = taskId,
+                    song = song,
+                    requestedQuality = quality,
+                    status = DownloadTaskStatus.QUEUED
+                ).also { created ->
+                    synchronized(sessionTrackedTaskIds) {
+                        sessionTrackedTaskIds.add(created.taskId)
+                    }
+                    _tasks.update { listOf(created) + it }
+                }
+            }
         }
-        _tasks.update { listOf(newTask) + it }
+        if (newTask == null) {
+            showToastOnMain(context, "《${song.title}》已在下载队列中", Toast.LENGTH_SHORT)
+            return
+        }
         refreshShortcutBadgeState(triggerUnseenOnIdle = false)
         val singleQualityDesc = if (song.isCloudSong) "云盘原文件" else quality.label
-        Toast.makeText(
+        showToastOnMain(
             context,
             "已开始下载：《${song.title}》($singleQualityDesc)",
             Toast.LENGTH_SHORT
-        ).show()
+        )
 
-        scope.launch {
-            executeDownloadTask(context.applicationContext, newTask, silentToasts = false)
+        val appCtx = context.applicationContext ?: context
+        val job = scope.launch {
+            executeDownloadTask(appCtx, newTask, silentToasts = false)
         }
+        activeTaskJobs[newTask.taskId] = job
+        job.invokeOnCompletion { activeTaskJobs.remove(newTask.taskId, job) }
     }
 
     private fun updateTask(taskId: String, transform: (DownloadTaskItem) -> DownloadTaskItem) {
@@ -607,19 +830,34 @@ object MusicDownloadManager {
         context: Context,
         initialTask: DownloadTaskItem,
         silentToasts: Boolean = false
-    ): DownloadTaskStatus = downloadSemaphore.withPermit {
+    ): DownloadTaskStatus {
         val taskId = initialTask.taskId
-        val currentCfg = _config.value
-        try {
-            updateTask(taskId) { it.copy(status = DownloadTaskStatus.RESOLVING, progress = 0.05f) }
+        checkDownloadPermissionsDeniedReason()?.let { deniedReason ->
+            updateTask(taskId) {
+                it.copy(status = DownloadTaskStatus.FAILED, errorMessage = deniedReason)
+            }
+            persistTasksHistory()
+            return DownloadTaskStatus.FAILED
+        }
+        return downloadSemaphore.withPermit {
+            checkDownloadPermissionsDeniedReason()?.let { deniedReason ->
+                updateTask(taskId) {
+                    it.copy(status = DownloadTaskStatus.FAILED, errorMessage = deniedReason)
+                }
+                persistTasksHistory()
+                return@withPermit DownloadTaskStatus.FAILED
+            }
+            val currentCfg = _config.value
+            try {
+                updateTask(taskId) { it.copy(status = DownloadTaskStatus.RESOLVING, progress = 0.05f) }
 
             // 1. 补全歌曲音质规格与真实专辑详情（云盘曲目严格保护原始 Hash 与 kvId 不被覆盖，仅补全缺失封面/专辑/歌词元数据）
-            val privilegeHint = runCatching {
+            val privilegeHint = suspendRunCatching {
                 VipManager.music.enrichSongsPrivilegeLite(listOf(initialTask.song)).firstOrNull()
             }.getOrNull()
 
             val albumLookupTarget = privilegeHint ?: initialTask.song
-            val (resolvedAlbumName, resolvedAlbumId) = runCatching {
+            val (resolvedAlbumName, resolvedAlbumId) = suspendRunCatching {
                 VipManager.music.resolveSongAlbumMeta(albumLookupTarget)
             }.getOrDefault(albumLookupTarget.album to albumLookupTarget.albumId)
 
@@ -672,16 +910,19 @@ object MusicDownloadManager {
             if (currentCfg.skipExistingFiles && directAudioFile.exists() && directAudioFile.length() > 128 * 1024L) {
                 var savedLrcPath = ""
                 if (currentCfg.saveStandaloneLrcFile) {
-                    val lrcText = runCatching {
+                    val lrcText = suspendRunCatching {
                         VipManager.lyric.getLrcTextForExport(fullSong, includeTranslation = currentCfg.includeTranslationInLyric)
                     }.getOrDefault("")
                     if (lrcText.isNotBlank()) {
-                        savedLrcPath = saveStandaloneLrcFile(
-                            context = context,
-                            lyricDirPath = safeLyricDirPath,
-                            safeBaseName = safeBaseName,
-                            lrcText = lrcText
-                        )
+                        savedLrcPath = withTargetPathLock(safeLyricDirPath, "$safeBaseName.lrc") {
+                            saveStandaloneLrcFile(
+                                context = context,
+                                lyricDirPath = safeLyricDirPath,
+                                safeBaseName = safeBaseName,
+                                lrcText = lrcText,
+                                taskId = taskId
+                            )
+                        }
                     }
                 }
                 updateTask(taskId) {
@@ -700,9 +941,7 @@ object MusicDownloadManager {
                 }
                 persistTasksHistory()
                 if (!silentToasts) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "本地已存在：《${fullSong.title}》(${actualQuality.label})", Toast.LENGTH_SHORT).show()
-                    }
+                    showToastOnMain(context, "本地已存在：《${fullSong.title}》(${actualQuality.label})", Toast.LENGTH_SHORT)
                 }
                 return@withPermit DownloadTaskStatus.SKIPPED_EXISTING
             }
@@ -733,11 +972,11 @@ object MusicDownloadManager {
                 val needLyricText = currentCfg.embedLyrics || currentCfg.saveStandaloneLrcFile
                 val (prefetchedCover, prefetchedLyric) = coroutineScope {
                     val coverDef = async {
-                        if (currentCfg.embedHdCover) runCatching { fetchHighDefCoverBytes(fullSong) }.getOrNull() else null
+                        if (currentCfg.embedHdCover) suspendRunCatching { fetchHighDefCoverBytes(fullSong) }.getOrNull() else null
                     }
                     val lyricDef = async {
                         if (needLyricText) {
-                            runCatching {
+                            suspendRunCatching {
                                 VipManager.lyric.getLrcTextForExport(
                                     song = fullSong,
                                     includeTranslation = currentCfg.includeTranslationInLyric
@@ -749,7 +988,8 @@ object MusicDownloadManager {
                     downloadAudioStreamToFile(
                         url = playbackResult.url,
                         destFile = stagingAudioFile,
-                        expectedSize = playbackResult.fileSizeByte
+                        expectedSize = playbackResult.fileSizeByte,
+                        coroutineJob = coroutineContext[Job]
                     ) { downloaded, total ->
                         val nowMs = android.os.SystemClock.elapsedRealtime()
                         if (nowMs - lastProgressEmitMs >= 180L || (total > 0L && downloaded >= total)) {
@@ -808,44 +1048,53 @@ object MusicDownloadManager {
                     AudioMetadataEmbedder.embedMetadata(stagingAudioFile, tagMeta)
                 }.getOrDefault(false)
 
-                // 7. 将内嵌完成的音频文件保存到用户设定的下载保存路径
-                finalSavedAudioPath = exportFileToTargetDirectory(
-                    context = context,
-                    sourceFile = stagingAudioFile,
-                    targetDirPath = safeAudioDirPath,
-                    fileName = finalAudioFileName,
-                    mimeType = when (finalExt) {
-                        ".flac" -> "audio/flac"
-                        ".ogg" -> "audio/ogg"
-                        ".wav" -> "audio/wav"
-                        ".m4a", ".aac" -> "audio/mp4"
-                        ".ape" -> "audio/ape"
-                        else -> "audio/mpeg"
-                    },
-                    isAudio = true
-                )
+                // 7. 落盘前二次强检权限，并按规范化目标路径加单飞锁保护写文件，防止双并发协程交错写坏同一音频文件
+                finalSavedAudioPath = withTargetPathLock(safeAudioDirPath, finalAudioFileName) {
+                    checkDownloadPermissionsDeniedReason()?.let { deniedReason ->
+                        throw SecurityException(deniedReason)
+                    }
+                    exportFileToTargetDirectory(
+                        context = context,
+                        sourceFile = stagingAudioFile,
+                        targetDirPath = safeAudioDirPath,
+                        fileName = finalAudioFileName,
+                        mimeType = when (finalExt) {
+                            ".flac" -> "audio/flac"
+                            ".ogg" -> "audio/ogg"
+                            ".wav" -> "audio/wav"
+                            ".m4a", ".aac" -> "audio/mp4"
+                            ".ape" -> "audio/ape"
+                            else -> "audio/mpeg"
+                        },
+                        isAudio = true
+                    )
+                }
             } finally {
                 runCatching { stagingAudioFile.delete() }
             }
 
-            // 8. 若开启了「同时独立保存 .lrc 歌词文件」，将歌词保存到自定义歌词路径
+            // 8. 若开启了「同时独立保存 .lrc 歌词文件」，按规范化路径单飞锁将歌词保存到自定义歌词路径
             var finalSavedLrcPath = ""
             if (currentCfg.saveStandaloneLrcFile && lrcText.isNotBlank()) {
-                finalSavedLrcPath = saveStandaloneLrcFile(
-                    context = context,
-                    lyricDirPath = safeLyricDirPath,
-                    safeBaseName = safeBaseName,
-                    lrcText = lrcText
-                )
+                finalSavedLrcPath = withTargetPathLock(safeLyricDirPath, "$safeBaseName.lrc") {
+                    saveStandaloneLrcFile(
+                        context = context,
+                        lyricDirPath = safeLyricDirPath,
+                        safeBaseName = safeBaseName,
+                        lrcText = lrcText,
+                        taskId = taskId
+                    )
+                }
             }
 
+            val actualExportedFileName = File(finalSavedAudioPath).name.ifBlank { finalAudioFileName }
             updateTask(taskId) {
                 it.copy(
                     song = fullSong,
                     actualQuality = actualQuality,
                     status = DownloadTaskStatus.COMPLETED,
                     progress = 1f,
-                    fileName = finalAudioFileName,
+                    fileName = actualExportedFileName,
                     savedAudioPath = finalSavedAudioPath,
                     savedLrcPath = finalSavedLrcPath,
                     embeddedCover = hdCoverBytes != null && hdCoverBytes.isNotEmpty() && embedSuccess,
@@ -856,20 +1105,31 @@ object MusicDownloadManager {
             persistTasksHistory()
 
             if (!silentToasts) {
-                withContext(Dispatchers.Main) {
-                    val lrcNote = when {
-                        finalSavedLrcPath.isNotBlank() && currentCfg.embedLyrics -> "（封面/歌词已内嵌 + 独立.lrc已保存）"
-                        currentCfg.embedLyrics && lrcText.isNotBlank() -> "（高清封面与歌词已内嵌）"
-                        else -> ""
-                    }
-                    Toast.makeText(
-                        context,
-                        "下载完成：《${fullSong.title}》[${actualQuality.label}] $lrcNote",
-                        Toast.LENGTH_LONG
-                    ).show()
+                val lrcNote = when {
+                    finalSavedLrcPath.isNotBlank() && currentCfg.embedLyrics -> "（封面/歌词已内嵌 + 独立.lrc已保存）"
+                    currentCfg.embedLyrics && lrcText.isNotBlank() -> "（高清封面与歌词已内嵌）"
+                    else -> ""
                 }
+                showToastOnMain(
+                    context,
+                    "下载完成：《${fullSong.title}》[${actualQuality.label}] $lrcNote",
+                    Toast.LENGTH_LONG
+                )
             }
             DownloadTaskStatus.COMPLETED
+        } catch (ce: CancellationException) {
+            updateTask(taskId) { item ->
+                if (isActiveStatus(item.status)) {
+                    item.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        errorMessage = ce.message?.takeIf { it.isNotBlank() } ?: "权限已关闭，下载任务已中止"
+                    )
+                } else {
+                    item
+                }
+            }
+            persistTasksHistory()
+            throw ce
         } catch (e: Exception) {
             updateTask(taskId) {
                 it.copy(
@@ -879,15 +1139,14 @@ object MusicDownloadManager {
             }
             persistTasksHistory()
             if (!silentToasts) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        context,
-                        "《${initialTask.song.title}》下载失败：${e.message ?: "请检查网络或权限"}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+                showToastOnMain(
+                    context,
+                    "《${initialTask.song.title}》下载失败：${e.message ?: "请检查网络或权限"}",
+                    Toast.LENGTH_LONG
+                )
             }
             DownloadTaskStatus.FAILED
+        }
         }
     }
 
@@ -896,8 +1155,9 @@ object MusicDownloadManager {
         destFile: File,
         expectedSize: Long,
         allowEntryLoopbackForTest: Boolean = false,
+        coroutineJob: Job? = null,
         onProgress: (Long, Long) -> Unit
-    ) = downloadAudioStreamToFileImpl(url, destFile, expectedSize, allowEntryLoopbackForTest, onProgress)
+    ) = downloadAudioStreamToFileImpl(url, destFile, expectedSize, allowEntryLoopbackForTest, coroutineJob, onProgress)
 
     private suspend fun fetchHighDefCoverBytes(song: Song): ByteArray? = fetchHighDefCoverBytesImpl(song)
 
@@ -914,8 +1174,9 @@ object MusicDownloadManager {
         context: Context,
         lyricDirPath: String,
         safeBaseName: String,
-        lrcText: String
-    ): String = saveStandaloneLrcFileImpl(context, lyricDirPath, safeBaseName, lrcText)
+        lrcText: String,
+        taskId: String = ""
+    ): String = saveStandaloneLrcFileImpl(context, lyricDirPath, safeBaseName, lrcText, taskId)
 
     internal fun resolveMediaStoreRelativePath(rawPath: String, isAudio: Boolean): String =
         resolveMediaStoreRelativePathImpl(rawPath, isAudio)

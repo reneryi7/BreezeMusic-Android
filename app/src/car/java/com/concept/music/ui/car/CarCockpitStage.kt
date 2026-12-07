@@ -17,12 +17,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
@@ -211,14 +214,15 @@ private fun CarCockpitActiveMainStage(
     onOpenDrawer: (CarDrawerType) -> Unit
 ) {
 
-    val isStarted = rememberIsLifecycleStarted()
+    val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
+    val isStageRenderActive = isScreenActiveAndVisible && !isDrawerOpen
     val carReducedMotion = LocalReducedMotionEnabled.current
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playerState.isPlaying, playerState.loading, playerState.coverStyle, isStarted, renderCaps.enableAnimatedBackground, carReducedMotion) {
+    LaunchedEffect(playerState.isPlaying, playerState.loading, playerState.coverStyle, isScreenActiveAndVisible, renderCaps.enableAnimatedBackground, carReducedMotion) {
         if (playerState.isPlaying &&
             !playerState.loading &&
             playerState.coverStyle == CoverStyle.VINYL &&
-            isStarted &&
+            isScreenActiveAndVisible &&
             renderCaps.enableAnimatedBackground &&
             !carReducedMotion
         ) {
@@ -273,6 +277,7 @@ private fun CarCockpitActiveMainStage(
                         cabinMode = cabinMode,
                         accentPrimary = accentPrimary,
                         accentSecondary = accentSecondary,
+                        isRenderActive = isStageRenderActive,
                         onTogglePlay = onTogglePlay,
                         onPrevious = onPrevious,
                         onNext = onNext,
@@ -336,6 +341,7 @@ private fun CarCockpitActiveMainStage(
                                 activeFontSp = layoutSpec.lyricActiveFontSp,
                                 inactiveFontSp = layoutSpec.lyricInactiveFontSp,
                                 enableDepthBlur = renderCaps.enableLyricDepthBlur,
+                                isRenderActive = isStageRenderActive,
                                 accentPrimary = accentPrimary,
                                 accentSecondary = accentSecondary,
                                 onSeekTo = onSeekTo,
@@ -379,6 +385,7 @@ private fun CarCockpitActiveMainStage(
                     cabinMode = cabinMode,
                     accentPrimary = accentPrimary,
                     accentSecondary = accentSecondary,
+                    isRenderActive = isStageRenderActive,
                     onTogglePlay = onTogglePlay,
                     onPrevious = onPrevious,
                     onNext = onNext,
@@ -416,6 +423,7 @@ private fun CarCockpitActiveMainStage(
                         activeFontSp = layoutSpec.lyricActiveFontSp,
                         inactiveFontSp = layoutSpec.lyricInactiveFontSp,
                         enableDepthBlur = renderCaps.enableLyricDepthBlur,
+                        isRenderActive = isStageRenderActive,
                         accentPrimary = accentPrimary,
                         accentSecondary = accentSecondary,
                         onSeekTo = onSeekTo,
@@ -444,6 +452,7 @@ private fun CarCockpitActiveMainStage(
                 cabinMode = cabinMode,
                 accentPrimary = accentPrimary,
                 accentSecondary = accentSecondary,
+                isRenderActive = isStageRenderActive,
                 onTogglePlay = onTogglePlay,
                 onPrevious = onPrevious,
                 onNext = onNext,
@@ -470,6 +479,7 @@ private fun CarDriverLeftZone(
     cabinMode: CarCabinAcousticMode,
     accentPrimary: Color,
     accentSecondary: Color,
+    isRenderActive: Boolean = true,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -485,317 +495,370 @@ private fun CarDriverLeftZone(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val carReducedMotion = LocalReducedMotionEnabled.current
+    val effectiveMarqueeActive = isRenderActive && isScreenVisible && !carReducedMotion
     val swipeOffsetX = remember { Animatable(0f) }
     var swipeHintText by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = modifier
-            .pointerInput(song.id) {
-                var totalDx = 0f
-                var triggered = false
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalDx = 0f
-                        triggered = false
-                    },
-                    onDragEnd = {
+    BoxWithConstraints(
+        modifier = modifier.pointerInput(song.id) {
+            var totalDx = 0f
+            var triggered = false
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    totalDx = 0f
+                    triggered = false
+                },
+                onDragEnd = {
+                    scope.launch {
+                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                    }
+                    swipeHintText = null
+                },
+                onDragCancel = {
+                    scope.launch { swipeOffsetX.animateTo(0f) }
+                    swipeHintText = null
+                },
+                onHorizontalDrag = { _, dragAmount ->
+                    if (triggered) return@detectHorizontalDragGestures
+                    totalDx += dragAmount
+                    val visualDx = (totalDx * 0.28f).coerceIn(-68f, 68f)
+                    scope.launch { swipeOffsetX.snapTo(visualDx) }
+                    swipeHintText = when {
+                        totalDx <= -85f -> "松手下一首 ›"
+                        totalDx >= 85f -> "‹ 松手上一首"
+                        else -> null
+                    }
+                    if (abs(totalDx) >= 150f) {
+                        triggered = true
+                        if (totalDx < 0f) onNext() else onPrevious()
                         scope.launch {
                             swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
                         }
                         swipeHintText = null
-                    },
-                    onDragCancel = {
-                        scope.launch { swipeOffsetX.animateTo(0f) }
-                        swipeHintText = null
-                    },
-                    onHorizontalDrag = { _, dragAmount ->
-                        if (triggered) return@detectHorizontalDragGestures
-                        totalDx += dragAmount
-                        val visualDx = (totalDx * 0.28f).coerceIn(-68f, 68f)
-                        scope.launch { swipeOffsetX.snapTo(visualDx) }
-                        swipeHintText = when {
-                            totalDx <= -85f -> "松手下一首 ›"
-                            totalDx >= 85f -> "‹ 松手上一首"
-                            else -> null
-                        }
-                        if (abs(totalDx) >= 150f) {
-                            triggered = true
-                            if (totalDx < 0f) onNext() else onPrevious()
-                            scope.launch {
-                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
-                            }
-                            swipeHintText = null
-                        }
-                    }
-                )
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        // 顶部精简状态微章栏（音质 / 64-bit 座舱声场 / 夜间护眼 / 极简设置）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 音质徽章（点击直接切换）
-                val isHiRes = playerState.currentQualityLabel.contains("Hi-Res", ignoreCase = true)
-                val qColor = if (isHiRes) VipGold else accentSecondary
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = qColor.copy(alpha = 0.20f),
-                    modifier = Modifier
-                        .border(1.dp, qColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .softCardClickable(shape = RoundedCornerShape(12.dp), onClick = onOpenQualityPicker)
-                ) {
-                    Text(
-                        text = playerState.currentQualityLabel.ifBlank { "高品 320K" },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = qColor,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                    )
-                }
-
-                // 64-bit 座舱声场胶囊
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.10f),
-                    modifier = Modifier
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                        .softCardClickable(shape = RoundedCornerShape(12.dp), onClick = onOpenCabinAcoustic)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = ConceptCyanAccent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = cabinMode.shortBadge,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
                     }
                 }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 一键夜间纯黑防眩光护眼态
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.10f),
-                    modifier = Modifier
-                        .size(42.dp)
-                        .softCardClickable(shape = CircleShape, onClick = onToggleNightEyeCare)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.DarkMode,
-                            contentDescription = "夜间护眼",
-                            tint = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                // 极简设置入口
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.10f),
-                    modifier = Modifier
-                        .size(42.dp)
-                        .softCardClickable(shape = CircleShape, onClick = onOpenSettings)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "座舱设置",
-                            tint = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
+            )
         }
+    ) {
+        val availW = maxWidth
+        val availH = maxHeight
+        val isCompactHeight = availH < 440.dp
+        val isTightWidth = availW < 340.dp
+        val topActionBtnSize = if (isCompactHeight || isTightWidth) 36.dp else 42.dp
 
-        // 中部主角大封面 / 黑胶唱盘（轻触切换样式，左滑/右滑视觉反馈）
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(vertical = 8.dp)
-                .graphicsLayer { translationX = swipeOffsetX.value },
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            val coverSide = minOf(maxWidth * 0.78f, maxHeight * 0.92f).coerceIn(136.dp, 286.dp)
-            Box(
-                modifier = Modifier.softCardClickable(
-                    shape = RoundedCornerShape(28.dp),
-                    clip = false,
-                    pressScale = 0.97f,
-                    onClick = onToggleCoverStyle
-                ),
+            // 顶部精简状态微章栏（音质 / 64-bit 座舱声场 / 夜间护眼 / 极简设置）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTightWidth) 6.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 音质徽章（点击直接切换）
+                    val isHiRes = playerState.currentQualityLabel.contains("Hi-Res", ignoreCase = true)
+                    val qColor = if (isHiRes) VipGold else accentSecondary
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = qColor.copy(alpha = 0.20f),
+                        modifier = Modifier
+                            .border(1.dp, qColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .softCardClickable(shape = RoundedCornerShape(12.dp), onClick = onOpenQualityPicker)
+                    ) {
+                        Text(
+                            text = playerState.currentQualityLabel.ifBlank { "高品 320K" },
+                            fontSize = if (isTightWidth) 11.5.sp else 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = qColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(
+                                horizontal = if (isTightWidth) 8.dp else 11.dp,
+                                vertical = if (isCompactHeight) 5.dp else 7.dp
+                            )
+                        )
+                    }
+
+                    // 64-bit 座舱声场胶囊
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                            .softCardClickable(shape = RoundedCornerShape(12.dp), onClick = onOpenCabinAcoustic)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (isTightWidth) 8.dp else 11.dp,
+                                vertical = if (isCompactHeight) 5.dp else 7.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = ConceptCyanAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = cabinMode.shortBadge,
+                                fontSize = if (isTightWidth) 11.5.sp else 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // 一键夜间纯黑防眩光护眼态
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .size(topActionBtnSize)
+                            .softCardClickable(shape = CircleShape, onClick = onToggleNightEyeCare)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.DarkMode,
+                                contentDescription = "夜间护眼",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(if (isCompactHeight || isTightWidth) 18.dp else 20.dp)
+                            )
+                        }
+                    }
+                    // 极简设置入口
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .size(topActionBtnSize)
+                            .softCardClickable(shape = CircleShape, onClick = onOpenSettings)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "座舱设置",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(if (isCompactHeight || isTightWidth) 18.dp else 20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 中部主角大封面 / 黑胶唱盘（按可用高宽自适应缩放，矮屏绝不溢出裁切）
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = if (isCompactHeight) 4.dp else 8.dp)
+                    .graphicsLayer { translationX = swipeOffsetX.value },
                 contentAlignment = Alignment.Center
             ) {
-                if (playerState.coverStyle == CoverStyle.VINYL && renderCaps.enableAnimatedBackground) {
-                    val vinylScale = (coverSide.value / 280f).coerceIn(0.55f, 1.10f)
-                    MasterVinylTurntableView(
-                        coverUrl = song.coverUrl,
-                        isPlaying = playerState.isPlaying && !playerState.loading,
-                        accentColor = accentPrimary,
-                        rotationProvider = vinylRotationProvider,
-                        scale = vinylScale
-                    )
-                } else {
-                    StaticRoundedSquareCoverView(
-                        coverUrl = song.coverUrl,
-                        isPlaying = playerState.isPlaying && !playerState.loading && renderCaps.enableAnimatedBackground,
-                        accentColor = accentPrimary,
-                        secondaryAccentColor = accentSecondary,
-                        coverSize = coverSide,
-                        cornerRadius = 28.dp
-                    )
-                }
-            }
-
-            // 左右滑动切歌轻提示胶囊
-            this@Column.AnimatedVisibility(
-                visible = swipeHintText != null,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(150)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xD80A1220)
+                val coverSide = minOf(maxWidth * 0.78f, maxHeight * 0.92f).coerceIn(56.dp, 286.dp)
+                Box(
+                    modifier = Modifier.softCardClickable(
+                        shape = RoundedCornerShape(28.dp),
+                        clip = false,
+                        pressScale = 0.97f,
+                        onClick = onToggleCoverStyle
+                    ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = swipeHintText.orEmpty(),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = ConceptCyanAccent,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+                    if (playerState.coverStyle == CoverStyle.VINYL && renderCaps.enableAnimatedBackground) {
+                        val vinylScale = (coverSide.value / 280f).coerceIn(0.32f, 1.10f)
+                        MasterVinylTurntableView(
+                            coverUrl = song.coverUrl,
+                            isPlaying = playerState.isPlaying && !playerState.loading,
+                            accentColor = accentPrimary,
+                            rotationProvider = vinylRotationProvider,
+                            scale = vinylScale
+                        )
+                    } else {
+                        StaticRoundedSquareCoverView(
+                            coverUrl = song.coverUrl,
+                            isPlaying = playerState.isPlaying && !playerState.loading && renderCaps.enableAnimatedBackground,
+                            accentColor = accentPrimary,
+                            secondaryAccentColor = accentSecondary,
+                            coverSize = coverSide,
+                            cornerRadius = if (coverSide < 120.dp) 18.dp else 28.dp
+                        )
+                    }
+                }
+
+                // 左右滑动切歌轻提示胶囊
+                this@Column.AnimatedVisibility(
+                    visible = swipeHintText != null,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xD80A1220)
+                    ) {
+                        Text(
+                            text = swipeHintText.orEmpty(),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ConceptCyanAccent,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
-        }
 
-        // 歌曲大字标题与歌手（独立双行无限跑马灯）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = song.title.ifBlank { "未知歌曲" },
-                fontSize = 25.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-                maxLines = 1,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = song.artist.ifBlank { "未知歌手" },
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // 叶节点隔离的加粗流光进度条（不触发父组件重组）
-        CarIsolatedProgressBar(
-            durationMs = playerState.durationMs,
-            isPlaying = playerState.isPlaying,
-            smoothPositionProvider = smoothPositionProvider,
-            accentPrimary = accentPrimary,
-            accentSecondary = accentSecondary,
-            onSeekTo = onSeekTo
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // 超大盲操控播坞（64dp - 82dp 车规级触控热区）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            // 私人 FM 队列下提供一键「不喜欢」负反馈（B2）；否则展示红心收藏（A2）
-            CarBlindControlButton(
-                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDesc = "喜欢",
-                sizeDp = (layoutSpec.secondaryControlButtonDp - 6.dp).coerceAtLeast(52.dp),
-                tint = if (isFavorite) ConceptCoralAccent else Color.White.copy(alpha = 0.88f),
-                bgColor = if (isFavorite) ConceptCoralAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
-                onClick = onToggleFavorite
-            )
-
-            if (playerState.isPersonalFmQueue) {
-                CarBlindControlButton(
-                    icon = Icons.Rounded.ThumbDownOffAlt,
-                    contentDesc = "不喜欢并切歌",
-                    sizeDp = (layoutSpec.secondaryControlButtonDp - 8.dp).coerceAtLeast(50.dp),
-                    tint = Color.White.copy(alpha = 0.82f),
-                    bgColor = Color.White.copy(alpha = 0.09f),
-                    onClick = onDislikeFmSong
+            // 歌曲大字标题与歌手（跑马灯接入 isRenderActive 门控，后台/抽屉遮挡零帧唤醒）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = song.title.ifBlank { "未知歌曲" },
+                    fontSize = if (isCompactHeight) 20.sp else 25.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.basicMarquee(
+                        iterations = if (effectiveMarqueeActive) Int.MAX_VALUE else 0
+                    )
+                )
+                Spacer(modifier = Modifier.height(if (isCompactHeight) 2.dp else 4.dp))
+                Text(
+                    text = song.artist.ifBlank { "未知歌手" },
+                    fontSize = if (isCompactHeight) 13.5.sp else 15.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            CarBlindControlButton(
-                icon = Icons.Rounded.SkipPrevious,
-                contentDesc = "上一首",
-                sizeDp = layoutSpec.secondaryControlButtonDp,
-                tint = Color.White,
-                bgColor = Color.White.copy(alpha = 0.12f),
-                iconSizeDp = 34.dp,
-                onClick = onPrevious
-            )
+            Spacer(modifier = Modifier.height(if (isCompactHeight) 4.dp else 8.dp))
 
-            // 核心超大播放/暂停球（缓冲连接期间外缘叠加零重组流光旋转弧）
-            CarPlayButtonWithBufferingHalo(
-                sizeDp = layoutSpec.primaryPlayButtonDp,
+            // 叶节点隔离的加粗流光进度条（不触发父组件重组）
+            CarIsolatedProgressBar(
+                durationMs = playerState.durationMs,
                 isPlaying = playerState.isPlaying,
-                isBuffering = playerState.loading && playerState.isPlaying,
+                smoothPositionProvider = smoothPositionProvider,
                 accentPrimary = accentPrimary,
                 accentSecondary = accentSecondary,
-                iconSizeDp = 42.dp,
-                onClick = onTogglePlay
+                onSeekTo = onSeekTo
             )
 
-            CarBlindControlButton(
-                icon = Icons.Rounded.SkipNext,
-                contentDesc = "下一首",
-                sizeDp = layoutSpec.secondaryControlButtonDp,
-                tint = Color.White,
-                bgColor = Color.White.copy(alpha = 0.12f),
-                iconSizeDp = 34.dp,
-                onClick = onNext
-            )
+            Spacer(modifier = Modifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
-            CarBlindControlButton(
-                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDesc = "待播队列",
-                sizeDp = (layoutSpec.secondaryControlButtonDp - 6.dp).coerceAtLeast(52.dp),
-                tint = Color.White.copy(alpha = 0.88f),
-                bgColor = Color.White.copy(alpha = 0.10f),
-                onClick = onOpenQueue
-            )
+            // 超大盲操控播坞（窄栏或矮屏按可用宽度等比安全缩放，保证所有控钮完整可达）
+            val buttonCount = if (playerState.isPersonalFmQueue) 6 else 5
+            val basePlay = if (isCompactHeight) minOf(layoutSpec.primaryPlayButtonDp, 62.dp) else layoutSpec.primaryPlayButtonDp
+            val baseSec = if (isCompactHeight) minOf(layoutSpec.secondaryControlButtonDp, 52.dp) else layoutSpec.secondaryControlButtonDp
+            val baseFav = (baseSec - 6.dp).coerceAtLeast(44.dp)
+            val baseDislike = (baseSec - 8.dp).coerceAtLeast(42.dp)
+            val rawDockWidth = basePlay + 8.dp + baseSec * 2 + baseFav * 2 +
+                (if (playerState.isPersonalFmQueue) baseDislike else 0.dp) +
+                6.dp * (buttonCount - 1)
+            val dockScale = if (availW > 0.dp && rawDockWidth > availW) {
+                (availW / rawDockWidth).coerceIn(0.65f, 1f)
+            } else {
+                1f
+            }
+            val playBtnDp = (basePlay * dockScale).coerceAtLeast(46.dp)
+            val secBtnDp = (baseSec * dockScale).coerceAtLeast(40.dp)
+            val favBtnDp = (baseFav * dockScale).coerceAtLeast(36.dp)
+            val dislikeBtnDp = (baseDislike * dockScale).coerceAtLeast(36.dp)
+            val heightIconFactor = if (isCompactHeight) 0.86f else 1f
+            val playIconDp = (42.dp * dockScale * heightIconFactor).coerceAtLeast(24.dp)
+            val secIconDp = (34.dp * dockScale * heightIconFactor).coerceAtLeast(20.dp)
+            val auxIconDp = (28.dp * dockScale * heightIconFactor).coerceAtLeast(18.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                // 私人 FM 队列下提供一键「不喜欢」负反馈（B2）；否则展示红心收藏（A2）
+                CarBlindControlButton(
+                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDesc = "喜欢",
+                    sizeDp = favBtnDp,
+                    iconSizeDp = auxIconDp,
+                    tint = if (isFavorite) ConceptCoralAccent else Color.White.copy(alpha = 0.88f),
+                    bgColor = if (isFavorite) ConceptCoralAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
+                    onClick = onToggleFavorite
+                )
+
+                if (playerState.isPersonalFmQueue) {
+                    CarBlindControlButton(
+                        icon = Icons.Rounded.ThumbDownOffAlt,
+                        contentDesc = "不喜欢并切歌",
+                        sizeDp = dislikeBtnDp,
+                        iconSizeDp = auxIconDp,
+                        tint = Color.White.copy(alpha = 0.82f),
+                        bgColor = Color.White.copy(alpha = 0.09f),
+                        onClick = onDislikeFmSong
+                    )
+                }
+
+                CarBlindControlButton(
+                    icon = Icons.Rounded.SkipPrevious,
+                    contentDesc = "上一首",
+                    sizeDp = secBtnDp,
+                    tint = Color.White,
+                    bgColor = Color.White.copy(alpha = 0.12f),
+                    iconSizeDp = secIconDp,
+                    onClick = onPrevious
+                )
+
+                // 核心超大播放/暂停球（缓冲连接期间外缘叠加零重组流光旋转弧）
+                CarPlayButtonWithBufferingHalo(
+                    sizeDp = playBtnDp,
+                    isPlaying = playerState.isPlaying,
+                    isBuffering = playerState.loading && playerState.isPlaying,
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    iconSizeDp = playIconDp,
+                    onClick = onTogglePlay
+                )
+
+                CarBlindControlButton(
+                    icon = Icons.Rounded.SkipNext,
+                    contentDesc = "下一首",
+                    sizeDp = secBtnDp,
+                    tint = Color.White,
+                    bgColor = Color.White.copy(alpha = 0.12f),
+                    iconSizeDp = secIconDp,
+                    onClick = onNext
+                )
+
+                CarBlindControlButton(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDesc = "待播队列",
+                    sizeDp = favBtnDp,
+                    iconSizeDp = auxIconDp,
+                    tint = Color.White.copy(alpha = 0.88f),
+                    bgColor = Color.White.copy(alpha = 0.10f),
+                    onClick = onOpenQueue
+                )
+            }
         }
     }
 }
@@ -810,7 +873,7 @@ internal fun CarPlayButtonWithBufferingHalo(
     iconSizeDp: Dp = 42.dp,
     onClick: () -> Unit
 ) {
-    val isStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
     val reducedMotion = LocalReducedMotionEnabled.current
     var showHalo by remember { mutableStateOf(false) }
     LaunchedEffect(isBuffering) {
@@ -833,8 +896,8 @@ internal fun CarPlayButtonWithBufferingHalo(
         derivedStateOf { showHalo || haloAlphaState.value > 0.01f }
     }
     val spinAnim = remember { Animatable(0f) }
-    LaunchedEffect(shouldSpin, isStarted, reducedMotion) {
-        if (shouldSpin && isStarted && !reducedMotion) {
+    LaunchedEffect(shouldSpin, isScreenVisible, reducedMotion) {
+        if (shouldSpin && isScreenVisible && !reducedMotion) {
             while (isActive) {
                 spinAnim.animateTo(
                     targetValue = spinAnim.value + 360f,
@@ -921,14 +984,14 @@ private fun CarIsolatedProgressBar(
     accentSecondary: Color,
     onSeekTo: (Long) -> Unit
 ) {
-    val isStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
     var displayPosMs by remember { mutableLongStateOf(smoothPositionProvider()) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isPlaying, isStarted, durationMs) {
+    LaunchedEffect(isPlaying, isScreenVisible, durationMs) {
         displayPosMs = smoothPositionProvider()
-        if (isPlaying && isStarted) {
+        if (isPlaying && isScreenVisible) {
             while (isActive) {
                 if (!isDragging) {
                     displayPosMs = smoothPositionProvider()
@@ -944,7 +1007,7 @@ private fun CarIsolatedProgressBar(
 
     CometTailProgressBar(
         fraction = fraction,
-        isPlaying = isPlaying && isStarted,
+        isPlaying = isPlaying && isScreenVisible,
         isInteracting = isDragging,
         currentTimeText = formatDuration(shownMs),
         totalTimeText = formatDuration(durationMs),
@@ -989,6 +1052,7 @@ private fun CarOpticalDepthLyricStage(
     activeFontSp: Float,
     inactiveFontSp: Float,
     enableDepthBlur: Boolean,
+    isRenderActive: Boolean = true,
     accentPrimary: Color,
     accentSecondary: Color,
     onSeekTo: (Long) -> Unit,
@@ -997,6 +1061,8 @@ private fun CarOpticalDepthLyricStage(
     onTogglePhonetic: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
+    val effectiveRenderActive = isRenderActive && isScreenActiveAndVisible
     val adjustedPosProvider = remember(smoothPositionProvider, lyricOffsetMs) {
         { (smoothPositionProvider() + lyricOffsetMs).coerceAtLeast(0L) }
     }
@@ -1008,12 +1074,33 @@ private fun CarOpticalDepthLyricStage(
         currentLyricIndex = currentLyricIndex,
         currentPositionMs = (currentPositionMs + lyricOffsetMs).coerceAtLeast(0L),
         isPlaying = isPlaying,
-        isRenderActive = true,
+        isRenderActive = effectiveRenderActive,
         positionProvider = adjustedPosProvider
     )
 
-    LaunchedEffect(activeTimelineIndex, timeline.items.size) {
-        if (activeTimelineIndex in timeline.items.indices) {
+    // 用户手滑歌词 3.5s 抑制窗口：防止手滑浏览歌词时刚一换行就被强制弹回当前句
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    var isUserScrollingLyrics by remember { mutableStateOf(false) }
+
+    LaunchedEffect(timeline) {
+        isUserScrollingLyrics = false
+    }
+
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            isUserScrollingLyrics = true
+        }
+    }
+
+    LaunchedEffect(isUserScrollingLyrics, isDragged, listState.isScrollInProgress) {
+        if (isUserScrollingLyrics && !isDragged && !listState.isScrollInProgress) {
+            delay(3_500L)
+            isUserScrollingLyrics = false
+        }
+    }
+
+    LaunchedEffect(activeTimelineIndex, timeline.items.size, isUserScrollingLyrics, effectiveRenderActive) {
+        if (!isUserScrollingLyrics && effectiveRenderActive && activeTimelineIndex in timeline.items.indices) {
             runCatching {
                 listState.animateScrollToItem(
                     index = (activeTimelineIndex - 1).coerceAtLeast(0),
@@ -1076,6 +1163,7 @@ private fun CarOpticalDepthLyricStage(
                                 shape = RoundedCornerShape(14.dp),
                                 pressScale = 0.985f,
                                 onClick = {
+                                    isUserScrollingLyrics = false
                                     when (item) {
                                         is com.concept.music.data.model.LyricTimelineItem.Vocal -> onSeekToLyricLine(item.lyricLineIndex)
                                         is com.concept.music.data.model.LyricTimelineItem.Interlude -> onSeekTo(item.startTimeMs)
@@ -1090,7 +1178,7 @@ private fun CarOpticalDepthLyricStage(
                                     interlude = item,
                                     isCurrent = isActiveLine,
                                     isPlaying = isPlaying,
-                                    isRenderActive = true,
+                                    isRenderActive = effectiveRenderActive,
                                     lyricPositionProvider = adjustedPosProvider,
                                     lyricFontSize = activeFontSp * 0.85f,
                                     distanceAlpha = lineAlpha,
@@ -1105,6 +1193,7 @@ private fun CarOpticalDepthLyricStage(
                                     CarActiveKaraokeLineText(
                                         line = line,
                                         isPlaying = isPlaying,
+                                        isRenderActive = effectiveRenderActive,
                                         smoothPositionProvider = smoothPositionProvider,
                                         lyricOffsetMs = lyricOffsetMs,
                                         fontSizeSp = activeFontSp,
@@ -1180,13 +1269,15 @@ private fun CarOpticalDepthLyricStage(
 private fun CarActiveKaraokeLineText(
     line: LyricLine,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
     smoothPositionProvider: () -> Long,
     lyricOffsetMs: Long,
     fontSizeSp: Float,
     accentPrimary: Color,
     accentSecondary: Color
 ) {
-    val isStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val effectiveRenderActive = isRenderActive && isScreenVisible
     val words = line.words
     if (words.isEmpty()) {
         Text(
@@ -1203,9 +1294,9 @@ private fun CarActiveKaraokeLineText(
         mutableLongStateOf(smoothPositionProvider() + lyricOffsetMs)
     }
 
-    LaunchedEffect(line.startTimeMs, isPlaying, isStarted, lyricOffsetMs) {
+    LaunchedEffect(line.startTimeMs, isPlaying, effectiveRenderActive, lyricOffsetMs) {
         currentAdjustedMs = smoothPositionProvider() + lyricOffsetMs
-        if (isPlaying && isStarted) {
+        if (isPlaying && effectiveRenderActive) {
             while (isActive) {
                 currentAdjustedMs = smoothPositionProvider() + lyricOffsetMs
                 delay(55L)
@@ -1268,7 +1359,9 @@ private fun CarRightSourceEdgeDock(
             .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 10.dp, horizontal = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

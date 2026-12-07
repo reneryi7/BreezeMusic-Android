@@ -110,13 +110,18 @@ object CarPerformanceManager {
     private const val PREFS_NAME = "concept_car_perf_prefs"
     private const val KEY_PERF_MODE = "car_performance_mode"
 
+    @Volatile
     private var prefs: SharedPreferences? = null
     @Volatile
     private var initialized = false
 
+    @Volatile
     private var cachedTotalRamMb: Long = 4_096L
+    @Volatile
     private var cachedCpuCores: Int = 8
+    @Volatile
     private var cachedLowRam: Boolean = false
+    @Volatile
     private var cachedThermalThrottled: Boolean = false
 
     private val _mode = MutableStateFlow(CarPerformanceMode.AUTO)
@@ -148,6 +153,7 @@ object CarPerformanceManager {
         refreshHardwareAndThermal(appCtx)
     }
 
+    @Synchronized
     fun refreshHardwareAndThermal(context: Context) {
         val appCtx = context.applicationContext ?: context
         runCatching {
@@ -172,6 +178,7 @@ object CarPerformanceManager {
         recomputeCapabilities()
     }
 
+    @Synchronized
     fun setMode(mode: CarPerformanceMode) {
         _mode.value = mode
         prefs?.edit()?.putString(KEY_PERF_MODE, mode.name)?.apply()

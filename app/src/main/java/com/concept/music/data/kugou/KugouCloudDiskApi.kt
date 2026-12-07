@@ -9,6 +9,7 @@ import com.concept.music.data.model.CloudUploadResult
 import com.concept.music.data.model.CloudUploadStage
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.stripKnownAudioFileExtension
+import com.concept.music.util.AtomicFilePersistence
 import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -159,12 +160,12 @@ suspend fun MusicApiRepository.fetchUserCloudDisk(
             headers = mapOf("Content-Type" to "application/octet-stream"),
             sign = false,
             includeDefaultParams = false,
-            device = d
+            device = d,
+            idempotent = true
         )
         val root = decodeEncryptedJsonResponse(rawBytes, aesKey)
             ?: throw IOException("云盘响应解析失败，请稍后重试")
-        val errCode = root.number("err_code") ?: root.number("error_code") ?: root.number("errcode")
-        if (errCode == 20010) throw ApiFailure(20010, root.text("error_msg") ?: "登录已过期")
+        root.throwIfInvalidSession()
         val dataNode = root.obj("data") ?: root
         val listArr = dataNode.arr("list") ?: dataNode.arr("info") ?: root.arr("list")
         val rawParsed = mutableListOf<Triple<CloudSongItem, Int, Boolean>>()
@@ -409,8 +410,11 @@ suspend fun MusicApiRepository.fetchAllUserCloudDisk(
     val safetyMaxPages = 500 // 防服务端异常死循环保护（支持高达 50,000 首云盘曲目）
 
     while (page <= safetyMaxPages) {
+        coroutineContext.ensureActive()
         val pageSummary = try {
             fetchUserCloudDisk(page = page, pageSize = reqSize, enrichMetadata = enrichMetadata)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (e: Exception) {
             if (page == 1) throw e
             break
@@ -473,13 +477,15 @@ internal fun isValidCloudCoverUrl(raw: String?): Boolean {
 object CloudUploadedCoverStore {
     private const val COVER_DIR_NAME = "cloud_uploaded_covers"
     private const val MAX_COVER_DIMENSION = 640
+    private const val MAX_CLOUD_COVER_BYTES = 8 * 1024 * 1024
 
     private fun sanitizeHashKey(raw: String): String =
         raw.trim().lowercase(Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
             .take(64)
 
     fun saveCoverBytesForKeys(context: android.content.Context, keys: Collection<String>, rawBytes: ByteArray): String {
-        if (rawBytes.isEmpty()) return ""
+        if (rawBytes.isEmpty() || rawBytes.size > MAX_CLOUD_COVER_BYTES) return ""
+        if (!SecurityGuards.isSafeImagePayload(rawBytes, maxBytes = MAX_CLOUD_COVER_BYTES)) return ""
         val cleanKeys = keys.map(::sanitizeHashKey).filter { it.isNotBlank() }.distinct()
         if (cleanKeys.isEmpty()) return ""
         return runCatching {
@@ -492,7 +498,9 @@ object CloudUploadedCoverStore {
             val srcH = bounds.outHeight
             if (srcW <= 0 || srcH <= 0) return ""
             var sampleSize = 1
-            while ((srcW / sampleSize) > MAX_COVER_DIMENSION * 2 || (srcH / sampleSize) > MAX_COVER_DIMENSION * 2) {
+            while (sampleSize > 0 && sampleSize < (1 shl 30) &&
+                ((srcW / sampleSize) > MAX_COVER_DIMENSION * 2 || (srcH / sampleSize) > MAX_COVER_DIMENSION * 2)
+            ) {
                 sampleSize *= 2
             }
             val decodeOpts = android.graphics.BitmapFactory.Options().apply {
@@ -524,11 +532,13 @@ object CloudUploadedCoverStore {
             } finally {
                 finalBmp.recycle()
             }
-            if (jpegBytes.isEmpty()) return ""
+            if (jpegBytes.isEmpty() || jpegBytes.size > MAX_CLOUD_COVER_BYTES) return ""
             var primaryPath = ""
             cleanKeys.forEachIndexed { index, key ->
                 val outFile = java.io.File(coverDir, "$key.jpg")
-                outFile.writeBytes(jpegBytes)
+                AtomicFilePersistence.writeFileAtomically(outFile) { fos ->
+                    fos.write(jpegBytes)
+                }
                 if (index == 0) primaryPath = outFile.absolutePath
             }
             primaryPath
@@ -539,19 +549,37 @@ object CloudUploadedCoverStore {
         val clean = sourcePathOrUri.trim().removePrefix("file://")
         if (clean.isBlank()) return ""
         val srcFile = java.io.File(clean)
-        if (!srcFile.exists() || srcFile.length() <= 0L) return ""
+        val fileLen = srcFile.length()
+        if (!srcFile.exists() || !srcFile.isFile || fileLen <= 0L || fileLen > MAX_CLOUD_COVER_BYTES.toLong()) return ""
         val cleanKeys = keys.map(::sanitizeHashKey).filter { it.isNotBlank() }.distinct()
         if (cleanKeys.isEmpty()) return ""
         return runCatching {
             val coverDir = java.io.File(context.applicationContext.filesDir, COVER_DIR_NAME).apply {
                 if (!exists()) mkdirs()
             }
-            val bytes = srcFile.readBytes()
+            val bytes = srcFile.inputStream().use { input ->
+                val out = java.io.ByteArrayOutputStream(fileLen.toInt().coerceAtMost(MAX_CLOUD_COVER_BYTES))
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_CLOUD_COVER_BYTES) return ""
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+            if (bytes.isEmpty() || !SecurityGuards.isSafeImagePayload(bytes, maxBytes = MAX_CLOUD_COVER_BYTES)) {
+                return ""
+            }
             var primaryPath = ""
             cleanKeys.forEachIndexed { index, key ->
                 val outFile = java.io.File(coverDir, "$key.jpg")
                 if (outFile.canonicalPath != srcFile.canonicalPath) {
-                    outFile.writeBytes(bytes)
+                    AtomicFilePersistence.writeFileAtomically(outFile) { fos ->
+                        fos.write(bytes)
+                    }
                 }
                 if (index == 0) primaryPath = outFile.absolutePath
             }
@@ -903,7 +931,8 @@ suspend fun MusicApiRepository.matchUserCloudTracks(
             ),
             sign = false,
             includeDefaultParams = false,
-            device = d
+            device = d,
+            idempotent = true
         )
         if (resp.body.number("status") != 1) return@auth emptyList()
         val arr = resp.body.arr("data") ?: resp.data.arr("data") ?: return@auth emptyList()
@@ -1031,7 +1060,7 @@ suspend fun MusicApiRepository.uploadUserCloudTrack(
         includeDefaultParams = false,
         device = d
     )
-    if (authResp.code == 20010) throw ApiFailure(20010, authResp.errorMsg())
+    authResp.throwIfInvalidSession()
     val authorization = authResp.data.text("authorization")?.takeIf { it.isNotBlank() }
         ?: authResp.body.obj("data")?.text("authorization")?.takeIf { it.isNotBlank() }
         ?: throw IOException(authResp.errorMsg().ifBlank { "获取云盘上传授权失败" })
@@ -1070,6 +1099,7 @@ suspend fun MusicApiRepository.uploadUserCloudTrack(
         device = d
     )
     val initJson = parseJsonBytes(initRawBytes, "初始化云盘上传")
+    initJson.throwIfInvalidSession()
     val initStatus = initJson.number("status")
     val initErrCode = initJson.number("err_code") ?: initJson.number("errcode") ?: initJson.number("error_code") ?: 0
     if ((initStatus != null && initStatus != 1) || initErrCode != 0) {
@@ -1279,17 +1309,17 @@ suspend fun MusicApiRepository.uploadUserCloudTrack(
         return decodeEncryptedJsonResponse(rawBytes, aesKey)
     }
 
-    var addResp = suspendRunCatching { attemptAddFiles(uidAsString = true) }.getOrNull()
+    var addResp = suspendRunCatching { attemptAddFiles(uidAsString = true) }
+        .onFailure { if (it is ApiFailure) throw it }
+        .getOrNull()
+    addResp?.throwIfInvalidSession()
     var addErrCode = addResp?.number("err_code") ?: addResp?.number("error_code") ?: addResp?.number("errcode") ?: 0
-    if (addErrCode == 20010) {
-        throw ApiFailure(20010, addResp?.text("error_msg") ?: "登录已过期")
-    }
     if (addResp == null || addResp.number("status") != 1 || addErrCode != 0) {
-        addResp = suspendRunCatching { attemptAddFiles(uidAsString = false) }.getOrNull()
+        addResp = suspendRunCatching { attemptAddFiles(uidAsString = false) }
+            .onFailure { if (it is ApiFailure) throw it }
+            .getOrNull()
+        addResp?.throwIfInvalidSession()
         addErrCode = addResp?.number("err_code") ?: addResp?.number("error_code") ?: addResp?.number("errcode") ?: 0
-        if (addErrCode == 20010) {
-            throw ApiFailure(20010, addResp?.text("error_msg") ?: "登录已过期")
-        }
     }
     if (addResp == null || addResp.number("status") != 1 || addErrCode != 0) {
         val msg = addResp?.text("error_msg") ?: addResp?.text("errmsg") ?: addResp?.text("msg")
@@ -1360,9 +1390,7 @@ suspend fun MusicApiRepository.resolveUserCloudPlayback(
                 "with_res_tag" to "0"
             )
         )
-        if (resp.code == 20010) {
-            throw ApiFailure(20010, resp.errorMsg())
-        }
+        resp.throwIfInvalidSession()
         val root = resp.data
         val directUrl = root.text("url")
             ?: root.arr("url")?.firstOrNull()?.takeIf { it.isJsonPrimitive }?.asString
@@ -1388,14 +1416,14 @@ suspend fun MusicApiRepository.resolveUserCloudPlayback(
     val primaryKvId = song.cloudKvId.takeIf { it > 0L } ?: 2L
     val directAttempt1 = suspendRunCatching { queryDirectCloudUrl(sslFlag = "1", kvIdValue = primaryKvId) }.let { res ->
         val ex = res.exceptionOrNull()
-        if (ex is ApiFailure && ex.code == 20010) throw ex
+        if (ex is ApiFailure && ex.code in SESSION_EXPIRED_ERROR_CODES) throw ex
         res.getOrNull()
     }
     val directResult = directAttempt1 ?: suspendRunCatching {
         queryDirectCloudUrl(sslFlag = "0", kvIdValue = 2L)
     }.let { res ->
         val ex = res.exceptionOrNull()
-        if (ex is ApiFailure && ex.code == 20010) throw ex
+        if (ex is ApiFailure && ex.code in SESSION_EXPIRED_ERROR_CODES) throw ex
         res.getOrNull()
     }
 
@@ -1447,6 +1475,7 @@ suspend fun MusicApiRepository.deleteUserCloudSongsBatchDetailed(
     var lastErrorMsg: String? = null
 
     for (chunk in validItems.chunked(effectiveBatchSize)) {
+        coroutineContext.ensureActive()
         val arr = JsonArray()
         chunk.forEach { item ->
             arr.add(JsonObject().apply {
@@ -1492,17 +1521,17 @@ suspend fun MusicApiRepository.deleteUserCloudSongsBatchDetailed(
         }
 
         // 对齐 user_cloud_del.js（优先使用 String uid，若服务端校验数值型 uid 则回退一次）
-        var resp = suspendRunCatching { attemptDelete(uidAsString = true) }.getOrNull()
+        var resp = suspendRunCatching { attemptDelete(uidAsString = true) }
+            .onFailure { if (it is ApiFailure) throw it }
+            .getOrNull()
+        resp?.throwIfInvalidSession()
         var errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
-        if (errCode == 20010) {
-            throw ApiFailure(20010, resp?.text("error_msg") ?: "登录已过期")
-        }
         if (resp == null || resp.number("status") != 1 || errCode != 0) {
-            resp = suspendRunCatching { attemptDelete(uidAsString = false) }.getOrNull()
+            resp = suspendRunCatching { attemptDelete(uidAsString = false) }
+                .onFailure { if (it is ApiFailure) throw it }
+                .getOrNull()
+            resp?.throwIfInvalidSession()
             errCode = resp?.number("err_code") ?: resp?.number("error_code") ?: resp?.number("errcode") ?: 0
-            if (errCode == 20010) {
-                throw ApiFailure(20010, resp?.text("error_msg") ?: "登录已过期")
-            }
         }
         if (resp != null && resp.number("status") == 1 && errCode == 0) {
             chunk.forEach { deletedIds.add(it.kvId) }

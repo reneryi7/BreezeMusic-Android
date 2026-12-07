@@ -58,6 +58,7 @@ import com.concept.music.ui.theme.softClickable
 internal fun MultiLevelClusterReplyNode(
     item: FloorTreeVisualItem.ClusterCommentRow,
     canDelete: Boolean = false,
+    interactionEnabled: Boolean = true,
     onDeleteClick: (() -> Unit)? = null,
     onReplyClick: () -> Unit,
     onLikeClick: () -> Unit,
@@ -188,7 +189,13 @@ internal fun MultiLevelClusterReplyNode(
                     color = branchAccent.copy(alpha = if (level == 1) 0.12f else 0.22f),
                     shape = RoundedCornerShape(14.dp)
                 )
-                .softCardClickable(shape = RoundedCornerShape(14.dp), onClick = onReplyClick)
+                .then(
+                    if (interactionEnabled) {
+                        Modifier.softCardClickable(shape = RoundedCornerShape(14.dp), onClick = onReplyClick)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
                 Row(
@@ -267,36 +274,38 @@ internal fun MultiLevelClusterReplyNode(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .softClickable(onClick = onLikeClick)
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (reply.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "点赞",
-                            tint = if (reply.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.6f),
+                    if (interactionEnabled) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .size(13.dp)
-                                .then(
-                                    if (replyLikeScale != 1f) {
-                                        Modifier.graphicsLayer {
-                                            scaleX = replyLikeScale
-                                            scaleY = replyLikeScale
-                                        }
-                                    } else Modifier
-                                )
-                        )
-                        if (reply.likeCount > 0) {
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = formatCommentLikeCount(reply.likeCount),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = subText,
-                                    fontSize = 10.sp
-                                )
+                                .softClickable(onClick = onLikeClick)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (reply.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "点赞",
+                                tint = if (reply.isLiked) Color(0xFFFF5252) else subText.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .then(
+                                        if (replyLikeScale != 1f) {
+                                            Modifier.graphicsLayer {
+                                                scaleX = replyLikeScale
+                                                scaleY = replyLikeScale
+                                            }
+                                        } else Modifier
+                                    )
                             )
+                            if (reply.likeCount > 0) {
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = formatCommentLikeCount(reply.likeCount),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = subText,
+                                        fontSize = 10.sp
+                                    )
+                                )
+                            }
                         }
                     }
                 }

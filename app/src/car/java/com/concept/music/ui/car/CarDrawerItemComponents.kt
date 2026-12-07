@@ -13,8 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +46,7 @@ import com.concept.music.ui.theme.*
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.PlayMode
 import com.concept.music.ui.viewmodel.SearchViewModel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun CarChartsDrawerContent(
@@ -58,11 +57,33 @@ internal fun CarChartsDrawerContent(
     onPlay: (Song, List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val ranks by homeViewModel.ranks.collectAsState()
     var selectedRank by remember { mutableStateOf<RankItem?>(null) }
     var rankSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loadingRank by remember { mutableStateOf(false) }
+
+    val selectedRankId = selectedRank?.rankId
+    LaunchedEffect(selectedRankId) {
+        val rankId = selectedRankId ?: run {
+            rankSongs = emptyList()
+            loadingRank = false
+            return@LaunchedEffect
+        }
+        val cached = homeViewModel.getCachedRankSongs(rankId)
+        rankSongs = cached
+        loadingRank = true
+        try {
+            val loaded = runCatching { homeViewModel.getRankSongs(rankId) }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                cached
+            }
+            if (loaded.isNotEmpty()) {
+                rankSongs = loaded
+            }
+        } finally {
+            loadingRank = false
+        }
+    }
 
     val isCoveredByHigherOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(enabled = selectedRank != null && !isCoveredByHigherOverlay) {
@@ -130,13 +151,13 @@ internal fun CarChartsDrawerContent(
         CarDrawerEmptyState("正在加载巅峰排行榜...", "刷新") { homeViewModel.refresh() }
     } else {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Adaptive(minSize = 180.dp),
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 18.dp)
         ) {
-            items(ranks.take(16), key = { it.rankId }) { rank ->
+            itemsIndexed(ranks.take(16), key = { idx, rank -> "chart_${rank.rankId}_$idx" }) { _, rank ->
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = Color.White.copy(alpha = 0.075f),
@@ -146,16 +167,7 @@ internal fun CarChartsDrawerContent(
                         .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
                         .softCardClickable(
                             shape = RoundedCornerShape(20.dp),
-                            onClick = {
-                                selectedRank = rank
-                                rankSongs = homeViewModel.getCachedRankSongs(rank.rankId)
-                                loadingRank = true
-                                scope.launch {
-                                    val loaded = runCatching { homeViewModel.getRankSongs(rank.rankId) }.getOrDefault(rankSongs)
-                                    if (loaded.isNotEmpty()) rankSongs = loaded
-                                    loadingRank = false
-                                }
-                            }
+                            onClick = { selectedRank = rank }
                         )
                 ) {
                     Row(

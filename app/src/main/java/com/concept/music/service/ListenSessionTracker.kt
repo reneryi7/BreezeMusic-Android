@@ -7,6 +7,11 @@ import com.concept.music.data.repository.LocalListenStatsRepository
 import com.concept.music.data.repository.isSameMusicTrack
 import com.concept.music.data.repository.mergeTrackHigherQuality
 import com.concept.music.data.vip.VipManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.LinkedHashMap
 import java.util.UUID
 
@@ -33,7 +38,8 @@ class ListenSessionTracker(
     private val userIdProvider: () -> String?,
     private val elapsedRealtimeProvider: () -> Long = { safeElapsedRealtimeMs() },
     private val wallClockProvider: () -> Long = { System.currentTimeMillis() },
-    private val maxSingleTickDeltaMs: Long = DEFAULT_MAX_SINGLE_TICK_DELTA_MS
+    private val maxSingleTickDeltaMs: Long = DEFAULT_MAX_SINGLE_TICK_DELTA_MS,
+    private val persistRunner: ((() -> Unit) -> Unit)? = null
 ) {
     companion object {
         const val SHORT_TRACK_MAX_DURATION_MS = 30_000L
@@ -104,6 +110,7 @@ class ListenSessionTracker(
         var effectiveContentMs: Long = 0L,
         var totalWallPlayedMs: Long = 0L,
         var reportedWallPlayedMs: Long = 0L,
+        var playCommitRequested: Boolean = false,
         var committedEventId: String? = null,
         var isAudiblyPlaying: Boolean = false,
         var lastTickElapsedMs: Long = 0L,
@@ -122,6 +129,37 @@ class ListenSessionTracker(
             isAudiblyPlaying = isAudiblyPlaying,
             currentSpeed = currentSpeed
         )
+    }
+
+    private sealed interface PersistAction {
+        data class RecordPlay(
+            val sessionId: String,
+            val userId: String?,
+            val song: Song,
+            val playedMs: Long,
+            val nowMs: Long,
+            val isFinalSettle: Boolean
+        ) : PersistAction
+
+        data class AppendDuration(
+            val sessionId: String,
+            val userId: String?,
+            val deltaPlayedMs: Long,
+            val nowMs: Long,
+            val isFinalSettle: Boolean
+        ) : PersistAction
+
+        data class CleanupSession(
+            val sessionId: String
+        ) : PersistAction
+    }
+
+    private val serialPersistLock = Any()
+    private val pendingPersistQueue = ArrayDeque<PersistAction>()
+    private val committedEventIdsBySession = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > 128
+        }
     }
 
     private val songRegistry = object : LinkedHashMap<String, Song>(64, 0.75f, true) {
@@ -192,7 +230,6 @@ class ListenSessionTracker(
     /**
      * 响应 ExoPlayer `onMediaItemTransition(mediaItem, reason)`（唯一真相源）
      */
-    @Synchronized
     fun onMediaItemTransition(
         mediaId: String?,
         songFallback: Song?,
@@ -201,32 +238,89 @@ class ListenSessionTracker(
         speed: Float = 1.0f,
         isPlaying: Boolean = false
     ) {
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
+        val shouldDrain = synchronized(this) {
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
 
-        if (mediaId.isNullOrBlank()) {
-            settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+            if (mediaId.isNullOrBlank()) {
+                val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+                clearIntents()
+                return@synchronized enqueued
+            }
+
+            val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs)
+            if (resolvedSong == null) {
+                val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+                clearIntents()
+                return@synchronized enqueued
+            }
+
+            val current = activeSession
+            val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+            val effectiveDur = resolveBestDuration(durationMs, resolvedSong.durationMs)
+
+            // 1. 单曲循环自然重播 / 播放完自动切下一首：先按「自然播完」结算上一轮，再开启全新会话
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            ) {
+                clearIntents()
+                val enqueued = settleAndCloseActiveSession(notifyCompleted = true, nowElapsed = nowElapsed)
+                openNewSession(
+                    mediaId = mediaId,
+                    song = resolvedSong,
+                    durationMs = effectiveDur,
+                    speed = safeSpeed,
+                    isPlaying = isPlaying,
+                    nowElapsed = nowElapsed
+                )
+                return@synchronized enqueued
+            }
+
+            val preserveValid = current != null &&
+                preserveReloadUntilElapsedMs >= nowElapsed &&
+                (preserveReloadMediaId == mediaId ||
+                    (preserveReloadSong != null && isSameMusicTrack(current.song, preserveReloadSong!!)))
+
+            val forceNewValid = forceNewSessionUntilElapsedMs >= nowElapsed &&
+                forceNewSessionMediaId == mediaId
+
+            // 2. 切音质 / 切伴奏 / 解码错误重试等原位重载：保留当前会话与已累计时长/已计次状态
+            if (current != null &&
+                preserveValid &&
+                !forceNewValid &&
+                (current.mediaId == mediaId || isSameMusicTrack(current.song, resolvedSong))
+            ) {
+                clearIntents()
+                current.mediaId = mediaId
+                current.song = mergeTrackHigherQuality(resolvedSong, current.song)
+                if (effectiveDur > 0L) {
+                    current.durationMs = effectiveDur
+                }
+                current.currentSpeed = safeSpeed
+                current.isAudiblyPlaying = isPlaying
+                current.lastTickElapsedMs = if (isPlaying) nowElapsed else 0L
+                return@synchronized evaluateAndFlushSession(current, forceFlushDuration = !isPlaying)
+            }
+
+            // 3. 同一首曲目内部的 SEEK 过渡：严格延续当前会话（拖动进度条绝不重开会话）
+            if (current != null &&
+                !forceNewValid &&
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+                (current.mediaId == mediaId || isSameMusicTrack(current.song, resolvedSong))
+            ) {
+                current.song = mergeTrackHigherQuality(resolvedSong, current.song)
+                if (effectiveDur > 0L) {
+                    current.durationMs = effectiveDur
+                }
+                current.currentSpeed = safeSpeed
+                current.isAudiblyPlaying = isPlaying
+                current.lastTickElapsedMs = if (isPlaying) nowElapsed else 0L
+                return@synchronized evaluateAndFlushSession(current, forceFlushDuration = !isPlaying)
+            }
+
+            // 4. 切换到不同曲目或用户显式重新点播：结算旧会话并开启全新会话
             clearIntents()
-            return
-        }
-
-        val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs)
-        if (resolvedSong == null) {
-            settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
-            clearIntents()
-            return
-        }
-
-        val current = activeSession
-        val safeSpeed = speed.coerceIn(0.25f, 4.0f)
-        val effectiveDur = resolveBestDuration(durationMs, resolvedSong.durationMs)
-
-        // 1. 单曲循环自然重播 / 播放完自动切下一首：先按「自然播完」结算上一轮，再开启全新会话
-        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
-            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-        ) {
-            clearIntents()
-            settleAndCloseActiveSession(notifyCompleted = true, nowElapsed = nowElapsed)
+            val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
             openNewSession(
                 mediaId = mediaId,
                 song = resolvedSong,
@@ -235,70 +329,14 @@ class ListenSessionTracker(
                 isPlaying = isPlaying,
                 nowElapsed = nowElapsed
             )
-            return
+            enqueued
         }
-
-        val preserveValid = current != null &&
-            preserveReloadUntilElapsedMs >= nowElapsed &&
-            (preserveReloadMediaId == mediaId ||
-                (preserveReloadSong != null && isSameMusicTrack(current.song, preserveReloadSong!!)))
-
-        val forceNewValid = forceNewSessionUntilElapsedMs >= nowElapsed &&
-            forceNewSessionMediaId == mediaId
-
-        // 2. 切音质 / 切伴奏 / 解码错误重试等原位重载：保留当前会话与已累计时长/已计次状态
-        if (current != null &&
-            preserveValid &&
-            !forceNewValid &&
-            (current.mediaId == mediaId || isSameMusicTrack(current.song, resolvedSong))
-        ) {
-            clearIntents()
-            current.mediaId = mediaId
-            current.song = mergeTrackHigherQuality(resolvedSong, current.song)
-            if (effectiveDur > 0L) {
-                current.durationMs = effectiveDur
-            }
-            current.currentSpeed = safeSpeed
-            current.isAudiblyPlaying = isPlaying
-            current.lastTickElapsedMs = if (isPlaying) nowElapsed else 0L
-            evaluateAndFlushSession(current, forceFlushDuration = !isPlaying)
-            return
-        }
-
-        // 3. 同一首曲目内部的 SEEK 过渡：严格延续当前会话（拖动进度条绝不重开会话）
-        if (current != null &&
-            !forceNewValid &&
-            reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
-            (current.mediaId == mediaId || isSameMusicTrack(current.song, resolvedSong))
-        ) {
-            current.song = mergeTrackHigherQuality(resolvedSong, current.song)
-            if (effectiveDur > 0L) {
-                current.durationMs = effectiveDur
-            }
-            current.currentSpeed = safeSpeed
-            current.isAudiblyPlaying = isPlaying
-            current.lastTickElapsedMs = if (isPlaying) nowElapsed else 0L
-            evaluateAndFlushSession(current, forceFlushDuration = !isPlaying)
-            return
-        }
-
-        // 4. 切换到不同曲目或用户显式重新点播：结算旧会话并开启全新会话
-        clearIntents()
-        settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
-        openNewSession(
-            mediaId = mediaId,
-            song = resolvedSong,
-            durationMs = effectiveDur,
-            speed = safeSpeed,
-            isPlaying = isPlaying,
-            nowElapsed = nowElapsed
-        )
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 响应 ExoPlayer `onIsPlayingChanged(isPlaying)`
      */
-    @Synchronized
     fun onPlayingStateChanged(
         isPlaying: Boolean,
         mediaId: String?,
@@ -306,152 +344,165 @@ class ListenSessionTracker(
         durationMs: Long = 0L,
         speed: Float = 1.0f
     ) {
-        val nowElapsed = elapsedRealtimeProvider()
-        val safeSpeed = speed.coerceIn(0.25f, 4.0f)
-        val current = activeSession
+        val shouldDrain = synchronized(this) {
+            val nowElapsed = elapsedRealtimeProvider()
+            val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+            val current = activeSession
 
-        if (isPlaying) {
-            if (current == null) {
-                if (!mediaId.isNullOrBlank()) {
-                    val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs) ?: return
-                    val effectiveDur = resolveBestDuration(durationMs, resolvedSong.durationMs)
-                    openNewSession(
-                        mediaId = mediaId,
-                        song = resolvedSong,
-                        durationMs = effectiveDur,
-                        speed = safeSpeed,
-                        isPlaying = true,
-                        nowElapsed = nowElapsed
-                    )
-                }
-                return
-            }
-
-            if (!mediaId.isNullOrBlank() && current.mediaId != mediaId) {
-                // 兜底：若切曲回调遗漏而直接以新 mediaId 启播，先结算旧会话再开启新会话
-                val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs)
-                if (resolvedSong != null) {
-                    val preserveValid = preserveReloadUntilElapsedMs >= nowElapsed &&
-                        (preserveReloadMediaId == mediaId ||
-                            (preserveReloadSong != null && isSameMusicTrack(current.song, preserveReloadSong!!)))
-                    if (preserveValid && isSameMusicTrack(current.song, resolvedSong)) {
-                        clearIntents()
-                        accumulateActiveSession(nowElapsed)
-                        current.mediaId = mediaId
-                        current.song = mergeTrackHigherQuality(resolvedSong, current.song)
+            if (isPlaying) {
+                if (current == null) {
+                    if (!mediaId.isNullOrBlank()) {
+                        val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs) ?: return@synchronized false
                         val effectiveDur = resolveBestDuration(durationMs, resolvedSong.durationMs)
-                        if (effectiveDur > 0L) current.durationMs = effectiveDur
-                        current.currentSpeed = safeSpeed
-                        current.isAudiblyPlaying = true
-                        current.lastTickElapsedMs = nowElapsed
-                        evaluateAndFlushSession(current, forceFlushDuration = false)
-                    } else {
-                        clearIntents()
-                        accumulateActiveSession(nowElapsed)
-                        settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
                         openNewSession(
                             mediaId = mediaId,
                             song = resolvedSong,
-                            durationMs = resolveBestDuration(durationMs, resolvedSong.durationMs),
+                            durationMs = effectiveDur,
                             speed = safeSpeed,
                             isPlaying = true,
                             nowElapsed = nowElapsed
                         )
                     }
+                    return@synchronized false
                 }
-                return
-            }
 
-            // 暂停后恢复播放同一会话：延续原有有效收听进度与已计次状态
-            if (current.isAudiblyPlaying) {
-                accumulateActiveSession(nowElapsed)
-            } else {
-                current.isAudiblyPlaying = true
-                current.lastTickElapsedMs = nowElapsed
-            }
-            val effectiveDur = resolveBestDuration(durationMs, current.durationMs)
-            if (effectiveDur > 0L) {
-                current.durationMs = effectiveDur
-                if (current.song.durationMs <= 0L) {
-                    current.song = current.song.copy(durationMs = effectiveDur)
+                if (!mediaId.isNullOrBlank() && current.mediaId != mediaId) {
+                    // 兜底：若切曲回调遗漏而直接以新 mediaId 启播，先结算旧会话再开启新会话
+                    val resolvedSong = resolveEffectiveSong(mediaId, songFallback, durationMs)
+                    if (resolvedSong != null) {
+                        val preserveValid = preserveReloadUntilElapsedMs >= nowElapsed &&
+                            (preserveReloadMediaId == mediaId ||
+                                (preserveReloadSong != null && isSameMusicTrack(current.song, preserveReloadSong!!)))
+                        if (preserveValid && isSameMusicTrack(current.song, resolvedSong)) {
+                            clearIntents()
+                            accumulateActiveSession(nowElapsed)
+                            current.mediaId = mediaId
+                            current.song = mergeTrackHigherQuality(resolvedSong, current.song)
+                            val effectiveDur = resolveBestDuration(durationMs, resolvedSong.durationMs)
+                            if (effectiveDur > 0L) current.durationMs = effectiveDur
+                            current.currentSpeed = safeSpeed
+                            current.isAudiblyPlaying = true
+                            current.lastTickElapsedMs = nowElapsed
+                            return@synchronized evaluateAndFlushSession(current, forceFlushDuration = false)
+                        } else {
+                            clearIntents()
+                            accumulateActiveSession(nowElapsed)
+                            val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+                            openNewSession(
+                                mediaId = mediaId,
+                                song = resolvedSong,
+                                durationMs = resolveBestDuration(durationMs, resolvedSong.durationMs),
+                                speed = safeSpeed,
+                                isPlaying = true,
+                                nowElapsed = nowElapsed
+                            )
+                            return@synchronized enqueued
+                        }
+                    }
+                    return@synchronized false
                 }
-            }
-            current.currentSpeed = safeSpeed
-            evaluateAndFlushSession(current, forceFlushDuration = false)
-        } else {
-            // 暂停 / 缓冲 / 停止：立刻落算本段已播时间并回补剩余时长，但保持会话存活以支持无缝续播
-            if (current != null) {
-                accumulateActiveSession(nowElapsed)
-                current.isAudiblyPlaying = false
-                current.lastTickElapsedMs = 0L
-                evaluateAndFlushSession(current, forceFlushDuration = true)
+
+                // 暂停后恢复播放同一会话：延续原有有效收听进度与已计次状态
+                if (current.isAudiblyPlaying) {
+                    accumulateActiveSession(nowElapsed)
+                } else {
+                    current.isAudiblyPlaying = true
+                    current.lastTickElapsedMs = nowElapsed
+                }
+                val effectiveDur = resolveBestDuration(durationMs, current.durationMs)
+                if (effectiveDur > 0L) {
+                    current.durationMs = effectiveDur
+                    if (current.song.durationMs <= 0L) {
+                        current.song = current.song.copy(durationMs = effectiveDur)
+                    }
+                }
+                current.currentSpeed = safeSpeed
+                evaluateAndFlushSession(current, forceFlushDuration = false)
+            } else {
+                // 暂停 / 缓冲 / 停止：立刻落算本段已播时间并回补剩余时长，但保持会话存活以支持无缝续播
+                if (current != null) {
+                    accumulateActiveSession(nowElapsed)
+                    current.isAudiblyPlaying = false
+                    current.lastTickElapsedMs = 0L
+                    evaluateAndFlushSession(current, forceFlushDuration = true)
+                } else {
+                    false
+                }
             }
         }
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 响应 ExoPlayer `STATE_READY` 获取到真实音频总时长
      */
-    @Synchronized
     fun onTrackDurationUpdated(mediaId: String?, durationMs: Long) {
         if (durationMs <= 0L) return
-        val current = activeSession ?: return
-        if (mediaId != null && current.mediaId != mediaId) return
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
-        current.durationMs = durationMs
-        if (current.song.durationMs <= 0L) {
-            current.song = current.song.copy(durationMs = durationMs)
+        val shouldDrain = synchronized(this) {
+            val current = activeSession ?: return@synchronized false
+            if (mediaId != null && current.mediaId != mediaId) return@synchronized false
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
+            current.durationMs = durationMs
+            if (current.song.durationMs <= 0L) {
+                current.song = current.song.copy(durationMs = durationMs)
+            }
+            evaluateAndFlushSession(current, forceFlushDuration = false)
         }
-        evaluateAndFlushSession(current, forceFlushDuration = false)
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 响应 ExoPlayer `onPlaybackParametersChanged(playbackParameters)` 倍速变更：
      * 先按旧倍速结算此前已播放片段，再切换为新倍速。
      */
-    @Synchronized
     fun onPlaybackSpeedChanged(speed: Float) {
-        val current = activeSession ?: return
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
-        current.currentSpeed = speed.coerceIn(0.25f, 4.0f)
-        evaluateAndFlushSession(current, forceFlushDuration = false)
+        val shouldDrain = synchronized(this) {
+            val current = activeSession ?: return@synchronized false
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
+            current.currentSpeed = speed.coerceIn(0.25f, 4.0f)
+            evaluateAndFlushSession(current, forceFlushDuration = false)
+        }
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 响应低功耗定时检查点：累计出声时长、达标即时落盘、周期回补时长，并返回下一次建议唤醒间隔（ms）；
      * 若当前未处于播放态则返回 -1L（暂停态零唤醒）。
      */
-    @Synchronized
     fun onPeriodicTick(
         mediaId: String? = null,
         durationMs: Long = 0L,
         speed: Float? = null
     ): Long {
-        val current = activeSession ?: return -1L
-        if (!current.isAudiblyPlaying) return -1L
-        if (mediaId != null && current.mediaId != mediaId) return -1L
+        val (shouldDrain, nextDelay) = synchronized(this) {
+            val current = activeSession ?: return@synchronized (false to -1L)
+            if (!current.isAudiblyPlaying) return@synchronized (false to -1L)
+            if (mediaId != null && current.mediaId != mediaId) return@synchronized (false to -1L)
 
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
 
-        if (durationMs > 0L && current.durationMs != durationMs) {
-            current.durationMs = durationMs
-            if (current.song.durationMs <= 0L) {
-                current.song = current.song.copy(durationMs = durationMs)
+            if (durationMs > 0L && current.durationMs != durationMs) {
+                current.durationMs = durationMs
+                if (current.song.durationMs <= 0L) {
+                    current.song = current.song.copy(durationMs = durationMs)
+                }
             }
-        }
-        if (speed != null) {
-            current.currentSpeed = speed.coerceIn(0.25f, 4.0f)
-        }
+            if (speed != null) {
+                current.currentSpeed = speed.coerceIn(0.25f, 4.0f)
+            }
 
-        val pendingWallDelta = current.totalWallPlayedMs - current.reportedWallPlayedMs
-        val shouldFlushPostCommit = current.committedEventId != null &&
-            pendingWallDelta >= POST_COMMIT_FLUSH_INTERVAL_MS
-        evaluateAndFlushSession(current, forceFlushDuration = shouldFlushPostCommit)
+            val pendingWallDelta = current.totalWallPlayedMs - current.reportedWallPlayedMs
+            val shouldFlushPostCommit = (current.playCommitRequested || current.committedEventId != null) &&
+                pendingWallDelta >= POST_COMMIT_FLUSH_INTERVAL_MS
+            val enqueued = evaluateAndFlushSession(current, forceFlushDuration = shouldFlushPostCommit)
 
-        return computeNextTickDelayMs()
+            enqueued to computeNextTickDelayMs()
+        }
+        scheduleDrainPersistQueue(shouldDrain)
+        return nextDelay
     }
 
     /**
@@ -461,7 +512,7 @@ class ListenSessionTracker(
     fun computeNextTickDelayMs(): Long {
         val current = activeSession ?: return -1L
         if (!current.isAudiblyPlaying) return -1L
-        if (current.committedEventId != null) {
+        if (current.playCommitRequested || current.committedEventId != null) {
             return POST_COMMIT_FLUSH_INTERVAL_MS
         }
         val requiredContentMs = computeRequiredContentMs(current.durationMs)
@@ -474,41 +525,54 @@ class ListenSessionTracker(
     /**
      * 响应 ExoPlayer `STATE_ENDED` 自然播完：结算并关闭当前会话（再次重播将开启全新会话）
      */
-    @Synchronized
     fun onPlaybackEnded() {
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
-        settleAndCloseActiveSession(notifyCompleted = true, nowElapsed = nowElapsed)
+        val shouldDrain = synchronized(this) {
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
+            settleAndCloseActiveSession(notifyCompleted = true, nowElapsed = nowElapsed)
+        }
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 账号切换前将原账号正在播放的会话结算并关闭，避免跨账号串账
      */
-    @Synchronized
     fun onAccountChanged(previousUserId: String?, newUserId: String?) {
         if (previousUserId == newUserId) return
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
-        settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
-        clearIntents()
+        val shouldDrain = synchronized(this) {
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
+            val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+            clearIntents()
+            enqueued
+        }
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
     /**
      * 后台播放服务销毁时兜底落盘剩余时长并清理状态
      */
-    @Synchronized
     fun onServiceDestroyed() {
-        val nowElapsed = elapsedRealtimeProvider()
-        accumulateActiveSession(nowElapsed)
-        settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
-        clearIntents()
+        val shouldDrain = synchronized(this) {
+            val nowElapsed = elapsedRealtimeProvider()
+            accumulateActiveSession(nowElapsed)
+            val enqueued = settleAndCloseActiveSession(notifyCompleted = false, nowElapsed = nowElapsed)
+            clearIntents()
+            enqueued
+        }
+        scheduleDrainPersistQueue(shouldDrain)
     }
 
-    @Synchronized
     internal fun resetForTest() {
-        activeSession = null
-        songRegistry.clear()
-        clearIntents()
+        synchronized(serialPersistLock) {
+            committedEventIdsBySession.clear()
+            synchronized(this) {
+                activeSession = null
+                songRegistry.clear()
+                pendingPersistQueue.clear()
+                clearIntents()
+            }
+        }
     }
 
     private fun clearIntents() {
@@ -572,67 +636,157 @@ class ListenSessionTracker(
         current.lastTickElapsedMs = nowElapsed
     }
 
+    /**
+     * 仅在状态机锁内计算是否达标或需要增量回补，并按产生顺序压入 FIFO `pendingPersistQueue`（零磁盘 IO）；
+     * 真正的仓储持久化与磁盘加载在释放主线程锁后由 `drainPersistQueue()` 在 `serialPersistLock` 下严格按序排空并包裹 `runCatching`，
+     * 彻底杜绝跨线程乱序落盘、主线程卡顿与 ExoPlayer 回调抛异常崩服。
+     */
     private fun evaluateAndFlushSession(
         session: ActiveSession,
         forceFlushDuration: Boolean,
         notifyCompleted: Boolean = false,
         isFinalSettle: Boolean = false
-    ) {
-        val repo = statsRepoProvider()
+    ): Boolean {
         val nowWall = wallClockProvider()
 
-        if (session.committedEventId == null) {
+        if (!session.playCommitRequested) {
             val eligible = if (notifyCompleted) {
                 isEligibleOnNaturalCompletion(session.durationMs, session.effectiveContentMs)
             } else {
                 session.effectiveContentMs >= computeRequiredContentMs(session.durationMs)
             }
-            if (eligible) {
+            val hasIdentity = session.song.title.isNotBlank() ||
+                session.song.hash.isNotBlank() ||
+                session.song.id.isNotBlank()
+            if (eligible && hasIdentity) {
                 val initialWallMs = session.totalWallPlayedMs.coerceAtLeast(1_000L)
-                val eventId = repo.recordPlay(
-                    userId = session.userId,
-                    song = session.song,
-                    playedMs = initialWallMs,
-                    nowMs = nowWall
+                session.playCommitRequested = true
+                session.reportedWallPlayedMs = session.totalWallPlayedMs
+                pendingPersistQueue.addLast(
+                    PersistAction.RecordPlay(
+                        sessionId = session.sessionId,
+                        userId = session.userId,
+                        song = session.song,
+                        playedMs = initialWallMs,
+                        nowMs = nowWall,
+                        isFinalSettle = isFinalSettle
+                    )
                 )
-                if (!eventId.isNullOrBlank()) {
-                    session.committedEventId = eventId
-                    session.reportedWallPlayedMs = session.totalWallPlayedMs
-                }
+                return true
             }
-            return
+            return false
         }
 
         if (forceFlushDuration) {
             val minDelta = if (isFinalSettle) 1L else 1_000L
             val deltaWall = session.totalWallPlayedMs - session.reportedWallPlayedMs
             if (deltaWall >= minDelta) {
-                val eventId = session.committedEventId ?: return
-                repo.appendPlayedDuration(
-                    userId = session.userId,
-                    eventId = eventId,
-                    deltaPlayedMs = deltaWall,
-                    nowMs = nowWall
-                )
                 session.reportedWallPlayedMs = session.totalWallPlayedMs
+                pendingPersistQueue.addLast(
+                    PersistAction.AppendDuration(
+                        sessionId = session.sessionId,
+                        userId = session.userId,
+                        deltaPlayedMs = deltaWall,
+                        nowMs = nowWall,
+                        isFinalSettle = isFinalSettle
+                    )
+                )
+                return true
             }
         }
+        if (isFinalSettle) {
+            pendingPersistQueue.addLast(PersistAction.CleanupSession(session.sessionId))
+            return true
+        }
+        return false
     }
 
-    private fun settleAndCloseActiveSession(notifyCompleted: Boolean, nowElapsed: Long) {
-        val current = activeSession ?: return
+    private fun settleAndCloseActiveSession(notifyCompleted: Boolean, nowElapsed: Long): Boolean {
+        val current = activeSession ?: return false
         if (current.isAudiblyPlaying) {
             accumulateActiveSession(nowElapsed)
             current.isAudiblyPlaying = false
             current.lastTickElapsedMs = 0L
         }
-        evaluateAndFlushSession(
+        val enqueued = evaluateAndFlushSession(
             session = current,
             forceFlushDuration = true,
             notifyCompleted = notifyCompleted,
             isFinalSettle = true
         )
         activeSession = null
+        return enqueued
+    }
+
+    private fun scheduleDrainPersistQueue(shouldDrain: Boolean) {
+        if (!shouldDrain) return
+        val runner = persistRunner
+        if (runner != null) {
+            runCatching {
+                runner {
+                    drainPersistQueue()
+                }
+            }
+        } else {
+            drainPersistQueue()
+        }
+    }
+
+    private fun drainPersistQueue() {
+        synchronized(serialPersistLock) {
+            while (true) {
+                val nextAction = synchronized(this) {
+                    pendingPersistQueue.removeFirstOrNull()
+                } ?: break
+                executePersistActionLocked(nextAction)
+            }
+        }
+    }
+
+    private fun executePersistActionLocked(action: PersistAction) {
+        runCatching {
+            when (action) {
+                is PersistAction.RecordPlay -> {
+                    val eventId = statsRepoProvider().recordPlay(
+                        userId = action.userId,
+                        song = action.song,
+                        playedMs = action.playedMs,
+                        nowMs = action.nowMs
+                    )
+                    if (!eventId.isNullOrBlank()) {
+                        if (!action.isFinalSettle) {
+                            committedEventIdsBySession[action.sessionId] = eventId
+                        }
+                        synchronized(this) {
+                            val cur = activeSession
+                            if (cur != null && cur.sessionId == action.sessionId) {
+                                cur.committedEventId = eventId
+                            }
+                        }
+                    }
+                }
+                is PersistAction.AppendDuration -> {
+                    val eventId = if (action.isFinalSettle) {
+                        committedEventIdsBySession.remove(action.sessionId)
+                    } else {
+                        committedEventIdsBySession[action.sessionId]
+                    }
+                    if (!eventId.isNullOrBlank()) {
+                        statsRepoProvider().appendPlayedDuration(
+                            userId = action.userId,
+                            eventId = eventId,
+                            deltaPlayedMs = action.deltaPlayedMs,
+                            nowMs = action.nowMs
+                        )
+                    }
+                }
+                is PersistAction.CleanupSession -> {
+                    committedEventIdsBySession.remove(action.sessionId)
+                    Unit
+                }
+            }
+            Unit
+        }
     }
 }
 
@@ -642,10 +796,18 @@ class ListenSessionTracker(
  * - 由 `MusicPlayerViewModel` 与 `PlaybackCoordinator` 注册完整 `Song` 元数据并透传切音质/伴奏保活与显式重播意图。
  */
 object ListenStatsCoordinator {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
     val tracker: ListenSessionTracker = ListenSessionTracker(
         statsRepoProvider = { VipManager.listenStats },
         userIdProvider = {
             runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+        },
+        persistRunner = { task ->
+            persistScope.launch {
+                runCatching { task() }
+            }
         }
     )
 

@@ -78,40 +78,47 @@ internal fun LyricRightDockGlassButton(
  * - 使用单一 pointerInput(awaitEachGesture) 统一处理点按直达与水平无极微调滑动，消除双 pointerInput 竞争；
  * - 按下瞬间 (awaitFirstDown) 立即进入交互态，绕过系统 18px touchSlop 死区，实现 120Hz 亚像素跟手滑动。
  */
+@Composable
 internal fun Modifier.steplessHorizontalScrubGesture(
     onScrubStart: (Float) -> Unit,
     onScrubMove: (Float) -> Unit,
     onScrubEnd: () -> Unit,
     onScrubCancel: () -> Unit
-): Modifier = this.pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        down.consume()
-        val widthPx = size.width.toFloat().coerceAtLeast(1f)
-        val initialFraction = (down.position.x / widthPx).coerceIn(0f, 1f)
-        onScrubStart(initialFraction)
+): Modifier {
+    val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrubMove by rememberUpdatedState(onScrubMove)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+            val initialFraction = (down.position.x / widthPx).coerceIn(0f, 1f)
+            latestOnScrubStart(initialFraction)
 
-        var pointerId = down.id
-        var finishedNormally = false
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == pointerId }
-                ?: event.changes.firstOrNull()
-                ?: break
-            pointerId = change.id
-            if (!change.pressed) {
+            var pointerId = down.id
+            var finishedNormally = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                    ?: event.changes.firstOrNull()
+                    ?: break
+                pointerId = change.id
+                if (!change.pressed) {
+                    change.consume()
+                    finishedNormally = true
+                    break
+                }
+                val nextFraction = (change.position.x / widthPx).coerceIn(0f, 1f)
                 change.consume()
-                finishedNormally = true
-                break
+                latestOnScrubMove(nextFraction)
             }
-            val nextFraction = (change.position.x / widthPx).coerceIn(0f, 1f)
-            change.consume()
-            onScrubMove(nextFraction)
-        }
-        if (finishedNormally) {
-            onScrubEnd()
-        } else {
-            onScrubCancel()
+            if (finishedNormally) {
+                latestOnScrubEnd()
+            } else {
+                latestOnScrubCancel()
+            }
         }
     }
 }

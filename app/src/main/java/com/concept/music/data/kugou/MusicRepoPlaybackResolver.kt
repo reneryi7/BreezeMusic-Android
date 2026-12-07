@@ -4,7 +4,12 @@ import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.atomic.AtomicReference
 
 private val PLAYBACK_BRACKET_CAPTURE_REGEX = Regex("""[（(\[【]([^）)\]】]+)[）)\]】]""")
 private val PLAYBACK_STANDARD_DESC_BRACKET_REGEX = Regex(
@@ -92,28 +97,35 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
         )
     }
     if (song.isCloudSong) {
-        val cloudScope = accounts.context()?.session?.userId ?: "guest"
+        val lockedCloudCtx = accounts.context()
+        val cloudScope = lockedCloudCtx?.session?.userId ?: "guest"
+        val isSameCloudScope: () -> Boolean = {
+            if (lockedCloudCtx != null) accounts.isCurrent(lockedCloudCtx) else accounts.context() == null
+        }
         val cloudCacheKey = "cloud_${cloudScope}_${song.hash.trim().lowercase()}_${preferredQuality.apiValue}"
         getValidCachedPlayback(cloudCacheKey)?.let { return it }
         val cloudDeferred = inFlightPlayback.computeIfAbsent(cloudCacheKey) {
-            inFlightScope.async {
+            inFlightScope.async(start = CoroutineStart.LAZY) {
                 val cloudResult = resolveUserCloudPlayback(
                     song = song,
                     preferredQuality = preferredQuality,
                     allowCatalogFallback = true
                 )
-                putCachedPlayback(cloudCacheKey, cloudResult)
+                if (isSameCloudScope()) {
+                    putCachedPlayback(cloudCacheKey, cloudResult)
+                }
                 cloudResult
+            }.also { created ->
+                created.invokeOnCompletion {
+                    inFlightPlayback.remove(cloudCacheKey, created)
+                }
             }
         }
-        return try {
-            cloudDeferred.await()
-        } finally {
-            inFlightPlayback.remove(cloudCacheKey, cloudDeferred)
-        }
+        cloudDeferred.start()
+        return cloudDeferred.await()
     }
     val effectiveSong = if (useAccompaniment) {
-        val accHash = song.accompanyHash.ifBlank { runCatching { matchAccompanyHash(song) }.getOrDefault("") }
+        val accHash = song.accompanyHash.ifBlank { suspendRunCatching { matchAccompanyHash(song) }.getOrDefault("") }
         if (accHash.isNotBlank()) {
             song.copy(
                 hash = accHash,
@@ -127,8 +139,12 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
 
     val targetHash = effectiveSong.hashForQuality(preferredQuality).ifBlank { effectiveSong.hash }
     val modeSuffix = if (useAccompaniment) "_acc" else ""
-    val session = accounts.context()?.session
+    val lockedCtx = accounts.context()
+    val session = lockedCtx?.session
     val userScope = session?.userId ?: "guest"
+    val isSameAccountScope: () -> Boolean = {
+        if (lockedCtx != null) accounts.isCurrent(lockedCtx) else accounts.context() == null
+    }
     val legacyKey = "${targetHash.lowercase()}_${preferredQuality.apiValue}$modeSuffix"
     val cacheKey = "${userScope}_$legacyKey"
     val baseSongHashAliasKey = if (effectiveSong.hash.isNotBlank() && !effectiveSong.hash.equals(targetHash, ignoreCase = true)) {
@@ -140,7 +156,7 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
     }
 
     val deferred = inFlightPlayback.computeIfAbsent(cacheKey) {
-        inFlightScope.async {
+        inFlightScope.async(start = CoroutineStart.LAZY) {
             getValidCachedPlayback(cacheKey, legacyKey)?.let { return@async it }
             if (baseSongHashAliasKey.isNotBlank()) {
                 getValidCachedPlayback(baseSongHashAliasKey)?.let { return@async it }
@@ -153,7 +169,9 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                 resolvePlaybackInternal(effectiveSong, session, preferredQuality)
             }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
             if (directAttempt != null && directAttempt.url.isNotBlank()) {
-                putCachedPlayback(cacheKey, directAttempt, baseSongHashAliasKey)
+                if (isSameAccountScope()) {
+                    putCachedPlayback(cacheKey, directAttempt, baseSongHashAliasKey)
+                }
                 return@async directAttempt
             }
 
@@ -177,7 +195,9 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                         resolvePlaybackInternal(enrichedSong, session, preferredQuality)
                     }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = enrichedSong.hash.ifBlank { targetHash }) else it }
                     if (enrichedAttempt != null && enrichedAttempt.url.isNotBlank()) {
-                        putCachedPlayback(cacheKey, enrichedAttempt, baseSongHashAliasKey)
+                        if (isSameAccountScope()) {
+                            putCachedPlayback(cacheKey, enrichedAttempt, baseSongHashAliasKey)
+                        }
                         return@async enrichedAttempt
                     }
                 }
@@ -209,7 +229,9 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                         resolved
                     }.getOrNull()
                     if (rematchedAttempt != null && rematchedAttempt.url.isNotBlank()) {
-                        putCachedPlayback(cacheKey, rematchedAttempt, baseSongHashAliasKey)
+                        if (isSameAccountScope()) {
+                            putCachedPlayback(cacheKey, rematchedAttempt, baseSongHashAliasKey)
+                        }
                         return@async rematchedAttempt
                     }
                 }
@@ -219,13 +241,14 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                 throw ApiFailure(null, "该歌曲在酷狗暂无播放版权或已下架")
             }
             throw ApiFailure(null, "该歌曲暂未获取到播放链接")
+        }.also { created ->
+            created.invokeOnCompletion {
+                inFlightPlayback.remove(cacheKey, created)
+            }
         }
     }
-    return try {
-        deferred.await()
-    } finally {
-        inFlightPlayback.remove(cacheKey, deferred)
-    }
+    deferred.start()
+    return deferred.await()
 }
 
 internal suspend fun MusicApiRepository.resolvePlaybackInternal(
@@ -244,7 +267,7 @@ internal suspend fun MusicApiRepository.resolvePlaybackInternal(
 internal suspend fun MusicApiRepository.matchAccompanyHashImpl(song: Song): String {
     if (isValidHash(song.accompanyHash)) return song.accompanyHash
     val keyword = "${song.artist} ${song.title} 伴奏".trim()
-    val matched = runCatching {
+    val matched = suspendRunCatching {
         val res = searchSongs(keyword, page = 1, pageSize = 8)
         res.songs.firstOrNull { candidate ->
             candidate.title.contains("伴奏") || candidate.title.contains("Instrumental", ignoreCase = true) ||
@@ -392,6 +415,7 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
     var bestPreviewFallback: PlaybackResult? = null
 
     for ((targetHash, tierQuality) in candidateTiers) {
+        currentCoroutineContext().ensureActive()
         val clientTimeMs = System.currentTimeMillis()
         val keyRaw = "${targetHash.lowercase()}185672dd44712f60bb1736df5a377e823116${d.mid}$userId"
         val trackerKey = KugouSigner.md5(keyRaw)
@@ -477,7 +501,8 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
                 session = session,
                 headers = reqHeaders,
                 sign = false,
-                includeDefaultParams = false
+                includeDefaultParams = false,
+                idempotent = true
             )
         }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
             transport.callAdvanced(
@@ -489,7 +514,8 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
                 session = session,
                 headers = reqHeaders,
                 sign = false,
-                includeDefaultParams = false
+                includeDefaultParams = false,
+                idempotent = true
             )
         }.getOrNull() ?: continue
 
@@ -500,7 +526,7 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
         val respQualityStr = data.text("quality") ?: data.obj("ext_info")?.text("quality")
         val respDurSec = (data.number("timeLength") ?: data.number("timelength") ?: 0).toLong()
         val effectiveDurMs = song.durationMs.takeIf { it > 0L } ?: if (respDurSec in 1..10000) respDurSec * 1000L else respDurSec
-        val fileSize = (data.number("file_size") ?: data.number("fileSize") ?: 0).toLong()
+        val fileSize = data.longVal("file_size") ?: data.longVal("fileSize") ?: 0L
 
         val expectedVipQuality = when {
             tierQuality == AudioQuality.HI_RES && song.hashHiRes.isNotBlank() && targetHash.equals(song.hashHiRes, ignoreCase = true) -> AudioQuality.HI_RES
@@ -684,6 +710,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
     }
 
     for ((hashLower, qualityParam) in candidates) {
+        currentCoroutineContext().ensureActive()
         val keyRaw = "${hashLower}185672dd44712f60bb1736df5a377e823116${d.mid}$userId"
         val key = KugouSigner.md5(keyRaw)
 
@@ -769,7 +796,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
         response?.let {
             val url = extractPlayUrl(it.data)
             if (!url.isNullOrBlank()) {
-                val fSize = (it.data.number("fileSize") ?: it.data.number("file_size") ?: 0).toLong()
+                val fSize = it.data.longVal("fileSize") ?: it.data.longVal("file_size") ?: 0L
                 val bRate = (it.data.number("bitRate") ?: it.data.number("bitrate") ?: 0).toLong()
                 val ext = it.data.text("extName") ?: it.data.text("extname")
                 val respDurRaw = (it.data.number("timeLength") ?: it.data.number("timelength") ?: 0).toLong()
@@ -886,7 +913,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
         val dataObj = it.data.obj("data") ?: it.data
         val freeUrl = extractPlayUrl(dataObj) ?: extractPlayUrl(it.data)
         if (!freeUrl.isNullOrBlank()) {
-            val fSize = (dataObj.number("fileSize") ?: dataObj.number("file_size") ?: dataObj.number("filesize") ?: 0).toLong()
+            val fSize = dataObj.longVal("fileSize") ?: dataObj.longVal("file_size") ?: dataObj.longVal("filesize") ?: 0L
             val bRate = (dataObj.number("bitRate") ?: dataObj.number("bitrate") ?: 0).toLong()
             val ext = dataObj.text("extName") ?: dataObj.text("extname") ?: "mp3"
             val (q, kbps) = deduceQuality(freeUrl, bRate, fSize, song.durationMs, ext, AudioQuality.STANDARD, cachedSpecs)
@@ -898,7 +925,7 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
     throw ApiFailure(null, "该歌曲暂未获取到播放链接")
 }
 
-internal fun MusicApiRepository.probeAudioStreamHeader(url: String): com.concept.music.service.AudioStreamHeaderInfo? {
+internal suspend fun MusicApiRepository.probeAudioStreamHeader(url: String): com.concept.music.service.AudioStreamHeaderInfo? {
     if (url.isBlank()) return null
     if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
             com.concept.music.service.AppPermissionType.NETWORK_ACCESS
@@ -909,28 +936,50 @@ internal fun MusicApiRepository.probeAudioStreamHeader(url: String): com.concept
     if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(url)) {
         return null
     }
-    return runCatching {
-        com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-            baseClient = NetworkClientProvider.baseClient,
-            initialUrl = url,
-            headers = mapOf(
-                "Range" to "bytes=0-511",
-                "User-Agent" to "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi"
-            ),
-            maxRedirects = 4
-        ).use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) return@use null
-            val bodyStream = resp.body?.byteStream() ?: return@use null
-            val buf = ByteArray(512)
-            var totalRead = 0
-            while (totalRead < buf.size) {
-                val r = bodyStream.read(buf, totalRead, buf.size - totalRead)
-                if (r <= 0) break
-                totalRead += r
-            }
-            if (totalRead >= 12) {
-                com.concept.music.service.AudioMetadataEmbedder.parseStreamHeader(buf.copyOf(totalRead))
-            } else null
+    val parentJob = currentCoroutineContext()[Job]
+    val activeCall = AtomicReference<okhttp3.Call?>(null)
+    val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+        if (cause != null) {
+            activeCall.get()?.cancel()
         }
-    }.getOrNull()
+    }
+    return try {
+        currentCoroutineContext().ensureActive()
+        suspendRunCatching {
+            com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
+                baseClient = NetworkClientProvider.baseClient,
+                initialUrl = url,
+                headers = mapOf(
+                    "Range" to "bytes=0-511",
+                    "User-Agent" to "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi"
+                ),
+                maxRedirects = 4,
+                onCallCreated = { call ->
+                    activeCall.set(call)
+                    if (parentJob?.isCancelled == true) {
+                        call.cancel()
+                    }
+                }
+            ).use { resp ->
+                // 严格要求 HTTP 206 Partial Content；若 CDN 忽略 Range 返回 HTTP 200 全量流，立即取消并关闭响应按无效探测处理
+                if (resp.code != 206) {
+                    activeCall.get()?.cancel()
+                    return@use null
+                }
+                val bodyStream = resp.body?.byteStream() ?: return@use null
+                val buf = ByteArray(512)
+                var totalRead = 0
+                while (totalRead < buf.size) {
+                    val r = bodyStream.read(buf, totalRead, buf.size - totalRead)
+                    if (r <= 0) break
+                    totalRead += r
+                }
+                if (totalRead >= 12) {
+                    com.concept.music.service.AudioMetadataEmbedder.parseStreamHeader(buf.copyOf(totalRead))
+                } else null
+            }
+        }.getOrNull()
+    } finally {
+        cancelHandle?.dispose()
+    }
 }

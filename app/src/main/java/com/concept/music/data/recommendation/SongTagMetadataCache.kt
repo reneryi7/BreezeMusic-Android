@@ -7,7 +7,9 @@ import com.concept.music.data.kugou.batchFetchSongLanguageAndTags
 import com.concept.music.data.kugou.isAccompanimentSong
 import com.concept.music.data.kugou.isCoverOrRemixSong
 import com.concept.music.data.kugou.isLiveVersionSong
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.Song
+import com.concept.music.util.AtomicFilePersistence
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 曲目真实语种、内容形态（DJ / 翻唱 / 现场 Live / AI 歌曲 / 纯音乐）与风格标签本地持久化缓存。
@@ -164,7 +167,9 @@ class SongTagMetadataCache(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val persistLock = Any()
     private var persistDebounceJob: Job? = null
+    private val clearGeneration = AtomicLong(0L)
 
     private val lruMap: MutableMap<String, SongTagMeta> = Collections.synchronizedMap(
         object : LinkedHashMap<String, SongTagMeta>(256, 0.75f, true) {
@@ -178,54 +183,61 @@ class SongTagMetadataCache(
 
     private fun ensureLoaded() {
         if (loadedFromDisk) return
-        synchronized(this) {
+        synchronized<Unit>(this) {
             if (loadedFromDisk) return
-            loadedFromDisk = true
-            val primary = cacheFile ?: return
-            val legacy = legacyCacheFile
-            val source = when {
-                primary.exists() -> primary
-                legacy != null && legacy.exists() -> legacy
-                else -> return
-            }
-            runCatching {
-                val type = object : TypeToken<Map<String, SongTagMeta>>() {}.type
-                val parsed: Map<String, SongTagMeta>? = source.bufferedReader(Charsets.UTF_8).use { reader ->
-                    KugouSigner.gson.fromJson(reader, type)
+            try {
+                val primary = cacheFile ?: return
+                val legacy = legacyCacheFile
+                val source = when {
+                    primary.exists() -> primary
+                    legacy != null && legacy.exists() -> legacy
+                    else -> return
                 }
-                if (!parsed.isNullOrEmpty()) {
-                    synchronized(lruMap) {
-                        parsed.entries.take(MAX_CACHE_ENTRIES).forEach { (k, v) ->
-                            if (k.isNotBlank()) lruMap[k] = v
+                try {
+                    val type = object : TypeToken<Map<String?, SongTagMeta?>>() {}.type
+                    val parsed: Map<String?, SongTagMeta?>? = source.bufferedReader(Charsets.UTF_8).use { reader ->
+                        KugouSigner.gson.fromJson(reader, type)
+                    }
+                    if (parsed == null) {
+                        AtomicFilePersistence.backupCorruptFileIfNeeded(source)
+                    } else if (parsed.isNotEmpty()) {
+                        synchronized(lruMap) {
+                            parsed.entries.take(MAX_CACHE_ENTRIES).forEach { (k, v) ->
+                                if (!k.isNullOrBlank() && v != null) lruMap[k] = v
+                            }
+                        }
+                        if (source == legacy && !primary.exists()) {
+                            persistAsync(immediate = false)
                         }
                     }
-                    if (source == legacy && !primary.exists()) {
-                        persistAsync(immediate = false)
-                    }
+                    Unit
+                } catch (_: Throwable) {
+                    AtomicFilePersistence.backupCorruptFileIfNeeded(source)
+                    Unit
                 }
+            } finally {
+                // 必须在锁内磁盘水合完成后再发布 loadedFromDisk = true，杜绝 DCL 竞态读空覆写磁盘缓存
+                loadedFromDisk = true
             }
         }
     }
 
     private fun persistAsync(immediate: Boolean = false) {
         val f = cacheFile ?: return
-        persistDebounceJob?.cancel()
-        persistDebounceJob = ioScope.launch {
-            if (!immediate) delay(1_800L)
-            val snapshot: Map<String, SongTagMeta> = synchronized(lruMap) { LinkedHashMap(lruMap) }
-            runCatching {
-                f.parentFile?.let { if (!it.exists()) it.mkdirs() }
-                val tmp = File(f.parentFile, "${f.name}.tmp")
-                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    KugouSigner.gson.toJson(snapshot, writer)
-                }
-                if (!tmp.renameTo(f)) {
-                    f.bufferedWriter(Charsets.UTF_8).use { writer ->
+        synchronized(persistLock) {
+            val scheduledGen = clearGeneration.get()
+            persistDebounceJob?.cancel()
+            persistDebounceJob = ioScope.launch {
+                if (!immediate) delay(1_800L)
+                if (clearGeneration.get() != scheduledGen) return@launch
+                val snapshot: Map<String, SongTagMeta> = synchronized(lruMap) { LinkedHashMap(lruMap) }
+                if (clearGeneration.get() != scheduledGen) return@launch
+                suspendRunCatching {
+                    AtomicFilePersistence.writeJsonAtomically(f) { writer ->
                         KugouSigner.gson.toJson(snapshot, writer)
                     }
-                    runCatching { tmp.delete() }
+                    legacyCacheFile?.let { old -> if (old.exists()) runCatching { old.delete() } }
                 }
-                legacyCacheFile?.let { old -> if (old.exists()) runCatching { old.delete() } }
             }
         }
     }
@@ -329,7 +341,7 @@ class SongTagMetadataCache(
 
         var cacheMutated = false
         if (needCloudFetch.isNotEmpty()) {
-            val cloudMap = runCatching {
+            val cloudMap = suspendRunCatching {
                 musicRepo.batchFetchSongLanguageAndTags(needCloudFetch)
             }.getOrDefault(emptyMap())
 
@@ -372,9 +384,22 @@ class SongTagMetadataCache(
     }
 
     fun clear() {
-        synchronized(lruMap) { lruMap.clear() }
-        cacheFile?.let { f ->
-            ioScope.launch { runCatching { if (f.exists()) f.delete() } }
+        synchronized(this) {
+            clearGeneration.incrementAndGet()
+            loadedFromDisk = true
+            synchronized(lruMap) { lruMap.clear() }
+            synchronized(persistLock) {
+                persistDebounceJob?.cancel()
+                persistDebounceJob = null
+            }
+        }
+        ioScope.launch {
+            cacheFile?.let { f ->
+                suspendRunCatching { if (f.exists()) f.delete() }
+            }
+            legacyCacheFile?.let { f ->
+                suspendRunCatching { if (f.exists()) f.delete() }
+            }
         }
     }
 

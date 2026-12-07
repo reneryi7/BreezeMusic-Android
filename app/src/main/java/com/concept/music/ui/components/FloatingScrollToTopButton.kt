@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 /**
@@ -36,9 +37,19 @@ suspend fun LazyListState.smoothFastScrollToItem(
         } else {
             (safeTarget - 10).coerceAtLeast(0)
         }
-        runCatching { scrollToItem(preJumpIndex, 0) }
+        try {
+            scrollToItem(preJumpIndex, 0)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        }
     }
-    runCatching { animateScrollToItem(safeTarget, scrollOffset) }
+    try {
+        animateScrollToItem(safeTarget, scrollOffset)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+    }
 }
 
 /**

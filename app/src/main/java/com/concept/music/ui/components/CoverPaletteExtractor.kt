@@ -20,7 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlin.math.abs
 import com.concept.music.util.BoundedLruCache
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -225,24 +227,40 @@ internal fun extractCoverMeshColorsFromPixels(
 }
 
 internal fun extractCoverMeshColorsFromBitmap(bitmap: Bitmap): CoverExtractedPalette? {
+    if (bitmap.isRecycled) return null
     val srcW = bitmap.width
     val srcH = bitmap.height
     if (srcW <= 0 || srcH <= 0) return null
-    val sampleBmp = if (srcW > 48 || srcH > 48) {
-        Bitmap.createScaledBitmap(bitmap, 48, 48, true)
-    } else {
-        bitmap
-    }
+    val isHardware = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        bitmap.config == Bitmap.Config.HARDWARE
+    var softwareCopy: Bitmap? = null
+    var scaledCopy: Bitmap? = null
     return try {
+        val readableBmp = if (isHardware) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)?.also { softwareCopy = it }
+                ?: return null
+        } else {
+            bitmap
+        }
+        val sampleBmp = if (srcW > 48 || srcH > 48) {
+            Bitmap.createScaledBitmap(readableBmp, 48, 48, true).also {
+                if (it !== readableBmp) scaledCopy = it
+            }
+        } else {
+            readableBmp
+        }
+        if (sampleBmp.isRecycled) return null
         val w = sampleBmp.width
         val h = sampleBmp.height
+        if (w <= 0 || h <= 0) return null
         val pixels = IntArray(w * h)
         sampleBmp.getPixels(pixels, 0, w, 0, 0, w, h)
         extractCoverMeshColorsFromPixels(pixels, w, h)
+    } catch (_: Exception) {
+        null
     } finally {
-        if (sampleBmp !== bitmap && !sampleBmp.isRecycled) {
-            sampleBmp.recycle()
-        }
+        scaledCopy?.let { if (!it.isRecycled) it.recycle() }
+        softwareCopy?.let { if (!it.isRecycled) it.recycle() }
     }
 }
 
@@ -258,7 +276,8 @@ internal suspend fun extractCoverMeshColors(
         return it
     }
     val appCtx = context.applicationContext ?: context
-    val created = coverPaletteCoalesceScope.async {
+    lateinit var created: Deferred<CoverExtractedPalette?>
+    created = coverPaletteCoalesceScope.async(start = CoroutineStart.LAZY) {
         try {
             coverPaletteMemoryCache[normalizedThumbUrl]?.let {
                 coverPaletteMemoryCache[coverUrl] = it
@@ -282,10 +301,12 @@ internal suspend fun extractCoverMeshColors(
                 coverPaletteMemoryCache[normalizedThumbUrl] = palette
                 coverPaletteMemoryCache[coverUrl] = palette
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         } finally {
-            inFlightCoverPalettes.remove(normalizedThumbUrl)
+            inFlightCoverPalettes.remove(normalizedThumbUrl, created)
         }
     }
     val existing = inFlightCoverPalettes.putIfAbsent(normalizedThumbUrl, created)
@@ -293,6 +314,10 @@ internal suspend fun extractCoverMeshColors(
         created.cancel()
         existing
     } else {
+        created.invokeOnCompletion {
+            inFlightCoverPalettes.remove(normalizedThumbUrl, created)
+        }
+        created.start()
         created
     }
     return activeDeferred.await()

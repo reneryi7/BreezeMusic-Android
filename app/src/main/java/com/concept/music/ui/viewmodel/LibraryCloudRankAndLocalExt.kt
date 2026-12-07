@@ -113,28 +113,46 @@ internal fun LibraryViewModel.scheduleCloudDiskCoverEnrichment(uid: String?, ite
     }
 }
 
+private fun trimCloudUploadQueuePreservingActive(
+    incoming: List<CloudUploadTaskItem>,
+    existing: List<CloudUploadTaskItem>,
+    maxTotalOrFinishedCap: Int = 40
+): List<CloudUploadTaskItem> {
+    val combined = incoming + existing
+    val active = combined.filter { it.stage.isActive }
+    val finishedAllowance = (maxTotalOrFinishedCap - active.size).coerceAtLeast(0)
+    val finished = combined.filterNot { it.stage.isActive }.take(finishedAllowance)
+    return active + finished
+}
+
 internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
     if (accountState.value.auth != AuthState.READY) return
+    if (cloudDiskJob?.isActive == true || _cloudDiskLoading.value || _cloudDiskDeleting.value) return
     val uid = accountState.value.currentId
+    val gen = accountGeneration.get()
     // 先尝试从磁盘缓存秒读云盘摘要，使「我的」页瞬间显示准确总数
     if (_cloudDiskSummary.value.songs.isEmpty()) {
         val cached = VipManager.discoverCache.getCloudDiskSummary(uid)
-        if (cached != null && cached.songs.isNotEmpty()) {
+        if (cached != null && cached.songs.isNotEmpty() && isSameAccountContext(uid, gen)) {
             _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(cached)
         }
     }
-    if (_cloudDiskLoading.value) return
+    if (_cloudDiskLoading.value || cloudDiskJob?.isActive == true || _cloudDiskDeleting.value) return
     // 仅以单次极轻请求 (page=1, pageSize=1, enrichMetadata=false) 核验云盘曲目总数与容量，
     // 完整云盘列表与 48 张封面补全延后至用户真正点击进入「本地/云盘」页时流式加载，彻底消除冷启动后台大流与 enrich 风暴。
-    viewModelScope.launch(Dispatchers.IO) {
+    cloudDiskPreloadJob?.cancel()
+    cloudDiskPreloadJob = viewModelScope.launch(Dispatchers.IO) {
         delay(600L)
-        if (accountState.value.currentId != uid || accountState.value.auth != AuthState.READY) return@launch
-        if (_cloudDiskLoading.value) return@launch
+        if (!isSameAccountContext(uid, gen) || accountState.value.auth != AuthState.READY) return@launch
+        if (_cloudDiskLoading.value || cloudDiskJob?.isActive == true || _cloudDiskDeleting.value) return@launch
         suspendRunCatching {
             VipManager.music.fetchUserCloudDisk(page = 1, pageSize = 1, enrichMetadata = false)
         }.onSuccess { probe ->
-            if (accountState.value.currentId == uid && probe.totalCount >= 0) {
+            if (!isSameAccountContext(uid, gen) || cloudDiskJob?.isActive == true || _cloudDiskDeleting.value) return@onSuccess
+            if (probe.totalCount >= 0) {
                 val cur = _cloudDiskSummary.value
+                // 已加载完整云盘列表时绝不覆写已加载全量列表或破坏 hasMore 状态
+                if (cur.songs.isNotEmpty() && !cur.hasMore) return@onSuccess
                 _cloudDiskSummary.value = cur.copy(
                     totalCount = if (probe.totalCount > 0) probe.totalCount else cur.totalCount,
                     usedBytes = if (probe.usedBytes > 0L) probe.usedBytes else cur.usedBytes,
@@ -149,9 +167,10 @@ internal fun LibraryViewModel.preloadCloudDiskSummarySilentlyImpl() {
 internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
     if (accountState.value.auth != AuthState.READY) return
     val uid = accountState.value.currentId
+    val gen = accountGeneration.get()
     if (_cloudDiskSummary.value.songs.isEmpty()) {
         val cached = VipManager.discoverCache.getCloudDiskSummary(uid)
-        if (cached != null && cached.songs.isNotEmpty()) {
+        if (cached != null && cached.songs.isNotEmpty() && isSameAccountContext(uid, gen)) {
             val overlaidCached = sanitizeAndOverlayLocalUploadedCovers(cached)
             _cloudDiskSummary.value = overlaidCached
             if (!force && !overlaidCached.hasMore && overlaidCached.songs.any { !isValidCloudCoverUrl(it.coverUrl) }) {
@@ -161,9 +180,11 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
     }
     if (!force && _cloudDiskSummary.value.songs.isNotEmpty() && !_cloudDiskSummary.value.hasMore) return
     if (_cloudDiskLoading.value && !force) return
+    cloudDiskPreloadJob?.cancel()
     cloudDiskJob?.cancel()
     cloudDiskCoverFillJob?.cancel()
     cloudDiskJob = viewModelScope.launch(Dispatchers.IO) {
+        val selfJob = coroutineContext[Job]
         val hadCached = _cloudDiskSummary.value.songs.isNotEmpty()
         _cloudDiskLoading.value = !hadCached || force
         _cloudDiskLoadingMore.value = hadCached && !force
@@ -171,14 +192,14 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
         try {
             val result = suspendRunCatching {
                 VipManager.music.fetchAllUserCloudDisk(pageSize = 100, enrichMetadata = true) { partial ->
-                    if (accountState.value.currentId == uid) {
+                    if (isSameAccountContext(uid, gen)) {
                         _cloudDiskSummary.value = sanitizeAndOverlayLocalUploadedCovers(partial)
                         _cloudDiskLoading.value = false
                         _cloudDiskLoadingMore.value = partial.hasMore
                     }
                 }
             }
-            if (accountState.value.currentId == uid) {
+            if (isSameAccountContext(uid, gen)) {
                 result.onSuccess { full ->
                     val overlaid = sanitizeAndOverlayLocalUploadedCovers(full)
                     _cloudDiskSummary.value = overlaid
@@ -192,7 +213,7 @@ internal fun LibraryViewModel.loadCloudDiskImpl(force: Boolean = false) {
                 }
             }
         } finally {
-            if (accountState.value.currentId == uid) {
+            if (isSameAccountContext(uid, gen) && cloudDiskJob === selfJob) {
                 _cloudDiskLoading.value = false
                 _cloudDiskLoadingMore.value = false
             }
@@ -213,16 +234,26 @@ internal fun LibraryViewModel.deleteCloudSongsBatchImpl(
         onResult(false, "所选云盘曲目缺少有效云端文件 ID")
         return
     }
+    if (!cloudDiskDeletingFlag.compareAndSet(false, true)) {
+        onResult(false, "正在删除云盘曲目，请稍候")
+        return
+    }
     val uid = accountState.value.currentId
+    val gen = accountGeneration.get()
+    cloudDiskJob?.cancel()
+    cloudDiskPreloadJob?.cancel()
+    cloudDiskCoverFillJob?.cancel()
+    _cloudDiskLoading.value = false
+    _cloudDiskLoadingMore.value = false
+    _cloudDiskDeleting.value = true
     viewModelScope.launch(Dispatchers.IO) {
-        _cloudDiskDeleting.value = true
         try {
             val result = suspendRunCatching { VipManager.music.deleteUserCloudSongsBatchDetailed(validItems) }
             val detail = result.getOrNull()
             val deletedKvIds = detail?.deletedKvIds.orEmpty()
             val failedCount = detail?.failedKvIds?.size ?: validItems.size
             val ok = deletedKvIds.isNotEmpty()
-            if (ok && accountState.value.currentId == uid) {
+            if (ok && isSameAccountContext(uid, gen)) {
                 val deletedBytes = validItems.filter { it.kvId in deletedKvIds }.sumOf { it.fileSize }
                 val cur = _cloudDiskSummary.value
                 val remaining = cur.songs.filterNot { it.kvId in deletedKvIds }
@@ -238,7 +269,7 @@ internal fun LibraryViewModel.deleteCloudSongsBatchImpl(
                     suspendRunCatching {
                         VipManager.music.fetchUserCloudDisk(page = 1, pageSize = 20, enrichMetadata = false)
                     }.onSuccess { verified ->
-                        if (accountState.value.currentId == uid) {
+                        if (isSameAccountContext(uid, gen)) {
                             val live = _cloudDiskSummary.value
                             val next = live.copy(
                                 totalCount = if (verified.totalCount > 0 && verified.totalCount <= live.songs.size + 5) {
@@ -261,11 +292,12 @@ internal fun LibraryViewModel.deleteCloudSongsBatchImpl(
                 deletedKvIds.isNotEmpty() -> "已同步移除 ${deletedKvIds.size} 首，另有 $failedCount 首删除失败"
                 else -> errMsg ?: "删除云盘文件失败，请检查网络后重试"
             }
-            withContext(Dispatchers.Main) {
+            withContext(NonCancellable + Dispatchers.Main) {
                 onResult(detail?.allSucceeded == true, feedback)
             }
         } finally {
-            if (accountState.value.currentId == uid) {
+            cloudDiskDeletingFlag.set(false)
+            if (isSameAccountContext(uid, gen)) {
                 _cloudDiskDeleting.value = false
             }
         }
@@ -308,6 +340,10 @@ internal fun LibraryViewModel.enqueueCloudUploadFromUrisImpl(
     if (uris.isEmpty()) return
     if (accountState.value.auth != AuthState.READY) {
         onSummary("请先登录酷狗账号后再上传到音乐云盘")
+        return
+    }
+    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.LOCAL_AUDIO_IMPORT)) {
+        onSummary("已在「设置 - 权限管理」中关闭本地音频读取权限，无法选择手机音频上传")
         return
     }
     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
@@ -391,7 +427,7 @@ internal fun LibraryViewModel.enqueueCloudUploadFromUrisImpl(
         }
 
         if (accountState.value.currentId != uid) return@launch
-        _cloudUploadTasks.update { prepared + it.take(40) }
+        _cloudUploadTasks.update { trimCloudUploadQueuePreservingActive(prepared, it, maxTotalOrFinishedCap = 40) }
         val startNote = buildString {
             append("已添加 ${prepared.size} 首本地音频至云盘上传队列")
             if (unsupportedCount > 0) append("（已跳过 $unsupportedCount 个非音频文件）")
@@ -448,7 +484,7 @@ internal fun LibraryViewModel.enqueueCloudUploadFromLocalTracksImpl(
         onSummary("所选本地曲目均已在上传队列中")
         return
     }
-    _cloudUploadTasks.update { prepared + it.take(40) }
+    _cloudUploadTasks.update { trimCloudUploadQueuePreservingActive(prepared, it, maxTotalOrFinishedCap = 40) }
     onSummary("已将 ${prepared.size} 首本地曲目加入云盘上传队列")
     ensureCloudUploadQueueRunning(appCtx, uid, onSummary)
 }
@@ -460,6 +496,10 @@ internal fun LibraryViewModel.retryCloudUploadTaskImpl(
 ) {
     if (accountState.value.auth != AuthState.READY) {
         onSummary("请先登录酷狗账号")
+        return
+    }
+    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
+        onSummary("已在「设置 - 权限管理」中关闭网络访问权限，无法重试上传")
         return
     }
     val uid = accountState.value.currentId
@@ -486,8 +526,10 @@ internal fun LibraryViewModel.retryCloudUploadTaskImpl(
 }
 
 internal fun LibraryViewModel.cancelCloudUploadTaskImpl(taskId: String) {
-    if (cloudUploadActiveTaskId == taskId) {
-        cloudUploadCurrentTaskJob?.cancel()
+    synchronized(cloudUploadRunnerLock) {
+        if (cloudUploadActiveTaskId == taskId) {
+            cloudUploadCurrentTaskJob?.cancel()
+        }
     }
     _cloudUploadTasks.update { list ->
         list.map { item ->
@@ -499,9 +541,13 @@ internal fun LibraryViewModel.cancelCloudUploadTaskImpl(taskId: String) {
 }
 
 internal fun LibraryViewModel.cancelAllCloudUploadsImpl() {
-    cloudUploadCurrentTaskJob?.cancel()
-    cloudUploadRunnerJob?.cancel()
-    cloudUploadActiveTaskId = null
+    synchronized(cloudUploadRunnerLock) {
+        cloudUploadCurrentTaskJob?.cancel()
+        cloudUploadRunnerJob?.cancel()
+        cloudUploadCurrentTaskJob = null
+        cloudUploadRunnerJob = null
+        cloudUploadActiveTaskId = null
+    }
     _cloudUploadTasks.update { list ->
         list.map { item ->
             if (item.stage.isActive) {
@@ -529,186 +575,248 @@ private fun LibraryViewModel.ensureCloudUploadQueueRunning(
     expectedUid: String?,
     onSummary: (String) -> Unit
 ) {
-    if (cloudUploadRunnerJob?.isActive == true) return
-    cloudUploadRunnerJob = viewModelScope.launch(Dispatchers.IO) {
-        var uploadedOkCount = 0
-        var instantCount = 0
-        var skippedDupCount = 0
-        var failedCount = 0
+    synchronized(cloudUploadRunnerLock) {
+        if (cloudUploadRunnerJob?.let { !it.isCompleted && !it.isCancelled } == true) return
+        val expectedGen = accountGeneration.get()
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val selfRunnerJob = coroutineContext[Job]
+            var uploadedOkCount = 0
+            var instantCount = 0
+            var skippedDupCount = 0
+            var failedCount = 0
 
-        try {
-            while (isActive && accountState.value.currentId == expectedUid && accountState.value.auth == AuthState.READY) {
-                val nextTask = _cloudUploadTasks.value
-                    .filter { it.stage == CloudUploadStage.QUEUED }
-                    .minByOrNull { it.createdAtMs }
-                    ?: break
+            try {
+                while (isActive && isSameAccountContext(expectedUid, expectedGen) && accountState.value.auth == AuthState.READY) {
+                    val nextTask = _cloudUploadTasks.value
+                        .filter { it.stage == CloudUploadStage.QUEUED }
+                        .minByOrNull { it.createdAtMs }
+                        ?: break
 
-                cloudUploadActiveTaskId = nextTask.taskId
-                val taskJob = launch taskBlock@{
-                    val uri = runCatching { Uri.parse(nextTask.sourceUri) }.getOrNull()
-                    if (uri == null) {
-                        updateCloudUploadTask(nextTask.taskId) {
-                            it.copy(stage = CloudUploadStage.FAILED, errorMessage = "音频文件 URI 无效")
-                        }
-                        failedCount++
-                        return@taskBlock
+                    synchronized(cloudUploadRunnerLock) {
+                        cloudUploadActiveTaskId = nextTask.taskId
                     }
-
-                    val openStream: () -> java.io.InputStream = {
-                        appCtx.contentResolver.openInputStream(uri)
-                            ?: throw IOException("无法读取该本地音频文件（请检查文件是否已被移动或删除）")
-                    }
-
-                    try {
-                        updateCloudUploadTask(nextTask.taskId) {
-                            it.copy(stage = CloudUploadStage.HASHING, progress = 0.03f, errorMessage = null)
-                        }
-                        val (fileMd5, actualSize) = computeStreamMd5AndSize(openStream) { hashed ->
-                            val frac = if (nextTask.fileSizeBytes > 0L) {
-                                (hashed.toFloat() / nextTask.fileSizeBytes.toFloat()).coerceIn(0f, 1f)
-                            } else 0.5f
+                    val taskJob = launch taskBlock@{
+                        val uri = runCatching { Uri.parse(nextTask.sourceUri) }.getOrNull()
+                        if (uri == null) {
                             updateCloudUploadTask(nextTask.taskId) {
-                                it.copy(progress = 0.03f + frac * 0.07f)
+                                if (!it.stage.isActive) it
+                                else it.copy(stage = CloudUploadStage.FAILED, errorMessage = "音频文件 URI 无效")
                             }
-                        }
-                        if (actualSize <= 0L) {
-                            throw IOException("所选音频文件大小为 0，无法上传")
-                        }
-                        updateCloudUploadTask(nextTask.taskId) { it.copy(fileSizeBytes = actualSize) }
-
-                        // 若存在内嵌封面或本地曲库封面，先按 fileMd5 持久化绑定（即使后续触发重复跳过，也能补全云盘封面）
-                        val effectiveCoverPath = nextTask.localCoverFilePath.ifBlank {
-                            runCatching {
-                                LocalAudioMetadataParser.parseFromContentUri(appCtx, uri, nextTask.fileName, actualSize)
-                                    .coverBytes
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?.let { bytes ->
-                                        CloudUploadedCoverStore.saveCoverBytesForKeys(appCtx, listOf(fileMd5), bytes)
-                                    }
-                            }.getOrNull().orEmpty()
-                        }
-                        if (effectiveCoverPath.isNotBlank()) {
-                            CloudUploadedCoverStore.copyCoverFileForKeys(appCtx, listOf(fileMd5), effectiveCoverPath)
-                            if (nextTask.localCoverFilePath.isBlank()) {
-                                updateCloudUploadTask(nextTask.taskId) { it.copy(localCoverFilePath = effectiveCoverPath) }
-                            }
-                        }
-
-                        // 前置查重：云盘中已存在相同 MD5 时自动跳过，避免重复占用空间（若旧记录缺封面则立即回填本地封面）
-                        val existingHashes = _cloudDiskSummary.value.songs
-                            .map { it.hash.trim().lowercase(Locale.ROOT) }
-                            .toHashSet()
-                        if (fileMd5 in existingHashes) {
-                            if (effectiveCoverPath.isNotBlank()) {
-                                _cloudDiskSummary.update { sanitizeAndOverlayLocalUploadedCovers(it) }
-                            }
-                            updateCloudUploadTask(nextTask.taskId) {
-                                it.copy(
-                                    stage = CloudUploadStage.SKIPPED_DUPLICATE,
-                                    progress = 1f,
-                                    uploadedBytes = actualSize,
-                                    errorMessage = null
-                                )
-                            }
-                            skippedDupCount++
+                            failedCount++
                             return@taskBlock
                         }
 
-                        // 前置容量提示
-                        val curSummary = _cloudDiskSummary.value
-                        if (curSummary.maxBytes > 0L && curSummary.usedBytes + actualSize > curSummary.maxBytes) {
-                            throw IOException("酷狗音乐云盘剩余容量不足，无法上传该文件")
+                        val openStream: () -> java.io.InputStream = {
+                            appCtx.contentResolver.openInputStream(uri)
+                                ?: throw IOException("无法读取该本地音频文件（请检查文件是否已被移动或删除）")
                         }
 
-                        val uploadRes = VipManager.music.uploadUserCloudTrack(
-                            openStream = openStream,
-                            fileName = nextTask.fileName,
-                            extName = nextTask.extName,
-                            title = nextTask.title,
-                            artist = nextTask.artist,
-                            fileSizeBytes = actualSize,
-                            durationMs = nextTask.durationMs,
-                            bitrateKbps = nextTask.bitrateKbps,
-                            autoMatch = true,
-                            preComputedMd5AndSize = fileMd5 to actualSize,
-                            onProgress = { stage, prog, uploadedBytes, uploadedParts, totalParts ->
+                        try {
+                            updateCloudUploadTask(nextTask.taskId) {
+                                if (!it.stage.isActive) it
+                                else it.copy(stage = CloudUploadStage.HASHING, progress = 0.03f, errorMessage = null)
+                            }
+                            val (fileMd5, actualSize) = computeStreamMd5AndSize(openStream) { hashed ->
+                                val frac = if (nextTask.fileSizeBytes > 0L) {
+                                    (hashed.toFloat() / nextTask.fileSizeBytes.toFloat()).coerceIn(0f, 1f)
+                                } else 0.5f
                                 updateCloudUploadTask(nextTask.taskId) {
+                                    if (!it.stage.isActive) it else it.copy(progress = 0.03f + frac * 0.07f)
+                                }
+                            }
+                            if (actualSize <= 0L) {
+                                throw IOException("所选音频文件大小为 0，无法上传")
+                            }
+                            updateCloudUploadTask(nextTask.taskId) {
+                                if (!it.stage.isActive) it else it.copy(fileSizeBytes = actualSize)
+                            }
+
+                            // 若存在内嵌封面或本地曲库封面，先按 fileMd5 持久化绑定（即使后续触发重复跳过，也能补全云盘封面）
+                            val effectiveCoverPath = nextTask.localCoverFilePath.ifBlank {
+                                runCatching {
+                                    LocalAudioMetadataParser.parseFromContentUri(appCtx, uri, nextTask.fileName, actualSize)
+                                        .coverBytes
+                                        ?.takeIf { it.isNotEmpty() }
+                                        ?.let { bytes ->
+                                            CloudUploadedCoverStore.saveCoverBytesForKeys(appCtx, listOf(fileMd5), bytes)
+                                        }
+                                }.getOrNull().orEmpty()
+                            }
+                            if (effectiveCoverPath.isNotBlank()) {
+                                CloudUploadedCoverStore.copyCoverFileForKeys(appCtx, listOf(fileMd5), effectiveCoverPath)
+                                if (nextTask.localCoverFilePath.isBlank()) {
+                                    updateCloudUploadTask(nextTask.taskId) {
+                                        if (!it.stage.isActive) it else it.copy(localCoverFilePath = effectiveCoverPath)
+                                    }
+                                }
+                            }
+
+                            // 前置查重：云盘中已存在相同 MD5 时自动跳过，避免重复占用空间（若旧记录缺封面则立即回填本地封面）
+                            val existingHashes = _cloudDiskSummary.value.songs
+                                .map { it.hash.trim().lowercase(Locale.ROOT) }
+                                .toHashSet()
+                            if (fileMd5 in existingHashes) {
+                                if (effectiveCoverPath.isNotBlank()) {
+                                    _cloudDiskSummary.update { sanitizeAndOverlayLocalUploadedCovers(it) }
+                                }
+                                var markedDup = false
+                                updateCloudUploadTask(nextTask.taskId) {
+                                    if (!it.stage.isActive) {
+                                        it
+                                    } else {
+                                        markedDup = true
+                                        it.copy(
+                                            stage = CloudUploadStage.SKIPPED_DUPLICATE,
+                                            progress = 1f,
+                                            uploadedBytes = actualSize,
+                                            errorMessage = null
+                                        )
+                                    }
+                                }
+                                if (markedDup) skippedDupCount++
+                                return@taskBlock
+                            }
+
+                            // 前置容量提示
+                            val curSummary = _cloudDiskSummary.value
+                            if (curSummary.maxBytes > 0L && curSummary.usedBytes + actualSize > curSummary.maxBytes) {
+                                throw IOException("酷狗音乐云盘剩余容量不足，无法上传该文件")
+                            }
+
+                            val uploadRes = VipManager.music.uploadUserCloudTrack(
+                                openStream = openStream,
+                                fileName = nextTask.fileName,
+                                extName = nextTask.extName,
+                                title = nextTask.title,
+                                artist = nextTask.artist,
+                                fileSizeBytes = actualSize,
+                                durationMs = nextTask.durationMs,
+                                bitrateKbps = nextTask.bitrateKbps,
+                                autoMatch = true,
+                                preComputedMd5AndSize = fileMd5 to actualSize,
+                                onProgress = { stage, prog, uploadedBytes, uploadedParts, totalParts ->
+                                    updateCloudUploadTask(nextTask.taskId) {
+                                        // 忽略已取消或已进入终态的任务进度回写，严防已取消任务跳回 UPLOADING
+                                        if (!it.stage.isActive) it
+                                        else it.copy(
+                                            stage = stage,
+                                            progress = prog,
+                                            uploadedBytes = uploadedBytes,
+                                            uploadedParts = uploadedParts,
+                                            totalParts = totalParts
+                                        )
+                                    }
+                                }
+                            )
+                            // 将原文件内嵌封面同时绑定至 fileMd5 / 服务端返回 hash / hashStd，确保刷新云盘列表后立刻显示封面
+                            if (effectiveCoverPath.isNotBlank()) {
+                                CloudUploadedCoverStore.copyCoverFileForKeys(
+                                    appCtx,
+                                    listOf(fileMd5, uploadRes.hash, uploadRes.hashStd),
+                                    effectiveCoverPath
+                                )
+                            }
+                            var markedCompleted = false
+                            updateCloudUploadTask(nextTask.taskId) {
+                                if (!it.stage.isActive) {
+                                    it
+                                } else {
+                                    markedCompleted = true
                                     it.copy(
-                                        stage = stage,
-                                        progress = prog,
-                                        uploadedBytes = uploadedBytes,
-                                        uploadedParts = uploadedParts,
-                                        totalParts = totalParts
+                                        stage = if (uploadRes.instantUpload) CloudUploadStage.INSTANT_COMPLETED else CloudUploadStage.COMPLETED,
+                                        progress = 1f,
+                                        uploadedBytes = uploadRes.fileSize,
+                                        isInstantUpload = uploadRes.instantUpload,
+                                        matchedOfficialTrack = uploadRes.matchedOfficial,
+                                        errorMessage = null
                                     )
                                 }
                             }
-                        )
-                        // 将原文件内嵌封面同时绑定至 fileMd5 / 服务端返回 hash / hashStd，确保刷新云盘列表后立刻显示封面
-                        if (effectiveCoverPath.isNotBlank()) {
-                            CloudUploadedCoverStore.copyCoverFileForKeys(
-                                appCtx,
-                                listOf(fileMd5, uploadRes.hash, uploadRes.hashStd),
-                                effectiveCoverPath
-                            )
+                            if (markedCompleted) {
+                                uploadedOkCount++
+                                if (uploadRes.instantUpload) instantCount++
+                            }
+                        } catch (e: CancellationException) {
+                            updateCloudUploadTask(nextTask.taskId) {
+                                if (it.stage.isActive) it.copy(stage = CloudUploadStage.CANCELLED, errorMessage = "已取消") else it
+                            }
+                            throw e
+                        } catch (e: Exception) {
+                            var markedFailed = false
+                            updateCloudUploadTask(nextTask.taskId) {
+                                if (!it.stage.isActive) {
+                                    it
+                                } else {
+                                    markedFailed = true
+                                    it.copy(
+                                        stage = CloudUploadStage.FAILED,
+                                        errorMessage = e.message ?: "上传失败，请稍后重试"
+                                    )
+                                }
+                            }
+                            if (markedFailed) failedCount++
                         }
-                        updateCloudUploadTask(nextTask.taskId) {
-                            it.copy(
-                                stage = if (uploadRes.instantUpload) CloudUploadStage.INSTANT_COMPLETED else CloudUploadStage.COMPLETED,
-                                progress = 1f,
-                                uploadedBytes = uploadRes.fileSize,
-                                isInstantUpload = uploadRes.instantUpload,
-                                matchedOfficialTrack = uploadRes.matchedOfficial,
-                                errorMessage = null
-                            )
+                    }
+                    synchronized(cloudUploadRunnerLock) {
+                        cloudUploadCurrentTaskJob = taskJob
+                    }
+                    try {
+                        taskJob.join()
+                    } catch (_: CancellationException) {
+                        // 单条任务被手动取消时继续执行队列中的其余待上传项
+                    } finally {
+                        synchronized(cloudUploadRunnerLock) {
+                            if (cloudUploadCurrentTaskJob === taskJob) {
+                                cloudUploadCurrentTaskJob = null
+                            }
+                            if (cloudUploadActiveTaskId == nextTask.taskId) {
+                                cloudUploadActiveTaskId = null
+                            }
                         }
-                        uploadedOkCount++
-                        if (uploadRes.instantUpload) instantCount++
-                    } catch (e: CancellationException) {
-                        updateCloudUploadTask(nextTask.taskId) {
-                            if (it.stage.isActive) it.copy(stage = CloudUploadStage.CANCELLED, errorMessage = "已取消") else it
-                        }
-                        throw e
-                    } catch (e: Exception) {
-                        updateCloudUploadTask(nextTask.taskId) {
-                            it.copy(
-                                stage = CloudUploadStage.FAILED,
-                                errorMessage = e.message ?: "上传失败，请稍后重试"
-                            )
-                        }
-                        failedCount++
                     }
                 }
-                cloudUploadCurrentTaskJob = taskJob
-                try {
-                    taskJob.join()
-                } catch (_: CancellationException) {
-                    // 单条任务被手动取消时继续执行队列中的其余待上传项
-                } finally {
-                    cloudUploadCurrentTaskJob = null
-                    cloudUploadActiveTaskId = null
-                }
-            }
-        } finally {
-            cloudUploadCurrentTaskJob = null
-            cloudUploadActiveTaskId = null
-            if (uploadedOkCount > 0 && accountState.value.currentId == expectedUid) {
-                loadCloudDiskImpl(force = true)
-            }
-            if (uploadedOkCount > 0 || skippedDupCount > 0 || failedCount > 0) {
-                val summaryMsg = buildString {
-                    append("云盘上传处理完成：")
-                    val parts = mutableListOf<String>()
-                    if (uploadedOkCount > 0) {
-                        val instantSuffix = if (instantCount > 0) "（含极速秒传 $instantCount 首）" else ""
-                        parts.add("成功 $uploadedOkCount 首$instantSuffix")
+            } finally {
+                synchronized(cloudUploadRunnerLock) {
+                    if (cloudUploadRunnerJob === selfRunnerJob) {
+                        cloudUploadCurrentTaskJob = null
+                        cloudUploadActiveTaskId = null
+                        cloudUploadRunnerJob = null
                     }
-                    if (skippedDupCount > 0) parts.add("云盘已存在跳过 $skippedDupCount 首")
-                    if (failedCount > 0) parts.add("失败 $failedCount 首")
-                    append(parts.joinToString("，"))
                 }
-                withContext(Dispatchers.Main) { onSummary(summaryMsg) }
+                val summaryMsg = if (uploadedOkCount > 0 || skippedDupCount > 0 || failedCount > 0) {
+                    buildString {
+                        append("云盘上传处理完成：")
+                        val parts = mutableListOf<String>()
+                        if (uploadedOkCount > 0) {
+                            val instantSuffix = if (instantCount > 0) "（含极速秒传 $instantCount 首）" else ""
+                            parts.add("成功 $uploadedOkCount 首$instantSuffix")
+                        }
+                        if (skippedDupCount > 0) parts.add("云盘已存在跳过 $skippedDupCount 首")
+                        if (failedCount > 0) parts.add("失败 $failedCount 首")
+                        append(parts.joinToString("，"))
+                    }
+                } else null
+                // 统一收口至 NonCancellable + Dispatchers.Main：保证 loadCloudDiskImpl 主线程读写 cloudDiskJob 安全、回调必达，
+                // 并结合 cloudUploadRunnerLock 二次原子判定是否需重启唯一 Runner，彻底杜绝双 Runner 竞态与 QUEUED 漏跑
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (uploadedOkCount > 0 && isSameAccountContext(expectedUid, expectedGen)) {
+                        loadCloudDiskImpl(force = true)
+                    }
+                    if (summaryMsg != null) {
+                        onSummary(summaryMsg)
+                    }
+                    if (viewModelScope.isActive &&
+                        isSameAccountContext(expectedUid, expectedGen) &&
+                        accountState.value.auth == AuthState.READY &&
+                        _cloudUploadTasks.value.any { it.stage == CloudUploadStage.QUEUED }
+                    ) {
+                        ensureCloudUploadQueueRunning(appCtx, expectedUid, onSummary)
+                    }
+                }
             }
         }
+        cloudUploadRunnerJob = job
+        job.start()
     }
 }
 

@@ -22,7 +22,18 @@
 -keep class com.concept.music.data.kugou.SavedAccount { *; }
 -keep class com.concept.music.data.kugou.KugouSession { *; }
 -keep class com.concept.music.data.kugou.DeviceIdentity { *; }
+-keep enum com.concept.music.data.kugou.LoginChannel { *; }
+-keep enum com.concept.music.service.EffectPreset { *; }
+-keep enum com.concept.music.service.ReverbMode { *; }
+-keep enum com.concept.music.service.PeqFilterType { *; }
+-keep enum com.concept.music.service.AudioFocusMode { *; }
+-keep enum com.concept.music.service.BluetoothDeviceCategory { *; }
 -keep class com.concept.music.ui.viewmodel.SavedPlayQueue { *; }
+-keep enum com.concept.music.ui.viewmodel.PlayMode { *; }
+-keep enum com.concept.music.ui.viewmodel.CoverStyle { *; }
+-keep enum com.concept.music.ui.viewmodel.PlayerBackgroundStyle { *; }
+-keep enum com.concept.music.ui.viewmodel.LyricAlignment { *; }
+-keep enum com.concept.music.ui.viewmodel.LyricHighlightTheme { *; }
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken

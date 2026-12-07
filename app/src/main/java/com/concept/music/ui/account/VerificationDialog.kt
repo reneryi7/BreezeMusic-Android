@@ -1,6 +1,9 @@
 package com.concept.music.ui.account
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.*
@@ -21,6 +24,20 @@ import androidx.webkit.WebViewFeature
 import com.concept.music.data.kugou.*
 import com.concept.music.util.SecurityGuards
 import com.google.gson.JsonParser
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    var hops = 0
+    while (current != null && hops < 16) {
+        if (current is Activity) return current
+        val next = (current as? ContextWrapper)?.baseContext ?: break
+        if (next === current) break
+        current = next
+        hops++
+    }
+    return null
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -29,8 +46,19 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
     val hostView = LocalView.current
     val callback by rememberUpdatedState(onAnswer)
     var error by remember(request.id) { mutableStateOf<String?>(null) }
-    val webView = remember(request.id) {
-        WebView(context).apply {
+    var renderCrashed by remember(request.id) { mutableStateOf(false) }
+    val answered = remember(request.id) { AtomicBoolean(false) }
+    val disposed = remember(request.id) { AtomicBoolean(false) }
+    val deliverAnswerOnce: (VerificationAnswer?) -> Unit = remember(request.id) {
+        { answer ->
+            if (answered.compareAndSet(false, true)) {
+                callback(answer)
+            }
+        }
+    }
+    val webView: WebView? = remember(request.id) {
+        runCatching {
+            WebView(context).apply {
             filterTouchesWhenObscured = true
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -110,16 +138,23 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
-                    if (request.isForMainFrame) error = "验证页面加载失败，请取消后重试"
+                    if (!disposed.get() && request.isForMainFrame) error = "验证页面加载失败，请取消后重试"
                 }
 
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, failure: android.net.http.SslError) {
                     handler.cancel()
+                    if (!disposed.get()) {
+                        error = "安全证书校验失败，请检查网络环境后重试"
+                    }
                 }
 
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                    error = "安全验证渲染进程已重置，请取消后重试"
+                    if (!disposed.get()) {
+                        renderCrashed = true
+                        error = "安全验证渲染进程已重置，请取消后重试"
+                    }
                     runCatching {
+                        view?.webViewClient = WebViewClient()
                         (view?.parent as? ViewGroup)?.removeView(view)
                         view?.destroy()
                     }
@@ -128,6 +163,7 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebViewCompat.addWebMessageListener(this, "VerificationBridge", setOf("https://appassets.androidplatform.net")) { _, message, sourceOrigin, mainFrame, _ ->
+                    if (disposed.get()) return@addWebMessageListener
                     if (mainFrame && sourceOrigin.toString() == "https://appassets.androidplatform.net") {
                         val data = message.data.orEmpty()
                         if (data.length <= 16_384) runCatching {
@@ -137,7 +173,7 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
                                 val code = obj.get("code")?.asString.orEmpty()
                                 val sid = obj.get("sid")?.asString.orEmpty()
                                 val edt = obj.get("edt")?.asString.orEmpty()
-                                if (code.isNotBlank() && sid.isNotBlank() && edt.isNotBlank()) callback(VerificationAnswer(code, sid, edt))
+                                if (code.isNotBlank() && sid.isNotBlank() && edt.isNotBlank()) deliverAnswerOnce(VerificationAnswer(code, sid, edt))
                             }
                         }.onFailure { error = "验证结果无效，请重试" }
                     }
@@ -152,26 +188,37 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
                 }
             } else error = "请更新 Android System WebView 后再进行安全验证"
         }
+        }.onFailure {
+            error = "当前设备暂未安装或正在更新 Android System WebView，请稍后重试"
+        }.getOrNull()
     }
-    DisposableEffect(webView, hostView) {
-        val activityWindow = (context as? android.app.Activity)?.window
+    DisposableEffect(context, hostView) {
+        val activityWindow = context.findActivity()?.window
         SecurityGuards.acquireSensitiveWindowProtection(activityWindow, hostView)
         onDispose {
             SecurityGuards.releaseSensitiveWindowProtection(activityWindow, hostView)
-            runCatching {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                    WebViewCompat.removeWebMessageListener(webView, "VerificationBridge")
+        }
+    }
+    DisposableEffect(request.id, webView) {
+        onDispose {
+            disposed.set(true)
+            if (webView != null) {
+                runCatching {
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                        WebViewCompat.removeWebMessageListener(webView, "VerificationBridge")
+                    }
+                    webView.webViewClient = WebViewClient()
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView.stopLoading()
+                    webView.clearHistory()
+                    webView.clearCache(true)
+                    webView.destroy()
                 }
-                (webView.parent as? ViewGroup)?.removeView(webView)
-                webView.stopLoading()
-                webView.clearHistory()
-                webView.clearCache(true)
-                webView.destroy()
             }
         }
     }
     Dialog(
-        onDismissRequest = { callback(null) },
+        onDismissRequest = { deliverAnswerOnce(null) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         val dialogView = LocalView.current
@@ -193,13 +240,17 @@ fun VerificationDialog(request: VerificationRequest, onAnswer: (VerificationAnsw
                 Text("酷狗安全验证", style = MaterialTheme.typography.titleLarge)
                 Text(request.message, Modifier.padding(vertical = 8.dp))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                AndroidView(
-                    factory = { webView },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 320.dp, max = 460.dp)
-                )
-                TextButton(onClick = { callback(null) }) { Text("取消验证") }
+                if (webView != null && !renderCrashed) {
+                    key(request.id) {
+                        AndroidView(
+                            factory = { webView },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 320.dp, max = 460.dp)
+                        )
+                    }
+                }
+                TextButton(onClick = { deliverAnswerOnce(null) }) { Text("取消验证") }
             }
         }
     }

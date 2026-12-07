@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,7 +81,9 @@ fun AddToPlaylistDialog(
         zIndex = 92f
     ) {
         val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+        val configuration = LocalConfiguration.current
         val maxDialogWidth = if (adaptiveInfo.isLargeScreenDevice) 328.dp else 368.dp
+        val maxDialogHeight = (configuration.screenHeightDp.dp * 0.86f).coerceAtLeast(240.dp)
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = conceptSheetContainerColor(),
@@ -88,10 +91,13 @@ fun AddToPlaylistDialog(
             shadowElevation = 24.dp,
             // 关键：widthIn(max = ...) 必须置于 fillMaxWidth(...) 之前，否则 fillMaxWidth 会先把 minWidth 撑满父容器导致 widthIn 失效！
             modifier = modifier
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
                 .widthIn(max = maxDialogWidth)
                 .fillMaxWidth(0.88f)
                 .wrapContentHeight()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -264,6 +270,7 @@ fun AddToPlaylistDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = if (adaptiveInfo.isLargeScreenDevice) 220.dp else 260.dp)
                     ) {
                         itemsIndexed(customPlaylists, key = { idx, pl -> "add_pl_${pl.id}_${pl.listId}_$idx" }) { _, pl ->

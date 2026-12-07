@@ -5,6 +5,7 @@ import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.Song
+import com.concept.music.util.AtomicFilePersistence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,7 +29,17 @@ data class LocalListenEvent(
     val playedMs: Long = 0L,
     val deviceId: String = "local_android",
     val syncSource: String = "local"
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalListenEvent = LocalListenEvent(
+        eventId = ((eventId as Any?) as? String) ?: UUID.randomUUID().toString(),
+        songKey = ((songKey as Any?) as? String) ?: "",
+        timestampMs = timestampMs,
+        playedMs = playedMs,
+        deviceId = ((deviceId as Any?) as? String) ?: "local_android",
+        syncSource = ((syncSource as Any?) as? String) ?: "local"
+    )
+}
 
 /**
  * 单首曲目的历史累计统计与最新元数据快照
@@ -39,7 +50,16 @@ data class LocalListenTrackRecord(
     val totalPlayCount: Int = 0,
     val totalPlayedMs: Long = 0L,
     val lastPlayedAtMs: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalListenTrackRecord = LocalListenTrackRecord(
+        songKey = ((songKey as Any?) as? String) ?: "",
+        song = ((song as Any?) as? Song)?.sanitizeFromJson() ?: Song(id = "", title = "", artist = ""),
+        totalPlayCount = totalPlayCount.coerceAtLeast(0),
+        totalPlayedMs = totalPlayedMs.coerceAtLeast(0L),
+        lastPlayedAtMs = lastPlayedAtMs.coerceAtLeast(0L)
+    )
+}
 
 /**
  * 账号级微风本地听歌统计存储结构
@@ -49,7 +69,34 @@ data class LocalListenStatsStore(
     val deviceId: String = "local_android",
     val tracks: MutableMap<String, LocalListenTrackRecord> = LinkedHashMap(),
     val events: MutableList<LocalListenEvent> = ArrayList()
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalListenStatsStore {
+        val safeTracks = LinkedHashMap<String, LocalListenTrackRecord>()
+        val rawTracks = (tracks as Any?) as? Map<*, *>
+        rawTracks?.forEach { (k, v) ->
+            val key = k as? String
+            val rec = v as? LocalListenTrackRecord
+            if (!key.isNullOrBlank() && rec != null) {
+                val cleaned = rec.sanitizeFromJson()
+                safeTracks[key] = cleaned.copy(songKey = cleaned.songKey.ifBlank { key })
+            }
+        }
+        val rawEvents = (events as Any?) as? Iterable<*>
+        val safeEvents = ArrayList<LocalListenEvent>()
+        rawEvents?.forEach { item ->
+            if (item is LocalListenEvent) {
+                safeEvents.add(item.sanitizeFromJson())
+            }
+        }
+        return LocalListenStatsStore(
+            version = version.coerceAtLeast(1),
+            deviceId = (((deviceId as Any?) as? String) ?: "local_android").ifBlank { "local_android" },
+            tracks = safeTracks,
+            events = safeEvents
+        )
+    }
+}
 
 /**
  * 按周期（0=近一周 / 1=近一月 / 2=总排行）聚合后的听歌排行快照
@@ -81,6 +128,7 @@ open class LocalListenStatsRepository(
         private const val DAY_MS = 86_400_000L
         private const val EVENT_RETENTION_MS = 35L * DAY_MS
         private const val MAX_RETAINED_EVENTS = 12_000
+        internal const val MAX_RETAINED_TRACKS = 10_000
 
         // v1.4.1 旧版 CSCC 60s 切段重复事件特征阈值（用于 v1 -> v2 一次性无损去重迁移）
         private const val V1_DUP_EVENT_MIN_PLAYED_MS = 14_000L
@@ -111,9 +159,102 @@ open class LocalListenStatsRepository(
         }
     }
 
+    private class TrackLookupIndex {
+        private val byId = HashMap<String, String>()
+        private val byAudioId = HashMap<Long, String>()
+        private val byAlbumAudioId = HashMap<Long, String>()
+        private val byHash32 = HashMap<String, String>()
+        private val byTitleArtist = HashMap<String, MutableList<Pair<String, String>>>()
+
+        private fun normalizeHash32(raw: String): String? {
+            if (raw.length < 32) return null
+            val t = raw.trim()
+            return if (t.length == 32) t.lowercase(Locale.ROOT) else null
+        }
+
+        fun register(trackKey: String, song: Song) {
+            if (song.id.isNotBlank()) {
+                byId.putIfAbsent(song.id.trim().lowercase(Locale.ROOT), trackKey)
+            }
+            if (song.audioId > 0L) {
+                byAudioId.putIfAbsent(song.audioId, trackKey)
+            }
+            if (song.albumAudioId > 0L) {
+                byAlbumAudioId.putIfAbsent(song.albumAudioId, trackKey)
+            }
+            normalizeHash32(song.hash)?.let { byHash32.putIfAbsent(it, trackKey) }
+            normalizeHash32(song.hash128)?.let { byHash32.putIfAbsent(it, trackKey) }
+            normalizeHash32(song.hash320)?.let { byHash32.putIfAbsent(it, trackKey) }
+            normalizeHash32(song.hashFlac)?.let { byHash32.putIfAbsent(it, trackKey) }
+            normalizeHash32(song.hashHiRes)?.let { byHash32.putIfAbsent(it, trackKey) }
+
+            val normTitle = song.title.trim().lowercase(Locale.ROOT)
+            val normArtist = song.artist.trim().lowercase(Locale.ROOT)
+            if (normTitle.isNotEmpty() && normArtist.isNotEmpty()) {
+                val normAlbum = song.album.trim().lowercase(Locale.ROOT)
+                val bucket = byTitleArtist.getOrPut("$normTitle\u0000$normArtist") { ArrayList(2) }
+                if (bucket.none { it.second == trackKey && it.first == normAlbum }) {
+                    bucket.add(normAlbum to trackKey)
+                }
+            }
+        }
+
+        fun findMatchingTrackKey(song: Song, tracks: Map<String, LocalListenTrackRecord>): String? {
+            if (song.id.isNotBlank()) {
+                val hit = byId[song.id.trim().lowercase(Locale.ROOT)]
+                if (hit != null && tracks.containsKey(hit)) return hit
+            }
+            if (song.audioId > 0L) {
+                val hit = byAudioId[song.audioId]
+                if (hit != null && tracks.containsKey(hit)) return hit
+            }
+            if (song.albumAudioId > 0L) {
+                val hit = byAlbumAudioId[song.albumAudioId]
+                if (hit != null && tracks.containsKey(hit)) return hit
+            }
+            fun hitHash(raw: String): String? {
+                val h = normalizeHash32(raw) ?: return null
+                val candidate = byHash32[h] ?: return null
+                return candidate.takeIf { tracks.containsKey(it) }
+            }
+            hitHash(song.hash)?.let { return it }
+            hitHash(song.hash128)?.let { return it }
+            hitHash(song.hash320)?.let { return it }
+            hitHash(song.hashFlac)?.let { return it }
+            hitHash(song.hashHiRes)?.let { return it }
+
+            val normTitle = song.title.trim().lowercase(Locale.ROOT)
+            val normArtist = song.artist.trim().lowercase(Locale.ROOT)
+            if (normTitle.isNotEmpty() && normArtist.isNotEmpty()) {
+                val bucket = byTitleArtist["$normTitle\u0000$normArtist"]
+                if (bucket != null) {
+                    val normAlbum = song.album.trim().lowercase(Locale.ROOT)
+                    for ((existAlbum, trackKey) in bucket) {
+                        if (!tracks.containsKey(trackKey)) continue
+                        if (normAlbum.isEmpty() || existAlbum.isEmpty() || existAlbum == normAlbum) {
+                            return trackKey
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        companion object {
+            fun fromTracks(tracks: Map<String, LocalListenTrackRecord>): TrackLookupIndex {
+                val idx = TrackLookupIndex()
+                tracks.forEach { (trackKey, rec) ->
+                    idx.register(trackKey, rec.song)
+                }
+                return idx
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val memoryStores = ConcurrentHashMap<String, LocalListenStatsStore>()
+    private val memoryTrackIndexes = ConcurrentHashMap<String, TrackLookupIndex>()
 
     private val _statsVersion = MutableStateFlow(0L)
     val statsVersion: StateFlow<Long> = _statsVersion.asStateFlow()
@@ -151,26 +292,26 @@ open class LocalListenStatsRepository(
         val key = userStoreKey(userId)
         memoryStores[key]?.let { return it }
         var needsPersistAfterMigration = false
-        val loaded = runCatching {
-            val file = storeFileFor(key)
-            if (file != null && file.exists()) {
+        val file = storeFileFor(key)
+        val loaded = if (file != null && file.exists()) {
+            try {
                 val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
                     KugouSigner.gson.fromJson(reader, LocalListenStatsStore::class.java)
-                }
-                if (parsed != null) {
+                }?.sanitizeFromJson()
+                if (parsed == null) {
+                    AtomicFilePersistence.backupCorruptFileIfNeeded(file)
+                    LocalListenStatsStore()
+                } else {
                     val safeTracks = LinkedHashMap<String, LocalListenTrackRecord>()
-                    @Suppress("USELESS_ELVIS")
-                    (parsed.tracks ?: emptyMap()).forEach { (k, rec) ->
-                        if (k.isNotBlank() && rec != null) {
+                    parsed.tracks.forEach { (k, rec) ->
+                        if (k.isNotBlank()) {
                             safeTracks[k] = rec.copy(
                                 songKey = rec.songKey.ifBlank { k },
                                 song = rec.song.sanitizeFromJson()
                             )
                         }
                     }
-                    @Suppress("USELESS_ELVIS")
-                    val safeEvents = (parsed.events ?: emptyList())
-                        .filterNotNull()
+                    val safeEvents = parsed.events
                         .filter { it.songKey.isNotBlank() && it.timestampMs > 0L }
                         .toMutableList()
                     val baseStore = LocalListenStatsStore(
@@ -185,16 +326,56 @@ open class LocalListenStatsRepository(
                     } else {
                         baseStore
                     }
-                } else LocalListenStatsStore()
-            } else {
+                }
+            } catch (_: Throwable) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(file)
                 LocalListenStatsStore()
             }
-        }.getOrDefault(LocalListenStatsStore())
+        } else {
+            LocalListenStatsStore()
+        }
+        val pruned = pruneTracksLocked(key, loaded, protectedKey = null)
         memoryStores[key] = loaded
-        if (needsPersistAfterMigration) {
+        if (!pruned) {
+            memoryTrackIndexes[key] = TrackLookupIndex.fromTracks(loaded.tracks)
+        }
+        if (needsPersistAfterMigration || pruned) {
             persistStoreSnapshotAsync(key, snapshotStore(loaded))
         }
         return loaded
+    }
+
+    /**
+     * 限制单账号曲目表容量上限（最多保留 MAX_RETAINED_TRACKS = 10_000 轨），
+     * 按「受保护当前轨 > 最高频 > 最近播放 > 总时长」择优保留并重建内存哈希索引。
+     */
+    private fun pruneTracksLocked(
+        key: String,
+        store: LocalListenStatsStore,
+        protectedKey: String?
+    ): Boolean {
+        if (store.tracks.size <= MAX_RETAINED_TRACKS) return false
+        val keptKeys = store.tracks.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, LocalListenTrackRecord>> { it.key == protectedKey }
+                    .thenByDescending { it.value.totalPlayCount }
+                    .thenByDescending { it.value.lastPlayedAtMs }
+                    .thenByDescending { it.value.totalPlayedMs }
+            )
+            .take(MAX_RETAINED_TRACKS)
+            .map { it.key }
+            .toHashSet()
+        val iter = store.tracks.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().key !in keptKeys) {
+                iter.remove()
+            }
+        }
+        if (store.events.isNotEmpty()) {
+            store.events.removeAll { !store.tracks.containsKey(it.songKey) }
+        }
+        memoryTrackIndexes[key] = TrackLookupIndex.fromTracks(store.tracks)
+        return true
     }
 
     /**
@@ -322,15 +503,8 @@ open class LocalListenStatsRepository(
         ioScope.launch {
             runCatching {
                 val target = storeFileFor(key) ?: return@launch
-                val tmp = File(target.parentFile, "${target.name}.tmp")
-                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                AtomicFilePersistence.writeJsonAtomically(target) { writer ->
                     KugouSigner.gson.toJson(snapshot, writer)
-                }
-                if (!tmp.renameTo(target)) {
-                    target.bufferedWriter(Charsets.UTF_8).use { writer ->
-                        KugouSigner.gson.toJson(snapshot, writer)
-                    }
-                    runCatching { tmp.delete() }
                 }
             }
         }
@@ -355,11 +529,12 @@ open class LocalListenStatsRepository(
         val safePlayedMs = playedMs.coerceAtLeast(1_000L)
         val sanitizedSong = song.sanitizeFromJson()
 
-        // 优先匹配同一首歌的已有 key（跨音质档位/不同歌单来源合并计次）
+        // 优先经由 O(1) 规范化曲目内存索引匹配同一首歌的已有 key（跨音质档位/不同歌单来源合并计次），消除锁内线性扫描
+        val index = memoryTrackIndexes.getOrPut(key) { TrackLookupIndex.fromTracks(store.tracks) }
         val directKey = normalizeSongKey(sanitizedSong)
         val effectiveKey = when {
             store.tracks.containsKey(directKey) -> directKey
-            else -> store.tracks.entries.firstOrNull { isSameMusicTrack(it.value.song, sanitizedSong) }?.key ?: directKey
+            else -> index.findMatchingTrackKey(sanitizedSong, store.tracks) ?: directKey
         }
 
         val prev = store.tracks[effectiveKey]
@@ -371,6 +546,7 @@ open class LocalListenStatsRepository(
             totalPlayedMs = (prev?.totalPlayedMs ?: 0L) + safePlayedMs,
             lastPlayedAtMs = maxOf(prev?.lastPlayedAtMs ?: 0L, nowMs)
         )
+        index.register(effectiveKey, mergedSong)
 
         val eventId = UUID.randomUUID().toString()
         store.events.add(
@@ -384,7 +560,7 @@ open class LocalListenStatsRepository(
             )
         )
 
-        // 裁剪超过 35 天明细事件，避免无限膨胀（总榜由 tracks 永久保留）
+        // 裁剪超过 35 天明细事件，避免无限膨胀；同时强制约束 tracks 容量上限防长期 OOM
         val cutoff = nowMs - EVENT_RETENTION_MS
         if (store.events.size > 64) {
             store.events.removeAll { it.timestampMs < cutoff }
@@ -392,6 +568,9 @@ open class LocalListenStatsRepository(
         if (store.events.size > MAX_RETAINED_EVENTS) {
             val dropCount = store.events.size - MAX_RETAINED_EVENTS
             store.events.subList(0, dropCount).clear()
+        }
+        if (store.tracks.size > MAX_RETAINED_TRACKS) {
+            pruneTracksLocked(key, store, protectedKey = effectiveKey)
         }
 
         persistStoreSnapshotAsync(key, snapshotStore(store))
@@ -537,6 +716,7 @@ open class LocalListenStatsRepository(
         val key = userStoreKey(userId)
         val empty = LocalListenStatsStore()
         memoryStores[key] = empty
+        memoryTrackIndexes[key] = TrackLookupIndex()
         persistStoreSnapshotAsync(key, empty)
         _statsVersion.value = _statsVersion.value + 1L
     }

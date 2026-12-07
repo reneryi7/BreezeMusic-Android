@@ -48,14 +48,15 @@ private data class CarSettingsBluetoothCandidate(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsCarInterconnectSection(
-    onSyncLyricOffset: () -> Unit = {}
+    onSyncLyricOffset: () -> Unit = {},
+    onOpenPermissions: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val carState by CarSessionManager.state.collectAsState()
     val permissionState by AppPermissionManager.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(permissionState.bluetoothCarEnabled) {
         withContext(Dispatchers.IO) {
             runCatching { CarSessionManager.init(context) }
             if (permissionState.bluetoothCarEnabled && AppPermissionManager.hasBluetoothConnectSystemPermission(context)) {
@@ -80,6 +81,93 @@ internal fun SettingsCarInterconnectSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 0. 权限关闭醒目提示横幅（当「车载蓝牙互联」在权限管理中被关闭时展示并提供一键开启与跳转）
+        AnimatedVisibility(
+            visible = !permissionState.bluetoothCarEnabled,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ConceptAmberAccent.copy(alpha = 0.14f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(ConceptAmberAccent.copy(alpha = 0.20f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = ConceptAmberAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "车载蓝牙互联权限已关闭",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.5.sp
+                                ),
+                                color = ConceptAmberAccent
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "您已在「权限管理」关闭车载互联与蓝牙识别权限，自动识别车机、扫描已配对蓝牙设备与座舱声场自动联动已暂停。",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.8.sp,
+                                lineHeight = 16.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ConceptTonalActionButton(
+                            text = "立即开启权限",
+                            icon = Icons.Rounded.VerifiedUser,
+                            accentColor = ConceptMintAccent,
+                            onClick = {
+                                AppPermissionManager.setPermissionEnabled(
+                                    context,
+                                    AppPermissionType.BLUETOOTH_CAR_INTERCONNECT,
+                                    true
+                                )
+                                onSyncLyricOffset()
+                                Toast.makeText(context, "已开启「车载互联与蓝牙识别」权限", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                        if (onOpenPermissions != null) {
+                            ConceptTonalActionButton(
+                                text = "前往权限管理",
+                                icon = Icons.Rounded.Settings,
+                                accentColor = ConceptAmberAccent,
+                                onClick = onOpenPermissions
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. 车载互联状态总览与自动感知总控
         SettingsSectionCard(
             title = "车载互联状态与总控",

@@ -14,16 +14,42 @@ import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import com.concept.music.ui.viewmodel.MusicPlayerViewModel
 import com.concept.music.ui.viewmodel.SearchViewModel
+import java.util.concurrent.atomic.AtomicLong
+
+internal data class IncomingSharedTextEvent(
+    val text: String,
+    val eventId: Long = System.nanoTime()
+)
+
+/**
+ * 车机语音点歌事件载体（保留 `first` / `second` 字段名与 `Pair<String, Bundle?>` 100% 源码兼容，
+ * 同时通过单调递增 `eventId` 杜绝相同语音词二次触发被 `StateFlow` 吞掉）。
+ */
+internal data class IncomingVoiceSearchEvent(
+    val first: String,
+    val second: Bundle?,
+    val eventId: Long = System.nanoTime()
+) {
+    val query: String get() = first
+    val extras: Bundle? get() = second
+}
 
 class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_OPEN_AUDIO_RECOGNIZE = "com.concept.music.action.AUDIO_RECOGNIZE"
-        internal val incomingSharedTextFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        private val intentEventIdSeq = AtomicLong(0L)
+
+        internal fun nextIntentEventId(): Long {
+            val now = System.nanoTime()
+            return intentEventIdSeq.updateAndGet { prev -> if (now > prev) now else prev + 1L }
+        }
+
+        internal val incomingSharedTextFlow = kotlinx.coroutines.flow.MutableStateFlow<IncomingSharedTextEvent?>(null)
         internal val openNowPlayingRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
         internal val openAudioRecognizeRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
-        internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Bundle?>?>(null)
+        internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<IncomingVoiceSearchEvent?>(null)
         private val setRequestedFrameRateMethod: java.lang.reflect.Method? by lazy {
             if (android.os.Build.VERSION.SDK_INT >= 35) {
                 runCatching {
@@ -39,7 +65,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingAudioRecognizeIntent(intent: android.content.Intent?) {
         if (intent == null || BuildConfig.IS_CAR_FLAVOR) return
         if (intent.action == ACTION_OPEN_AUDIO_RECOGNIZE) {
-            openAudioRecognizeRequestFlow.value = System.nanoTime()
+            openAudioRecognizeRequestFlow.value = nextIntentEventId()
             runCatching { intent.action = android.content.Intent.ACTION_MAIN }
         }
     }
@@ -47,9 +73,23 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingVoiceSearchIntent(intent: android.content.Intent?) {
         if (intent == null) return
         if (intent.action != android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
-        val rawQuery = intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty().trim()
-        val extrasCopy = intent.extras?.let { Bundle(it) }
-        incomingVoiceSearchFlow.value = rawQuery to extrasCopy
+        val rawQuery = runCatching {
+            intent.getStringExtra(android.app.SearchManager.QUERY)
+        }.getOrNull().orEmpty().trim()
+        val extrasCopy = runCatching { intent.extras?.let { Bundle(it) } }.getOrNull()
+        incomingVoiceSearchFlow.value = IncomingVoiceSearchEvent(
+            first = rawQuery,
+            second = extrasCopy,
+            eventId = nextIntentEventId()
+        )
+        runCatching {
+            intent.action = android.content.Intent.ACTION_MAIN
+            intent.removeExtra(android.app.SearchManager.QUERY)
+            intent.removeExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS)
+            intent.removeExtra(android.provider.MediaStore.EXTRA_MEDIA_TITLE)
+            intent.removeExtra(android.provider.MediaStore.EXTRA_MEDIA_ARTIST)
+            intent.removeExtra(android.provider.MediaStore.EXTRA_MEDIA_ALBUM)
+        }
     }
 
     private fun handleIncomingWidgetIntent(intent: android.content.Intent?) {
@@ -58,7 +98,7 @@ class MainActivity : ComponentActivity() {
             intent.getBooleanExtra(com.concept.music.service.ConceptMusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING, false)
         }.getOrDefault(false)
         if (wantsNowPlaying && com.concept.music.util.SecurityGuards.verifyInternalIntent(this, intent)) {
-            openNowPlayingRequestFlow.value = System.nanoTime()
+            openNowPlayingRequestFlow.value = nextIntentEventId()
             runCatching {
                 intent.removeExtra(com.concept.music.service.ConceptMusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING)
             }
@@ -72,7 +112,7 @@ class MainActivity : ComponentActivity() {
             val sizeName = runCatching {
                 intent.getStringExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_WIDGET_STUDIO_SIZE_CLASS)
             }.getOrNull()
-            openWidgetStudioRequestFlow.value = System.nanoTime() to sizeName
+            openWidgetStudioRequestFlow.value = nextIntentEventId() to sizeName
             runCatching {
                 intent.removeExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_OPEN_WIDGET_STUDIO)
                 intent.removeExtra(com.concept.music.widget.BreezeWidgetActions.EXTRA_WIDGET_STUDIO_SIZE_CLASS)
@@ -82,8 +122,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingShareIntent(intent: android.content.Intent?) {
         if (intent == null) return
+        val action = intent.action
+        if (action != android.content.Intent.ACTION_SEND && action != android.content.Intent.ACTION_VIEW) return
         val textCandidate = runCatching {
-            when (intent.action) {
+            when (action) {
                 android.content.Intent.ACTION_SEND -> intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
                 android.content.Intent.ACTION_VIEW -> intent.dataString
                 else -> null
@@ -94,7 +136,17 @@ class MainActivity : ComponentActivity() {
         if (!textCandidate.isNullOrBlank() &&
             com.concept.music.data.share.KugouShareLinkParser.containsKugouShareSignal(textCandidate)
         ) {
-            incomingSharedTextFlow.value = textCandidate
+            incomingSharedTextFlow.value = IncomingSharedTextEvent(
+                text = textCandidate,
+                eventId = nextIntentEventId()
+            )
+            runCatching {
+                intent.action = android.content.Intent.ACTION_MAIN
+                intent.removeExtra(android.content.Intent.EXTRA_TEXT)
+                if (action == android.content.Intent.ACTION_VIEW) {
+                    intent.data = null
+                }
+            }
         }
     }
 

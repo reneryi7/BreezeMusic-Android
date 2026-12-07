@@ -54,6 +54,7 @@ import coil.compose.AsyncImage
 import com.concept.music.data.kugou.AuthState
 import com.concept.music.data.model.*
 import com.concept.music.data.vip.VipManager
+import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.DownloadShortcutBadgeState
 import com.concept.music.service.FocusPodManager
 import com.concept.music.service.MusicDownloadManager
@@ -97,13 +98,15 @@ private fun IsolatedLibraryDownloadShortcut(
     onOpenDownloadQueue: () -> Unit
 ) {
     val downloadBadgeState by MusicDownloadManager.shortcutBadgeState.collectAsState()
+    val permissionState by AppPermissionManager.state.collectAsState()
     LaunchedEffect(downloadBadgeState.activeCount, downloadBadgeState.hasUnseenSessionCompletion) {
         if (downloadBadgeState.activeCount == 0 && downloadBadgeState.hasUnseenSessionCompletion) {
             kotlinx.coroutines.delay(8_000L)
             MusicDownloadManager.markDownloadQueueViewed()
         }
     }
-    val showDownloadShortcut = downloadBadgeState.activeCount > 0 || downloadBadgeState.hasUnseenSessionCompletion
+    val showDownloadShortcut = permissionState.musicDownloadEnabled &&
+        (downloadBadgeState.activeCount > 0 || downloadBadgeState.hasUnseenSessionCompletion)
     AnimatedVisibility(
         visible = showDownloadShortcut,
         enter = fadeIn(tween(220)) +

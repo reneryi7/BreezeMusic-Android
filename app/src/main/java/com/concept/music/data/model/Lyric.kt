@@ -7,7 +7,14 @@ data class LyricWord(
     val startTimeMs: Long,
     val durationMs: Long,
     val text: String
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LyricWord = LyricWord(
+        startTimeMs = startTimeMs,
+        durationMs = durationMs,
+        text = ((text as Any?) as? String) ?: ""
+    )
+}
 
 @Immutable
 data class LyricLine(
@@ -27,6 +34,20 @@ data class LyricLine(
     val effectiveEndTimeMs: Long
         get() = words.lastOrNull()?.let { (it.startTimeMs + it.durationMs).coerceAtLeast(startTimeMs) }
             ?: (startTimeMs + durationMs.coerceAtLeast(0L))
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LyricLine {
+        val rawWords = (words as Any?) as? Iterable<*>
+        val cleanWords = rawWords?.filterIsInstance<LyricWord>()?.map { it.sanitizeFromJson() } ?: emptyList()
+        return LyricLine(
+            startTimeMs = startTimeMs,
+            durationMs = durationMs,
+            text = ((text as Any?) as? String) ?: "",
+            words = cleanWords,
+            translation = (translation as Any?) as? String,
+            phonetic = (phonetic as Any?) as? String
+        )
+    }
 }
 
 enum class LyricInterludeKind {
@@ -332,15 +353,16 @@ data class LyricData(
             }
 
             if (nextLine != null) {
-                val clampedVocalEnd = rawVocalEndMs.coerceIn(line.startTimeMs, nextLine.startTimeMs)
-                val gapMs = nextLine.startTimeMs - clampedVocalEnd
+                val safeNextStart = maxOf(line.startTimeMs, nextLine.startTimeMs)
+                val clampedVocalEnd = rawVocalEndMs.coerceIn(line.startTimeMs, safeNextStart)
+                val gapMs = safeNextStart - clampedVocalEnd
                 val hasBreak = clampedVocalEnd > line.startTimeMs && gapMs >= safeMinInterlude
 
                 result.add(
                     LyricTimelineItem.Vocal(
                         lyricLineIndex = i,
                         line = line,
-                        endTimeMs = if (hasBreak) clampedVocalEnd else nextLine.startTimeMs
+                        endTimeMs = if (hasBreak) clampedVocalEnd else safeNextStart
                     )
                 )
 
@@ -350,7 +372,7 @@ data class LyricData(
                             interludeIndex = interludeIdx++,
                             kind = LyricInterludeKind.BREAK,
                             startTimeMs = clampedVocalEnd,
-                            endTimeMs = nextLine.startTimeMs,
+                            endTimeMs = safeNextStart,
                             nextVocalLineIndex = i + 1
                         )
                     )
@@ -390,6 +412,17 @@ data class LyricData(
         }
 
         return LyricTimeline(items = result)
+    }
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LyricData {
+        val rawLines = (lines as Any?) as? Iterable<*>
+        val cleanLines = rawLines?.filterIsInstance<LyricLine>()?.map { it.sanitizeFromJson() } ?: emptyList()
+        return LyricData(
+            lines = cleanLines,
+            rawText = ((rawText as Any?) as? String) ?: "",
+            isKrc = isKrc
+        )
     }
 
     companion object {

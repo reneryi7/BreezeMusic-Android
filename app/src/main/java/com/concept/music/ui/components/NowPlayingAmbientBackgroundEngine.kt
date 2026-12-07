@@ -138,15 +138,8 @@ private fun getOrBakeCoverBlurScrim(
     )
     canvas.drawRect(0f, 0f, w, h, paint)
 
-    val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-        runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }
-            .getOrNull()
-            ?.also { bitmap.recycle() }
-            ?: bitmap
-    } else {
-        bitmap
-    }
-    val img = finalBitmap.asImageBitmap()
+    // 保持 128x256 ARGB_8888 非硬件位图（仅 128KB/张，HWUI 自动缓存纹理且 100% 兼容软件 Canvas 截图/回退绘制，绝不抛 HARDWARE IllegalStateException）
+    val img = bitmap.asImageBitmap()
     synchronized(coverBlurScrimCacheLock) {
         coverBlurScrimCache[key] = img
     }
@@ -585,17 +578,14 @@ private class AmbientShaderPool {
     var deepOledShader: RadialGradient? = null
         private set
 
-    fun ensurePalette(
+    fun computePaletteSignature(
         meshPrimary: Color,
         meshSecondary: Color,
         meshTertiary: Color,
         accentPrimary: Color,
         accentSecondary: Color,
-        accentTertiary: Color,
-        activeStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.FLUID_AURORA
-    ) {
-        // 按需仅为当前激活的背景风格构建 JNI RadialGradient 与贴图，配合 5-bit 色彩量化 + 120ms 最小重建间隔，
-        // 彻底消除切歌变色期间 15 个闲置 JNI 着色器与 5 张 CPU 32x32 位图的重复分配风暴。
+        accentTertiary: Color
+    ): Long {
         val mp = meshPrimary.toArgb() and 0xFFF8F8F8.toInt()
         val ms = meshSecondary.toArgb() and 0xFFF8F8F8.toInt()
         val mt = meshTertiary.toArgb() and 0xFFF8F8F8.toInt()
@@ -603,18 +593,41 @@ private class AmbientShaderPool {
         val asec = accentSecondary.toArgb() and 0xFFF8F8F8.toInt()
         val at = accentTertiary.toArgb() and 0xFFF8F8F8.toInt()
 
-        val sig = (mp.toLong() * 31L + ms.toLong()) * 31L +
+        return (mp.toLong() * 31L + ms.toLong()) * 31L +
             (mt.toLong() * 31L + ap.toLong()) * 17L +
             (asec.toLong() * 31L + at.toLong())
+    }
 
-        val isReadyForStyle = when (activeStyle) {
-            PlayerBackgroundStyle.FLUID_AURORA -> orbShaders.size == 5 && cachedOrbSig == sig
-            PlayerBackgroundStyle.STARLIGHT_NEBULA -> nebulaShaders.size == 3 && starHaloBitmaps.size == 5 && cachedNebulaSig == sig
-            PlayerBackgroundStyle.RHYTHM_HALO -> rhythmHaloShader != null && cachedRhythmSig == sig
-            PlayerBackgroundStyle.DEEP_OLED -> deepOledShader != null && cachedOledSig == sig
-            PlayerBackgroundStyle.COVER_BLUR -> true
-        }
-        if (isReadyForStyle) return
+    fun isPaletteStaleForStyle(sig: Long, activeStyle: PlayerBackgroundStyle): Boolean = when (activeStyle) {
+        PlayerBackgroundStyle.FLUID_AURORA -> orbShaders.size != 5 || cachedOrbSig != sig
+        PlayerBackgroundStyle.STARLIGHT_NEBULA -> nebulaShaders.size != 3 || starHaloBitmaps.size != 5 || cachedNebulaSig != sig
+        PlayerBackgroundStyle.RHYTHM_HALO -> rhythmHaloShader == null || cachedRhythmSig != sig
+        PlayerBackgroundStyle.DEEP_OLED -> deepOledShader == null || cachedOledSig != sig
+        PlayerBackgroundStyle.COVER_BLUR -> false
+    }
+
+    fun ensurePalette(
+        meshPrimary: Color,
+        meshSecondary: Color,
+        meshTertiary: Color,
+        accentPrimary: Color,
+        accentSecondary: Color,
+        accentTertiary: Color,
+        activeStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.FLUID_AURORA,
+        forceRebuild: Boolean = false
+    ) {
+        // 按需仅为当前激活的背景风格构建 JNI RadialGradient 与贴图，配合 5-bit 色彩量化 + 120ms 最小重建间隔，
+        // 彻底消除切歌变色期间 15 个闲置 JNI 着色器与 5 张 CPU 32x32 位图的重复分配风暴。
+        val sig = computePaletteSignature(
+            meshPrimary = meshPrimary,
+            meshSecondary = meshSecondary,
+            meshTertiary = meshTertiary,
+            accentPrimary = accentPrimary,
+            accentSecondary = accentSecondary,
+            accentTertiary = accentTertiary
+        )
+
+        if (!isPaletteStaleForStyle(sig, activeStyle)) return
 
         val hasAnyCacheForStyle = when (activeStyle) {
             PlayerBackgroundStyle.FLUID_AURORA -> orbShaders.size == 5
@@ -624,7 +637,7 @@ private class AmbientShaderPool {
             PlayerBackgroundStyle.COVER_BLUR -> true
         }
         val nowNanos = System.nanoTime()
-        if (hasAnyCacheForStyle && (nowNanos - lastRebuildNanos) < 120_000_000L) {
+        if (!forceRebuild && hasAnyCacheForStyle && (nowNanos - lastRebuildNanos) < 120_000_000L) {
             return
         }
         lastRebuildNanos = nowNanos
@@ -667,16 +680,12 @@ private class AmbientShaderPool {
                 )
                 val warmStar = Color(0xFFFFF4D6)
                 val starColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmStar, Color.White)
-                val oldBitmaps = starHaloBitmaps
                 val spriteSize = 32
                 val spriteCenter = spriteSize * 0.5f
                 val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                starHaloBitmaps = Array(5) { idx ->
-                    val bmp = if (idx < oldBitmaps.size && !oldBitmaps[idx].isRecycled) {
-                        oldBitmaps[idx].also { it.eraseColor(0) }
-                    } else {
-                        Bitmap.createBitmap(spriteSize, spriteSize, Bitmap.Config.ARGB_8888)
-                    }
+                // 双缓冲离屏新建后原子替换引用，绝不在 UI 线程对已提交给 HWUI RenderThread 的旧位图原地 eraseColor(0)
+                val nextBitmaps = Array(5) { idx ->
+                    val bmp = Bitmap.createBitmap(spriteSize, spriteSize, Bitmap.Config.ARGB_8888)
                     val c = android.graphics.Canvas(bmp)
                     spritePaint.shader = RadialGradient(
                         spriteCenter,
@@ -689,9 +698,9 @@ private class AmbientShaderPool {
                     c.drawCircle(spriteCenter, spriteCenter, spriteCenter, spritePaint)
                     bmp
                 }
-                for (i in 0 until 5) {
-                    starCoreColors[i] = starColors[i].toArgb()
-                }
+                val nextCoreColors = IntArray(5) { i -> starColors[i].toArgb() }
+                starHaloBitmaps = nextBitmaps
+                starCoreColors = nextCoreColors
             }
             PlayerBackgroundStyle.RHYTHM_HALO -> {
                 cachedRhythmSig = sig
@@ -770,6 +779,23 @@ internal fun NowPlayingSelectableBackground(
 
     // 仅在 Canvas Draw-Phase 读取的帧版本号，确保 120 FPS 渲染期间 0 次 Recomposition
     var frameRevision by remember { mutableLongStateOf(0L) }
+    // 颜色渐变停稳后补绘一次最终帧（防止暂停态、减弱动效或 DEEP_OLED 模式凝固在 120ms 节流前的混浊中间色）
+    val paletteSettleRevisionState = remember { mutableLongStateOf(0L) }
+    val targetPaletteSig = shaderPool.computePaletteSignature(
+        meshPrimary = meshColorPrimary,
+        meshSecondary = meshColorSecondary,
+        meshTertiary = meshColorTertiary,
+        accentPrimary = accentPrimary,
+        accentSecondary = accentSecondary,
+        accentTertiary = accentTertiary
+    )
+    LaunchedEffect(backgroundStyle, targetPaletteSig) {
+        if (backgroundStyle == PlayerBackgroundStyle.COVER_BLUR) return@LaunchedEffect
+        kotlinx.coroutines.delay(140L)
+        if (shaderPool.isPaletteStaleForStyle(targetPaletteSig, backgroundStyle)) {
+            paletteSettleRevisionState.longValue++
+        }
+    }
 
     val latestStyle by rememberUpdatedState(backgroundStyle)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
@@ -806,18 +832,27 @@ internal fun NowPlayingSelectableBackground(
         }
 
         // 全设备默认原生满帧 VSYNC（60Hz/120Hz+），仅在省电模式或显式限帧（targetFps > 0）时主动降频；
-        // 中低端 GPU 通过 orbLimit 精简光斑图层数，在满帧刷新下依然轻松稳守 16.67ms 预算
-        val effectiveLoopFps = if (targetFps > 0) targetFps else 0
+        // 低帧率档（如 24/30fps）先挂起协程休眠一个帧间隔再接入 withFrameNanos，彻底消除 120Hz Choreographer 无效空唤醒
+        val effectiveLoopFps = if (targetFps > 0) targetFps.coerceIn(10, 120) else 0
+        val frameIntervalMs = if (effectiveLoopFps > 0) (1000L / effectiveLoopFps).coerceAtLeast(8L) else 0L
         val minFrameIntervalNanos = if (effectiveLoopFps > 0) {
-            val rawIntervalNanos = 1_000_000_000L / effectiveLoopFps.coerceIn(10, 120)
+            val rawIntervalNanos = 1_000_000_000L / effectiveLoopFps
             (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
         } else {
             0L
         }
         var lastNanos = 0L
         var lastEmittedNanos = 0L
+        var lastEmitSystemNanos = 0L
 
         while (isActive) {
+            if (frameIntervalMs > 0L && lastEmitSystemNanos > 0L) {
+                val elapsedMs = (System.nanoTime() - lastEmitSystemNanos) / 1_000_000L
+                val sleepMs = frameIntervalMs - elapsedMs - 2L
+                if (sleepMs > 0L) {
+                    kotlinx.coroutines.delay(sleepMs)
+                }
+            }
             var keepRunning = false
             withFrameNanos { nanos ->
                 if (minFrameIntervalNanos > 0L && lastEmittedNanos > 0L && (nanos - lastEmittedNanos) < minFrameIntervalNanos) {
@@ -825,6 +860,7 @@ internal fun NowPlayingSelectableBackground(
                     return@withFrameNanos
                 }
                 lastEmittedNanos = nanos
+                lastEmitSystemNanos = System.nanoTime()
                 val dt = if (lastNanos == 0L) 0.0083f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
                 lastNanos = nanos
 
@@ -928,6 +964,8 @@ internal fun NowPlayingSelectableBackground(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         @Suppress("UNUSED_VARIABLE")
                         val rev = frameRevision
+                        @Suppress("UNUSED_VARIABLE")
+                        val settleRev = paletteSettleRevisionState.longValue
                         val w = size.width
                         val h = size.height
                         if (w <= 2f || h <= 2f) return@Canvas
@@ -989,6 +1027,8 @@ internal fun NowPlayingSelectableBackground(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         @Suppress("UNUSED_VARIABLE")
                         val rev = frameRevision
+                        @Suppress("UNUSED_VARIABLE")
+                        val settleRev = paletteSettleRevisionState.longValue
                         if (size.width <= 2f || size.height <= 2f) return@Canvas
 
                         drawRect(brush = baseBgBrush)
@@ -1062,6 +1102,8 @@ internal fun NowPlayingSelectableBackground(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         @Suppress("UNUSED_VARIABLE")
                         val rev = frameRevision
+                        @Suppress("UNUSED_VARIABLE")
+                        val settleRev = paletteSettleRevisionState.longValue
                         val w = size.width
                         val h = size.height
                         if (w <= 2f || h <= 2f) return@Canvas
@@ -1142,6 +1184,8 @@ internal fun NowPlayingSelectableBackground(
 
                 PlayerBackgroundStyle.DEEP_OLED -> {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        @Suppress("UNUSED_VARIABLE")
+                        val settleRev = paletteSettleRevisionState.longValue
                         drawRect(color = Color(0xFF04060A))
                         val dimFactor = (1.35f - dimAlpha).coerceIn(0.25f, 1.0f)
                         shaderPool.ensurePalette(

@@ -272,9 +272,11 @@ internal class CarLyricForwardingPlayer(
         }
     }
 
-    override fun hasPreviousMediaItem(): Boolean = true
+    override fun hasPreviousMediaItem(): Boolean =
+        runCatching { !currentTimeline.isEmpty }.getOrDefault(false)
 
-    override fun hasNextMediaItem(): Boolean = true
+    override fun hasNextMediaItem(): Boolean =
+        runCatching { !currentTimeline.isEmpty }.getOrDefault(false)
 
     override fun play() {
         if (exoPlayer.mediaItemCount == 0) {
@@ -358,7 +360,7 @@ internal class CarLyricForwardingPlayer(
             lastPushedDisplayTitle = ""
             lastPushedSubtitle = ""
             lastPushElapsedMs = 0L
-            val restoredMeta = super.getMediaMetadata()
+            val restoredMeta = getMediaMetadata()
             val events = Player.Events(
                 FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
             )

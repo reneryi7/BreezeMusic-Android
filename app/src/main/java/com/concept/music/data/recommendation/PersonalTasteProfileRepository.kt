@@ -4,10 +4,13 @@ import android.content.Context
 import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.LocalListenStatsRepository
+import com.concept.music.util.AtomicFilePersistence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +20,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 
 data class ArtistImplicitSignal(
@@ -27,14 +33,33 @@ data class ArtistImplicitSignal(
     val lastQuickSkipMs: Long = 0L,
     val explicitPenalty: Double = 0.0,
     val lastUpdatedMs: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): ArtistImplicitSignal = ArtistImplicitSignal(
+        displayName = ((displayName as Any?) as? String) ?: "",
+        fmCompletedCount = fmCompletedCount.coerceAtLeast(0),
+        fmLikedCount = fmLikedCount.coerceAtLeast(0),
+        fmQuickSkipCount = fmQuickSkipCount.coerceAtLeast(0),
+        lastQuickSkipMs = lastQuickSkipMs,
+        explicitPenalty = if (explicitPenalty.isFinite()) explicitPenalty else 0.0,
+        lastUpdatedMs = lastUpdatedMs
+    )
+}
 
 data class FmPositiveRecord(
     val songKey: String = "",
     val song: Song = Song(id = "", title = "", artist = ""),
     val score: Double = 0.0,
     val timestampMs: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): FmPositiveRecord = FmPositiveRecord(
+        songKey = ((songKey as Any?) as? String) ?: "",
+        song = ((song as Any?) as? Song)?.sanitizeFromJson() ?: Song(id = "", title = "", artist = ""),
+        score = if (score.isFinite()) score else 0.0,
+        timestampMs = timestampMs
+    )
+}
 
 internal data class PersistedTasteProfile(
     val version: Int = 1,
@@ -48,7 +73,67 @@ internal data class PersistedTasteProfile(
     val timeSlotFeatureScores: MutableMap<String, MutableMap<String, Double>> = LinkedHashMap(),
     val timeSlotEventCounts: MutableMap<String, Int> = LinkedHashMap(),
     val recentFmPositives: MutableList<FmPositiveRecord> = ArrayList()
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PersistedTasteProfile {
+        val cleanArtists = LinkedHashMap<String, ArtistImplicitSignal>()
+        ((artistSignals as Any?) as? Map<*, *>)?.forEach { (k, v) ->
+            val key = k as? String
+            val sig = v as? ArtistImplicitSignal
+            if (!key.isNullOrBlank() && sig != null) {
+                cleanArtists[key] = sig.sanitizeFromJson()
+            }
+        }
+        fun cleanIntMutableMap(raw: Any?): MutableMap<String, Int> {
+            val out = LinkedHashMap<String, Int>()
+            (raw as? Map<*, *>)?.forEach { (k, v) ->
+                val key = k as? String ?: return@forEach
+                val num = (v as? Number)?.toInt() ?: return@forEach
+                if (key.isNotBlank()) out[key] = num
+            }
+            return out
+        }
+        val cleanCooldowns = LinkedHashMap<String, Long>()
+        ((songCooldownUntilMs as Any?) as? Map<*, *>)?.forEach { (k, v) ->
+            val key = k as? String ?: return@forEach
+            val ts = (v as? Number)?.toLong() ?: return@forEach
+            if (key.isNotBlank()) cleanCooldowns[key] = ts
+        }
+        val cleanSlotScores = LinkedHashMap<String, MutableMap<String, Double>>()
+        ((timeSlotFeatureScores as Any?) as? Map<*, *>)?.forEach { (k, v) ->
+            val slotKey = k as? String ?: return@forEach
+            val innerRaw = v as? Map<*, *> ?: return@forEach
+            if (slotKey.isBlank()) return@forEach
+            val innerClean = LinkedHashMap<String, Double>()
+            for ((fk, fv) in innerRaw) {
+                val fKey = fk as? String ?: continue
+                val fVal = (fv as? Number)?.toDouble() ?: continue
+                if (fKey.isNotBlank() && fVal.isFinite()) {
+                    innerClean[fKey] = fVal
+                }
+            }
+            cleanSlotScores[slotKey] = innerClean
+        }
+        val cleanPositives = ArrayList<FmPositiveRecord>()
+        ((recentFmPositives as Any?) as? Iterable<*>)?.forEach { item ->
+            if (item is FmPositiveRecord) {
+                cleanPositives.add(item.sanitizeFromJson())
+            }
+        }
+        return PersistedTasteProfile(
+            version = version.coerceAtLeast(1),
+            artistSignals = cleanArtists,
+            probeRejectStreaks = cleanIntMutableMap(probeRejectStreaks as Any?),
+            probeAcceptCounts = cleanIntMutableMap(probeAcceptCounts as Any?),
+            songCooldownUntilMs = cleanCooldowns,
+            fmQuickSkipTotal = fmQuickSkipTotal.coerceAtLeast(0),
+            fmPositiveTotal = fmPositiveTotal.coerceAtLeast(0),
+            timeSlotFeatureScores = cleanSlotScores,
+            timeSlotEventCounts = cleanIntMutableMap(timeSlotEventCounts as Any?),
+            recentFmPositives = cleanPositives
+        )
+    }
+}
 
 /**
  * 供精排与召回消费的瞬时画像快照（融合全站长期统计 + 时间衰减 + FM 隐式交互 + 4 时段分布）
@@ -97,6 +182,8 @@ open class PersonalTasteProfileRepository(
         private const val ARTIST_SKIP_COOLDOWN_MS = 14L * DAY_MS
         private const val MAX_COOLDOWN_ENTRIES = 1_600
         private const val MAX_FM_POSITIVES = 120
+        internal const val MAX_ARTIST_SIGNALS = 500
+        private const val PERSIST_DEBOUNCE_MS = 1_500L
         private val CHINA_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
         private val SAFE_FILE_KEY_REGEX = Regex("[^a-zA-Z0-9_.-]")
         private val ARTIST_SPLIT_DELIMS = arrayOf("、", "/", "&", ",", "，", "feat.", "Feat.", "FT.")
@@ -247,6 +334,10 @@ open class PersonalTasteProfileRepository(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val memoryProfiles = ConcurrentHashMap<String, PersistedTasteProfile>()
+    private val persistLock = Any()
+    private val pendingPersistJobs = HashMap<String, Job>()
+    private val dirtyKeys = HashSet<String>()
+    private val inFlightWrites = AtomicInteger(0)
 
     private val _profileVersion = MutableStateFlow(0L)
     val profileVersion: StateFlow<Long> = _profileVersion.asStateFlow()
@@ -261,46 +352,8 @@ open class PersonalTasteProfileRepository(
         return File(dir, "$safe.json")
     }
 
-    @Synchronized
-    private fun loadProfile(userId: String?): PersistedTasteProfile {
-        val key = userKey(userId)
-        memoryProfiles[key]?.let { return it }
-        val loaded = runCatching {
-            val f = fileFor(key)
-            if (f != null && f.exists()) {
-                val parsed = f.bufferedReader(Charsets.UTF_8).use { reader ->
-                    KugouSigner.gson.fromJson(reader, PersistedTasteProfile::class.java)
-                }
-                if (parsed != null) {
-                    PersistedTasteProfile(
-                        version = parsed.version.coerceAtLeast(1),
-                        artistSignals = LinkedHashMap(parsed.artistSignals ?: emptyMap()),
-                        probeRejectStreaks = LinkedHashMap(parsed.probeRejectStreaks ?: emptyMap()),
-                        probeAcceptCounts = LinkedHashMap(parsed.probeAcceptCounts ?: emptyMap()),
-                        songCooldownUntilMs = LinkedHashMap(parsed.songCooldownUntilMs ?: emptyMap()),
-                        fmQuickSkipTotal = parsed.fmQuickSkipTotal,
-                        fmPositiveTotal = parsed.fmPositiveTotal,
-                        timeSlotFeatureScores = LinkedHashMap<String, MutableMap<String, Double>>().apply {
-                            (parsed.timeSlotFeatureScores ?: emptyMap()).forEach { (k, v) ->
-                                put(k, LinkedHashMap(v ?: emptyMap()))
-                            }
-                        },
-                        timeSlotEventCounts = LinkedHashMap(parsed.timeSlotEventCounts ?: emptyMap()),
-                        recentFmPositives = ArrayList(parsed.recentFmPositives ?: emptyList())
-                    )
-                } else PersistedTasteProfile()
-            } else PersistedTasteProfile()
-        }.getOrDefault(PersistedTasteProfile())
-        memoryProfiles[key] = loaded
-        return loaded
-    }
-
-    private fun persistAsync(userId: String?, profile: PersistedTasteProfile) {
-        val key = userKey(userId)
-        _profileVersion.value = _profileVersion.value + 1L
-        val f = fileFor(key) ?: return
-        // 在锁内仅做 O(N) 浅快照拷贝，将耗时的 Gson 序列化移出 @Synchronized 锁并直接流式落盘
-        val snapshot = PersistedTasteProfile(
+    private fun cloneProfileSnapshot(profile: PersistedTasteProfile): PersistedTasteProfile =
+        PersistedTasteProfile(
             version = profile.version,
             artistSignals = LinkedHashMap(profile.artistSignals),
             probeRejectStreaks = LinkedHashMap(profile.probeRejectStreaks),
@@ -314,19 +367,154 @@ open class PersonalTasteProfileRepository(
             timeSlotEventCounts = LinkedHashMap(profile.timeSlotEventCounts),
             recentFmPositives = ArrayList(profile.recentFmPositives)
         )
-        ioScope.launch {
+
+    @Synchronized
+    private fun loadProfile(userId: String?): PersistedTasteProfile {
+        val key = userKey(userId)
+        memoryProfiles[key]?.let { return it }
+        val f = fileFor(key)
+        val loaded = if (f != null && f.exists()) {
+            try {
+                val parsed = f.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson(reader, PersistedTasteProfile::class.java)
+                }?.sanitizeFromJson()
+                if (parsed == null) {
+                    AtomicFilePersistence.backupCorruptFileIfNeeded(f)
+                    PersistedTasteProfile()
+                } else {
+                    parsed
+                }
+            } catch (_: Throwable) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(f)
+                PersistedTasteProfile()
+            }
+        } else {
+            PersistedTasteProfile()
+        }
+        pruneArtistSignals(loaded, System.currentTimeMillis())
+        memoryProfiles[key] = loaded
+        return loaded
+    }
+
+    @Synchronized
+    private fun takeDirtySnapshotIfNeeded(key: String): PersistedTasteProfile? {
+        val wasDirty = synchronized(persistLock) {
+            dirtyKeys.remove(key)
+        }
+        if (!wasDirty) return null
+        val profile = memoryProfiles[key] ?: return null
+        return cloneProfileSnapshot(profile)
+    }
+
+    private fun flushKeyOnIo(key: String) {
+        val snapshot = takeDirtySnapshotIfNeeded(key) ?: return
+        val f = fileFor(key) ?: return
+        inFlightWrites.incrementAndGet()
+        try {
             runCatching {
-                val tmp = File(f.parentFile, "${f.name}.tmp")
-                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                AtomicFilePersistence.writeJsonAtomically(f) { writer ->
                     KugouSigner.gson.toJson(snapshot, writer)
                 }
-                if (!tmp.renameTo(f)) {
-                    f.bufferedWriter(Charsets.UTF_8).use { writer ->
-                        KugouSigner.gson.toJson(snapshot, writer)
+            }
+        } finally {
+            inFlightWrites.decrementAndGet()
+        }
+    }
+
+    private fun persistAsync(
+        userId: String?,
+        profile: PersistedTasteProfile,
+        immediate: Boolean = false
+    ) {
+        val key = userKey(userId)
+        memoryProfiles[key] = profile
+        _profileVersion.value = _profileVersion.value + 1L
+        if (storeDir == null) return
+        synchronized(persistLock) {
+            dirtyKeys.add(key)
+            pendingPersistJobs.remove(key)?.cancel()
+            lateinit var job: Job
+            job = ioScope.launch {
+                try {
+                    if (!immediate) delay(PERSIST_DEBOUNCE_MS)
+                    flushKeyOnIo(key)
+                } finally {
+                    synchronized(persistLock) {
+                        if (pendingPersistJobs[key] === job) {
+                            pendingPersistJobs.remove(key)
+                        }
                     }
-                    runCatching { tmp.delete() }
                 }
             }
+            pendingPersistJobs[key] = job
+        }
+    }
+
+    /**
+     * 立即落盘防抖队列中所有待写画像（或指定 userId 的画像），
+     * 在非主线程调用时会同步等待串行 IO 写入（含已在途写盘）完成，用于切账号、进程退出前及单测持久化校验兜底。
+     */
+    fun flush(userId: String? = null) {
+        if (storeDir == null) return
+        val keysToFlush: List<String> = synchronized(this) {
+            synchronized(persistLock) {
+                val targets = if (userId != null) {
+                    val k = userKey(userId)
+                    if (k in dirtyKeys || k in pendingPersistJobs) listOf(k) else emptyList()
+                } else {
+                    (dirtyKeys + pendingPersistJobs.keys).toList()
+                }
+                targets.forEach { k ->
+                    pendingPersistJobs.remove(k)?.cancel()
+                }
+                targets.filter { it in dirtyKeys }
+            }
+        }
+        if (keysToFlush.isEmpty() && inFlightWrites.get() <= 0) return
+        val latch = CountDownLatch(1)
+        ioScope.launch {
+            try {
+                for (k in keysToFlush) {
+                    flushKeyOnIo(k)
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        val isMainThread = runCatching {
+            val myLooper = android.os.Looper.myLooper()
+            myLooper != null && myLooper == android.os.Looper.getMainLooper()
+        }.getOrDefault(false)
+        if (!isMainThread) {
+            runCatching { latch.await(5L, TimeUnit.SECONDS) }
+        }
+    }
+
+    private fun computeArtistSignalRetentionWeight(sig: ArtistImplicitSignal, nowMs: Long): Double {
+        val rawStrength = sig.fmLikedCount * 3.0 +
+            sig.fmCompletedCount * 1.5 +
+            sig.explicitPenalty * 2.0 +
+            sig.fmQuickSkipCount * 0.8
+        val refTs = maxOf(sig.lastUpdatedMs, sig.lastQuickSkipMs)
+        val elapsed = if (refTs > 0L) (nowMs - refTs).coerceAtLeast(0L) else 365L * DAY_MS
+        val decay = computeTimeDecayWeight(elapsed)
+        return rawStrength * decay
+    }
+
+    private fun pruneArtistSignals(profile: PersistedTasteProfile, nowMs: Long) {
+        if (profile.artistSignals.size <= MAX_ARTIST_SIGNALS) return
+        val keptKeys = profile.artistSignals.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, ArtistImplicitSignal>> {
+                    computeArtistSignalRetentionWeight(it.value, nowMs)
+                }.thenByDescending { maxOf(it.value.lastUpdatedMs, it.value.lastQuickSkipMs) }
+            )
+            .take(MAX_ARTIST_SIGNALS)
+            .map { it.key }
+            .toHashSet()
+        val iter = profile.artistSignals.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().key !in keptKeys) iter.remove()
         }
     }
 
@@ -418,6 +606,7 @@ open class PersonalTasteProfileRepository(
                 profile.probeRejectStreaks[meta.languageCode] = (curStreak + 1).coerceAtMost(8)
             }
             pruneCooldowns(profile, nowMs)
+            pruneArtistSignals(profile, nowMs)
             val updated = profile.copy(fmQuickSkipTotal = nextSkipTotal)
             memoryProfiles[userKey(userId)] = updated
             persistAsync(userId, updated)
@@ -467,6 +656,7 @@ open class PersonalTasteProfileRepository(
             if (profile.recentFmPositives.size > MAX_FM_POSITIVES) {
                 profile.recentFmPositives.subList(MAX_FM_POSITIVES, profile.recentFmPositives.size).clear()
             }
+            pruneArtistSignals(profile, nowMs)
             val updated = profile.copy(fmPositiveTotal = profile.fmPositiveTotal + 1)
             memoryProfiles[userKey(userId)] = updated
             persistAsync(userId, updated)
@@ -520,6 +710,7 @@ open class PersonalTasteProfileRepository(
             if (profile.recentFmPositives.size > MAX_FM_POSITIVES) {
                 profile.recentFmPositives.subList(MAX_FM_POSITIVES, profile.recentFmPositives.size).clear()
             }
+            pruneArtistSignals(profile, nowMs)
             val updated = if (isFromPersonalFm) {
                 profile.copy(fmPositiveTotal = profile.fmPositiveTotal + 1)
             } else profile
@@ -562,6 +753,7 @@ open class PersonalTasteProfileRepository(
             profile.probeRejectStreaks[meta.languageCode] = (cur + 2).coerceAtMost(8)
         }
         pruneCooldowns(profile, nowMs)
+        pruneArtistSignals(profile, nowMs)
         persistAsync(userId, profile)
     }
 
@@ -582,6 +774,7 @@ open class PersonalTasteProfileRepository(
             profile.songCooldownUntilMs[key] = maxOf(profile.songCooldownUntilMs[key] ?: 0L, expireAt)
         }
         pruneCooldowns(profile, nowMs)
+        pruneArtistSignals(profile, nowMs)
         persistAsync(userId, profile)
     }
 
@@ -609,7 +802,7 @@ open class PersonalTasteProfileRepository(
             fmQuickSkipTotal = 0
         )
         memoryProfiles[userKey(userId)] = reset
-        persistAsync(userId, reset)
+        persistAsync(userId, reset, immediate = true)
     }
 
     /**

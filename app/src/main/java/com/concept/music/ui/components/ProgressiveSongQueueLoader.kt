@@ -33,18 +33,26 @@ fun rememberProgressiveSongList(
     frameIntervalMs: Long = 96L,
     bottomPreloadThreshold: Int = 24
 ): State<List<Song>> {
-    // 500 首以内 LazyColumn 原生仅组合与测量可视区 8~12 行，直接透传避免每 96ms 切片触发 5~6 次全页无意义重组；
-    // 仅对超大规模列表（>500 首）启用滑动感知分批挂载。
-    if (sourceSongs.size <= 500) {
-        return rememberUpdatedState(sourceSongs)
-    }
-
     val latestSource by rememberUpdatedState(sourceSongs)
     val effectiveInitial = maxOf(initialBatchSize, 200)
     val effectiveBatch = maxOf(microBatchSize, 200)
     val currentFirstIdentity = sourceSongs.firstOrNull()?.let { (it.id + "|" + it.hash).hashCode() } ?: 0
+    val lastSmallListCountRef = remember(resetKey, currentFirstIdentity) { IntArray(1) }
     var renderedCount by remember(resetKey, currentFirstIdentity) {
-        mutableIntStateOf(sourceSongs.size.coerceAtMost(effectiveInitial))
+        mutableIntStateOf(
+            if (sourceSongs.size <= 500) sourceSongs.size
+            else sourceSongs.size.coerceAtMost(effectiveInitial)
+        )
+    }
+
+    // 500 首以内 LazyColumn 原生仅组合与测量可视区 8~12 行，直接透传避免每 96ms 切片触发无意义重组；
+    // 同时在分支之前保留 renderedCount 状态并同步推进，确保分页累计突破 500 首时单调不减，绝不回跳至 200 行。
+    if (sourceSongs.size <= 500) {
+        lastSmallListCountRef[0] = sourceSongs.size
+        LaunchedEffect(resetKey, currentFirstIdentity, sourceSongs.size) {
+            renderedCount = maxOf(renderedCount, sourceSongs.size).coerceAtMost(latestSource.size)
+        }
+        return rememberUpdatedState(sourceSongs)
     }
 
     LaunchedEffect(resetKey, sourceSongs.size, currentFirstIdentity) {
@@ -52,6 +60,10 @@ fun rememberProgressiveSongList(
         if (total == 0) {
             renderedCount = 0
             return@LaunchedEffect
+        }
+        val smallFloor = lastSmallListCountRef[0].coerceAtMost(total)
+        if (renderedCount < smallFloor) {
+            renderedCount = smallFloor
         }
         if (renderedCount > total) {
             renderedCount = total
@@ -80,7 +92,7 @@ fun rememberProgressiveSongList(
     return remember(sourceSongs) {
         derivedStateOf {
             val total = sourceSongs.size
-            val cap = renderedCount.coerceIn(0, total)
+            val cap = maxOf(renderedCount, lastSmallListCountRef[0]).coerceIn(0, total)
             if (cap >= total) {
                 sourceSongs
             } else {

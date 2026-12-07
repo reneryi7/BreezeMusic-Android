@@ -1,6 +1,10 @@
 package com.concept.music.data.kugou
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -17,19 +21,96 @@ inline fun <R> suspendRunCatching(block: () -> R): Result<R> = try {
     Result.failure(t)
 }
 
-internal fun JsonObject.text(key: String): String? = get(key)?.takeIf { it.isJsonPrimitive }?.asString
-internal fun JsonObject.number(key: String): Int? = text(key)?.toIntOrNull()
-internal fun JsonObject.obj(key: String): JsonObject? = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
-internal fun JsonObject.arr(key: String): com.google.gson.JsonArray? = get(key)?.takeIf { it.isJsonArray }?.asJsonArray
+internal fun JsonElement?.asSafeJsonObject(): JsonObject? =
+    this?.takeIf { it.isJsonObject }?.asJsonObject
+
+internal fun JsonElement?.asSafeJsonArray(): JsonArray? =
+    this?.takeIf { it.isJsonArray }?.asJsonArray
+
+internal fun JsonElement?.asSafeString(): String? {
+    val prim = this?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
+    return runCatching { prim.asString }.getOrNull()
+}
+
+internal fun JsonElement?.asSafeLong(): Long? {
+    val prim = this?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
+    if (prim.isNumber) {
+        return runCatching { prim.asLong }.getOrNull()
+            ?: runCatching { prim.asString.trim().toLongOrNull() }.getOrNull()
+    }
+    if (prim.isString) {
+        return prim.asString.trim().toLongOrNull()
+    }
+    return null
+}
+
+internal fun JsonElement?.asSafeInt(): Int? {
+    val prim = this?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
+    if (prim.isNumber) {
+        return runCatching { prim.asInt }.getOrNull()
+            ?: runCatching { prim.asString.trim().toIntOrNull() }.getOrNull()
+    }
+    if (prim.isString) {
+        return prim.asString.trim().toIntOrNull()
+    }
+    return null
+}
+
+internal fun JsonElement?.asSafeBoolean(): Boolean? {
+    val prim = this?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
+    return when {
+        prim.isBoolean -> prim.asBoolean
+        prim.isNumber -> runCatching { prim.asInt != 0 }.getOrNull()
+        prim.isString -> when (prim.asString.trim().lowercase(java.util.Locale.ROOT)) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        else -> null
+    }
+}
+
+private fun toJsonElement(value: Any?): JsonElement? = when (value) {
+    null -> null
+    is JsonElement -> value
+    is Number -> JsonPrimitive(value)
+    is Boolean -> JsonPrimitive(value)
+    is String -> JsonPrimitive(value)
+    is Iterable<*> -> JsonArray().apply {
+        for (item in value) {
+            when (val el = toJsonElement(item)) {
+                null -> add(JsonNull.INSTANCE)
+                else -> add(el)
+            }
+        }
+    }
+    is Array<*> -> JsonArray().apply {
+        for (item in value) {
+            when (val el = toJsonElement(item)) {
+                null -> add(JsonNull.INSTANCE)
+                else -> add(el)
+            }
+        }
+    }
+    is Map<*, *> -> JsonObject().apply {
+        for ((k, v) in value) {
+            val key = k?.toString() ?: continue
+            toJsonElement(v)?.let { add(key, it) }
+        }
+    }
+    else -> JsonPrimitive(value.toString())
+}
+
+internal fun JsonObject.text(key: String): String? = get(key).asSafeString()
+internal fun JsonObject.number(key: String): Int? = get(key).asSafeInt()
+internal fun JsonObject.obj(key: String): JsonObject? = get(key).asSafeJsonObject()
+internal fun JsonObject.arr(key: String): JsonArray? = get(key).asSafeJsonArray()
 internal fun JsonObject.objects(key: String): List<JsonObject> = arr(key)
-    ?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+    ?.mapNotNull { it.asSafeJsonObject() }.orEmpty()
 internal fun json(vararg values: Pair<String, Any?>): JsonObject = JsonObject().apply {
-    values.forEach { (key, value) -> when (value) {
-        null -> Unit
-        is Number -> addProperty(key, value)
-        is Boolean -> addProperty(key, value)
-        else -> addProperty(key, value.toString())
-    } }
+    values.forEach { (key, value) ->
+        toJsonElement(value)?.let { add(key, it) }
+    }
 }
 
 val CHINA_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")

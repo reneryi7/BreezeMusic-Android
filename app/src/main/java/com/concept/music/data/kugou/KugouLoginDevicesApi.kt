@@ -939,7 +939,7 @@ suspend fun MusicApiRepository.fetchLoginDevices(): List<LoginDeviceItem> {
                             }
                         }
                     }
-                    throw ApiFailure(errCode, readableMsg, primaryResp.ssaCode)
+                    throw ApiFailure(errCode, readableMsg, primaryResp.effectiveSsaCode)
                 }
                 val primaryFailure = cRes.failure ?: c4Res?.failure ?: s1Res.failure ?: s0Res.failure
                 if (primaryFailure != null) {

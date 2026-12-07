@@ -1,7 +1,10 @@
 package com.concept.music.ui.components
 
+import android.Manifest
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -241,7 +244,7 @@ fun LyricPosterDialog(
             )
         }
     }
-    var selectedIndices by remember { mutableStateOf(initialSelected) }
+    var selectedIndices by remember(song.id, lines) { mutableStateOf(initialSelected) }
     var template by remember { mutableStateOf(PosterTemplateStyle.VINYL_ARCHIVE) }
     var includeTranslation by remember { mutableStateOf(true) }
     var centerAlign by remember { mutableStateOf(false) }
@@ -254,6 +257,101 @@ fun LyricPosterDialog(
 
     val dateStr = remember {
         runCatching { LocalDate.now().toString().replace("-", ".") }.getOrDefault("2026.10.27")
+    }
+
+    var pendingExportShare by remember { mutableStateOf<Boolean?>(null) }
+    val pendingCloseStudioRef = remember { arrayOfNulls<(() -> Unit)>(1) }
+
+    fun executePosterExport(shareAfterSave: Boolean, closeAction: () -> Unit) {
+        if (selectedLines.isEmpty() || saving) return
+        saving = true
+        scope.launch {
+            val uri = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        renderAndSavePosterToGallery(
+                            context = context,
+                            song = effectiveSong,
+                            lines = selectedLines,
+                            template = template,
+                            includeTranslation = includeTranslation,
+                            centerAlign = centerAlign,
+                            showWaveform = showWaveformCode,
+                            dateStr = dateStr
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            } finally {
+                saving = false
+            }
+            if (shareAfterSave) {
+                if (uri != null) {
+                    runCatching {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "分享歌词海报"))
+                    }
+                } else {
+                    Toast.makeText(context, "生成分享海报失败", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(
+                    context,
+                    if (uri != null) "海报已保存至相册 (Pictures/ConceptMusic)" else "保存海报失败",
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (uri != null) closeAction()
+            }
+        }
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val shareMode = pendingExportShare
+        val closeAction = pendingCloseStudioRef[0]
+        pendingExportShare = null
+        pendingCloseStudioRef[0] = null
+        if (granted && shareMode != null) {
+            executePosterExport(shareAfterSave = shareMode, closeAction = closeAction ?: onDismiss)
+        } else if (!granted) {
+            Toast.makeText(context, "未获得系统存储写入权限，无法保存海报到相册", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestPosterExport(shareAfterSave: Boolean, closeAction: () -> Unit) {
+        if (selectedLines.isEmpty() || saving) return
+        if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
+                com.concept.music.service.AppPermissionType.STORAGE_EXPORT
+            )
+        ) {
+            Toast.makeText(
+                context,
+                "已在权限管理中关闭「相册图片写入与导出」权限，请先在设置-权限管理中开启",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (!hasGalleryWritePermission(context)) {
+            pendingExportShare = shareAfterSave
+            pendingCloseStudioRef[0] = closeAction
+            runCatching {
+                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }.onFailure {
+                pendingExportShare = null
+                pendingCloseStudioRef[0] = null
+                Toast.makeText(context, "请在系统设置中授予存储写入权限后再试", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        executePosterExport(shareAfterSave = shareAfterSave, closeAction = closeAction)
     }
 
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
@@ -376,48 +474,7 @@ fun LyricPosterDialog(
                                     enabled = actionButtonsEnabled,
                                     shape = RoundedCornerShape(11.dp)
                                 ) {
-                                    if (selectedLines.isEmpty() || saving) return@softCardClickable
-                                    if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
-                                            com.concept.music.service.AppPermissionType.STORAGE_EXPORT
-                                        )
-                                    ) {
-                                        Toast.makeText(
-                                            context,
-                                            "已在权限管理中关闭「相册图片写入与导出」权限，请先在设置-权限管理中开启",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        return@softCardClickable
-                                    }
-                                    saving = true
-                                    scope.launch {
-                                        val uri = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                renderAndSavePosterToGallery(
-                                                    context = context,
-                                                    song = effectiveSong,
-                                                    lines = selectedLines,
-                                                    template = template,
-                                                    includeTranslation = includeTranslation,
-                                                    centerAlign = centerAlign,
-                                                    showWaveform = showWaveformCode,
-                                                    dateStr = dateStr
-                                                )
-                                            }.getOrNull()
-                                        }
-                                        saving = false
-                                        if (uri != null) {
-                                            runCatching {
-                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "image/png"
-                                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(Intent.createChooser(shareIntent, "分享歌词海报"))
-                                            }
-                                        } else {
-                                            Toast.makeText(context, "生成分享海报失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    requestPosterExport(shareAfterSave = true, closeAction = closeStudio)
                                 }
                         ) {
                             Row(
@@ -452,42 +509,7 @@ fun LyricPosterDialog(
                                     enabled = actionButtonsEnabled,
                                     shape = RoundedCornerShape(11.dp)
                                 ) {
-                                    if (selectedLines.isEmpty() || saving) return@softCardClickable
-                                    if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
-                                            com.concept.music.service.AppPermissionType.STORAGE_EXPORT
-                                        )
-                                    ) {
-                                        Toast.makeText(
-                                            context,
-                                            "已在权限管理中关闭「相册图片写入与导出」权限，请先在设置-权限管理中开启",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        return@softCardClickable
-                                    }
-                                    saving = true
-                                    scope.launch {
-                                        val uri = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                renderAndSavePosterToGallery(
-                                                    context = context,
-                                                    song = effectiveSong,
-                                                    lines = selectedLines,
-                                                    template = template,
-                                                    includeTranslation = includeTranslation,
-                                                    centerAlign = centerAlign,
-                                                    showWaveform = showWaveformCode,
-                                                    dateStr = dateStr
-                                                )
-                                            }.getOrNull()
-                                        }
-                                        saving = false
-                                        Toast.makeText(
-                                            context,
-                                            if (uri != null) "海报已保存至相册 (Pictures/ConceptMusic)" else "保存海报失败",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        if (uri != null) closeStudio()
-                                    }
+                                    requestPosterExport(shareAfterSave = false, closeAction = closeStudio)
                                 }
                         ) {
                             Row(

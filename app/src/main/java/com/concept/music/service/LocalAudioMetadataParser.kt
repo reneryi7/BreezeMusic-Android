@@ -253,12 +253,13 @@ object LocalAudioMetadataParser {
             probeRead >= 8 && matchAscii(probe, 4, "ftyp") -> parseMp4Stream(stream, fileSizeBytes, ext)
             probeRead >= 4 && matchAscii(probe, 0, "OggS") -> parseOggStream(stream, fileSizeBytes)
             probeRead >= 3 && matchAscii(probe, 0, "ID3") -> {
-                if (ext == "flac") {
-                    // 极少数 FLAC 前部误带 ID3v2 头，仍先跳过/解析 ID3 再继续
-                    parseMp3Stream(stream, fileSizeBytes, fallbackFormat = "MP3")
-                } else {
-                    parseMp3Stream(stream, fileSizeBytes, fallbackFormat = if (ext == "aac") "AAC" else "MP3")
+                val fallbackFmt = when (ext) {
+                    "flac" -> "FLAC"
+                    "aac" -> "AAC"
+                    else -> "MP3"
                 }
+                // 跳过/解析前置 ID3v2 后，若紧随 "fLaC" 将自动转入 FLAC 完整解析（修复带 ID3v2 头的 .flac 误判为 MP3）
+                parseMp3Stream(stream, fileSizeBytes, fallbackFormat = fallbackFmt)
             }
             probeRead >= 4 && matchAscii(probe, 0, "MAC ") -> defaultMetadataForFileName(fileName, fileSizeBytes, format = "APE")
             probeRead >= 4 && (matchAscii(probe, 0, "DSD ") || matchAscii(probe, 0, "FRM8")) ->

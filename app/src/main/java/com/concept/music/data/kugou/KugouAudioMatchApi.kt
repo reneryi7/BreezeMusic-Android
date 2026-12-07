@@ -92,10 +92,11 @@ suspend fun MusicApiRepository.recognizeAudioPcm(
                 } else {
                     val kw = "${song.title} ${song.artist}".trim()
                     val matched = suspendRunCatching {
-                        searchSongs(kw, page = 1, pageSize = 5).songs.firstOrNull { s ->
+                        val searchedSongs = searchSongs(kw, page = 1, pageSize = 5).songs
+                        searchedSongs.firstOrNull { s ->
                             s.title.equals(song.title, ignoreCase = true) ||
                                 s.title.contains(song.title, ignoreCase = true)
-                        } ?: searchSongs(kw, page = 1, pageSize = 3).songs.firstOrNull()
+                        } ?: searchedSongs.firstOrNull()
                     }.getOrNull()
                     if (matched != null) {
                         candidate.copy(
@@ -130,9 +131,8 @@ internal fun MusicApiRepository.parseAudioMatchResponseJson(rawJson: String): Au
     if (rawJson.isBlank()) return AudioMatchResponse()
     val rootEl = runCatching { JsonParser.parseString(rawJson) }.getOrNull()
         ?: throw IOException("听歌识曲响应解析失败")
-    if (!rootEl.isJsonObject) throw IOException("听歌识曲返回了无法识别的响应")
-
-    val root = rootEl.asJsonObject
+    val root = rootEl.asSafeJsonObject()
+        ?: throw IOException("听歌识曲返回了无法识别的响应")
     val status = root.number("status") ?: 0
     val errorCode = root.number("error_code") ?: root.number("errcode") ?: 0
     val serverTimeMs = root.number("server_time") ?: 0
@@ -153,8 +153,7 @@ internal fun MusicApiRepository.parseAudioMatchResponseJson(rawJson: String): Au
 
     val candidates = mutableListOf<AudioMatchCandidate>()
     for (el in dataArr) {
-        if (!el.isJsonObject) continue
-        val item = el.asJsonObject
+        val item = el.asSafeJsonObject() ?: continue
         val candidate = parseAudioMatchItem(item) ?: continue
         candidates.add(candidate)
     }
@@ -226,8 +225,7 @@ internal fun MusicApiRepository.parseAudioMatchItem(item: JsonObject): AudioMatc
     }
 
     val firstAlbumObj = item.arr("album")
-        ?.firstOrNull { it.isJsonObject }
-        ?.asJsonObject
+        ?.firstNotNullOfOrNull { it.asSafeJsonObject() }
         ?: item.obj("album_info")
     val albumNameFromArr = (firstAlbumObj?.text("albumname")
         ?: firstAlbumObj?.text("album_name")

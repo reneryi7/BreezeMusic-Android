@@ -205,6 +205,9 @@ object AudioEffectManager {
     private var compiledPeqCache: CompiledPeqSnapshot? = null
 
     private fun getOrBuildCompiledPeq(state: AudioEffectState, sampleRate: Double): CompiledPeqSnapshot {
+        if (!sampleRate.isFinite() || sampleRate <= 0.0) {
+            return CompiledPeqSnapshot(state, sampleRate, 0, DoubleArray(0))
+        }
         val cached = compiledPeqCache
         if (cached != null && cached.sampleRate == sampleRate) {
             val ref = cached.stateRef
@@ -224,13 +227,20 @@ object AudioEffectManager {
         val coeffs = DoubleArray(12 * 5)
         var count = 0
         fun pushSection(b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double) {
+            if (!a0.isFinite() || abs(a0) < 1e-18) return
             val invA0 = 1.0 / a0
+            val nb0 = b0 * invA0
+            val nb1 = b1 * invA0
+            val nb2 = b2 * invA0
+            val na1 = a1 * invA0
+            val na2 = a2 * invA0
+            if (!nb0.isFinite() || !nb1.isFinite() || !nb2.isFinite() || !na1.isFinite() || !na2.isFinite()) return
             val base = count * 5
-            coeffs[base] = b0 * invA0
-            coeffs[base + 1] = b1 * invA0
-            coeffs[base + 2] = b2 * invA0
-            coeffs[base + 3] = a1 * invA0
-            coeffs[base + 4] = a2 * invA0
+            coeffs[base] = nb0
+            coeffs[base + 1] = nb1
+            coeffs[base + 2] = nb2
+            coeffs[base + 3] = na1
+            coeffs[base + 4] = na2
             count++
         }
 
@@ -239,12 +249,17 @@ object AudioEffectManager {
         val centers = state.tenBandCenterHz
         val types = state.tenBandFilterTypes
         val twoPiOverSr = (2.0 * PI) / sampleRate
-        val maxFc = sampleRate * 0.46
+        val maxFc = sampleRate * 0.45
 
         for (i in 0 until 10) {
             val gainDb = (gainsMb.getOrElse(i) { 0 }) / 100.0
-            val fc = (centers.getOrElse(i) { DEFAULT_TEN_BAND_HZ[i] }).toDouble().coerceIn(20.0, maxFc)
-            val q = (qs.getOrElse(i) { 1.20f }).toDouble().coerceIn(0.25, 10.0)
+            val rawFc = (centers.getOrElse(i) { DEFAULT_TEN_BAND_HZ[i] }).toDouble()
+            val rawQ = (qs.getOrElse(i) { 1.20f }).toDouble()
+            if (!rawFc.isFinite() || !rawQ.isFinite() || !gainDb.isFinite() || rawFc >= maxFc || maxFc <= 20.0) {
+                continue
+            }
+            val fc = rawFc.coerceIn(20.0, maxFc)
+            val q = rawQ.coerceIn(0.25, 10.0)
             val type = types.getOrElse(i) { PeqFilterType.PEAK }
 
             if ((type == PeqFilterType.PEAK || type == PeqFilterType.LOW_SHELF || type == PeqFilterType.HIGH_SHELF) &&
@@ -269,8 +284,8 @@ object AudioEffectManager {
                 PeqFilterType.LOW_SHELF -> {
                     val a = 10.0.pow(gainDb / 40.0)
                     val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
-                    val alphaS = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0)
-                    val twoSqrtAAlpha = 2.0 * sqrt(a) * alphaS
+                    val alphaS = sinW0 * 0.5 * sqrt(((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0).coerceAtLeast(0.0))
+                    val twoSqrtAAlpha = 2.0 * sqrt(a.coerceAtLeast(0.0)) * alphaS
                     pushSection(
                         a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha),
                         2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0),
@@ -283,8 +298,8 @@ object AudioEffectManager {
                 PeqFilterType.HIGH_SHELF -> {
                     val a = 10.0.pow(gainDb / 40.0)
                     val sSlope = (q / 1.2).coerceIn(0.35, 2.5)
-                    val alphaS = sinW0 * 0.5 * sqrt((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0)
-                    val twoSqrtAAlpha = 2.0 * sqrt(a) * alphaS
+                    val alphaS = sinW0 * 0.5 * sqrt(((a + 1.0 / a) * (1.0 / sSlope - 1.0) + 2.0).coerceAtLeast(0.0))
+                    val twoSqrtAAlpha = 2.0 * sqrt(a.coerceAtLeast(0.0)) * alphaS
                     pushSection(
                         a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha),
                         -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0),
@@ -315,7 +330,7 @@ object AudioEffectManager {
             }
         }
 
-        if (state.highPassCutoffHz in 20..120) {
+        if (state.highPassCutoffHz in 20..120 && state.highPassCutoffHz.toDouble() < maxFc) {
             val w0 = twoPiOverSr * state.highPassCutoffHz
             val cosW0 = cos(w0)
             val alpha = sin(w0) / (2.0 * 0.7071)
@@ -323,7 +338,7 @@ object AudioEffectManager {
             pushSection(halfPlus, -(1.0 + cosW0), halfPlus, 1.0 + alpha, -2.0 * cosW0, 1.0 - alpha)
         }
 
-        if (state.lowPassCutoffHz in 8000 until 19500) {
+        if (state.lowPassCutoffHz in 8000 until 19500 && state.lowPassCutoffHz.toDouble() < maxFc) {
             val w0 = twoPiOverSr * state.lowPassCutoffHz
             val cosW0 = cos(w0)
             val alpha = sin(w0) / (2.0 * 0.7071)
@@ -338,8 +353,10 @@ object AudioEffectManager {
 
     private fun evalSnapshotAtFreq(snapshot: CompiledPeqSnapshot, freqHz: Double, sampleRate: Double): Float {
         val count = snapshot.activeCount
-        if (count == 0) return 0f
-        val f = freqHz.coerceIn(18.0, sampleRate * 0.48)
+        if (count == 0 || !freqHz.isFinite() || !sampleRate.isFinite() || sampleRate <= 0.0) return 0f
+        val maxF = sampleRate * 0.48
+        if (maxF <= 18.0) return 0f
+        val f = freqHz.coerceIn(18.0, maxF)
         val w = (2.0 * PI * f) / sampleRate
         val cosW = cos(w)
         val sinW = sin(w)
@@ -373,7 +390,7 @@ object AudioEffectManager {
             base += 5
         }
         totalDb += 10.0 * log10(magSqProd.coerceAtLeast(1e-12))
-        return totalDb.toFloat().coerceIn(-15f, 15f)
+        return if (totalDb.isFinite()) totalDb.toFloat().coerceIn(-15f, 15f) else 0f
     }
 
     /**
@@ -429,40 +446,50 @@ object AudioEffectManager {
         if (current == EffectPreset.OFF) EffectPreset.CUSTOM else current
 
     fun setEnabled(enabled: Boolean) {
-        val cur = _state.value
         if (!enabled) {
-            if (cur.currentPreset != EffectPreset.OFF) {
-                lastActivePresetBeforeDisable = cur.currentPreset
-                hasPreservedStateBeforeDisable = true
+            _state.update { cur ->
+                if (cur.currentPreset != EffectPreset.OFF) {
+                    lastActivePresetBeforeDisable = cur.currentPreset
+                    hasPreservedStateBeforeDisable = true
+                }
+                cur.copy(
+                    isEnabled = false,
+                    currentPreset = EffectPreset.OFF,
+                    isAbBypassActive = false
+                )
             }
-            _state.value = cur.copy(
-                isEnabled = false,
-                currentPreset = EffectPreset.OFF,
-                isAbBypassActive = false
-            )
             applyCurrentState()
             saveToPrefs(immediate = true)
             return
         }
-        val targetPreset = when {
-            cur.currentPreset != EffectPreset.OFF -> cur.currentPreset
-            lastActivePresetBeforeDisable != EffectPreset.OFF -> lastActivePresetBeforeDisable
-            else -> EffectPreset.VIPER_3D
+        var presetToApply: EffectPreset? = null
+        _state.update { cur ->
+            val targetPreset = when {
+                cur.currentPreset != EffectPreset.OFF -> cur.currentPreset
+                lastActivePresetBeforeDisable != EffectPreset.OFF -> lastActivePresetBeforeDisable
+                else -> EffectPreset.VIPER_3D
+            }
+            if (targetPreset == EffectPreset.CUSTOM || (cur.currentPreset == EffectPreset.OFF && hasPreservedStateBeforeDisable)) {
+                // 保护用户自定义 PEQ 与命名预设上的声场微调参数，关闭再开启总开关时不调用 setPreset 覆写任何微调
+                hasPreservedStateBeforeDisable = false
+                presetToApply = null
+                cur.copy(
+                    isEnabled = true,
+                    currentPreset = targetPreset,
+                    isAbBypassActive = false
+                )
+            } else if (cur.currentPreset == EffectPreset.OFF) {
+                presetToApply = targetPreset
+                cur
+            } else {
+                presetToApply = null
+                cur.copy(isEnabled = true, currentPreset = targetPreset, isAbBypassActive = false)
+            }
         }
-        if (targetPreset == EffectPreset.CUSTOM || (cur.currentPreset == EffectPreset.OFF && hasPreservedStateBeforeDisable)) {
-            // 保护用户自定义 PEQ 与命名预设上的声场微调参数，关闭再开启总开关时不调用 setPreset 覆写任何微调
-            hasPreservedStateBeforeDisable = false
-            _state.value = cur.copy(
-                isEnabled = true,
-                currentPreset = targetPreset,
-                isAbBypassActive = false
-            )
-            applyCurrentState()
-            saveToPrefs(immediate = true)
-        } else if (cur.currentPreset == EffectPreset.OFF) {
-            setPreset(targetPreset)
+        val delegatePreset = presetToApply
+        if (delegatePreset != null) {
+            setPreset(delegatePreset)
         } else {
-            _state.value = cur.copy(isEnabled = true, currentPreset = targetPreset, isAbBypassActive = false)
             applyCurrentState()
             saveToPrefs(immediate = true)
         }
@@ -475,35 +502,36 @@ object AudioEffectManager {
         } else {
             hasPreservedStateBeforeDisable = false
         }
-        val p = profileForPreset(preset)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = preset != EffectPreset.OFF,
-            currentPreset = preset,
-            isAbBypassActive = false,
-            bassBoostStrength = p.bass,
-            bassPunchStrength = p.punch,
-            bassCutoffHz = p.cutoffHz,
-            virtualizerStrength = p.virt,
-            soundstageDepthStrength = p.depth,
-            crossfeedStrength = p.crossfeed,
-            vocalClarityStrength = p.clarity,
-            deEsserStrength = p.deEsser,
-            trebleAirStrength = p.air,
-            analogWarmthStrength = p.warmth,
-            transientAttackStrength = p.transientAttack,
-            surroundRotationSpeed = p.rotationSpeed,
-            loudnessGainMb = p.loudness,
-            reverbMode = p.reverb,
-            reverbWetMix = p.reverbWet,
-            reverbPreDelayMs = p.reverbPreDelay,
-            reverbDamping = p.reverbDamp,
-            bandLevels = p.bands,
-            tenBandLevels = p.tenBands,
-            tenBandQFactors = if (preset == EffectPreset.CUSTOM) cur.tenBandQFactors else DEFAULT_TEN_BAND_Q,
-            tenBandCenterHz = if (preset == EffectPreset.CUSTOM) cur.tenBandCenterHz else DEFAULT_TEN_BAND_HZ,
-            tenBandFilterTypes = if (preset == EffectPreset.CUSTOM) cur.tenBandFilterTypes else DEFAULT_TEN_BAND_TYPES
-        )
+        _state.update { cur ->
+            val p = profileForPresetImpl(preset, cur)
+            cur.copy(
+                isEnabled = preset != EffectPreset.OFF,
+                currentPreset = preset,
+                isAbBypassActive = false,
+                bassBoostStrength = p.bass,
+                bassPunchStrength = p.punch,
+                bassCutoffHz = p.cutoffHz,
+                virtualizerStrength = p.virt,
+                soundstageDepthStrength = p.depth,
+                crossfeedStrength = p.crossfeed,
+                vocalClarityStrength = p.clarity,
+                deEsserStrength = p.deEsser,
+                trebleAirStrength = p.air,
+                analogWarmthStrength = p.warmth,
+                transientAttackStrength = p.transientAttack,
+                surroundRotationSpeed = p.rotationSpeed,
+                loudnessGainMb = p.loudness,
+                reverbMode = p.reverb,
+                reverbWetMix = p.reverbWet,
+                reverbPreDelayMs = p.reverbPreDelay,
+                reverbDamping = p.reverbDamp,
+                bandLevels = p.bands,
+                tenBandLevels = p.tenBands,
+                tenBandQFactors = if (preset == EffectPreset.CUSTOM) cur.tenBandQFactors else DEFAULT_TEN_BAND_Q,
+                tenBandCenterHz = if (preset == EffectPreset.CUSTOM) cur.tenBandCenterHz else DEFAULT_TEN_BAND_HZ,
+                tenBandFilterTypes = if (preset == EffectPreset.CUSTOM) cur.tenBandFilterTypes else DEFAULT_TEN_BAND_TYPES
+            )
+        }
         applyCurrentState()
         saveToPrefs(immediate = true)
     }
@@ -512,38 +540,42 @@ object AudioEffectManager {
      * 仅将 10 段参量均衡器 (PEQ) 与高/低通滤波器及前置增益归零，完全保留声场调音参数。
      */
     fun resetPeqOnly() {
-        val cur = _state.value
-        val nextPreset = if (cur.isEnabled) EffectPreset.CUSTOM else cur.currentPreset
-        if (nextPreset != EffectPreset.OFF) {
-            lastActivePresetBeforeDisable = nextPreset
+        _state.update { cur ->
+            val nextPreset = if (cur.isEnabled) EffectPreset.CUSTOM else cur.currentPreset
+            if (nextPreset != EffectPreset.OFF) {
+                lastActivePresetBeforeDisable = nextPreset
+            }
+            cur.copy(
+                currentPreset = nextPreset,
+                bandLevels = List(5) { 0 },
+                tenBandLevels = List(10) { 0 },
+                tenBandQFactors = DEFAULT_TEN_BAND_Q,
+                tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
+                tenBandFilterTypes = DEFAULT_TEN_BAND_TYPES,
+                highPassCutoffHz = 0,
+                lowPassCutoffHz = 20000,
+                preampGainDb = 0f,
+                isAbBypassActive = false
+            )
         }
-        _state.value = cur.copy(
-            currentPreset = nextPreset,
-            bandLevels = List(5) { 0 },
-            tenBandLevels = List(10) { 0 },
-            tenBandQFactors = DEFAULT_TEN_BAND_Q,
-            tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
-            tenBandFilterTypes = DEFAULT_TEN_BAND_TYPES,
-            highPassCutoffHz = 0,
-            lowPassCutoffHz = 20000,
-            preampGainDb = 0f,
-            isAbBypassActive = false
-        )
         applyCurrentState()
         saveToPrefs(immediate = true)
     }
 
     fun resetCurrentPresetToDefault() {
-        val current = _state.value.currentPreset
-        _state.value = _state.value.copy(
-            tenBandQFactors = DEFAULT_TEN_BAND_Q,
-            tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
-            tenBandFilterTypes = DEFAULT_TEN_BAND_TYPES,
-            highPassCutoffHz = 0,
-            lowPassCutoffHz = 20000,
-            preampGainDb = 0f,
-            isAbBypassActive = false
-        )
+        var current = EffectPreset.OFF
+        _state.update { cur ->
+            current = cur.currentPreset
+            cur.copy(
+                tenBandQFactors = DEFAULT_TEN_BAND_Q,
+                tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
+                tenBandFilterTypes = DEFAULT_TEN_BAND_TYPES,
+                highPassCutoffHz = 0,
+                lowPassCutoffHz = 20000,
+                preampGainDb = 0f,
+                isAbBypassActive = false
+            )
+        }
         if (current != EffectPreset.CUSTOM && current != EffectPreset.OFF) {
             setPreset(current)
         } else {
@@ -552,168 +584,187 @@ object AudioEffectManager {
     }
 
     fun setTenBandLevel(tenBandIndex: Int, levelMb: Int) {
-        val currentTen = _state.value.tenBandLevels.toMutableList().let {
-            if (it.size == 10) it else defaultTenBandsForPreset(_state.value.currentPreset).toMutableList()
-        }
-        if (tenBandIndex in currentTen.indices) {
-            currentTen[tenBandIndex] = levelMb.coerceIn(-1000, 1000)
+        if (tenBandIndex !in 0 until 10) return
+        val clamped = levelMb.coerceIn(-1000, 1000)
+        _state.update { cur ->
+            val currentTen = cur.tenBandLevels.toMutableList().let {
+                if (it.size == 10) it else defaultTenBandsForPreset(cur.currentPreset).toMutableList()
+            }
+            currentTen[tenBandIndex] = clamped
             val mappedFive = compressTenToFiveBands(currentTen)
-            _state.value = _state.value.copy(
+            cur.copy(
                 isEnabled = true,
                 currentPreset = EffectPreset.CUSTOM,
                 selectedPeqBandIndex = tenBandIndex,
                 bandLevels = mappedFive,
                 tenBandLevels = currentTen
             )
-            applyCurrentState()
-            saveToPrefs()
         }
+        applyCurrentState()
+        saveToPrefs()
     }
 
     fun setSelectedPeqBandIndex(index: Int) {
         val idx = index.coerceIn(0, 9)
-        _state.value = _state.value.copy(selectedPeqBandIndex = idx)
+        _state.update { it.copy(selectedPeqBandIndex = idx) }
     }
 
     fun setTenBandQFactor(bandIndex: Int, qFactor: Float) {
-        val cur = _state.value
-        val qs = cur.tenBandQFactors.toMutableList().let {
-            if (it.size == 10) it else DEFAULT_TEN_BAND_Q.toMutableList()
-        }
-        if (bandIndex in qs.indices) {
-            qs[bandIndex] = ((qFactor.coerceIn(0.30f, 8.00f) * 20f).toInt() / 20f)
-            _state.value = cur.copy(
+        if (bandIndex !in 0 until 10) return
+        val safeQ = if (qFactor.isFinite()) qFactor.coerceIn(0.30f, 8.00f) else 1.20f
+        val quantizedQ = ((safeQ * 20f).toInt() / 20f).coerceIn(0.30f, 8.00f)
+        _state.update { cur ->
+            val qs = cur.tenBandQFactors.toMutableList().let {
+                if (it.size == 10) it else DEFAULT_TEN_BAND_Q.toMutableList()
+            }
+            qs[bandIndex] = quantizedQ
+            cur.copy(
                 isEnabled = true,
                 currentPreset = EffectPreset.CUSTOM,
                 selectedPeqBandIndex = bandIndex,
                 tenBandQFactors = qs
             )
-            applyCurrentState()
-            saveToPrefs()
         }
+        applyCurrentState()
+        saveToPrefs()
     }
 
     fun setTenBandCenterFrequency(bandIndex: Int, freqHz: Float) {
-        val cur = _state.value
-        val freqs = cur.tenBandCenterHz.toMutableList().let {
-            if (it.size == 10) it else DEFAULT_TEN_BAND_HZ.toMutableList()
-        }
-        if (bandIndex in freqs.indices) {
-            val defaultFc = DEFAULT_TEN_BAND_HZ[bandIndex]
-            val minFc = (defaultFc * 0.55f).coerceAtLeast(20f)
-            val maxFc = (defaultFc * 1.80f).coerceAtMost(20000f)
-            freqs[bandIndex] = freqHz.coerceIn(minFc, maxFc)
-            _state.value = cur.copy(
+        if (bandIndex !in 0 until 10) return
+        val defaultFc = DEFAULT_TEN_BAND_HZ[bandIndex]
+        val minFc = (defaultFc * 0.55f).coerceAtLeast(20f)
+        val maxFc = (defaultFc * 1.80f).coerceAtMost(20000f)
+        val safeFc = if (freqHz.isFinite()) freqHz.coerceIn(minFc, maxFc) else defaultFc
+        _state.update { cur ->
+            val freqs = cur.tenBandCenterHz.toMutableList().let {
+                if (it.size == 10) it else DEFAULT_TEN_BAND_HZ.toMutableList()
+            }
+            freqs[bandIndex] = safeFc
+            cur.copy(
                 isEnabled = true,
                 currentPreset = EffectPreset.CUSTOM,
                 selectedPeqBandIndex = bandIndex,
                 tenBandCenterHz = freqs
             )
-            applyCurrentState()
-            saveToPrefs()
         }
+        applyCurrentState()
+        saveToPrefs()
     }
 
     fun setTenBandFilterType(bandIndex: Int, filterType: PeqFilterType) {
-        val cur = _state.value
-        val types = cur.tenBandFilterTypes.toMutableList().let {
-            if (it.size == 10) it else DEFAULT_TEN_BAND_TYPES.toMutableList()
-        }
-        if (bandIndex in types.indices) {
+        if (bandIndex !in 0 until 10) return
+        _state.update { cur ->
+            val types = cur.tenBandFilterTypes.toMutableList().let {
+                if (it.size == 10) it else DEFAULT_TEN_BAND_TYPES.toMutableList()
+            }
             types[bandIndex] = filterType
-            _state.value = cur.copy(
+            cur.copy(
                 isEnabled = true,
                 currentPreset = EffectPreset.CUSTOM,
                 selectedPeqBandIndex = bandIndex,
                 tenBandFilterTypes = types
             )
-            applyCurrentState()
-            saveToPrefs()
         }
+        applyCurrentState()
+        saveToPrefs()
     }
 
     fun setHighPassCutoffHz(cutoffHz: Int) {
         val hz = if (cutoffHz < 20) 0 else cutoffHz.coerceIn(20, 120)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            highPassCutoffHz = hz
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                highPassCutoffHz = hz
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setLowPassCutoffHz(cutoffHz: Int) {
         val hz = cutoffHz.coerceIn(8000, 20000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            lowPassCutoffHz = hz
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                lowPassCutoffHz = hz
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setAbBypassActive(bypass: Boolean) {
-        _state.value = _state.value.copy(isAbBypassActive = bypass)
+        _state.update { it.copy(isAbBypassActive = bypass) }
         dspConfigVersion.incrementAndGet()
     }
 
     fun applyAudiophileTargetCurve(target: AudiophileTargetCurve) {
-        val cur = _state.value
         val mappedFive = compressTenToFiveBands(target.tenBandMb)
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = EffectPreset.CUSTOM,
-            isAbBypassActive = false,
-            bandLevels = mappedFive,
-            tenBandLevels = target.tenBandMb,
-            tenBandQFactors = target.tenBandQ,
-            tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
-            tenBandFilterTypes = target.tenBandTypes
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = EffectPreset.CUSTOM,
+                isAbBypassActive = false,
+                bandLevels = mappedFive,
+                tenBandLevels = target.tenBandMb,
+                tenBandQFactors = target.tenBandQ,
+                tenBandCenterHz = DEFAULT_TEN_BAND_HZ,
+                tenBandFilterTypes = target.tenBandTypes
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun saveCustomPeqSlot(slotIndex: Int, customName: String = "自定义调音 ${('A' + slotIndex.coerceIn(0, 2))}") {
         val idx = slotIndex.coerceIn(0, 2)
-        val cur = _state.value
-        val newSlot = CustomPeqSlot(
-            slotIndex = idx,
-            name = customName.ifBlank { "自定义调音 ${('A' + idx)}" },
-            tenBandLevels = cur.tenBandLevels,
-            tenBandQFactors = cur.tenBandQFactors,
-            tenBandCenterHz = cur.tenBandCenterHz,
-            tenBandFilterTypes = cur.tenBandFilterTypes,
-            preampGainDb = cur.preampGainDb,
-            highPassHz = cur.highPassCutoffHz,
-            lowPassHz = cur.lowPassCutoffHz
-        )
-        val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }.plus(newSlot).sortedBy { it.slotIndex }
-        _state.value = cur.copy(customPeqSlots = updated)
+        val resolvedName = customName.ifBlank { "自定义调音 ${('A' + idx)}" }
+        _state.update { cur ->
+            val newSlot = CustomPeqSlot(
+                slotIndex = idx,
+                name = resolvedName,
+                tenBandLevels = cur.tenBandLevels,
+                tenBandQFactors = cur.tenBandQFactors,
+                tenBandCenterHz = cur.tenBandCenterHz,
+                tenBandFilterTypes = cur.tenBandFilterTypes,
+                preampGainDb = if (cur.preampGainDb.isFinite()) cur.preampGainDb.coerceIn(-12f, 12f) else 0f,
+                highPassHz = cur.highPassCutoffHz,
+                lowPassHz = cur.lowPassCutoffHz
+            )
+            val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }.plus(newSlot).sortedBy { it.slotIndex }
+            cur.copy(customPeqSlots = updated)
+        }
         saveToPrefs(immediate = true)
     }
 
     fun loadCustomPeqSlot(slotIndex: Int): Boolean {
-        val cur = _state.value
-        val slot = cur.customPeqSlots.firstOrNull { it.slotIndex == slotIndex } ?: return false
-        val mappedFive = compressTenToFiveBands(slot.tenBandLevels)
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = EffectPreset.CUSTOM,
-            isAbBypassActive = false,
-            bandLevels = mappedFive,
-            tenBandLevels = slot.tenBandLevels,
-            tenBandQFactors = slot.tenBandQFactors,
-            tenBandCenterHz = slot.tenBandCenterHz,
-            tenBandFilterTypes = slot.tenBandFilterTypes,
-            preampGainDb = slot.preampGainDb,
-            highPassCutoffHz = slot.highPassHz,
-            lowPassCutoffHz = slot.lowPassHz
-        )
+        var loaded = false
+        _state.update { cur ->
+            val slot = cur.customPeqSlots.firstOrNull { it.slotIndex == slotIndex }
+            if (slot == null) {
+                loaded = false
+                cur
+            } else {
+                loaded = true
+                val mappedFive = compressTenToFiveBands(slot.tenBandLevels)
+                cur.copy(
+                    isEnabled = true,
+                    currentPreset = EffectPreset.CUSTOM,
+                    isAbBypassActive = false,
+                    bandLevels = mappedFive,
+                    tenBandLevels = slot.tenBandLevels,
+                    tenBandQFactors = slot.tenBandQFactors,
+                    tenBandCenterHz = slot.tenBandCenterHz,
+                    tenBandFilterTypes = slot.tenBandFilterTypes,
+                    preampGainDb = if (slot.preampGainDb.isFinite()) slot.preampGainDb.coerceIn(-12f, 12f) else 0f,
+                    highPassCutoffHz = slot.highPassHz,
+                    lowPassCutoffHz = slot.lowPassHz
+                )
+            }
+        }
+        if (!loaded) return false
         applyCurrentState()
         saveToPrefs(immediate = true)
         return true
@@ -724,10 +775,12 @@ object AudioEffectManager {
      */
     fun deleteCustomPeqSlot(slotIndex: Int): Boolean {
         val idx = slotIndex.coerceIn(0, 2)
-        val cur = _state.value
-        val existed = cur.customPeqSlots.any { it.slotIndex == idx }
-        val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }
-        _state.value = cur.copy(customPeqSlots = updated)
+        var existed = false
+        _state.update { cur ->
+            existed = cur.customPeqSlots.any { it.slotIndex == idx }
+            val updated = cur.customPeqSlots.filterNot { it.slotIndex == idx }
+            cur.copy(customPeqSlots = updated)
+        }
         prefs?.edit()?.remove("peq_custom_slot_$idx")?.apply()
         saveToPrefs(immediate = true)
         return existed
@@ -737,8 +790,7 @@ object AudioEffectManager {
      * 一键清空全部自定义参量均衡记忆槽位 (A/B/C)
      */
     fun clearAllCustomPeqSlots() {
-        val cur = _state.value
-        _state.value = cur.copy(customPeqSlots = emptyList())
+        _state.update { it.copy(customPeqSlots = emptyList()) }
         prefs?.edit()
             ?.remove("peq_custom_slot_0")
             ?.remove("peq_custom_slot_1")
@@ -749,196 +801,208 @@ object AudioEffectManager {
 
     fun setBassBoostStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            bassBoostStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                bassBoostStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setBassPunchStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            bassPunchStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                bassPunchStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setBassCutoffHz(cutoffHz: Int) {
         val c = cutoffHz.coerceIn(40, 120)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            bassCutoffHz = c
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                bassCutoffHz = c
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setVirtualizerStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            virtualizerStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                virtualizerStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setSoundstageDepthStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            soundstageDepthStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                soundstageDepthStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setCrossfeedStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            crossfeedStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                crossfeedStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setVocalClarityStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            vocalClarityStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                vocalClarityStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setDeEsserStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            deEsserStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                deEsserStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setTrebleAirStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            trebleAirStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                trebleAirStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setAnalogWarmthStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            analogWarmthStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                analogWarmthStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setTransientAttackStrength(strength: Int) {
         val s = strength.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            transientAttackStrength = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                transientAttackStrength = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setSurroundRotationSpeed(speed: Int) {
         val s = speed.coerceIn(0, 100)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            surroundRotationSpeed = s
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                surroundRotationSpeed = s
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setLoudnessGain(gainMb: Int) {
         val g = gainMb.coerceIn(0, 1500)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            loudnessGainMb = g
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                loudnessGainMb = g
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setPreampGainDb(gainDb: Float) {
-        val g = gainDb.coerceIn(-12f, 12f)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            preampGainDb = g
-        )
+        val g = if (gainDb.isFinite()) gainDb.coerceIn(-12f, 12f) else 0f
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                preampGainDb = g
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setChannelBalance(balance: Float) {
-        val b = balance.coerceIn(-1f, 1f)
-        _state.value = _state.value.copy(
-            channelBalance = b
-        )
+        val b = if (balance.isFinite()) balance.coerceIn(-1f, 1f) else 0f
+        _state.update { it.copy(channelBalance = b) }
         dspConfigVersion.incrementAndGet()
         saveToPrefs()
     }
 
     fun setAntiClippingEnabled(enabled: Boolean) {
-        _state.value = _state.value.copy(antiClippingEnabled = enabled)
+        _state.update { it.copy(antiClippingEnabled = enabled) }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setEqualLoudnessCompensation(enabled: Boolean) {
-        _state.value = _state.value.copy(equalLoudnessCompensation = enabled)
+        _state.update { it.copy(equalLoudnessCompensation = enabled) }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setVolumeNormalizationEnabled(enabled: Boolean) {
         volumeNormModifiedBeforeInit = true
-        _state.value = _state.value.copy(volumeNormalizationEnabled = enabled)
+        _state.update { it.copy(volumeNormalizationEnabled = enabled) }
         dspConfigVersion.incrementAndGet()
         saveToPrefs()
     }
@@ -947,8 +1011,17 @@ object AudioEffectManager {
      * 车载会话期间临时启用跨曲目智能响度均衡（不覆写用户日常 SharedPreferences 配置，下车自动由快照还原）
      */
     internal fun setVolumeNormalizationTransientForCar(enabled: Boolean) {
-        if (_state.value.volumeNormalizationEnabled != enabled) {
-            _state.value = _state.value.copy(volumeNormalizationEnabled = enabled)
+        var changed = false
+        _state.update { cur ->
+            if (cur.volumeNormalizationEnabled != enabled) {
+                changed = true
+                cur.copy(volumeNormalizationEnabled = enabled)
+            } else {
+                changed = false
+                cur
+            }
+        }
+        if (changed) {
             dspConfigVersion.incrementAndGet()
         }
     }
@@ -968,7 +1041,7 @@ object AudioEffectManager {
     internal fun resetForTest() {
         carCabinOverlay = CarCabinDspOverlay.Disabled
         volumeNormModifiedBeforeInit = false
-        _state.value = AudioEffectState()
+        _state.update { AudioEffectState() }
         dspConfigVersion.incrementAndGet()
     }
 
@@ -1085,50 +1158,54 @@ object AudioEffectManager {
     }
 
     fun setReverbMode(mode: ReverbMode) {
-        val cur = _state.value
         val defaultWet = if (mode == ReverbMode.NONE) 0 else (mode.wetMix * 1000f).toInt().coerceIn(120, 480)
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            reverbMode = mode,
-            reverbWetMix = if (cur.reverbWetMix == 0 && mode != ReverbMode.NONE) defaultWet else cur.reverbWetMix
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                reverbMode = mode,
+                reverbWetMix = if (cur.reverbWetMix == 0 && mode != ReverbMode.NONE) defaultWet else cur.reverbWetMix
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setReverbWetMix(wetPermille: Int) {
         val w = wetPermille.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            reverbWetMix = w
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                reverbWetMix = w
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setReverbPreDelayMs(preDelayMs: Int) {
         val pd = preDelayMs.coerceIn(0, 80)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            reverbPreDelayMs = pd
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                reverbPreDelayMs = pd
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
 
     fun setReverbDamping(dampingPermille: Int) {
         val d = dampingPermille.coerceIn(0, 1000)
-        val cur = _state.value
-        _state.value = cur.copy(
-            isEnabled = true,
-            currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
-            reverbDamping = d
-        )
+        _state.update { cur ->
+            cur.copy(
+                isEnabled = true,
+                currentPreset = resolveActivePresetWhenTuning(cur.currentPreset),
+                reverbDamping = d
+            )
+        }
         applyCurrentState()
         saveToPrefs()
     }
@@ -1196,31 +1273,31 @@ object AudioEffectManager {
         val activePreset = if (enabled && preset != EffectPreset.OFF) preset else EffectPreset.OFF
         val defaultProf = profileForPreset(if (activePreset != EffectPreset.OFF) activePreset else lastActivePresetBeforeDisable)
 
-        val bass = p.getInt("bass_v2", defaultProf.bass)
-        val punch = p.getInt("bass_punch_v3", defaultProf.punch)
-        val cutoffHz = p.getInt("bass_cutoff_v2", defaultProf.cutoffHz)
-        val virt = p.getInt("virt_v2", defaultProf.virt)
-        val depth = p.getInt("depth_v3", defaultProf.depth)
-        val crossfeed = p.getInt("crossfeed_v3", defaultProf.crossfeed)
-        val clarity = p.getInt("clarity_v2", defaultProf.clarity)
-        val deEsser = p.getInt("de_esser_v3", defaultProf.deEsser)
-        val air = p.getInt("treble_air_v3", defaultProf.air)
-        val warmth = p.getInt("warmth_v2", defaultProf.warmth)
-        val transientAttack = p.getInt("transient_attack_v3", defaultProf.transientAttack)
-        val rotSpeed = p.getInt("rot_speed_v2", defaultProf.rotationSpeed)
-        val loudness = p.getInt("loudness_v2", defaultProf.loudness)
-        val preamp = p.getFloat("preamp_db_v2", 0f)
-        val balance = p.getFloat("channel_balance_v2", 0f)
+        val bass = p.getInt("bass_v2", defaultProf.bass).coerceIn(0, 1000)
+        val punch = p.getInt("bass_punch_v3", defaultProf.punch).coerceIn(0, 1000)
+        val cutoffHz = p.getInt("bass_cutoff_v2", defaultProf.cutoffHz).coerceIn(40, 120)
+        val virt = p.getInt("virt_v2", defaultProf.virt).coerceIn(0, 1000)
+        val depth = p.getInt("depth_v3", defaultProf.depth).coerceIn(0, 1000)
+        val crossfeed = p.getInt("crossfeed_v3", defaultProf.crossfeed).coerceIn(0, 1000)
+        val clarity = p.getInt("clarity_v2", defaultProf.clarity).coerceIn(0, 1000)
+        val deEsser = p.getInt("de_esser_v3", defaultProf.deEsser).coerceIn(0, 1000)
+        val air = p.getInt("treble_air_v3", defaultProf.air).coerceIn(0, 1000)
+        val warmth = p.getInt("warmth_v2", defaultProf.warmth).coerceIn(0, 1000)
+        val transientAttack = p.getInt("transient_attack_v3", defaultProf.transientAttack).coerceIn(0, 1000)
+        val rotSpeed = p.getInt("rot_speed_v2", defaultProf.rotationSpeed).coerceIn(0, 100)
+        val loudness = p.getInt("loudness_v2", defaultProf.loudness).coerceIn(0, 1500)
+        val preamp = p.getFloat("preamp_db_v2", 0f).let { if (it.isFinite()) it.coerceIn(-12f, 12f) else 0f }
+        val balance = p.getFloat("channel_balance_v2", 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f }
         val antiClip = p.getBoolean("anti_clip_v2", true)
         val eqLoudness = p.getBoolean("eq_loudness_comp_v2", false)
         val persistedVolNorm = p.getBoolean("vol_norm_v2", true)
         val reverbName = p.getString("reverb_v2", defaultProf.reverb.name) ?: defaultProf.reverb.name
         val reverb = runCatching { ReverbMode.valueOf(reverbName) }.getOrDefault(ReverbMode.NONE)
-        val reverbWet = p.getInt("reverb_wet_v3", defaultProf.reverbWet)
-        val reverbPreDelay = p.getInt("reverb_predelay_v3", defaultProf.reverbPreDelay)
-        val reverbDamp = p.getInt("reverb_damp_v3", defaultProf.reverbDamp)
-        val hpfHz = p.getInt("peq_hpf_v3", 0)
-        val lpfHz = p.getInt("peq_lpf_v3", 20000)
+        val reverbWet = p.getInt("reverb_wet_v3", defaultProf.reverbWet).coerceIn(0, 1000)
+        val reverbPreDelay = p.getInt("reverb_predelay_v3", defaultProf.reverbPreDelay).coerceIn(0, 80)
+        val reverbDamp = p.getInt("reverb_damp_v3", defaultProf.reverbDamp).coerceIn(0, 1000)
+        val hpfHz = p.getInt("peq_hpf_v3", 0).let { if (it < 20) 0 else it.coerceIn(20, 120) }
+        val lpfHz = p.getInt("peq_lpf_v3", 20000).coerceIn(8000, 20000)
 
         val bandsRaw = p.getString("bands_v2", null)
         val bands = parseBandsString(bandsRaw, activePreset)
@@ -1234,13 +1311,17 @@ object AudioEffectManager {
 
         val qsRaw = p.getString("ten_band_qs_v3", null)
         val restoredQs = if (!qsRaw.isNullOrBlank()) {
-            val parsed = qsRaw.split(",").mapNotNull { it.trim().toFloatOrNull()?.coerceIn(0.30f, 8.00f) }
+            val parsed = qsRaw.split(",").mapNotNull {
+                it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() }?.coerceIn(0.30f, 8.00f)
+            }
             if (parsed.size == 10) parsed else DEFAULT_TEN_BAND_Q
         } else DEFAULT_TEN_BAND_Q
 
         val hzRaw = p.getString("ten_band_hz_v3", null)
         val restoredHz = if (!hzRaw.isNullOrBlank()) {
-            val parsed = hzRaw.split(",").mapNotNull { it.trim().toFloatOrNull()?.coerceIn(20f, 20000f) }
+            val parsed = hzRaw.split(",").mapNotNull {
+                it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() }?.coerceIn(20f, 20000f)
+            }
             if (parsed.size == 10) parsed else DEFAULT_TEN_BAND_HZ
         } else DEFAULT_TEN_BAND_HZ
 
@@ -1258,13 +1339,17 @@ object AudioEffectManager {
             val parts = slotRaw.split("|")
             if (parts.size >= 5) {
                 val sName = parts[0]
-                val sLevels = parts[1].split(",").mapNotNull { it.toIntOrNull() }
-                val sQs = parts[2].split(",").mapNotNull { it.toFloatOrNull() }
-                val sHz = parts[3].split(",").mapNotNull { it.toFloatOrNull() }
-                val sTypes = parts[4].split(",").map { runCatching { PeqFilterType.valueOf(it) }.getOrDefault(PeqFilterType.PEAK) }
-                val sPreamp = parts.getOrNull(5)?.toFloatOrNull() ?: 0f
-                val sHpf = parts.getOrNull(6)?.toIntOrNull() ?: 0
-                val sLpf = parts.getOrNull(7)?.toIntOrNull() ?: 20000
+                val sLevels = parts[1].split(",").mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1000, 1000) }
+                val sQs = parts[2].split(",").mapNotNull {
+                    it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() }?.coerceIn(0.30f, 8.00f)
+                }
+                val sHz = parts[3].split(",").mapNotNull {
+                    it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() }?.coerceIn(20f, 20000f)
+                }
+                val sTypes = parts[4].split(",").map { runCatching { PeqFilterType.valueOf(it.trim()) }.getOrDefault(PeqFilterType.PEAK) }
+                val sPreamp = parts.getOrNull(5)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-12f, 12f) ?: 0f
+                val sHpf = parts.getOrNull(6)?.trim()?.toIntOrNull()?.let { if (it < 20) 0 else it.coerceIn(20, 120) } ?: 0
+                val sLpf = parts.getOrNull(7)?.trim()?.toIntOrNull()?.coerceIn(8000, 20000) ?: 20000
                 if (sLevels.size == 10 && sQs.size == 10 && sHz.size == 10 && sTypes.size == 10) {
                     slotsList.add(
                         CustomPeqSlot(
@@ -1333,7 +1418,8 @@ object AudioEffectManager {
     private var prefsSaveDebounceJob: Job? = null
 
     private fun appendFixed2(sb: StringBuilder, value: Float) {
-        val scaled = (value * 100f).roundToInt()
+        val safe = if (value.isFinite()) value.coerceIn(-100_000f, 100_000f) else 0f
+        val scaled = (safe * 100f).roundToInt()
         val absScaled = if (scaled < 0) {
             sb.append('-')
             -scaled
@@ -1346,7 +1432,8 @@ object AudioEffectManager {
     }
 
     private fun appendFixed1(sb: StringBuilder, value: Float) {
-        val scaled = (value * 10f).roundToInt()
+        val safe = if (value.isFinite()) value.coerceIn(-100_000f, 100_000f) else 0f
+        val scaled = (safe * 10f).roundToInt()
         val absScaled = if (scaled < 0) {
             sb.append('-')
             -scaled
@@ -1386,8 +1473,10 @@ object AudioEffectManager {
                 typesSb.append(',')
             }
             tenBandsSb.append((s.tenBandLevels.getOrNull(idx) ?: 0).coerceIn(-1000, 1000))
-            appendFixed2(qsSb, (s.tenBandQFactors.getOrNull(idx) ?: 1.20f).coerceIn(0.30f, 8.00f))
-            appendFixed1(hzSb, (s.tenBandCenterHz.getOrNull(idx) ?: DEFAULT_TEN_BAND_HZ[idx]).coerceIn(20f, 20000f))
+            val qVal = s.tenBandQFactors.getOrNull(idx)?.takeIf { it.isFinite() }?.coerceIn(0.30f, 8.00f) ?: 1.20f
+            val hzVal = s.tenBandCenterHz.getOrNull(idx)?.takeIf { it.isFinite() }?.coerceIn(20f, 20000f) ?: DEFAULT_TEN_BAND_HZ[idx]
+            appendFixed2(qsSb, qVal)
+            appendFixed1(hzSb, hzVal)
             typesSb.append((s.tenBandFilterTypes.getOrNull(idx) ?: PeqFilterType.PEAK).name)
         }
         val editor = p.edit()
@@ -1407,8 +1496,8 @@ object AudioEffectManager {
             .putInt("transient_attack_v3", s.transientAttackStrength)
             .putInt("rot_speed_v2", s.surroundRotationSpeed)
             .putInt("loudness_v2", s.loudnessGainMb)
-            .putFloat("preamp_db_v2", s.preampGainDb)
-            .putFloat("channel_balance_v2", s.channelBalance)
+            .putFloat("preamp_db_v2", if (s.preampGainDb.isFinite()) s.preampGainDb.coerceIn(-12f, 12f) else 0f)
+            .putFloat("channel_balance_v2", if (s.channelBalance.isFinite()) s.channelBalance.coerceIn(-1f, 1f) else 0f)
             .putBoolean("anti_clip_v2", s.antiClippingEnabled)
             .putBoolean("eq_loudness_comp_v2", s.equalLoudnessCompensation)
             .putBoolean("vol_norm_v2", s.volumeNormalizationEnabled)
@@ -1449,7 +1538,7 @@ object AudioEffectManager {
                     if (i > 0) slotSb.append(',')
                     slotSb.append(slot.tenBandFilterTypes[i].name)
                 }
-                slotSb.append('|').append(slot.preampGainDb)
+                slotSb.append('|').append(if (slot.preampGainDb.isFinite()) slot.preampGainDb.coerceIn(-12f, 12f) else 0f)
                     .append('|').append(slot.highPassHz)
                     .append('|').append(slot.lowPassHz)
                 editor.putString("peq_custom_slot_$slotIdx", slotSb.toString())

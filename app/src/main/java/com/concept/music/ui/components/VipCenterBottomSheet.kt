@@ -250,6 +250,7 @@ private fun VipCenterContentBody(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val permissionState by com.concept.music.service.AppPermissionManager.state.collectAsState()
     val isDark = LocalIsDarkTheme.current
     val cardBgColor = conceptFloatingCardColor()
     val elevatedColor = conceptElevatedSurfaceColor()
@@ -600,9 +601,9 @@ private fun VipCenterContentBody(
                     }
 
                     Switch(
-                        checked = autoClaim && com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN),
+                        checked = autoClaim && permissionState.backgroundGuardianEnabled,
                         onCheckedChange = { enabled ->
-                            if (enabled && !com.concept.music.service.AppPermissionManager.isPermissionEnabled(com.concept.music.service.AppPermissionType.BACKGROUND_GUARDIAN)) {
+                            if (enabled && !permissionState.backgroundGuardianEnabled) {
                                 Toast.makeText(context, "已在权限管理中关闭「息屏唤醒锁与 VIP 自动守护」权限，请先在设置中开启", Toast.LENGTH_SHORT).show()
                             } else {
                                 onAutoChange(enabled)
@@ -634,7 +635,12 @@ private fun VipCenterContentBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -650,20 +656,24 @@ private fun VipCenterContentBody(
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "设备标识与音源鉴权凭证",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface
-                                )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "用于保障概念版 VIP 音源与每日权益正常鉴权",
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 11.5.sp
-                                )
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -758,17 +768,24 @@ private fun VipCenterContentBody(
                                 val updatedDevice = withContext(Dispatchers.IO) {
                                     runCatching {
                                         VipManager.music.clearPlaybackCache()
-                                        VipManager.auth.registerDevice(forceRefresh = true)
-                                        VipManager.device()
+                                        val refreshedDfid = VipManager.auth.registerDevice(forceRefresh = true)
+                                        if (!refreshedDfid.isNullOrBlank() && refreshedDfid != "-") {
+                                            VipManager.device()
+                                        } else {
+                                            null
+                                        }
                                     }.getOrNull()
                                 }
                                 refreshingDfid = false
                                 if (updatedDevice != null) {
                                     currentDevice = updatedDevice
+                                    val dfidTail = updatedDevice.dfid.takeLast(6)
+                                    diagnosticSummary = "已重签概念版设备标识（尾号 $dfidTail）并清空音源URL缓存"
+                                    Toast.makeText(context, "设备标识已更新", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    diagnosticSummary = "设备标识刷新失败，请检查网络连接或权限设置后重试"
+                                    Toast.makeText(context, "设备标识刷新失败，请检查网络后重试", Toast.LENGTH_SHORT).show()
                                 }
-                                val dfidTail = currentDevice.dfid.takeLast(6)
-                                diagnosticSummary = "已重签概念版设备标识（尾号 $dfidTail）并清空音源URL缓存"
-                                Toast.makeText(context, "设备标识已更新", Toast.LENGTH_SHORT).show()
                             }
                         },
                         enabled = !refreshingDfid,

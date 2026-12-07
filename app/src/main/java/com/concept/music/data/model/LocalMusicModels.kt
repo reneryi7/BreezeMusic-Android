@@ -83,7 +83,21 @@ data class LocalMusicFolder(
     val hiResCount: Int = 0,
     val losslessCount: Int = 0,
     val totalBytes: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalMusicFolder = LocalMusicFolder(
+        id = ((id as Any?) as? String) ?: "",
+        treeUri = ((treeUri as Any?) as? String) ?: "",
+        displayName = ((displayName as Any?) as? String) ?: "",
+        relativePathLabel = ((relativePathLabel as Any?) as? String) ?: "",
+        addedAtMs = addedAtMs,
+        lastScanAtMs = lastScanAtMs,
+        trackCount = trackCount.coerceAtLeast(0),
+        hiResCount = hiResCount.coerceAtLeast(0),
+        losslessCount = losslessCount.coerceAtLeast(0),
+        totalBytes = totalBytes.coerceAtLeast(0L)
+    )
+}
 
 @Immutable
 data class LocalLyricFolder(
@@ -93,7 +107,17 @@ data class LocalLyricFolder(
     val relativePathLabel: String = "",
     val lyricFileCount: Int = 0,
     val addedAtMs: Long = 0L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalLyricFolder = LocalLyricFolder(
+        id = ((id as Any?) as? String) ?: "",
+        treeUri = ((treeUri as Any?) as? String) ?: "",
+        displayName = ((displayName as Any?) as? String) ?: "",
+        relativePathLabel = ((relativePathLabel as Any?) as? String) ?: "",
+        lyricFileCount = lyricFileCount.coerceAtLeast(0),
+        addedAtMs = addedAtMs
+    )
+}
 
 @Immutable
 data class LocalAudioTrack(
@@ -208,6 +232,37 @@ data class LocalAudioTrack(
             sampleRateHz = sampleRateHz,
             bitDepth = bitDepth,
             localLyricUri = effectiveLyricUri
+        )
+    }
+
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): LocalAudioTrack {
+        val rawArtists = (artists as Any?) as? Iterable<*>
+        val cleanArtists = rawArtists?.filterIsInstance<String>() ?: emptyList()
+        return LocalAudioTrack(
+            id = ((id as Any?) as? String) ?: "",
+            uri = ((uri as Any?) as? String) ?: "",
+            fileName = ((fileName as Any?) as? String) ?: "",
+            folderId = ((folderId as Any?) as? String) ?: "",
+            folderName = ((folderName as Any?) as? String) ?: "",
+            title = ((title as Any?) as? String) ?: "",
+            artist = ((artist as Any?) as? String) ?: "",
+            artists = cleanArtists,
+            album = ((album as Any?) as? String) ?: "",
+            year = ((year as Any?) as? String) ?: "",
+            format = ((format as Any?) as? String) ?: "MP3",
+            qualityTier = ((qualityTier as Any?) as? LocalAudioQualityTier) ?: LocalAudioQualityTier.LOSSY,
+            sampleRateHz = sampleRateHz,
+            bitDepth = bitDepth,
+            bitrateKbps = bitrateKbps,
+            durationMs = durationMs,
+            fileSizeBytes = fileSizeBytes,
+            lastModifiedMs = lastModifiedMs,
+            addedOrder = addedOrder,
+            coverFilePath = ((coverFilePath as Any?) as? String) ?: "",
+            embeddedLyric = ((embeddedLyric as Any?) as? String) ?: "",
+            sidecarLyricUri = ((sidecarLyricUri as Any?) as? String) ?: "",
+            manualLyricUri = ((manualLyricUri as Any?) as? String) ?: ""
         )
     }
 }

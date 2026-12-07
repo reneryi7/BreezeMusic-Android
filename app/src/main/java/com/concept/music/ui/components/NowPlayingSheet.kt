@@ -341,11 +341,11 @@ fun NowPlayingSheet(
             enteredLandscapeViaSensor = fromSensor
             if (!isLargeScreen) {
                 // 手机端：请求传感器横屏方向
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
             } else {
                 // 平板端：Android 16 (API 36, sw>=600dp) 对 requestedOrientation=LANDSCAPE 会触发上下黑边兼容小窗 (Letterboxing)，
                 // 因此平板端保持 UNSPECIFIED 满屏窗口，当处于竖屏窗口时直接将全屏播放页画布旋转 90° 横向铺满全屏（图四状态），让用户像手机一样将平板横过来使用！
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             }
         }
     }
@@ -363,9 +363,9 @@ fun NowPlayingSheet(
             isLandscapeMode = false
             enteredLandscapeViaSensor = false
             if (isLargeScreen) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             } else {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             }
         }
     }
@@ -389,10 +389,35 @@ fun NowPlayingSheet(
     val shouldListenOrientationSensor = isPlayerRenderActive &&
         (canSensorTriggerLandscape || (isLandscapeMode && enteredLandscapeViaSensor))
 
-    DisposableEffect(context, shouldListenOrientationSensor, canSensorTriggerLandscape, isLandscapeMode, enteredLandscapeViaSensor) {
+    val latestCanSensorTriggerLandscape by rememberUpdatedState(canSensorTriggerLandscape)
+    val latestIsLandscapeMode by rememberUpdatedState(isLandscapeMode)
+    val latestEnteredLandscapeViaSensor by rememberUpdatedState(enteredLandscapeViaSensor)
+    val latestMotionOrientationPermissionEnabled by rememberUpdatedState(motionOrientationPermissionEnabled)
+    val latestEnterLandscape by rememberUpdatedState(enterLandscape)
+    val latestExitLandscape by rememberUpdatedState(exitLandscape)
+
+    DisposableEffect(context, shouldListenOrientationSensor) {
         if (!shouldListenOrientationSensor) {
             return@DisposableEffect onDispose {}
         }
+        val appCtx = context.applicationContext ?: context
+        val systemAutoRotateRef = java.util.concurrent.atomic.AtomicBoolean(isSystemAutoRotateEnabled(appCtx))
+        val rotationObserver = object : android.database.ContentObserver(
+            android.os.Handler(android.os.Looper.getMainLooper())
+        ) {
+            override fun onChange(selfChange: Boolean) {
+                systemAutoRotateRef.set(isSystemAutoRotateEnabled(appCtx))
+            }
+        }
+        val observerRegistered = runCatching {
+            appCtx.contentResolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION),
+                false,
+                rotationObserver
+            )
+            true
+        }.getOrDefault(false)
+        var lastAutoRotateCheckMs = android.os.SystemClock.elapsedRealtime()
         var consecutiveHorizontalSamples = 0
         var consecutiveVerticalSamples = 0
         val orientationListener = object : OrientationEventListener(context) {
@@ -404,18 +429,27 @@ fun NowPlayingSheet(
                 if (isHorizontalHold) {
                     consecutiveHorizontalSamples++
                     consecutiveVerticalSamples = 0
-                    if (consecutiveHorizontalSamples >= 2 && !isLandscapeMode && canSensorTriggerLandscape) {
-                        if (isSystemAutoRotateEnabled(context) &&
-                            hasDeviceMotionOrientationPermission(motionOrientationPermissionEnabled)
+                    if (consecutiveHorizontalSamples >= 2 && !latestIsLandscapeMode && latestCanSensorTriggerLandscape) {
+                        if (!observerRegistered) {
+                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                            if (nowMs - lastAutoRotateCheckMs >= 1_200L) {
+                                systemAutoRotateRef.set(isSystemAutoRotateEnabled(appCtx))
+                                lastAutoRotateCheckMs = nowMs
+                            }
+                        }
+                        if (systemAutoRotateRef.get() &&
+                            hasDeviceMotionOrientationPermission(latestMotionOrientationPermissionEnabled)
                         ) {
-                            enterLandscape(true)
+                            consecutiveHorizontalSamples = 0
+                            latestEnterLandscape(true)
                         }
                     }
                 } else if (isVerticalHold) {
                     consecutiveVerticalSamples++
                     consecutiveHorizontalSamples = 0
-                    if (consecutiveVerticalSamples >= 2 && isLandscapeMode && enteredLandscapeViaSensor) {
-                        exitLandscape()
+                    if (consecutiveVerticalSamples >= 2 && latestIsLandscapeMode && latestEnteredLandscapeViaSensor) {
+                        consecutiveVerticalSamples = 0
+                        latestExitLandscape()
                     }
                 } else {
                     consecutiveHorizontalSamples = 0
@@ -428,6 +462,9 @@ fun NowPlayingSheet(
         }
         onDispose {
             orientationListener.disable()
+            if (observerRegistered) {
+                runCatching { appCtx.contentResolver.unregisterContentObserver(rotationObserver) }
+            }
         }
     }
 
@@ -436,9 +473,9 @@ fun NowPlayingSheet(
     DisposableEffect(activity) {
         onDispose {
             if (!latestIsLargeScreen) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             } else {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             }
             activity?.window?.let { win ->
                 WindowCompat.getInsetsController(win, view).show(
@@ -572,6 +609,11 @@ fun NowPlayingSheet(
             initialValue = 0f,
             visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
         )
+    }
+    LaunchedEffect(isVisibleOnScreen) {
+        if (isVisibleOnScreen) {
+            verticalDragAnim.snapTo(0f)
+        }
     }
     val latestOnVerticalDragActiveChanged by rememberUpdatedState(onVerticalDragActiveChanged)
     val isSheetVerticallyOffset by remember {
@@ -746,6 +788,12 @@ fun NowPlayingSheet(
             .then(
                 if (isForcedRotatedTabletLandscape) {
                     Modifier.layout { measurable, constraints ->
+                        if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+                            val fallback = measurable.measure(constraints)
+                            return@layout layout(fallback.width, fallback.height) {
+                                fallback.placeRelative(0, 0)
+                            }
+                        }
                         val w = constraints.maxWidth
                         val h = constraints.maxHeight
                         val placeable = measurable.measure(

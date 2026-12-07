@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
+import com.concept.music.service.DownloadPathUpdateOutcome
 import com.concept.music.service.MusicDownloadManager
 import com.concept.music.service.DownloadTaskStatus
 import com.concept.music.ui.theme.*
@@ -61,7 +62,9 @@ internal fun DownloadSettingsSectionContent(
     LaunchedEffect(context, refreshTick) {
         val (grant, allFiles) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val s = AppPermissionManager.querySystemGrantStatus(context, AppPermissionType.STORAGE_EXPORT)
-            val af = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+            val af = runCatching {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+            }.getOrDefault(false)
             s to af
         }
         storageGrantStatus = grant
@@ -90,8 +93,13 @@ internal fun DownloadSettingsSectionContent(
             }
             val resolvedPath = MusicDownloadManager.resolveTreeUriToFilePath(context, treeUri)
             if (!resolvedPath.isNullOrBlank()) {
-                MusicDownloadManager.setDownloadDirectoryPath(resolvedPath)
-                Toast.makeText(context, "音乐保存路径已更新：$resolvedPath", Toast.LENGTH_SHORT).show()
+                val outcome = MusicDownloadManager.setDownloadDirectoryPathWithOutcome(context, resolvedPath)
+                val toastMsg = if (outcome == DownloadPathUpdateOutcome.APPLIED) {
+                    "音乐保存路径已更新：$resolvedPath"
+                } else {
+                    "路径无效或无访问权限，已安全回退默认目录"
+                }
+                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "所选目录无法映射为本地路径，请使用手动输入", Toast.LENGTH_SHORT).show()
             }
@@ -110,8 +118,13 @@ internal fun DownloadSettingsSectionContent(
             }
             val resolvedPath = MusicDownloadManager.resolveTreeUriToFilePath(context, treeUri)
             if (!resolvedPath.isNullOrBlank()) {
-                MusicDownloadManager.setLyricDirectoryPath(resolvedPath)
-                Toast.makeText(context, "歌词保存路径已更新：$resolvedPath", Toast.LENGTH_SHORT).show()
+                val outcome = MusicDownloadManager.setLyricDirectoryPathWithOutcome(context, resolvedPath)
+                val toastMsg = if (outcome == DownloadPathUpdateOutcome.APPLIED) {
+                    "歌词保存路径已更新：$resolvedPath"
+                } else {
+                    "路径无效或无访问权限，已安全回退默认目录"
+                }
+                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "所选目录无法映射为本地路径，请使用手动输入", Toast.LENGTH_SHORT).show()
             }
@@ -524,8 +537,13 @@ internal fun DownloadSettingsSectionContent(
             ) {
                 TextButton(
                     onClick = {
-                        MusicDownloadManager.setLyricDirectoryPath(config.downloadDirectoryPath)
-                        Toast.makeText(context, "已将歌词路径设为与音乐目录相同", Toast.LENGTH_SHORT).show()
+                        val outcome = MusicDownloadManager.setLyricDirectoryPathWithOutcome(context, config.downloadDirectoryPath)
+                        val toastMsg = if (outcome == DownloadPathUpdateOutcome.APPLIED) {
+                            "已将歌词路径设为与音乐目录相同"
+                        } else {
+                            "路径无效或无访问权限，已安全回退默认目录"
+                        }
+                        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.heightIn(min = 32.dp)
@@ -666,8 +684,13 @@ internal fun DownloadSettingsSectionContent(
                     onClick = {
                         val trimmed = customDownloadPathInput.trim()
                         if (trimmed.isNotEmpty()) {
-                            MusicDownloadManager.setDownloadDirectoryPath(trimmed)
-                            Toast.makeText(context, "音乐保存路径已更新", Toast.LENGTH_SHORT).show()
+                            val outcome = MusicDownloadManager.setDownloadDirectoryPathWithOutcome(context, trimmed)
+                            val toastMsg = if (outcome == DownloadPathUpdateOutcome.APPLIED) {
+                                "音乐保存路径已更新"
+                            } else {
+                                "路径无效或无访问权限，已安全回退默认目录"
+                            }
+                            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                         }
                         showCustomDownloadPathDialog = false
                     }
@@ -725,8 +748,13 @@ internal fun DownloadSettingsSectionContent(
                     onClick = {
                         val trimmed = customLyricPathInput.trim()
                         if (trimmed.isNotEmpty()) {
-                            MusicDownloadManager.setLyricDirectoryPath(trimmed)
-                            Toast.makeText(context, "歌词保存路径已更新", Toast.LENGTH_SHORT).show()
+                            val outcome = MusicDownloadManager.setLyricDirectoryPathWithOutcome(context, trimmed)
+                            val toastMsg = if (outcome == DownloadPathUpdateOutcome.APPLIED) {
+                                "歌词保存路径已更新"
+                            } else {
+                                "路径无效或无访问权限，已安全回退默认目录"
+                            }
+                            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                         }
                         showCustomLyricPathDialog = false
                     }

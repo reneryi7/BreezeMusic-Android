@@ -96,6 +96,7 @@ fun SearchScreen(
     val hasMore by viewModel.hasMore.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
+    val complexListState = rememberLazyListState()
     val songListState = rememberLazyListState()
     val artistListState = rememberLazyListState()
     val albumListState = rememberLazyListState()
@@ -105,7 +106,7 @@ fun SearchScreen(
         SearchTab.ARTIST -> artistListState
         SearchTab.ALBUM -> albumListState
         SearchTab.PLAYLIST -> playlistListState
-        SearchTab.COMPLEX -> songListState
+        SearchTab.COMPLEX -> complexListState
     }
     val currentOnBack by rememberUpdatedState(onBack)
     val currentSuggestions by rememberUpdatedState(suggestions)
@@ -114,7 +115,7 @@ fun SearchScreen(
 
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(enabled = !isCoveredByGlobalOverlay) {
-        if (suggestions.isNotEmpty()) {
+        if (suggestions.isNotEmpty() && !hasSearched) {
             viewModel.dismissSuggestions()
         } else if (hasSearched || query.isNotEmpty()) {
             viewModel.clearQuery()
@@ -183,7 +184,7 @@ fun SearchScreen(
                                 if (change.position.x - edgeDragStartX > swipeDistanceThresholdPx) {
                                     // 立即复位为 -1f，杜绝下一帧二次命中导致直接退出整个搜索页
                                     edgeDragStartX = -1f
-                                    if (currentSuggestions.isNotEmpty()) {
+                                    if (currentSuggestions.isNotEmpty() && !currentHasSearched) {
                                         viewModel.dismissSuggestions()
                                     } else if (currentHasSearched || currentQuery.isNotEmpty()) {
                                         viewModel.clearQuery()
@@ -334,7 +335,11 @@ fun SearchScreen(
                                 .fillMaxSize()
                                 .background(MaterialTheme.colorScheme.background)
                         ) {
-                            items(items = suggestions, key = { it }, contentType = { "search_suggestion" }) { text ->
+                            itemsIndexed(
+                                items = suggestions,
+                                key = { idx, text -> "search_sug_${text}_$idx" },
+                                contentType = { _, _ -> "search_suggestion" }
+                            ) { _, text ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -432,7 +437,8 @@ fun SearchScreen(
                                             onAlbumClick = onAlbumClick,
                                             onPlaylistClick = onPlaylistClick,
                                             onArtistClick = onArtistClick,
-                                            onSelectTab = { viewModel.selectTab(it) }
+                                            onSelectTab = { viewModel.selectTab(it) },
+                                            listState = complexListState
                                         )
                                     }
                                 }

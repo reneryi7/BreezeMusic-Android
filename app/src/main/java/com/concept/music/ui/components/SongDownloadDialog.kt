@@ -7,7 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +73,9 @@ fun SongDownloadDialog(
         else list.sortedByDescending { it.ordinal }
     }
 
-    var selectedQuality by remember(availableQualities, downloadConfig.defaultDownloadQuality, isCloudOriginal) {
+    var userHasPickedQuality by remember(song.id, song.hash) { mutableStateOf(false) }
+    var isSubmitting by remember(song.id, song.hash) { mutableStateOf(false) }
+    var selectedQuality by remember(song.id, song.hash, downloadConfig.defaultDownloadQuality, isCloudOriginal) {
         val pref = if (isCloudOriginal) {
             enrichedSong.actualPlayQuality ?: enrichedSong.highestQuality
         } else {
@@ -79,6 +84,17 @@ fun SongDownloadDialog(
         mutableStateOf(
             if (pref in availableQualities) pref else availableQualities.firstOrNull() ?: AudioQuality.HIGH
         )
+    }
+    LaunchedEffect(availableQualities, isCloudOriginal, downloadConfig.defaultDownloadQuality) {
+        if (!userHasPickedQuality) {
+            val pref = if (isCloudOriginal) {
+                enrichedSong.actualPlayQuality ?: enrichedSong.highestQuality
+            } else {
+                downloadConfig.defaultDownloadQuality
+            }
+            val resolved = if (pref in availableQualities) pref else availableQualities.firstOrNull() ?: AudioQuality.HIGH
+            selectedQuality = resolved
+        }
     }
 
     var pendingQualityAfterPerm by remember { mutableStateOf<AudioQuality?>(null) }
@@ -102,6 +118,8 @@ fun SongDownloadDialog(
         }
     }
 
+    val configuration = LocalConfiguration.current
+    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -119,9 +137,12 @@ fun SongDownloadDialog(
             contentColor = textPrimary,
             shadowElevation = 24.dp,
             modifier = Modifier
-                .padding(horizontal = 20.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
                 .widthIn(max = 430.dp)
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -129,7 +150,9 @@ fun SongDownloadDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // 标题栏
@@ -313,6 +336,7 @@ fun SongDownloadDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .softCardClickable(shape = RoundedCornerShape(14.dp)) {
+                                    userHasPickedQuality = true
                                     selectedQuality = quality
                                 }
                         ) {
@@ -325,7 +349,10 @@ fun SongDownloadDialog(
                             ) {
                                 RadioButton(
                                     selected = isSelected,
-                                    onClick = { selectedQuality = quality },
+                                    onClick = {
+                                        userHasPickedQuality = true
+                                        selectedQuality = quality
+                                    },
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -444,7 +471,10 @@ fun SongDownloadDialog(
                             Text("取消")
                         }
                         Button(
+                            enabled = !isSubmitting,
                             onClick = {
+                                if (isSubmitting) return@Button
+                                isSubmitting = true
                                 var requestedPermission = false
                                 MusicDownloadManager.enqueueDownload(
                                     context = context,
@@ -453,7 +483,8 @@ fun SongDownloadDialog(
                                     onPermissionRequired = { perms ->
                                         requestedPermission = true
                                         pendingQualityAfterPerm = selectedQuality
-                                        storagePermLauncher.launch(perms)
+                                        runCatching { storagePermLauncher.launch(perms) }
+                                            .onFailure { isSubmitting = false }
                                     }
                                 )
                                 // Android 9 及以下首次需要动态申请存储权限时暂不关闭弹窗，等待 storagePermLauncher 回调入队后再关闭
@@ -500,6 +531,7 @@ fun BatchSongDownloadDialog(
         mutableStateOf(downloadConfig.defaultDownloadQuality)
     }
 
+    var isSubmitting by remember { mutableStateOf(false) }
     var pendingQualityAfterPerm by remember { mutableStateOf<AudioQuality?>(null) }
     val storagePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -519,6 +551,8 @@ fun BatchSongDownloadDialog(
         onDismiss()
     }
 
+    val configuration = LocalConfiguration.current
+    val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -536,9 +570,12 @@ fun BatchSongDownloadDialog(
             contentColor = textPrimary,
             shadowElevation = 24.dp,
             modifier = Modifier
-                .padding(horizontal = 20.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
                 .widthIn(max = 430.dp)
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -546,7 +583,9 @@ fun BatchSongDownloadDialog(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -791,8 +830,10 @@ fun BatchSongDownloadDialog(
                             Text("取消")
                         }
                         Button(
-                            enabled = songs.isNotEmpty(),
+                            enabled = songs.isNotEmpty() && !isSubmitting,
                             onClick = {
+                                if (isSubmitting) return@Button
+                                isSubmitting = true
                                 var requestedPermission = false
                                 val enqueued = MusicDownloadManager.enqueueBatchDownload(
                                     context = context,
@@ -801,7 +842,8 @@ fun BatchSongDownloadDialog(
                                     onPermissionRequired = { perms ->
                                         requestedPermission = true
                                         pendingQualityAfterPerm = selectedQuality
-                                        storagePermLauncher.launch(perms)
+                                        runCatching { storagePermLauncher.launch(perms) }
+                                            .onFailure { isSubmitting = false }
                                     }
                                 )
                                 if (!requestedPermission) {

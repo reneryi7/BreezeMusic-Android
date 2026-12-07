@@ -7,6 +7,8 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.util.Locale
@@ -161,15 +163,14 @@ private fun collectDailyHistoryEntriesRecursive(
 }
 
 suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHistoryEntry> {
-    if (accounts.context()?.session == null) return emptyList()
+    val lockedCtx = accounts.context() ?: return emptyList()
     val todayDate = LocalDate.now(CHINA_ZONE)
     val todayCompact = formatCompactDate(todayDate)
-    val activeUid = accounts.context()?.session?.userId
+    val activeUid = lockedCtx.session.userId
 
     val serverEntries = mutableListOf<DailyHistoryEntry>()
     suspendRunCatching {
-        auth { ctx ->
-            val session = ctx.session
+        accounts.authenticated(lockedCtx) { session ->
             suspend fun requestList(platform: String, emptyJsonBody: Boolean): ApiResponse? = suspendRunCatching {
                 transport.call(
                     path = "/everyday/api/v1/get_history",
@@ -177,12 +178,14 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
                     method = "POST",
                     query = mapOf("mode" to "list", "platform" to platform),
                     body = if (emptyJsonBody) JsonObject() else null,
-                    headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                    headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
+                    idempotent = true
                 )
             }.getOrNull()
 
             val attempts = listOf("ios" to false, "android" to false, "ios" to true, "android" to true)
             var sawInvalidSession = false
+            var lastInvalidCode = 20010
             var lastInvalidMsg = ""
             fun distinctPastDateCount(): Int = serverEntries.mapNotNull { e ->
                 (extractIsoDateFromText(e.dateLabel, todayDate.year, todayDate)
@@ -191,11 +194,13 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
             }.distinct().size
 
             for ((plat, withBody) in attempts) {
+                currentCoroutineContext().ensureActive()
                 // 若无 body 通道已拿到数据，不再重复请求带空 body 的兜底通道
                 if (withBody && serverEntries.isNotEmpty()) break
                 val resp = requestList(plat, withBody) ?: continue
-                if (resp.code == 20010) {
+                if (resp.code in SESSION_EXPIRED_ERROR_CODES) {
                     sawInvalidSession = true
+                    lastInvalidCode = resp.code ?: 20010
                     lastInvalidMsg = resp.errorMsg()
                     continue
                 }
@@ -207,10 +212,11 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
                 if (distinctPastDateCount() >= MAX_PAST_DAILY_HISTORY_DAYS) break
             }
             if (serverEntries.isEmpty() && sawInvalidSession) {
-                throw ApiFailure(20010, lastInvalidMsg.ifBlank { "登录态需刷新" })
+                throw ApiFailure(lastInvalidCode, lastInvalidMsg.ifBlank { "登录态需刷新" })
             }
         }
     }
+    if (!accounts.isCurrent(lockedCtx)) return emptyList()
 
     // 保留服务端真实历史批次（严格保留原始 history_name 与 8 位紧凑日期 compactDate，绝不伪造假日期）
     val byIsoDate = LinkedHashMap<LocalDate, DailyHistoryEntry>()
@@ -269,8 +275,7 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
             .filter { it !in byIsoDate }
         if (missingPastDates.isNotEmpty()) {
             val probedEntries = suspendRunCatching {
-                auth { ctx ->
-                    val session = ctx.session
+                accounts.authenticated(lockedCtx) { session ->
                     coroutineScope {
                         missingPastDates.map { candidateDate ->
                             async {
@@ -291,10 +296,11 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
                                             session = session,
                                             method = "POST",
                                             query = query,
-                                            headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                                            headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
+                                            idempotent = true
                                         )
                                     }.getOrNull() ?: return emptyList()
-                                    if (resp.code == 20010) return emptyList()
+                                    if (resp.code in SESSION_EXPIRED_ERROR_CODES) return emptyList()
                                     val fromData = parseSongs(resp.data)
                                     return if (fromData.isNotEmpty()) fromData else parseSongs(resp.body)
                                 }
@@ -302,12 +308,14 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
                                 val rawSongs = probePlatform("ios").ifEmpty { probePlatform("android") }
                                 if (rawSongs.isNotEmpty()) {
                                     val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
-                                    runCatching {
-                                        com.concept.music.data.vip.VipManager.discoverCache.saveDailyRecommendHistorySnapshot(
-                                            activeUid,
-                                            compact,
-                                            enriched
-                                        )
+                                    if (accounts.isCurrent(lockedCtx)) {
+                                        runCatching {
+                                            com.concept.music.data.vip.VipManager.discoverCache.saveDailyRecommendHistorySnapshot(
+                                                activeUid,
+                                                compact,
+                                                enriched
+                                            )
+                                        }
                                     }
                                     candidateDate to DailyHistoryEntry(
                                         historyName = probeHistoryName.ifBlank { compact },
@@ -323,11 +331,14 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistoryList(): List<DailyHisto
                     }
                 }
             }.getOrDefault(emptyList())
+            if (!accounts.isCurrent(lockedCtx)) return emptyList()
             for ((date, entry) in probedEntries) {
                 byIsoDate.putIfAbsent(date, entry)
             }
         }
     }
+
+    if (!accounts.isCurrent(lockedCtx)) return emptyList()
 
     if (byIsoDate.isEmpty() && unmatchedServerEntries.isNotEmpty()) {
         return unmatchedServerEntries.distinctBy { it.historyName }.take(MAX_PAST_DAILY_HISTORY_DAYS)
@@ -343,7 +354,8 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
     historyName: String,
     date: String = ""
 ): List<Song> {
-    val activeUid = accounts.context()?.session?.userId
+    val lockedCtx = accounts.context()
+    val activeUid = lockedCtx?.session?.userId
     val todayYear = LocalDate.now(CHINA_ZONE).year
     val compactDate = extractCompactDateFromText(date, todayYear)
         .ifBlank { extractCompactDateFromText(historyName, todayYear) }
@@ -359,12 +371,12 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
         }.getOrDefault(emptyList())
     }
 
-    if (accounts.context()?.session == null) return emptyList()
+    if (lockedCtx == null) return emptyList()
 
     val cloudSongs = suspendRunCatching {
-        auth { ctx ->
-            val session = ctx.session
+        accounts.authenticated(lockedCtx) { session ->
             var sawInvalidSession = false
+            var lastInvalidCode = 20010
             var lastInvalidMsg = ""
             suspend fun requestModeSong(
                 platform: String,
@@ -385,11 +397,13 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
                         method = "POST",
                         query = query,
                         body = if (emptyJsonBody) JsonObject() else null,
-                        headers = mapOf("x-router" to "everydayrec.service.kugou.com")
+                        headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
+                        idempotent = true
                     )
                 }.getOrNull() ?: return emptyList()
-                if (resp.code == 20010) {
+                if (resp.code in SESSION_EXPIRED_ERROR_CODES) {
                     sawInvalidSession = true
+                    lastInvalidCode = resp.code ?: 20010
                     lastInvalidMsg = resp.errorMsg()
                     return emptyList()
                 }
@@ -414,6 +428,7 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
 
             var resolved: List<Song> = emptyList()
             for ((plat, hName, dVal) in candidates) {
+                currentCoroutineContext().ensureActive()
                 resolved = requestModeSong(plat, hName, dVal, emptyJsonBody = false)
                 if (resolved.isNotEmpty()) break
             }
@@ -422,15 +437,17 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
                     .ifEmpty { requestModeSong("android", historyName.trim(), primaryDate, emptyJsonBody = true) }
             }
             if (resolved.isEmpty() && sawInvalidSession) {
-                throw ApiFailure(20010, lastInvalidMsg.ifBlank { "登录态需刷新" })
+                throw ApiFailure(lastInvalidCode, lastInvalidMsg.ifBlank { "登录态需刷新" })
             }
             if (resolved.isEmpty()) emptyList()
             else suspendRunCatching { enrichSongsPrivilegeLite(resolved) }.getOrDefault(resolved)
         }
     }.getOrDefault(emptyList())
 
+    if (!accounts.isCurrent(lockedCtx)) return emptyList()
+
     if (cloudSongs.isNotEmpty()) {
-        if (compactDate.length == 8) {
+        if (compactDate.length == 8 && accounts.isCurrent(lockedCtx)) {
             runCatching {
                 com.concept.music.data.vip.VipManager.discoverCache.saveDailyRecommendHistorySnapshot(activeUid, compactDate, cloudSongs)
             }
@@ -439,7 +456,7 @@ suspend fun MusicApiRepository.fetchDailyRecommendHistorySongs(
     }
 
     // 云端未返回时回退到该日期本机真实归档快照
-    if (compactDate.length == 8) {
+    if (compactDate.length == 8 && accounts.isCurrent(lockedCtx)) {
         return runCatching {
             com.concept.music.data.vip.VipManager.discoverCache.getDailyRecommendHistorySnapshot(activeUid, compactDate)
         }.getOrDefault(emptyList())

@@ -15,6 +15,8 @@ import com.concept.music.data.model.SearchTab
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.SearchHistoryRepository
 import com.concept.music.data.vip.VipManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +26,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -107,6 +110,12 @@ class SearchViewModel(
     @Volatile
     private var hasInitializedSearchData: Boolean = false
 
+    private fun activeSearchKeyword(): String =
+        _lastSearchedKeyword.value.trim().ifBlank { _query.value.trim() }
+
+    private fun isCurrentSearchContext(requestKeyword: String, requestTab: SearchTab): Boolean =
+        activeSearchKeyword() == requestKeyword && _selectedTab.value == requestTab
+
     private fun cancelSongPrefetch() {
         prefetchSongJob?.cancel()
         prefetchSongJob = null
@@ -130,12 +139,12 @@ class SearchViewModel(
         prefetchSongPageKey = trimmed to nextPage
         prefetchSongJob = viewModelScope.async(Dispatchers.IO) {
             if (delayMs > 0L) delay(delayMs)
-            if (_query.value.trim() != trimmed) return@async null
+            if (activeSearchKeyword() != trimmed) return@async null
             val res = suspendRunCatching {
                 VipManager.music.searchSongs(trimmed, page = nextPage, pageSize = pageSize)
             }.getOrNull() ?: return@async null
             val entry = PrefetchedSongPage(trimmed, nextPage, res)
-            if (_query.value.trim() == trimmed) {
+            if (activeSearchKeyword() == trimmed) {
                 prefetchedSongPage = entry
             }
             entry
@@ -143,7 +152,7 @@ class SearchViewModel(
     }
 
     fun ensureNextSongPagePrefetched() {
-        val kw = _query.value.trim()
+        val kw = activeSearchKeyword()
         if (kw.isBlank() || _selectedTab.value != SearchTab.SONG || !_hasMore.value || _loading.value || _loadingMore.value) return
         val nextPage = (tabCurrentPages[SearchTab.SONG] ?: currentPage) + 1
         scheduleNextSongPagePrefetch(kw, nextPage, delayMs = 60L)
@@ -157,13 +166,13 @@ class SearchViewModel(
         if (hasInitializedSearchData) return
         hasInitializedSearchData = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { historyRepo.get() }.getOrNull()?.let { loaded ->
+            suspendRunCatching { historyRepo.get() }.getOrNull()?.let { loaded ->
                 if (_searchHistory.value.isEmpty() && loaded.isNotEmpty()) {
                     _searchHistory.value = loaded
                 }
             }
             if (_hotKeywords.value.isEmpty()) {
-                runCatching { VipManager.music.searchHot() }.getOrNull()?.let {
+                suspendRunCatching { VipManager.music.searchHot() }.getOrNull()?.let {
                     if (it.isNotEmpty()) _hotKeywords.value = it
                 }
             }
@@ -185,9 +194,11 @@ class SearchViewModel(
         expectedKeyword: String,
         alsoSyncSongTab: Boolean = false
     ) {
+        val normalizedExpected = expectedKeyword.trim()
         val grouped = kotlinx.coroutines.withContext(Dispatchers.Default) {
             VipManager.music.groupSearchSongsWithInlineVersions(rawSongs).map { it.toGroup() }
         }
+        if (activeSearchKeyword() != normalizedExpected) return
         when (targetTab) {
             SearchTab.COMPLEX -> {
                 _complexSongGroups.value = grouped
@@ -201,7 +212,7 @@ class SearchViewModel(
         if (grouped.isEmpty()) return
         versionEnrichJob = viewModelScope.launch(Dispatchers.IO) {
             delay(280L)
-            if (_query.value.trim() != expectedKeyword) return@launch
+            if (activeSearchKeyword() != normalizedExpected) return@launch
             val candidates = grouped.take(5)
             val gate = Semaphore(2)
             val enrichedPairs = coroutineScope {
@@ -222,7 +233,7 @@ class SearchViewModel(
                 }.awaitAll()
             }.toMap()
 
-            if (_query.value.trim() != expectedKeyword) return@launch
+            if (activeSearchKeyword() != normalizedExpected) return@launch
             fun mergeInto(list: List<SearchSongVersionGroup>): List<SearchSongVersionGroup> =
                 list.map { g ->
                     val k = songGroupKey(g.primary)
@@ -232,12 +243,10 @@ class SearchViewModel(
 
             when (targetTab) {
                 SearchTab.COMPLEX -> {
-                    _complexSongGroups.value = mergeInto(_complexSongGroups.value)
-                    if (_songTabGroups.value.isNotEmpty()) {
-                        _songTabGroups.value = mergeInto(_songTabGroups.value)
-                    }
+                    _complexSongGroups.update { current -> mergeInto(current) }
+                    _songTabGroups.update { current -> if (current.isNotEmpty()) mergeInto(current) else current }
                 }
-                else -> _songTabGroups.value = mergeInto(_songTabGroups.value)
+                else -> _songTabGroups.update { current -> mergeInto(current) }
             }
         }
     }
@@ -249,7 +258,8 @@ class SearchViewModel(
                 if (hot.isNotEmpty()) {
                     _hotKeywords.value = hot
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
             }
         }
     }
@@ -257,16 +267,28 @@ class SearchViewModel(
     fun onQueryChange(newQuery: String) {
         _query.value = newQuery
         suggestJob?.cancel()
-        if (newQuery.isBlank()) {
+        suggestJob = null
+        val trimmed = newQuery.trim()
+        if (trimmed.isEmpty()) {
             _suggestions.value = emptyList()
+            _hasSearched.value = false
             return
+        }
+        if (trimmed != _lastSearchedKeyword.value.trim()) {
+            _hasSearched.value = false
         }
         suggestJob = viewModelScope.launch(Dispatchers.IO) {
             delay(180)
             try {
-                _suggestions.value = VipManager.music.searchSuggest(newQuery)
-            } catch (_: Exception) {
-                _suggestions.value = emptyList()
+                val suggested = VipManager.music.searchSuggest(newQuery)
+                if (_query.value == newQuery) {
+                    _suggestions.value = suggested
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (_query.value == newQuery) {
+                    _suggestions.value = emptyList()
+                }
             }
         }
     }
@@ -279,8 +301,15 @@ class SearchViewModel(
 
     fun selectTab(tab: SearchTab) {
         if (_selectedTab.value == tab) return
+        searchJob?.cancel()
+        searchJob = null
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        cancelSongPrefetch()
+        _loading.value = false
+        _loadingMore.value = false
         _selectedTab.value = tab
-        val currentKw = _query.value.trim()
+        val currentKw = activeSearchKeyword()
         if (currentKw.isNotBlank()) {
             val hasWarmCache = lastComplexKeyword == currentKw && when (tab) {
                 SearchTab.COMPLEX -> _complexResult.value.songs.isNotEmpty() ||
@@ -324,9 +353,18 @@ class SearchViewModel(
     fun search(targetQuery: String = _query.value) {
         val trimmed = targetQuery.trim()
         if (trimmed.isBlank()) return
+        val isNewKeyword = _lastSearchedKeyword.value.trim() != trimmed || lastComplexKeyword != trimmed
         suggestJob?.cancel()
+        suggestJob = null
+        searchJob?.cancel()
+        searchJob = null
+        loadMoreJob?.cancel()
+        loadMoreJob = null
         versionEnrichJob?.cancel()
+        versionEnrichJob = null
         cancelSongPrefetch()
+        _loading.value = false
+        _loadingMore.value = false
         _suggestions.value = emptyList()
         _query.value = trimmed
         _lastSearchedKeyword.value = trimmed
@@ -335,6 +373,18 @@ class SearchViewModel(
         tabHasMore.clear()
         _expandedVersionSongKeys.value = emptySet()
         _hasSearched.value = true
+        if (isNewKeyword) {
+            lastComplexKeyword = ""
+            currentPage = 1
+            _hasMore.value = false
+            _complexResult.value = ComplexSearchResult()
+            _songResults.value = emptyList()
+            _complexSongGroups.value = emptyList()
+            _songTabGroups.value = emptyList()
+            _albumResults.value = emptyList()
+            _playlistResults.value = emptyList()
+            _artistResults.value = emptyList()
+        }
 
         val currentHistory = _searchHistory.value.toMutableList()
         currentHistory.remove(trimmed)
@@ -371,21 +421,27 @@ class SearchViewModel(
     }
 
     private fun performSearchForCurrentTab(keyword: String, silent: Boolean = false) {
+        val requestKeyword = keyword.trim()
+        if (requestKeyword.isBlank()) return
+        val requestTab = _selectedTab.value
         searchJob?.cancel()
         loadMoreJob?.cancel()
+        loadMoreJob = null
+        _loadingMore.value = false
         cancelSongPrefetch()
         currentPage = 1
 
-        searchJob = viewModelScope.launch {
+        val launchedSearchJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (!silent) _loading.value = true
             try {
-                if (com.concept.music.data.share.KugouShareLinkParser.containsKugouShareSignal(keyword)) {
-                    val sharedTarget = runCatching { VipManager.music.resolveSharedMusicText(keyword) }.getOrNull()
+                if (com.concept.music.data.share.KugouShareLinkParser.containsKugouShareSignal(requestKeyword)) {
+                    val sharedTarget = suspendRunCatching { VipManager.music.resolveSharedMusicText(requestKeyword) }.getOrNull()
+                    if (activeSearchKeyword() != requestKeyword) return@launch
                     if (sharedTarget != null) {
                         when (sharedTarget) {
                             is com.concept.music.data.share.ResolvedSharedMusicTarget.SharedSong -> {
                                 val songs = listOf(sharedTarget.song)
-                                lastComplexKeyword = keyword
+                                lastComplexKeyword = requestKeyword
                                 _complexResult.value = ComplexSearchResult(songs = songs)
                                 _songResults.value = songs
                                 _complexSongGroups.value = songs.map { SearchSongVersionGroup(it) }
@@ -408,7 +464,7 @@ class SearchViewModel(
                                     intro = pl?.description.orEmpty()
                                 )
                                 val plList = listOf(plItem)
-                                lastComplexKeyword = keyword
+                                lastComplexKeyword = requestKeyword
                                 _complexResult.value = ComplexSearchResult(
                                     songs = sharedTarget.fallbackSongs,
                                     playlists = plList
@@ -425,32 +481,35 @@ class SearchViewModel(
                         }
                     }
                 }
-                when (_selectedTab.value) {
+                when (requestTab) {
                     SearchTab.COMPLEX -> {
-                        val res = VipManager.music.searchComplex(keyword)
-                        lastComplexKeyword = keyword
+                        val res = VipManager.music.searchComplex(requestKeyword)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
+                        lastComplexKeyword = requestKeyword
                         _complexResult.value = res
                         _songResults.value = res.songs
-                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.COMPLEX, keyword, alsoSyncSongTab = true)
+                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.COMPLEX, requestKeyword, alsoSyncSongTab = true)
                         _albumResults.value = res.albums
                         _playlistResults.value = res.playlists
                         _artistResults.value = res.artists
                         _hasMore.value = false
                     }
                     SearchTab.SONG -> {
-                        val res = VipManager.music.searchSongs(keyword, page = 1, pageSize = pageSize)
+                        val res = VipManager.music.searchSongs(requestKeyword, page = 1, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         _songResults.value = res.songs
-                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.SONG, keyword)
+                        updateGroupedSongsAndEnrichVersions(res.songs, SearchTab.SONG, requestKeyword)
                         val more = res.hasMore || res.songs.size >= (pageSize * 3 / 4)
                         tabCurrentPages[SearchTab.SONG] = 1
                         tabHasMore[SearchTab.SONG] = more
                         _hasMore.value = more
                         if (more) {
-                            scheduleNextSongPagePrefetch(keyword, nextPage = 2, delayMs = 90L)
+                            scheduleNextSongPagePrefetch(requestKeyword, nextPage = 2, delayMs = 90L)
                         }
                     }
                     SearchTab.ARTIST -> {
-                        val res = VipManager.music.searchArtists(keyword, page = 1, pageSize = pageSize, allowSongFallback = true)
+                        val res = VipManager.music.searchArtists(requestKeyword, page = 1, pageSize = pageSize, allowSongFallback = true)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         val seedArtists = buildList {
                             addAll(_complexResult.value.artists)
                             _complexResult.value.primaryArtist?.let { add(it) }
@@ -463,7 +522,8 @@ class SearchViewModel(
                         _hasMore.value = more
                     }
                     SearchTab.ALBUM -> {
-                        val res = VipManager.music.searchAlbums(keyword, page = 1, pageSize = pageSize)
+                        val res = VipManager.music.searchAlbums(requestKeyword, page = 1, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         _albumResults.value = res
                         val more = res.size >= (pageSize / 2)
                         tabCurrentPages[SearchTab.ALBUM] = 1
@@ -471,7 +531,8 @@ class SearchViewModel(
                         _hasMore.value = more
                     }
                     SearchTab.PLAYLIST -> {
-                        val res = VipManager.music.searchPlaylists(keyword, page = 1, pageSize = pageSize)
+                        val res = VipManager.music.searchPlaylists(requestKeyword, page = 1, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         _playlistResults.value = res
                         val more = res.size >= (pageSize / 2)
                         tabCurrentPages[SearchTab.PLAYLIST] = 1
@@ -479,30 +540,36 @@ class SearchViewModel(
                         _hasMore.value = more
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
             } finally {
-                _loading.value = false
+                if (searchJob === coroutineContext[Job]) {
+                    _loading.value = false
+                }
             }
         }
+        searchJob = launchedSearchJob
+        launchedSearchJob.start()
     }
 
     fun loadMore() {
-        val currentQuery = _query.value.trim()
-        if (currentQuery.isBlank() || _loading.value || _loadingMore.value || !_hasMore.value) return
-        if (_selectedTab.value == SearchTab.COMPLEX) return
+        val requestKeyword = activeSearchKeyword()
+        val requestTab = _selectedTab.value
+        if (requestKeyword.isBlank() || _loading.value || _loadingMore.value || !_hasMore.value) return
+        if (requestTab == SearchTab.COMPLEX) return
 
         loadMoreJob?.cancel()
-        loadMoreJob = viewModelScope.launch {
-            val nextPage = currentPage + 1
-            val cachedPrefetch = if (_selectedTab.value == SearchTab.SONG) {
-                prefetchedSongPage?.takeIf { it.keyword == currentQuery && it.page == nextPage }
+        val launchedLoadMoreJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val nextPage = (tabCurrentPages[requestTab] ?: currentPage) + 1
+            val cachedPrefetch = if (requestTab == SearchTab.SONG) {
+                prefetchedSongPage?.takeIf { it.keyword == requestKeyword && it.page == nextPage }
             } else null
             // 命中已就绪的预取缓冲页时直接 0ms 无感追加，绝不闪烁底部转圈引起列表跳动
             if (cachedPrefetch == null) {
                 _loadingMore.value = true
             }
             try {
-                when (_selectedTab.value) {
+                when (requestTab) {
                     SearchTab.SONG -> {
                         val res = when {
                             cachedPrefetch != null -> {
@@ -511,19 +578,19 @@ class SearchViewModel(
                                 prefetchSongJob = null
                                 cachedPrefetch.result
                             }
-                            prefetchSongPageKey == (currentQuery to nextPage) && prefetchSongJob != null -> {
+                            prefetchSongPageKey == (requestKeyword to nextPage) && prefetchSongJob != null -> {
                                 val inFlight = prefetchSongJob
-                                val awaited = runCatching { inFlight?.await() }.getOrNull()
+                                val awaited = suspendRunCatching { inFlight?.await() }.getOrNull()
                                 prefetchedSongPage = null
                                 prefetchSongPageKey = null
                                 prefetchSongJob = null
-                                awaited?.result ?: VipManager.music.searchSongs(currentQuery, page = nextPage, pageSize = pageSize)
+                                awaited?.result ?: VipManager.music.searchSongs(requestKeyword, page = nextPage, pageSize = pageSize)
                             }
                             else -> {
-                                VipManager.music.searchSongs(currentQuery, page = nextPage, pageSize = pageSize)
+                                VipManager.music.searchSongs(requestKeyword, page = nextPage, pageSize = pageSize)
                             }
                         }
-                        if (_query.value.trim() != currentQuery) return@launch
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         if (res.songs.isNotEmpty()) {
                             val existingKeys = _songResults.value.map(::songDedupKey).toHashSet()
                             val newItems = res.songs.filter { songDedupKey(it) !in existingKeys }
@@ -532,22 +599,23 @@ class SearchViewModel(
                             if (newItems.isNotEmpty()) {
                                 val merged = _songResults.value + newItems
                                 _songResults.value = merged
-                                // O(pageSize) 增量分组：仅对本页新增曲目执行分组并顺延追加，严禁重排前面已浏览列表项导致位置/Key 跳动
-                                val existingGroups = _songTabGroups.value
-                                val existingGroupKeys = existingGroups.map { songGroupKey(it.primary) }.toHashSet()
-                                val appendedGroups = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                                    VipManager.music.groupSearchSongsWithInlineVersions(newItems)
-                                        .map { it.toGroup() }
-                                        .filter { songGroupKey(it.primary) !in existingGroupKeys }
+                                // O(pageSize) 增量分组：仅对本页新增曲目执行分组并原子追加，既防位置跳动又防与 versionEnrichJob 覆盖竞争
+                                val candidateGroups = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                    VipManager.music.groupSearchSongsWithInlineVersions(newItems).map { it.toGroup() }
                                 }
-                                _songTabGroups.value = existingGroups + appendedGroups
+                                if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
+                                _songTabGroups.update { currentGroups ->
+                                    val existingGroupKeys = currentGroups.mapTo(HashSet(currentGroups.size)) { songGroupKey(it.primary) }
+                                    val appendedGroups = candidateGroups.filter { songGroupKey(it.primary) !in existingGroupKeys }
+                                    if (appendedGroups.isEmpty()) currentGroups else currentGroups + appendedGroups
+                                }
                             }
                             val more = newItems.isNotEmpty() && (res.hasMore || res.songs.size >= (pageSize * 3 / 4))
                             tabHasMore[SearchTab.SONG] = more
                             _hasMore.value = more
                             if (more) {
                                 // 立即静默预取再下一页 (nextPage + 1)，保障持续顺滑翻阅 0 等待
-                                scheduleNextSongPagePrefetch(currentQuery, nextPage + 1, delayMs = 60L)
+                                scheduleNextSongPagePrefetch(requestKeyword, nextPage + 1, delayMs = 60L)
                             }
                         } else {
                             tabHasMore[SearchTab.SONG] = false
@@ -555,7 +623,8 @@ class SearchViewModel(
                         }
                     }
                     SearchTab.ARTIST -> {
-                        val res = VipManager.music.searchArtists(currentQuery, page = nextPage, pageSize = pageSize)
+                        val res = VipManager.music.searchArtists(requestKeyword, page = nextPage, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         if (res.isNotEmpty()) {
                             val existingIds = _artistResults.value.map { it.id }.toSet()
                             val newItems = res.filter { it.id !in existingIds }
@@ -571,7 +640,8 @@ class SearchViewModel(
                         }
                     }
                     SearchTab.ALBUM -> {
-                        val res = VipManager.music.searchAlbums(currentQuery, page = nextPage, pageSize = pageSize)
+                        val res = VipManager.music.searchAlbums(requestKeyword, page = nextPage, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         if (res.isNotEmpty()) {
                             val existingIds = _albumResults.value.map { it.id }.toSet()
                             val newItems = res.filter { it.id !in existingIds }
@@ -587,7 +657,8 @@ class SearchViewModel(
                         }
                     }
                     SearchTab.PLAYLIST -> {
-                        val res = VipManager.music.searchPlaylists(currentQuery, page = nextPage, pageSize = pageSize)
+                        val res = VipManager.music.searchPlaylists(requestKeyword, page = nextPage, pageSize = pageSize)
+                        if (!isCurrentSearchContext(requestKeyword, requestTab)) return@launch
                         if (res.isNotEmpty()) {
                             val existingIds = _playlistResults.value.map { it.id }.toSet()
                             val newItems = res.filter { it.id !in existingIds }
@@ -606,24 +677,38 @@ class SearchViewModel(
                         _hasMore.value = false
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
             } finally {
-                _loadingMore.value = false
+                if (loadMoreJob === coroutineContext[Job]) {
+                    _loadingMore.value = false
+                }
             }
         }
+        loadMoreJob = launchedLoadMoreJob
+        launchedLoadMoreJob.start()
     }
 
     fun dismissSuggestions() {
         suggestJob?.cancel()
+        suggestJob = null
         _suggestions.value = emptyList()
     }
 
     fun clearQuery() {
         suggestJob?.cancel()
+        suggestJob = null
         searchJob?.cancel()
+        searchJob = null
         loadMoreJob?.cancel()
+        loadMoreJob = null
         versionEnrichJob?.cancel()
+        versionEnrichJob = null
         cancelSongPrefetch()
+        _loading.value = false
+        _loadingMore.value = false
+        tabCurrentPages.clear()
+        tabHasMore.clear()
         _query.value = ""
         _lastSearchedKeyword.value = ""
         lastComplexKeyword = ""

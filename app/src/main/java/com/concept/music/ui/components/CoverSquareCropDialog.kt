@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
@@ -51,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.min
@@ -87,15 +90,6 @@ fun CoverSquareCropDialog(
             sourceBitmap = decoded
         } else {
             loadError = "无法解析所选图片，请换一张 JPG/PNG/WebP 图片重试"
-        }
-    }
-
-    DisposableEffect(sourceBitmap) {
-        val current = sourceBitmap
-        onDispose {
-            if (current != null && !current.isRecycled) {
-                runCatching { current.recycle() }
-            }
         }
     }
 
@@ -148,6 +142,21 @@ fun CoverSquareCropDialog(
                 val maxX = ((drawnW - cropSidePx) / 2f).coerceAtLeast(0f)
                 val maxY = ((drawnH - cropSidePx) / 2f).coerceAtLeast(0f)
                 return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
+            }
+
+            // 旋屏或分屏导致取景框边长/缩放变化时，即时重新 clamp 偏移量，防止画布偏移越界
+            LaunchedEffect(sourceBitmap, cropSidePx, userZoom) {
+                val bmp = sourceBitmap ?: return@LaunchedEffect
+                if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0 || cropSidePx <= 0f) return@LaunchedEffect
+                val clampedZoom = if (userZoom.isFinite()) userZoom.coerceIn(1f, 4f) else 1f
+                if (clampedZoom != userZoom) {
+                    userZoom = clampedZoom
+                }
+                val safeX = if (offsetX.isFinite()) offsetX else 0f
+                val safeY = if (offsetY.isFinite()) offsetY else 0f
+                val (cx, cy) = clampOffsets(safeX, safeY, clampedZoom, bmp)
+                if (cx != offsetX) offsetX = cx
+                if (cy != offsetY) offsetY = cy
             }
 
             // 顶部工具栏
@@ -457,13 +466,51 @@ private fun decodeSafeCropBitmap(context: Context, uri: Uri): Bitmap? {
             val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 SecurityGuards.readBoundedBytes(input, SecurityGuards.MAX_COVER_IMAGE_BYTES)
             } ?: return@runCatching null
-            SecurityGuards.decodeBoundedBitmap(
+            val decoded = SecurityGuards.decodeBoundedBitmap(
                 bytes = bytes,
                 maxBytes = SecurityGuards.MAX_COVER_IMAGE_BYTES,
                 targetMaxDimensionPx = 2048
-            )
+            ) ?: return@runCatching null
+            applyExifOrientationIfNeeded(decoded, bytes)
         }
     }.getOrNull()
+}
+
+private fun applyExifOrientationIfNeeded(bitmap: Bitmap, imageBytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        ByteArrayInputStream(imageBytes).use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+        else -> return bitmap
+    }
+
+    return runCatching {
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) {
+            runCatching { bitmap.recycle() }
+        }
+        transformed
+    }.getOrDefault(bitmap)
 }
 
 internal fun renderCroppedSquareJpeg(
@@ -474,24 +521,32 @@ internal fun renderCroppedSquareJpeg(
     offsetY: Float,
     maxOutputSidePx: Int = 1000
 ): ByteArray? {
-    if (source.isRecycled || source.width <= 0 || source.height <= 0 || cropSidePx <= 0f) return null
+    if (source.isRecycled || source.width <= 0 || source.height <= 0 || !cropSidePx.isFinite() || cropSidePx <= 0f) return null
     return runCatching {
         val imgW = source.width.toFloat()
         val imgH = source.height.toFloat()
+        val safeZoom = if (userZoom.isFinite()) userZoom.coerceIn(1f, 4f) else 1f
         val baseScale = max(cropSidePx / imgW, cropSidePx / imgH)
-        val totalScale = (baseScale * userZoom.coerceIn(1f, 4f)).coerceAtLeast(0.001f)
+        val totalScale = (baseScale * safeZoom).coerceAtLeast(0.001f)
         val drawnW = imgW * totalScale
         val drawnH = imgH * totalScale
 
-        val cropLeftDrawn = (drawnW - cropSidePx) / 2f - offsetX
-        val cropTopDrawn = (drawnH - cropSidePx) / 2f - offsetY
+        val maxOffsetX = ((drawnW - cropSidePx) / 2f).coerceAtLeast(0f)
+        val maxOffsetY = ((drawnH - cropSidePx) / 2f).coerceAtLeast(0f)
+        val clampedOffsetX = (if (offsetX.isFinite()) offsetX else 0f).coerceIn(-maxOffsetX, maxOffsetX)
+        val clampedOffsetY = (if (offsetY.isFinite()) offsetY else 0f).coerceIn(-maxOffsetY, maxOffsetY)
 
-        val srcLeft = (cropLeftDrawn / totalScale).roundToInt().coerceIn(0, source.width - 1)
-        val srcTop = (cropTopDrawn / totalScale).roundToInt().coerceIn(0, source.height - 1)
-        val maxAvailSide = min(source.width - srcLeft, source.height - srcTop).coerceAtLeast(1)
-        val srcSide = (cropSidePx / totalScale).roundToInt().coerceIn(1, maxAvailSide)
+        val cropLeftDrawn = (drawnW - cropSidePx) / 2f - clampedOffsetX
+        val cropTopDrawn = (drawnH - cropSidePx) / 2f - clampedOffsetY
 
-        val outSide = srcSide.coerceIn(1, maxOutputSidePx)
+        val maxPossibleSide = min(source.width, source.height).coerceAtLeast(1)
+        val srcSide = (cropSidePx / totalScale).roundToInt().coerceIn(1, maxPossibleSide)
+        val maxSrcLeft = (source.width - srcSide).coerceAtLeast(0)
+        val maxSrcTop = (source.height - srcSide).coerceAtLeast(0)
+        val srcLeft = (cropLeftDrawn / totalScale).roundToInt().coerceIn(0, maxSrcLeft)
+        val srcTop = (cropTopDrawn / totalScale).roundToInt().coerceIn(0, maxSrcTop)
+
+        val outSide = srcSide.coerceIn(1, maxOutputSidePx.coerceAtLeast(1))
         val output = Bitmap.createBitmap(outSide, outSide, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(output)

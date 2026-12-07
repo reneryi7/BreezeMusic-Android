@@ -23,33 +23,207 @@ object KugouSigner {
     private const val PUBLIC_KEY_SIMULATE_OAEP = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoW2+Ylo8ALePSQTP0xBFlFmEOHvBD9tS+s7DBlfKEu3RzzvZTaX1JtYbX4+AVUqj6ARz8IM+CKByqGFvbHN/W64XxNI+q7z36ajCL3VTJ2W5G9MCJitc6oGbire4NQfhaEq0nC+hxBWQvCbIFflA2ItrLUbSU7z1bHA/a+jlQm4OWvY+IKnTryOJTPuT1yNOVjbJ8wBLKy2DgQr9pPqWPmEQtGpR5IM9V8Kao6PaSdKYOWGbX3i2+RzIKhvZUxxtJwdVbqPlDPlW9h4/xIBc56Lgvr4aIl8nFtwbj4UJVUTFuGrs0tY9H/tXvZ22dUCKuGxW/gW7ZF+gXz6vHtYarQIDAQAB"
     private const val SIMULATE_AES_IV = "kugousecurity123"
     const val STANDARD_SALT = "OIlwieks28dk2k092lksi2UIkp"
+    private class SanitizingTypeAdapterFactory : com.google.gson.TypeAdapterFactory {
+        private val supportedRawTypes: Set<Class<*>> = hashSetOf(
+            com.concept.music.data.model.Song::class.java,
+            com.concept.music.data.model.Playlist::class.java,
+            com.concept.music.data.model.LocalAudioTrack::class.java,
+            com.concept.music.data.model.LocalMusicFolder::class.java,
+            com.concept.music.data.model.LocalLyricFolder::class.java,
+            com.concept.music.data.repository.PersistedLocalMusicIndex::class.java,
+            com.concept.music.data.repository.LocalListenStatsStore::class.java,
+            com.concept.music.data.repository.LocalListenTrackRecord::class.java,
+            com.concept.music.data.repository.LocalListenEvent::class.java,
+            com.concept.music.data.repository.LocalOnlyPlaylistRecord::class.java,
+            com.concept.music.data.repository.PersistedLocalPlaylistStore::class.java,
+            com.concept.music.data.recommendation.ArtistImplicitSignal::class.java,
+            com.concept.music.data.recommendation.FmPositiveRecord::class.java,
+            com.concept.music.data.recommendation.PersistedTasteProfile::class.java,
+            com.concept.music.data.recommendation.PersistedPreferenceRecord::class.java,
+            com.concept.music.data.recommendation.SongTagMeta::class.java,
+            SavedAccount::class.java,
+            KugouSession::class.java,
+            DeviceIdentity::class.java,
+            com.concept.music.data.repository.RecognizedSongRecord::class.java,
+            com.concept.music.data.model.LyricData::class.java,
+            com.concept.music.data.model.LyricLine::class.java,
+            com.concept.music.data.model.LyricWord::class.java,
+            com.concept.music.data.model.RankItem::class.java,
+            com.concept.music.data.model.FmChannel::class.java,
+            com.concept.music.data.model.CloudSongItem::class.java,
+            com.concept.music.data.model.CloudDiskSummary::class.java,
+            com.concept.music.data.model.BlacklistEntry::class.java,
+            com.concept.music.data.model.PurchasedSongItem::class.java,
+            com.concept.music.data.model.PurchasedAlbumItem::class.java,
+            com.concept.music.ui.viewmodel.SavedPlayQueue::class.java,
+            com.concept.music.service.DownloadTaskItem::class.java,
+            com.concept.music.service.CarBluetoothDeviceRecord::class.java
+        )
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeSongTagMeta(raw: com.concept.music.data.recommendation.SongTagMeta): com.concept.music.data.recommendation.SongTagMeta {
+            val cleanFlags = ((raw.contentFlags as Any?) as? Iterable<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet()
+            val cleanStyles = ((raw.styleIds as Any?) as? Iterable<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet()
+            return com.concept.music.data.recommendation.SongTagMeta(
+                languageCode = ((raw.languageCode as Any?) as? String) ?: "",
+                isInferredLanguage = raw.isInferredLanguage,
+                contentFlags = cleanFlags,
+                styleIds = cleanStyles,
+                rawLanguage = ((raw.rawLanguage as Any?) as? String) ?: "",
+                updatedAtMs = raw.updatedAtMs
+            )
+        }
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeSavedAccount(raw: SavedAccount): SavedAccount = SavedAccount(
+            userId = ((raw.userId as Any?) as? String) ?: "",
+            nickname = ((raw.nickname as Any?) as? String) ?: "酷狗用户",
+            avatarUrl = ((raw.avatarUrl as Any?) as? String) ?: "",
+            autoClaim = raw.autoClaim,
+            completedDay = (raw.completedDay as Any?) as? String,
+            needsLogin = raw.needsLogin
+        )
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeKugouSession(raw: KugouSession): KugouSession = KugouSession(
+            userId = ((raw.userId as Any?) as? String) ?: "",
+            token = ((raw.token as Any?) as? String) ?: "",
+            t1 = (raw.t1 as Any?) as? String,
+            vipToken = (raw.vipToken as Any?) as? String,
+            loginChannel = (raw.loginChannel as Any?) as? String,
+            loginPlat = (raw.loginPlat as Any?) as? Int
+        )
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeDeviceIdentity(raw: DeviceIdentity): DeviceIdentity = DeviceIdentity(
+            guid = ((raw.guid as Any?) as? String) ?: "",
+            mid = ((raw.mid as Any?) as? String) ?: "",
+            dev = ((raw.dev as Any?) as? String) ?: "",
+            mac = ((raw.mac as Any?) as? String) ?: "02:00:00:00:00:00",
+            dfid = ((raw.dfid as Any?) as? String) ?: "-",
+            brand = ((raw.brand as Any?) as? String) ?: "",
+            manufacturer = ((raw.manufacturer as Any?) as? String) ?: "",
+            model = ((raw.model as Any?) as? String) ?: "",
+            deviceCode = ((raw.deviceCode as Any?) as? String) ?: "",
+            flavor = ((raw.flavor as Any?) as? String) ?: ""
+        )
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeSavedPlayQueue(raw: com.concept.music.ui.viewmodel.SavedPlayQueue): com.concept.music.ui.viewmodel.SavedPlayQueue {
+            val cleanSongs = ((raw.songs as Any?) as? Iterable<*>)
+                ?.filterIsInstance<com.concept.music.data.model.Song>()
+                ?.map { it.sanitizeFromJson() }
+                ?: emptyList()
+            val safeIndex = if (cleanSongs.isEmpty()) 0 else raw.currentIndex.coerceIn(0, cleanSongs.lastIndex)
+            return com.concept.music.ui.viewmodel.SavedPlayQueue(
+                id = ((raw.id as Any?) as? String) ?: "",
+                title = ((raw.title as Any?) as? String) ?: "",
+                songs = cleanSongs,
+                currentIndex = safeIndex,
+                updatedAtMs = raw.updatedAtMs,
+                isPersonalFm = raw.isPersonalFm,
+                sourceKey = ((raw.sourceKey as Any?) as? String) ?: ""
+            )
+        }
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeDownloadTaskItem(raw: com.concept.music.service.DownloadTaskItem): com.concept.music.service.DownloadTaskItem {
+            val safeReqQuality = ((raw.requestedQuality as Any?) as? com.concept.music.data.model.AudioQuality)
+                ?: com.concept.music.data.model.AudioQuality.STANDARD
+            val safeActualQuality = ((raw.actualQuality as Any?) as? com.concept.music.data.model.AudioQuality)
+                ?: safeReqQuality
+            val safeStatus = ((raw.status as Any?) as? com.concept.music.service.DownloadTaskStatus)
+                ?: com.concept.music.service.DownloadTaskStatus.FAILED
+            val safeSong = ((raw.song as Any?) as? com.concept.music.data.model.Song)?.sanitizeFromJson()
+                ?: com.concept.music.data.model.Song(id = "", title = "", artist = "")
+            return com.concept.music.service.DownloadTaskItem(
+                taskId = ((raw.taskId as Any?) as? String) ?: "",
+                song = safeSong,
+                requestedQuality = safeReqQuality,
+                actualQuality = safeActualQuality,
+                status = safeStatus,
+                progress = if (raw.progress.isFinite()) raw.progress.coerceIn(0f, 1f) else 0f,
+                downloadedBytes = raw.downloadedBytes.coerceAtLeast(0L),
+                totalBytes = raw.totalBytes.coerceAtLeast(0L),
+                fileName = ((raw.fileName as Any?) as? String) ?: "",
+                savedAudioPath = ((raw.savedAudioPath as Any?) as? String) ?: "",
+                savedLrcPath = ((raw.savedLrcPath as Any?) as? String) ?: "",
+                embeddedCover = raw.embeddedCover,
+                embeddedLyric = raw.embeddedLyric,
+                embeddedMetadata = raw.embeddedMetadata,
+                errorMessage = (raw.errorMessage as Any?) as? String,
+                createdAtMs = raw.createdAtMs
+            )
+        }
+
+        @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+        private fun sanitizeCarBluetoothDeviceRecord(
+            raw: com.concept.music.service.CarBluetoothDeviceRecord
+        ): com.concept.music.service.CarBluetoothDeviceRecord = com.concept.music.service.CarBluetoothDeviceRecord(
+            deviceKey = ((raw.deviceKey as Any?) as? String) ?: "",
+            displayName = ((raw.displayName as Any?) as? String) ?: "",
+            macAddress = ((raw.macAddress as Any?) as? String) ?: "",
+            classification = ((raw.classification as Any?) as? com.concept.music.service.CarDeviceClassification)
+                ?: com.concept.music.service.CarDeviceClassification.IGNORED_NON_CAR,
+            updatedAtMs = raw.updatedAtMs
+        )
+
+        override fun <T : Any?> create(gson: com.google.gson.Gson, type: com.google.gson.reflect.TypeToken<T>): com.google.gson.TypeAdapter<T>? {
+            if (type.rawType !in supportedRawTypes) return null
+            val delegate = gson.getDelegateAdapter(this, type)
+            return object : com.google.gson.TypeAdapter<T>() {
+                override fun write(out: com.google.gson.stream.JsonWriter, value: T?) {
+                    delegate.write(out, value)
+                }
+
+                @Suppress("UNCHECKED_CAST")
+                override fun read(reader: com.google.gson.stream.JsonReader): T? {
+                    val parsed = delegate.read(reader) ?: return null
+                    return when (parsed) {
+                        is com.concept.music.data.model.Song -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.Playlist -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LocalAudioTrack -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LocalMusicFolder -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LocalLyricFolder -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.PersistedLocalMusicIndex -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.LocalListenStatsStore -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.LocalListenTrackRecord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.LocalListenEvent -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.LocalOnlyPlaylistRecord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.repository.PersistedLocalPlaylistStore -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.recommendation.ArtistImplicitSignal -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.recommendation.FmPositiveRecord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.recommendation.PersistedTasteProfile -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.recommendation.PersistedPreferenceRecord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.recommendation.SongTagMeta -> sanitizeSongTagMeta(parsed) as T
+                        is SavedAccount -> sanitizeSavedAccount(parsed) as T
+                        is KugouSession -> sanitizeKugouSession(parsed) as T
+                        is DeviceIdentity -> sanitizeDeviceIdentity(parsed) as T
+                        is com.concept.music.data.repository.RecognizedSongRecord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LyricData -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LyricLine -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.LyricWord -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.RankItem -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.FmChannel -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.CloudSongItem -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.CloudDiskSummary -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.BlacklistEntry -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.PurchasedSongItem -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.data.model.PurchasedAlbumItem -> parsed.sanitizeFromJson() as T
+                        is com.concept.music.ui.viewmodel.SavedPlayQueue -> sanitizeSavedPlayQueue(parsed) as T
+                        is com.concept.music.service.DownloadTaskItem -> sanitizeDownloadTaskItem(parsed) as T
+                        is com.concept.music.service.CarBluetoothDeviceRecord -> sanitizeCarBluetoothDeviceRecord(parsed) as T
+                        else -> parsed
+                    }
+                }
+            }
+        }
+    }
+
     val gson: com.google.gson.Gson by lazy(LazyThreadSafetyMode.PUBLICATION) {
         GsonBuilder()
             .disableHtmlEscaping()
-            .registerTypeAdapterFactory(object : com.google.gson.TypeAdapterFactory {
-                override fun <T : Any?> create(gson: com.google.gson.Gson, type: com.google.gson.reflect.TypeToken<T>): com.google.gson.TypeAdapter<T>? {
-                    val rawType = type.rawType
-                    val isSong = rawType == com.concept.music.data.model.Song::class.java
-                    val isPlaylist = rawType == com.concept.music.data.model.Playlist::class.java
-                    if (!isSong && !isPlaylist) return null
-                    val delegate = gson.getDelegateAdapter(this, type)
-                    return object : com.google.gson.TypeAdapter<T>() {
-                        override fun write(out: com.google.gson.stream.JsonWriter, value: T?) {
-                            delegate.write(out, value)
-                        }
-
-                        @Suppress("UNCHECKED_CAST")
-                        override fun read(reader: com.google.gson.stream.JsonReader): T? {
-                            val parsed = delegate.read(reader) ?: return null
-                            return when (parsed) {
-                                is com.concept.music.data.model.Song -> parsed.sanitizeFromJson() as T
-                                is com.concept.music.data.model.Playlist -> parsed.sanitizeFromJson() as T
-                                else -> parsed
-                            }
-                        }
-                    }
-                }
-            })
+            .registerTypeAdapterFactory(SanitizingTypeAdapterFactory())
             .create()
     }
     private val HEX_CHARS = charArrayOf(

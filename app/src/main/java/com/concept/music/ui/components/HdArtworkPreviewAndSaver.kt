@@ -1,5 +1,6 @@
 package com.concept.music.ui.components
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -7,6 +8,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,7 +48,6 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import coil.size.Size
 import com.concept.music.data.kugou.NetworkClientProvider
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.PlaylistCoverOverrideRepository
@@ -54,6 +56,7 @@ import com.concept.music.service.AppPermissionType
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.util.SecurityGuards
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,6 +135,11 @@ object HdArtworkSaver {
                 "已关闭「存储读写与相册导出」权限，请先在「设置 -> 权限管理」中开启后再保存${category.label}"
             )
         }
+        if (!hasGalleryWritePermission(context)) {
+            return@withContext ArtworkSaveResult.PermissionDisabled(
+                "未获得系统存储写入权限，请授权后再保存${category.label}"
+            )
+        }
 
         // 若歌曲本身封面为空，尝试通过 MusicRepository 补齐封面 URL
         var effectiveUrl = rawUrl.trim()
@@ -145,6 +153,7 @@ object HdArtworkSaver {
         }
 
         var bitmap: Bitmap? = null
+        var bitmapOwned = false
 
         // 0. 若命中应用受管私有目录内的自定义本地封面文件，直接安全解码（零网络消耗、离线可用）
         val managedLocalFile = PlaylistCoverOverrideRepository.resolveManagedCoverFile(context, effectiveUrl)
@@ -159,6 +168,7 @@ object HdArtworkSaver {
                     targetMaxDimensionPx = 2048
                 )
             }.getOrNull()
+            if (bitmap != null) bitmapOwned = true
         }
 
         val candidates = if (bitmap == null) buildHdArtworkUrlCandidates(effectiveUrl) else emptyList()
@@ -167,7 +177,10 @@ object HdArtworkSaver {
         if (bitmap == null && AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
             for (candidateUrl in candidates) {
                 bitmap = downloadBitmapDirectly(candidateUrl)
-                if (bitmap != null) break
+                if (bitmap != null) {
+                    bitmapOwned = true
+                    break
+                }
             }
         }
 
@@ -175,7 +188,10 @@ object HdArtworkSaver {
         if (bitmap == null) {
             for (candidateUrl in candidates) {
                 bitmap = loadBitmapViaCoil(context, candidateUrl)
-                if (bitmap != null) break
+                if (bitmap != null) {
+                    bitmapOwned = false
+                    break
+                }
             }
         }
 
@@ -187,7 +203,7 @@ object HdArtworkSaver {
         val nameBody = if (safeSub.isNotBlank()) "${safeTitle}_${safeSub}" else safeTitle
         val fileName = "ConceptMusic_${category.filePrefix}_${nameBody}_${System.currentTimeMillis()}.png"
 
-        return@withContext runCatching {
+        return@withContext try {
             val resolver = context.contentResolver
             val contentValues = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -203,18 +219,25 @@ object HdArtworkSaver {
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
                 ?: throw IllegalStateException("无法创建系统相册写入条目")
 
-            resolver.openOutputStream(uri)?.use { out ->
-                if (!finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    throw IllegalStateException("高清图像编码写入失败")
+            try {
+                val out = resolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("无法打开相册输出流")
+                out.use { stream ->
+                    if (!finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        throw IllegalStateException("高清图像编码写入失败")
+                    }
+                    stream.flush()
                 }
-                out.flush()
-            } ?: throw IllegalStateException("无法打开相册输出流")
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, doneValues, null, null)
                 }
-                resolver.update(uri, doneValues, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
 
             val widthPx = finalBitmap.width
@@ -223,8 +246,14 @@ object HdArtworkSaver {
                 savedPathHint = "Pictures/ConceptMusic/$fileName",
                 message = "高清${category.label} (${widthPx}×${heightPx}) 已保存至相册 Pictures/ConceptMusic"
             )
-        }.getOrElse { e ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
             ArtworkSaveResult.Failure("保存${category.label}失败：${e.message ?: "存储写入异常"}")
+        } finally {
+            if (bitmapOwned && !finalBitmap.isRecycled) {
+                runCatching { finalBitmap.recycle() }
+            }
         }
     }
 
@@ -284,10 +313,10 @@ object HdArtworkSaver {
 
     private suspend fun loadBitmapViaCoil(context: Context, urlStr: String): Bitmap? {
         if (!SecurityGuards.isSafeExternalMediaUrl(urlStr)) return null
-        return runCatching {
+        return try {
             val req = ImageRequest.Builder(context)
                 .data(urlStr)
-                .size(Size.ORIGINAL)
+                .size(2048, 2048)
                 .allowHardware(false)
                 .apply {
                     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
@@ -302,7 +331,11 @@ object HdArtworkSaver {
                     drawable.bitmap
                 } else null
             } else null
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
 
@@ -370,7 +403,7 @@ fun HdArtworkPreviewDialog(
         label = "artworkPreviewScale"
     )
 
-    val triggerSaveAction: () -> Unit = {
+    val performSaveAction: () -> Unit = {
         if (!isSaving) {
             isSaving = true
             coroutineScope.launch {
@@ -394,6 +427,36 @@ fun HdArtworkPreviewDialog(
                         Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
                     }
                 }
+            }
+        }
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            performSaveAction()
+        } else {
+            Toast.makeText(context, "未获得系统存储写入权限，无法保存${category.label}到相册", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val triggerSaveAction: () -> Unit = {
+        if (!isSaving) {
+            if (!HdArtworkSaver.isStorageExportAllowed(context)) {
+                Toast.makeText(
+                    context,
+                    "已关闭「存储读写与相册导出」权限，请先在「设置 -> 权限管理」中开启后再保存${category.label}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else if (!hasGalleryWritePermission(context)) {
+                runCatching {
+                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }.onFailure {
+                    Toast.makeText(context, "请在系统设置中授予存储写入权限后再试", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                performSaveAction()
             }
         }
     }
@@ -512,7 +575,7 @@ fun HdArtworkPreviewDialog(
                         val hdImageRequest = remember(imageData, context) {
                             ImageRequest.Builder(context)
                                 .data(imageData)
-                                .size(Size.ORIGINAL)
+                                .size(2048, 2048)
                                 .crossfade(200)
                                 .build()
                         }

@@ -4,10 +4,13 @@ import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.util.SecurityGuards
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -18,6 +21,12 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.time.Clock
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
+import java.time.temporal.ChronoField
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -68,13 +77,49 @@ class DirectQqQrAuthGateway(
 
         private val SRC_URL_REGEX by lazy { Regex("""src\s*=\s*"([^"]+)"""") }
         private val HEX_ESCAPE_REGEX by lazy { Regex("""\\x([0-9A-Fa-f]{2})""") }
-        private val PTUI_CB_REGEX by lazy { Regex("""ptuiCB\((.*)\)""", setOf(RegexOption.DOT_MATCHES_ALL)) }
-        private val SINGLE_QUOTED_ARG_REGEX by lazy { Regex("""'((?:\\.|[^'\\])*)'""") }
         private val URL_OPENID_REGEX by lazy { Regex("""(?:[?&#]|^)openid=([^&#\s]+)""", RegexOption.IGNORE_CASE) }
         private val URL_ACCESS_TOKEN_REGEX by lazy { Regex("""(?:[?&#]|^)access_token=([^&#\s]+)""", RegexOption.IGNORE_CASE) }
         private val BODY_OPENID_REGEX by lazy { Regex("""openid["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE) }
         private val BODY_ACCESS_TOKEN_REGEX by lazy { Regex("""access_token["']?\s*[:=]\s*["']?([A-Za-z0-9_%\-]+)""", RegexOption.IGNORE_CASE) }
         private val CUSTOM_SCHEME_REGEX by lazy { Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""") }
+
+        private val COOKIE_ZONED_DATE_FORMATTERS: List<DateTimeFormatter> by lazy {
+            listOf(
+                DateTimeFormatter.RFC_1123_DATE_TIME,
+                DateTimeFormatterBuilder().parseCaseInsensitive()
+                    .appendPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz").toFormatter(Locale.US),
+                DateTimeFormatterBuilder().parseCaseInsensitive()
+                    .appendPattern("EEEE, dd-MMM-yyyy HH:mm:ss zzz").toFormatter(Locale.US),
+                DateTimeFormatterBuilder().parseCaseInsensitive()
+                    .appendPattern("EEE, dd-MMM-")
+                    .appendValueReduced(ChronoField.YEAR, 2, 2, 1970)
+                    .appendPattern(" HH:mm:ss zzz").toFormatter(Locale.US),
+                DateTimeFormatterBuilder().parseCaseInsensitive()
+                    .appendPattern("EEEE, dd-MMM-")
+                    .appendValueReduced(ChronoField.YEAR, 2, 2, 1970)
+                    .appendPattern(" HH:mm:ss zzz").toFormatter(Locale.US),
+                DateTimeFormatterBuilder().parseCaseInsensitive()
+                    .appendPattern("EEE, d MMM yyyy HH:mm:ss zzz").toFormatter(Locale.US)
+            )
+        }
+        private val COOKIE_ASCTIME_FORMATTER: DateTimeFormatter by lazy {
+            DateTimeFormatterBuilder().parseCaseInsensitive()
+                .appendPattern("EEE MMM ")
+                .padNext(2)
+                .appendValue(ChronoField.DAY_OF_MONTH)
+                .appendPattern(" HH:mm:ss yyyy")
+                .toFormatter(Locale.US)
+        }
+
+        internal data class ScopedCookie(
+            val name: String,
+            val value: String,
+            val domain: String,
+            val hostOnly: Boolean,
+            val path: String,
+            val expiresAtMs: Long? = null,
+            val secure: Boolean = false
+        )
 
         private val secureRandom by lazy { SecureRandom() }
 
@@ -140,12 +185,64 @@ class DirectQqQrAuthGateway(
                 .replace("%7E", "~")
         }
 
+        /**
+         * O(n) 线性状态机解析 `ptuiCB('code','...','redirectUrl','...','msg',...)` 参数列表，
+         * 替代原先含交替回溯的正则，根除长响应在 ART 正则引擎上的 StackOverflowError。
+         */
         internal fun parsePtuiCallback(body: String): List<String>? {
-            val match = PTUI_CB_REGEX.find(body) ?: return null
-            val inner = match.groupValues[1]
-            val parts = SINGLE_QUOTED_ARG_REGEX.findAll(inner).map { arg ->
-                arg.groupValues[1].replace("\\'", "'").replace("\\\\", "\\")
-            }.toList()
+            val prefix = "ptuiCB("
+            val startIdx = body.indexOf(prefix)
+            if (startIdx < 0) return null
+
+            val parts = ArrayList<String>(8)
+            var i = startIdx + prefix.length
+            val len = body.length
+            var closed = false
+
+            while (i < len) {
+                val ch = body[i]
+                when {
+                    ch.isWhitespace() || ch == ',' -> i++
+                    ch == ')' -> {
+                        closed = true
+                        break
+                    }
+                    ch == '\'' || ch == '"' -> {
+                        val quote = ch
+                        i++
+                        val sb = StringBuilder()
+                        var terminated = false
+                        while (i < len) {
+                            val c = body[i]
+                            if (c == '\\' && i + 1 < len) {
+                                val next = body[i + 1]
+                                if (next == quote || next == '\\') {
+                                    sb.append(next)
+                                } else {
+                                    sb.append(c).append(next)
+                                }
+                                i += 2
+                            } else if (c == quote) {
+                                i++
+                                terminated = true
+                                break
+                            } else {
+                                sb.append(c)
+                                i++
+                            }
+                        }
+                        if (!terminated) return null
+                        parts.add(sb.toString())
+                    }
+                    else -> {
+                        // 跳过非引号字面量参数（如裸数字/布尔值）直到分隔符或右括号
+                        while (i < len && body[i] != ',' && body[i] != ')' && body[i] != '\'' && body[i] != '"') {
+                            i++
+                        }
+                    }
+                }
+            }
+            if (!closed) return null
             return parts.takeIf { it.size >= 5 }
         }
 
@@ -173,27 +270,233 @@ class DirectQqQrAuthGateway(
             return hexDecoded.replace("&amp;", "&").trim()
         }
 
-        private fun mergeCookies(target: MutableMap<String, String>, setCookieHeaders: List<String>) {
+        private fun isIpLiteralHost(host: String): Boolean {
+            if (host.contains(':')) return true
+            if (host.isEmpty() || !host.contains('.')) return false
+            return host.all { it in '0'..'9' || it == '.' }
+        }
+
+        private fun defaultCookiePath(encodedPath: String): String {
+            if (encodedPath.isEmpty() || !encodedPath.startsWith("/")) return "/"
+            val lastSlash = encodedPath.lastIndexOf('/')
+            return if (lastSlash <= 0) "/" else encodedPath.substring(0, lastSlash)
+        }
+
+        private fun parseHttpDateMillis(raw: String): Long? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            for (formatter in COOKIE_ZONED_DATE_FORMATTERS) {
+                runCatching {
+                    ZonedDateTime.parse(trimmed, formatter).toInstant().toEpochMilli()
+                }.getOrNull()?.let { return it }
+            }
+            return runCatching {
+                LocalDateTime.parse(trimmed, COOKIE_ASCTIME_FORMATTER)
+                    .toInstant(ZoneOffset.UTC)
+                    .toEpochMilli()
+            }.getOrNull()
+        }
+
+        private fun cookieDomainMatches(targetHost: String, cookieDomain: String, hostOnly: Boolean): Boolean {
+            if (hostOnly) return targetHost == cookieDomain
+            return targetHost == cookieDomain || targetHost.endsWith(".$cookieDomain")
+        }
+
+        private fun cookiePathMatches(targetPath: String, cookiePath: String): Boolean {
+            val reqPath = targetPath.ifEmpty { "/" }
+            if (reqPath == cookiePath) return true
+            if (!reqPath.startsWith(cookiePath)) return false
+            return cookiePath.endsWith("/") || (reqPath.length > cookiePath.length && reqPath[cookiePath.length] == '/')
+        }
+
+        internal fun mergeCookies(
+            target: MutableList<ScopedCookie>,
+            setCookieHeaders: List<String>,
+            responseUrl: HttpUrl,
+            nowMs: Long
+        ) {
+            val requestHost = responseUrl.host.trimEnd('.').lowercase(Locale.ROOT)
+            val requestIsIp = isIpLiteralHost(requestHost)
+            val defaultPath = defaultCookiePath(responseUrl.encodedPath)
+
             for (header in setCookieHeaders) {
-                val pair = header.substringBefore(';').trim()
+                val segments = header.split(';')
+                if (segments.isEmpty()) continue
+                val pair = segments[0].trim()
                 val eq = pair.indexOf('=')
-                if (eq > 0) {
-                    val key = pair.substring(0, eq).trim()
-                    val value = pair.substring(eq + 1).trim()
-                    if (key.isNotEmpty()) {
-                        if (value.isNotEmpty()) {
-                            target[key] = value
-                        } else if (!target.containsKey(key)) {
-                            target[key] = ""
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).trim()
+                val value = pair.substring(eq + 1).trim()
+                if (key.isEmpty()) continue
+
+                var domain = requestHost
+                var hostOnly = true
+                var path = defaultPath
+                var expiresAtMs: Long? = null
+                var hasMaxAge = false
+                var expiredOrDeleted = value.isEmpty()
+                var secure = false
+                var rejectedDomain = false
+
+                for (idx in 1 until segments.size) {
+                    val attr = segments[idx].trim()
+                    if (attr.isEmpty()) continue
+                    val attrEq = attr.indexOf('=')
+                    val attrName = (if (attrEq >= 0) attr.substring(0, attrEq) else attr).trim().lowercase(Locale.ROOT)
+                    val attrVal = if (attrEq >= 0) attr.substring(attrEq + 1).trim() else ""
+
+                    when (attrName) {
+                        "domain" -> {
+                            val normalizedDomain = attrVal.trimStart('.').trimEnd('.').lowercase(Locale.ROOT)
+                            if (normalizedDomain.isNotEmpty()) {
+                                if (requestIsIp) {
+                                    if (normalizedDomain != requestHost) {
+                                        rejectedDomain = true
+                                    } else {
+                                        domain = requestHost
+                                        hostOnly = true
+                                    }
+                                } else {
+                                    val matchesOrigin = requestHost == normalizedDomain ||
+                                        requestHost.endsWith(".$normalizedDomain")
+                                    val isBarePublicTld = !normalizedDomain.contains('.') && requestHost != normalizedDomain
+                                    if (!matchesOrigin || isBarePublicTld) {
+                                        rejectedDomain = true
+                                    } else {
+                                        domain = normalizedDomain
+                                        hostOnly = false
+                                    }
+                                }
+                            }
+                        }
+                        "path" -> {
+                            if (attrVal.startsWith("/")) {
+                                path = attrVal
+                            }
+                        }
+                        "max-age" -> {
+                            val secs = attrVal.toLongOrNull()
+                            if (secs != null) {
+                                hasMaxAge = true
+                                if (secs <= 0L) {
+                                    expiredOrDeleted = true
+                                    expiresAtMs = nowMs - 1L
+                                } else {
+                                    val maxDeltaSec = (Long.MAX_VALUE - nowMs).coerceAtLeast(0L) / 1000L
+                                    expiresAtMs = if (secs >= maxDeltaSec) Long.MAX_VALUE else nowMs + secs * 1000L
+                                }
+                            }
+                        }
+                        "expires" -> {
+                            if (!hasMaxAge) {
+                                val parsedExp = parseHttpDateMillis(attrVal)
+                                if (parsedExp != null) {
+                                    expiresAtMs = parsedExp
+                                    if (parsedExp <= nowMs) {
+                                        expiredOrDeleted = true
+                                    }
+                                }
+                            }
+                        }
+                        "secure" -> {
+                            secure = true
                         }
                     }
+                }
+
+                if (rejectedDomain) continue
+
+                target.removeAll { existing ->
+                    existing.name == key && existing.domain == domain && existing.path == path
+                }
+                if (!expiredOrDeleted) {
+                    target.add(
+                        ScopedCookie(
+                            name = key,
+                            value = value,
+                            domain = domain,
+                            hostOnly = hostOnly,
+                            path = path,
+                            expiresAtMs = expiresAtMs,
+                            secure = secure
+                        )
+                    )
                 }
             }
         }
 
-        private fun formatCookieHeader(cookies: Map<String, String>): String =
-            cookies.entries.filter { it.key.isNotBlank() && it.value.isNotBlank() }
-                .joinToString("; ") { "${it.key}=${it.value}" }
+        internal fun matchingCookiesForUrl(
+            cookies: List<ScopedCookie>,
+            targetUrl: HttpUrl,
+            nowMs: Long,
+            allowLoopbackForTest: Boolean
+        ): List<ScopedCookie> {
+            val targetHost = targetUrl.host.trimEnd('.').lowercase(Locale.ROOT)
+            val targetPath = targetUrl.encodedPath.ifEmpty { "/" }
+            val allowInsecureSecureFlag = allowLoopbackForTest && NetworkClientProvider.isLocalLoopbackOrJvmMockHost(targetHost)
+
+            return cookies.filter { cookie ->
+                if (cookie.name.isBlank() || cookie.value.isBlank()) return@filter false
+                if (cookie.expiresAtMs != null && cookie.expiresAtMs <= nowMs) return@filter false
+                if (cookie.secure && !targetUrl.isHttps && !allowInsecureSecureFlag) return@filter false
+                if (!cookieDomainMatches(targetHost, cookie.domain, cookie.hostOnly)) return@filter false
+                cookiePathMatches(targetPath, cookie.path)
+            }.sortedByDescending { it.path.length }
+        }
+
+        internal fun formatCookieHeader(
+            cookies: List<ScopedCookie>,
+            targetUrl: HttpUrl,
+            nowMs: Long,
+            allowLoopbackForTest: Boolean
+        ): String = matchingCookiesForUrl(cookies, targetUrl, nowMs, allowLoopbackForTest)
+            .joinToString("; ") { "${it.name}=${it.value}" }
+
+        private fun latestCookieValue(
+            cookies: List<ScopedCookie>,
+            name: String,
+            targetUrl: HttpUrl,
+            nowMs: Long,
+            allowLoopbackForTest: Boolean
+        ): String = matchingCookiesForUrl(cookies, targetUrl, nowMs, allowLoopbackForTest)
+            .firstOrNull { it.name == name }
+            ?.value
+            .orEmpty()
+
+        private fun exportCookieMap(
+            cookies: List<ScopedCookie>,
+            targetUrl: HttpUrl,
+            nowMs: Long,
+            allowLoopbackForTest: Boolean
+        ): LinkedHashMap<String, String> {
+            val map = LinkedHashMap<String, String>()
+            for (cookie in matchingCookiesForUrl(cookies, targetUrl, nowMs, allowLoopbackForTest)) {
+                map.putIfAbsent(cookie.name, cookie.value)
+            }
+            return map
+        }
+
+        private fun seedScopedCookies(
+            seed: Map<String, String>,
+            baseUrl: HttpUrl
+        ): MutableList<ScopedCookie> {
+            val host = baseUrl.host.trimEnd('.').lowercase(Locale.ROOT)
+            val list = ArrayList<ScopedCookie>(seed.size + 2)
+            for ((k, v) in seed) {
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    list.add(
+                        ScopedCookie(
+                            name = k,
+                            value = v,
+                            domain = host,
+                            hostOnly = true,
+                            path = "/"
+                        )
+                    )
+                }
+            }
+            return list
+        }
 
         private fun nextRandomDecimal(): String = "%.16f".format(Locale.US, secureRandom.nextDouble())
     }
@@ -257,26 +560,23 @@ class DirectQqQrAuthGateway(
             throw IOException("QQ 登录初始化异常，xlogin 参数缺失")
         }
 
-        val cookies = LinkedHashMap<String, String>()
-        mergeCookies(cookies, authResp.setCookies)
+        val cookies = ArrayList<ScopedCookie>()
+        mergeCookies(cookies, authResp.setCookies, authResp.requestUrl.toHttpUrl(), clock.millis())
 
+        val xloginHttpUrl = xloginUrl.toHttpUrl()
         val xloginResp = executeGet(
             url = xloginUrl,
             headers = buildMap {
                 put("User-Agent", MOBILE_USER_AGENT)
                 put("Referer", "$DEFAULT_PT_LOGIN_BASE_URL/")
-                val c = formatCookieHeader(cookies)
+                val c = formatCookieHeader(cookies, xloginHttpUrl, clock.millis(), allowLoopbackForTest)
                 if (c.isNotEmpty()) put("Cookie", c)
             },
             maxBytes = SecurityGuards.MAX_SHARE_HTML_BYTES
         )
-        mergeCookies(cookies, xloginResp.setCookies)
-        val ptLoginSig = cookies["pt_login_sig"].orEmpty()
-        if (ptLoginSig.isBlank()) {
-            throw IOException("QQ 登录初始化失败，未获取到 pt_login_sig")
-        }
+        mergeCookies(cookies, xloginResp.setCookies, xloginResp.requestUrl.toHttpUrl(), clock.millis())
 
-        val qrShowUrl = ptLoginBaseUrl.toHttpUrl().newBuilder()
+        val qrShowHttpUrl = ptLoginBaseUrl.toHttpUrl().newBuilder()
             .addPathSegments("ssl/ptqrshow")
             .addQueryParameter("s", "8")
             .addQueryParameter("e", "0")
@@ -286,20 +586,26 @@ class DirectQqQrAuthGateway(
             .addQueryParameter("daid", PT_LOGIN_DAID)
             .addQueryParameter("pt_3rd_aid", QQ_LITE_APP_ID)
             .build()
-            .toString()
+        val qrShowUrl = qrShowHttpUrl.toString()
+
+        val ptLoginSig = latestCookieValue(cookies, "pt_login_sig", qrShowHttpUrl, clock.millis(), allowLoopbackForTest)
+        if (ptLoginSig.isBlank()) {
+            throw IOException("QQ 登录初始化失败，未获取到 pt_login_sig")
+        }
 
         val qrResp = executeGet(
             url = qrShowUrl,
             headers = buildMap {
                 put("User-Agent", MOBILE_USER_AGENT)
                 put("Referer", xloginUrl)
-                val c = formatCookieHeader(cookies)
+                val c = formatCookieHeader(cookies, qrShowHttpUrl, clock.millis(), allowLoopbackForTest)
                 if (c.isNotEmpty()) put("Cookie", c)
             },
             maxBytes = MAX_QR_IMAGE_BYTES
         )
-        mergeCookies(cookies, qrResp.setCookies)
-        val qrsig = cookies["qrsig"].orEmpty()
+        val qrRespUrl = qrResp.requestUrl.toHttpUrl()
+        mergeCookies(cookies, qrResp.setCookies, qrRespUrl, clock.millis())
+        val qrsig = latestCookieValue(cookies, "qrsig", qrRespUrl, clock.millis(), allowLoopbackForTest)
         if (qrsig.isBlank()) {
             throw IOException("QQ 二维码生成失败，未获取到 qrsig")
         }
@@ -309,6 +615,7 @@ class DirectQqQrAuthGateway(
 
         val ptQrToken = KugouSigner.hash33(qrsig)
         val imageBase64 = Base64.getEncoder().encodeToString(qrResp.bytes)
+        val exportedCookies = exportCookieMap(cookies, qrRespUrl, clock.millis(), allowLoopbackForTest)
         QqQrSession(
             imageUrl = "data:image/png;base64,$imageBase64",
             expiresAt = clock.millis() + QR_TTL_SECONDS * 1000L,
@@ -317,21 +624,13 @@ class DirectQqQrAuthGateway(
             ptLoginSig = ptLoginSig,
             ptOpenLoginData = xloginQuery,
             xloginUrl = xloginUrl,
-            cookies = LinkedHashMap(cookies)
+            cookies = exportedCookies
         )
     }
 
     override suspend fun pollQqQr(session: QqQrSession): QqQrPollResult = withContext(Dispatchers.IO) {
         ensureNetworkPermission()
-        val cookies = LinkedHashMap(session.cookies)
-        if (session.ptLoginSig.isNotBlank() && cookies["pt_login_sig"].isNullOrBlank()) {
-            cookies["pt_login_sig"] = session.ptLoginSig
-        }
-        if (session.qrsig.isNotBlank() && cookies["qrsig"].isNullOrBlank()) {
-            cookies["qrsig"] = session.qrsig
-        }
-
-        val pollUrl = ptLoginBaseUrl.toHttpUrl().newBuilder()
+        val pollHttpUrl = ptLoginBaseUrl.toHttpUrl().newBuilder()
             .addPathSegments("ssl/ptqrlogin")
             .addEncodedQueryParameter("u1", encodeUriComponent("http://connect.qq.com"))
             .addQueryParameter("from_ui", "1")
@@ -349,19 +648,29 @@ class DirectQqQrAuthGateway(
             .addEncodedQueryParameter("login_sig", encodeUriComponent(session.ptLoginSig))
             .addQueryParameter("r", nextRandomDecimal())
             .build()
-            .toString()
+        val pollUrl = pollHttpUrl.toString()
+
+        val seedMap = LinkedHashMap(session.cookies)
+        if (session.ptLoginSig.isNotBlank() && seedMap["pt_login_sig"].isNullOrBlank()) {
+            seedMap["pt_login_sig"] = session.ptLoginSig
+        }
+        if (session.qrsig.isNotBlank() && seedMap["qrsig"].isNullOrBlank()) {
+            seedMap["qrsig"] = session.qrsig
+        }
+        val cookies = seedScopedCookies(seedMap, pollHttpUrl)
 
         val pollResp = executeGet(
             url = pollUrl,
             headers = buildMap {
                 put("User-Agent", MOBILE_USER_AGENT)
                 put("Referer", session.xloginUrl.ifBlank { "$DEFAULT_PT_LOGIN_BASE_URL/" })
-                val c = formatCookieHeader(cookies)
+                val c = formatCookieHeader(cookies, pollHttpUrl, clock.millis(), allowLoopbackForTest)
                 if (c.isNotEmpty()) put("Cookie", c)
             },
             maxBytes = SecurityGuards.MAX_SHARE_HTML_BYTES
         )
-        mergeCookies(cookies, pollResp.setCookies)
+        val pollRespUrl = pollResp.requestUrl.toHttpUrl()
+        mergeCookies(cookies, pollResp.setCookies, pollRespUrl, clock.millis())
 
         val parts = parsePtuiCallback(pollResp.utf8())
             ?: throw IOException("QQ 扫码状态响应解析失败")
@@ -370,9 +679,9 @@ class DirectQqQrAuthGateway(
         val msg = parts[4].trim()
 
         when (code) {
-            "66" -> QqQrPollResult.Waiting(LinkedHashMap(cookies))
+            "66" -> QqQrPollResult.Waiting(exportCookieMap(cookies, pollRespUrl, clock.millis(), allowLoopbackForTest))
             "67" -> QqQrPollResult.Scanned(
-                updatedCookies = LinkedHashMap(cookies),
+                updatedCookies = exportCookieMap(cookies, pollRespUrl, clock.millis(), allowLoopbackForTest),
                 message = msg.ifBlank { "已扫码，请在手机 QQ 上确认登录" }
             )
             "65" -> QqQrPollResult.Expired(msg.ifBlank { "二维码已失效，请重新生成" })
@@ -391,17 +700,18 @@ class DirectQqQrAuthGateway(
 
     private suspend fun resolveOAuthCredential(
         initialUrl: String,
-        initialCookies: Map<String, String>,
+        initialCookies: List<ScopedCookie>,
         referer: String
     ): QqOAuthCredential? {
         extractCredentialFromUrl(initialUrl)?.let { return it }
         if (initialUrl.isBlank()) return null
 
-        val hopCookies = LinkedHashMap(initialCookies)
+        val hopCookies = ArrayList(initialCookies)
         var currentUrl = normalizeQqHopUrl(initialUrl, allowLoopbackForTest)
         var currentReferer = referer
 
         for (hop in 0 until MAX_REDIRECT_HOPS) {
+            currentCoroutineContext().ensureActive()
             extractCredentialFromUrl(currentUrl)?.let { return it }
 
             if (CUSTOM_SCHEME_REGEX.containsMatchIn(currentUrl) &&
@@ -415,6 +725,7 @@ class DirectQqQrAuthGateway(
                 throw SecurityException("已拦截不受信任的 QQ OAuth 重定向目标: $currentUrl")
             }
 
+            val currentHttpUrl = currentUrl.toHttpUrl()
             val resp = executeGet(
                 url = currentUrl,
                 headers = buildMap {
@@ -425,13 +736,13 @@ class DirectQqQrAuthGateway(
                     put("Sec-Fetch-Dest", "document")
                     put("Sec-Fetch-Mode", "navigate")
                     put("Sec-Fetch-Site", "cross-site")
-                    val c = formatCookieHeader(hopCookies)
+                    val c = formatCookieHeader(hopCookies, currentHttpUrl, clock.millis(), allowLoopbackForTest)
                     if (c.isNotEmpty()) put("Cookie", c)
                 },
                 maxBytes = SecurityGuards.MAX_SHARE_HTML_BYTES,
                 allowRedirectStatus = true
             )
-            mergeCookies(hopCookies, resp.setCookies)
+            mergeCookies(hopCookies, resp.setCookies, resp.requestUrl.toHttpUrl(), clock.millis())
 
             val loc = resp.location?.trim().orEmpty()
             if (loc.isEmpty()) {
@@ -490,8 +801,8 @@ class DirectQqQrAuthGateway(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    response.use { resp ->
-                        try {
+                    try {
+                        response.use { resp ->
                             val ok = if (allowRedirectStatus) {
                                 resp.code in 200..399
                             } else {
@@ -509,9 +820,15 @@ class DirectQqQrAuthGateway(
                                 requestUrl = resp.request.url.toString()
                             )
                             if (continuation.isActive) continuation.resume(result)
-                        } catch (e: Exception) {
-                            val err = e as? IOException ?: IOException("QQ 登录响应读取失败", e)
-                            if (continuation.isActive) continuation.resumeWithException(err)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            val err = when (t) {
+                                is IOException -> t
+                                is Exception -> IOException("QQ 登录响应读取失败", t)
+                                else -> t
+                            }
+                            continuation.resumeWithException(err)
                         }
                     }
                 }

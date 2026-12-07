@@ -159,6 +159,22 @@ internal fun estimateVisualCharUnits(text: String): Float {
 }
 
 /**
+ * 修正切分位置，确保绝不落在 UTF-16 代理对（如 emoji）的高低代理之间导致截断乱码。
+ */
+private fun adjustSurrogateSafeBreakPos(text: String, rawPos: Int): Int {
+    if (text.length <= 1) return text.length
+    var pos = rawPos.coerceIn(1, text.length - 1)
+    if (Character.isLowSurrogate(text[pos]) && Character.isHighSurrogate(text[pos - 1])) {
+        pos = if (pos + 1 < text.length) {
+            pos + 1
+        } else {
+            pos - 1
+        }
+    }
+    return pos
+}
+
+/**
  * 将超长主歌词（连同逐字时间戳 `words`）在自然语义边界处拆分为上下两行，
  * 保证长歌词折为两行后仍然具备完整的逐字卡拉 OK 流光与弹性跃动动效。
  */
@@ -167,6 +183,18 @@ internal fun splitLongLyricLineIntoTwoRows(
     maxVisualUnitsPerLine: Float
 ): Pair<LyricLine, LyricLine> {
     val fullText = line.text.trim()
+    if (fullText.length <= 1 || fullText.codePointCount(0, fullText.length) <= 1) {
+        val safeDur = line.durationMs.coerceAtLeast(1L)
+        return line.copy(
+            durationMs = safeDur,
+            text = fullText
+        ) to LyricLine(
+            startTimeMs = line.startTimeMs + safeDur,
+            durationMs = 1L,
+            text = ""
+        )
+    }
+
     if (line.words.size >= 2) {
         val totalUnits = line.words.sumOf { estimateVisualCharUnits(it.text).toDouble() }.toFloat().coerceAtLeast(1f)
         val targetFirstRowUnits = (totalUnits * 0.52f).coerceAtMost(maxVisualUnitsPerLine)
@@ -201,18 +229,18 @@ internal fun splitLongLyricLineIntoTwoRows(
         )
     }
 
-    // 无逐字时间戳时按空格或标点或中点拆分
-    val mid = (fullText.length / 2).coerceAtLeast(1)
+    // 无逐字时间戳时按空格或标点或中点拆分（严格边界防护 + 避开 UTF-16 代理对中间）
+    val mid = (fullText.length / 2).coerceIn(1, fullText.length - 1)
     var breakPos = -1
     val punctuation = charArrayOf(' ', ',', '，', '。', '！', '？', '；', '、', '~', '-')
     for (offset in 0..8) {
-        val right = (mid + offset).coerceAtMost(fullText.lastIndex - 1)
-        val left = (mid - offset).coerceAtLeast(1)
-        if (fullText[right] in punctuation) {
+        val right = mid + offset
+        if (right in 0 until fullText.lastIndex && fullText[right] in punctuation) {
             breakPos = right + 1
             break
         }
-        if (fullText[left] in punctuation) {
+        val left = mid - offset
+        if (left in 0 until fullText.lastIndex && fullText[left] in punctuation) {
             breakPos = left + 1
             break
         }
@@ -220,8 +248,20 @@ internal fun splitLongLyricLineIntoTwoRows(
     if (breakPos <= 0 || breakPos >= fullText.length) {
         breakPos = mid
     }
-    val part1 = fullText.substring(0, breakPos).trim()
-    val part2 = fullText.substring(breakPos).trim()
+    val safeBreakPos = adjustSurrogateSafeBreakPos(fullText, breakPos)
+    if (safeBreakPos <= 0 || safeBreakPos >= fullText.length) {
+        val safeDur = line.durationMs.coerceAtLeast(1L)
+        return line.copy(
+            durationMs = safeDur,
+            text = fullText
+        ) to LyricLine(
+            startTimeMs = line.startTimeMs + safeDur,
+            durationMs = 1L,
+            text = ""
+        )
+    }
+    val part1 = fullText.substring(0, safeBreakPos).trim()
+    val part2 = fullText.substring(safeBreakPos).trim()
     val halfDur = (line.durationMs / 2L).coerceAtLeast(1L)
     return LyricLine(
         startTimeMs = line.startTimeMs,

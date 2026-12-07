@@ -549,72 +549,79 @@ fun Modifier.horizontalCategorySwipe(
         .pointerInput(effectiveThresholdPx, maxFeedbackPx) {
             var totalDx = 0f
             var triggered = false
+            var dragAnimJob: Job? = null
             val settleBack: () -> Unit = {
-                if (abs(dragFeedbackX.value) > 0.1f) {
-                    scope.launch {
-                        dragFeedbackX.animateTo(
-                            targetValue = 0f,
-                            animationSpec = ConceptMotion.gentleBounceSpring(
-                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
-                            )
+                dragAnimJob?.cancel()
+                dragAnimJob = scope.launch {
+                    dragFeedbackX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = ConceptMotion.gentleBounceSpring(
+                            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                         )
-                    }
+                    )
                 }
             }
-            detectHorizontalDragGestures(
-                onDragStart = {
-                    totalDx = 0f
-                    triggered = false
-                },
-                onDragEnd = {
-                    totalDx = 0f
-                    triggered = false
-                    settleBack()
-                },
-                onDragCancel = {
-                    totalDx = 0f
-                    triggered = false
-                    settleBack()
-                },
-                onHorizontalDrag = { change, dragAmount ->
-                    if (!isEnabled || change.isConsumed || triggered || count <= 1) return@detectHorizontalDragGestures
-                    totalDx += dragAmount
-                    if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
-                    val canGoNext = curIdx < count - 1
-                    val canGoPrev = curIdx > 0 || onBack != null
-                    val resistance = when {
-                        totalDx < 0f && !canGoNext -> 0.05f
-                        totalDx > 0f && !canGoPrev -> 0.05f
-                        else -> 0.14f
-                    }
-                    if (!reducedMotion) {
-                        val rawOffset = totalDx * resistance
-                        // 渐进软上限：越接近 maxFeedbackPx 阻尼越大，绝不生硬撞墙
-                        val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
-                        scope.launch { dragFeedbackX.snapTo(dampened) }
-                    }
-                    if (totalDx <= -effectiveThresholdPx) {
-                        if (canGoNext) {
-                            triggered = true
-                            change.consume()
-                            settleBack()
-                            onSelect(curIdx + 1)
+            try {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragAnimJob?.cancel()
+                        dragAnimJob = null
+                        totalDx = 0f
+                        triggered = false
+                    },
+                    onDragEnd = {
+                        totalDx = 0f
+                        triggered = false
+                        settleBack()
+                    },
+                    onDragCancel = {
+                        totalDx = 0f
+                        triggered = false
+                        settleBack()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!isEnabled || change.isConsumed || triggered || count <= 1) return@detectHorizontalDragGestures
+                        totalDx += dragAmount
+                        if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
+                        val canGoNext = curIdx < count - 1
+                        val canGoPrev = curIdx > 0 || onBack != null
+                        val resistance = when {
+                            totalDx < 0f && !canGoNext -> 0.05f
+                            totalDx > 0f && !canGoPrev -> 0.05f
+                            else -> 0.14f
                         }
-                    } else if (totalDx >= effectiveThresholdPx) {
-                        if (curIdx > 0) {
-                            triggered = true
-                            change.consume()
-                            settleBack()
-                            onSelect(curIdx - 1)
-                        } else if (onBack != null) {
-                            triggered = true
-                            change.consume()
-                            settleBack()
-                            onBack?.invoke()
+                        if (!reducedMotion) {
+                            val rawOffset = totalDx * resistance
+                            // 渐进软上限：越接近 maxFeedbackPx 阻尼越大，绝不生硬撞墙
+                            val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
+                            dragAnimJob?.cancel()
+                            dragAnimJob = scope.launch { dragFeedbackX.snapTo(dampened) }
+                        }
+                        if (totalDx <= -effectiveThresholdPx) {
+                            if (canGoNext) {
+                                triggered = true
+                                change.consume()
+                                settleBack()
+                                onSelect(curIdx + 1)
+                            }
+                        } else if (totalDx >= effectiveThresholdPx) {
+                            if (curIdx > 0) {
+                                triggered = true
+                                change.consume()
+                                settleBack()
+                                onSelect(curIdx - 1)
+                            } else if (onBack != null) {
+                                triggered = true
+                                change.consume()
+                                settleBack()
+                                onBack?.invoke()
+                            }
                         }
                     }
-                }
-            )
+                )
+            } finally {
+                settleBack()
+            }
         }
 }
 
@@ -682,68 +689,75 @@ fun Modifier.categoryL2SwipeHost(
             var totalDx = 0f
             var triggered = false
             var startedBelowTagBar = false
+            var dragAnimJob: Job? = null
             val settleBack: () -> Unit = {
-                if (abs(controller.dragFeedbackX.value) > 0.1f) {
-                    scope.launch {
-                        controller.dragFeedbackX.animateTo(
-                            targetValue = 0f,
-                            animationSpec = ConceptMotion.gentleBounceSpring(
-                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
-                            )
+                dragAnimJob?.cancel()
+                dragAnimJob = scope.launch {
+                    controller.dragFeedbackX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = ConceptMotion.gentleBounceSpring(
+                            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                         )
-                    }
+                    )
                 }
             }
-            detectHorizontalDragGestures(
-                onDragStart = { startOffset ->
-                    totalDx = 0f
-                    triggered = false
-                    val l2MinLocalY = (controller.boundaryBottomInRootPx - controller.containerTopInRootPx).coerceAtLeast(0f)
-                    startedBelowTagBar = isEnabled && startOffset.y >= l2MinLocalY
-                },
-                onDragEnd = {
-                    totalDx = 0f
-                    triggered = false
-                    startedBelowTagBar = false
-                    settleBack()
-                },
-                onDragCancel = {
-                    totalDx = 0f
-                    triggered = false
-                    startedBelowTagBar = false
-                    settleBack()
-                },
-                onHorizontalDrag = { change, dragAmount ->
-                    if (!startedBelowTagBar || !isEnabled || change.isConsumed || triggered || count <= 1) {
-                        return@detectHorizontalDragGestures
-                    }
-                    totalDx += dragAmount
-                    if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
-                    val canGoNext = curIdx < count - 1
-                    val canGoPrev = curIdx > 0
-                    val resistance = when {
-                        totalDx < 0f && !canGoNext -> 0.05f
-                        totalDx > 0f && !canGoPrev -> 0.05f
-                        else -> 0.14f
-                    }
-                    if (!reducedMotion) {
-                        val rawOffset = totalDx * resistance
-                        val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
-                        scope.launch { controller.dragFeedbackX.snapTo(dampened) }
-                    }
-                    if (totalDx <= -effectiveThresholdPx && canGoNext) {
-                        triggered = true
-                        change.consume()
+            try {
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        dragAnimJob?.cancel()
+                        dragAnimJob = null
+                        totalDx = 0f
+                        triggered = false
+                        val l2MinLocalY = (controller.boundaryBottomInRootPx - controller.containerTopInRootPx).coerceAtLeast(0f)
+                        startedBelowTagBar = isEnabled && startOffset.y >= l2MinLocalY
+                    },
+                    onDragEnd = {
+                        totalDx = 0f
+                        triggered = false
+                        startedBelowTagBar = false
                         settleBack()
-                        onSelect(curIdx + 1)
-                    } else if (totalDx >= effectiveThresholdPx && canGoPrev) {
-                        triggered = true
-                        change.consume()
+                    },
+                    onDragCancel = {
+                        totalDx = 0f
+                        triggered = false
+                        startedBelowTagBar = false
                         settleBack()
-                        onSelect(curIdx - 1)
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!startedBelowTagBar || !isEnabled || change.isConsumed || triggered || count <= 1) {
+                            return@detectHorizontalDragGestures
+                        }
+                        totalDx += dragAmount
+                        if (abs(totalDx) < touchSlopPx) return@detectHorizontalDragGestures
+                        val canGoNext = curIdx < count - 1
+                        val canGoPrev = curIdx > 0
+                        val resistance = when {
+                            totalDx < 0f && !canGoNext -> 0.05f
+                            totalDx > 0f && !canGoPrev -> 0.05f
+                            else -> 0.14f
+                        }
+                        if (!reducedMotion) {
+                            val rawOffset = totalDx * resistance
+                            val dampened = (maxFeedbackPx * kotlin.math.tanh((rawOffset / maxFeedbackPx).toDouble())).toFloat()
+                            dragAnimJob?.cancel()
+                            dragAnimJob = scope.launch { controller.dragFeedbackX.snapTo(dampened) }
+                        }
+                        if (totalDx <= -effectiveThresholdPx && canGoNext) {
+                            triggered = true
+                            change.consume()
+                            settleBack()
+                            onSelect(curIdx + 1)
+                        } else if (totalDx >= effectiveThresholdPx && canGoPrev) {
+                            triggered = true
+                            change.consume()
+                            settleBack()
+                            onSelect(curIdx - 1)
+                        }
                     }
-                }
-            )
+                )
+            } finally {
+                settleBack()
+            }
         }
 }
 
@@ -1098,11 +1112,14 @@ fun ConceptFluidRefreshIcon(
         modifier = modifier.drawWithCache {
             val w = size.width
             val h = size.height
-            val strokeW = (w * 0.115f).coerceAtLeast(2.2f)
+            if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
+            val minDim = minOf(w, h)
+            val strokeW = (minDim * 0.115f).coerceAtLeast(2.2f).coerceAtMost(minDim * 0.25f)
             val pad = strokeW * 1.35f
-            val arcSize = Size(w - pad * 2f, h - pad * 2f)
-            val topLeft = Offset(pad, pad)
-            val radius = arcSize.width / 2f
+            val arcSize = Size((w - pad * 2f).coerceAtLeast(0f), (h - pad * 2f).coerceAtLeast(0f))
+            if (arcSize.width <= 0.5f || arcSize.height <= 0.5f) return@drawWithCache onDrawBehind {}
+            val topLeft = Offset((w - arcSize.width) / 2f, (h - arcSize.height) / 2f)
+            val radius = (minOf(arcSize.width, arcSize.height) / 2f).coerceAtLeast(0f)
             val center = Offset(w / 2f, h / 2f)
             val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
             val arrowStroke = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round, join = StrokeJoin.Round)

@@ -11,7 +11,10 @@ import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.service.AudioRecognitionRecorder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +22,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -67,18 +73,17 @@ class AudioRecognizeViewModel : ViewModel() {
     }
 
     private val recorder = AudioRecognitionRecorder()
+    private val recorderMutex = Mutex()
+    private val recorderIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionSeq = AtomicLong(0L)
     private val activeSessionFpid = AtomicLong(0L)
     private val matchInFlight = AtomicBoolean(false)
 
+    private var startJob: Job? = null
     private var timerJob: Job? = null
     private var matchJob: Job? = null
 
-    private val _uiState = MutableStateFlow(
-        AudioRecognizeUiState(
-            recentHistory = runCatching { VipManager.recognizeHistoryRepo.get() }.getOrDefault(emptyList())
-        )
-    )
+    private val _uiState = MutableStateFlow(AudioRecognizeUiState())
     val uiState: StateFlow<AudioRecognizeUiState> = _uiState.asStateFlow()
 
     private val _audioLevelFlow = MutableStateFlow(0f)
@@ -92,6 +97,29 @@ class AudioRecognizeViewModel : ViewModel() {
         viewModelScope.launch {
             VipManager.recognizeHistoryRepo.records.collect { records ->
                 _uiState.update { it.copy(recentHistory = records) }
+            }
+        }
+        // 将磁盘历史首次水合下沉至 Dispatchers.IO，杜绝构造 ViewModel 阻塞主线程
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = runCatching { VipManager.recognizeHistoryRepo.get() }.getOrDefault(emptyList())
+            _uiState.update { cur ->
+                if (cur.recentHistory == loaded) cur else cur.copy(recentHistory = loaded)
+            }
+        }
+    }
+
+    fun resetPermissionRequiredToIdle() {
+        _uiState.update { state ->
+            if (state.phase == AudioRecognizePhase.PERMISSION_REQUIRED) {
+                state.copy(
+                    phase = AudioRecognizePhase.IDLE,
+                    elapsedMs = 0L,
+                    statusHint = "轻点声纹按钮，开始聆听周围旋律",
+                    subHint = "请将手机靠近音源，保持周围相对清晰",
+                    errorMessage = ""
+                )
+            } else {
+                state
             }
         }
     }
@@ -140,11 +168,19 @@ class AudioRecognizeViewModel : ViewModel() {
             return
         }
 
-        stopListeningInternal(resetToIdle = false)
+        // 先打断旧会话并递增 sessionSeq，避免连点重入与主线程同步 join() 阻塞
+        startJob?.cancel()
+        startJob = null
+        timerJob?.cancel()
+        timerJob = null
+        matchJob?.cancel()
+        matchJob = null
         val currentSession = sessionSeq.incrementAndGet()
         val fpid = System.currentTimeMillis()
         activeSessionFpid.set(fpid)
         matchInFlight.set(false)
+        recorder.signalStopNonBlocking()
+        _audioLevelFlow.value = 0f
         _elapsedMsFlow.value = 0L
 
         _uiState.update {
@@ -159,74 +195,103 @@ class AudioRecognizeViewModel : ViewModel() {
             )
         }
 
-        val started = recorder.start(
-            onAudioLevel = { level ->
-                if (sessionSeq.get() == currentSession) {
-                    _audioLevelFlow.value = level
-                }
-            },
-            onMaxDurationReached = {
-                viewModelScope.launch {
-                    if (sessionSeq.get() == currentSession && _uiState.value.phase == AudioRecognizePhase.LISTENING) {
-                        val fullPcm = recorder.snapshotPcmBytes()
-                        triggerFinalMatch(currentSession, fpid, fullPcm)
+        startJob = viewModelScope.launch {
+            val hardwareErrorReported = AtomicBoolean(false)
+            val started = withContext(Dispatchers.IO) {
+                recorderMutex.withLock {
+                    if (sessionSeq.get() != currentSession) {
+                        return@withLock false
                     }
-                }
-            },
-            onHardwareError = { errMsg ->
-                viewModelScope.launch {
-                    if (sessionSeq.get() == currentSession) {
-                        stopListeningInternal(resetToIdle = false)
-                        _uiState.update {
-                            it.copy(
-                                phase = AudioRecognizePhase.ERROR,
-                                statusHint = "麦克风启动受阻",
-                                subHint = errMsg,
-                                errorMessage = errMsg
-                            )
+                    recorder.start(
+                        onAudioLevel = { level ->
+                            if (sessionSeq.get() == currentSession) {
+                                _audioLevelFlow.value = level
+                            }
+                        },
+                        onMaxDurationReached = {
+                            viewModelScope.launch {
+                                if (sessionSeq.get() == currentSession && _uiState.value.phase == AudioRecognizePhase.LISTENING) {
+                                    val fullPcm = recorder.snapshotPcmBytes()
+                                    triggerFinalMatch(currentSession, fpid, fullPcm)
+                                }
+                            }
+                        },
+                        onHardwareError = { errMsg ->
+                            hardwareErrorReported.set(true)
+                            viewModelScope.launch {
+                                if (sessionSeq.get() == currentSession) {
+                                    stopListeningInternal(resetToIdle = false)
+                                    _uiState.update {
+                                        it.copy(
+                                            phase = AudioRecognizePhase.ERROR,
+                                            statusHint = "麦克风启动受阻",
+                                            subHint = errMsg,
+                                            errorMessage = errMsg
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
+                    )
                 }
             }
-        )
 
-        if (!started) return
-
-        val startTimeMs = System.currentTimeMillis()
-        val triggeredCheckpoints = BooleanArray(PROGRESSIVE_CHECKPOINTS_MS.size)
-        val maxMs = AudioRecognitionRecorder.MAX_RECORD_SECONDS * 1_000L
-
-        timerJob = viewModelScope.launch {
-            while (isActive && sessionSeq.get() == currentSession && recorder.isRecording) {
-                val elapsed = (System.currentTimeMillis() - startTimeMs).coerceIn(0L, maxMs)
-                _elapsedMsFlow.value = elapsed
-                val hint = when {
-                    elapsed < 3_600L -> "正在聆听周围旋律…"
-                    elapsed < 6_600L -> "正在提取声纹特征…"
-                    elapsed < 9_600L -> "正在精准比对曲库…"
-                    else -> "正在进行深度识别…"
-                }
-                val cur = _uiState.value
-                if (cur.phase == AudioRecognizePhase.LISTENING && cur.statusHint != hint) {
+            if (sessionSeq.get() != currentSession) return@launch
+            if (!started) {
+                if (!hardwareErrorReported.get()) {
                     _uiState.update { state ->
-                        if (state.phase == AudioRecognizePhase.LISTENING && state.statusHint != hint) {
-                            state.copy(statusHint = hint)
+                        if (state.phase == AudioRecognizePhase.LISTENING) {
+                            state.copy(
+                                phase = AudioRecognizePhase.ERROR,
+                                elapsedMs = 0L,
+                                statusHint = "麦克风启动受阻",
+                                subHint = "未能初始化麦克风录音，请重试或检查录音权限",
+                                errorMessage = "未能初始化麦克风录音"
+                            )
                         } else {
                             state
                         }
                     }
                 }
+                return@launch
+            }
 
-                for (i in PROGRESSIVE_CHECKPOINTS_MS.indices) {
-                    if (!triggeredCheckpoints[i] && elapsed >= PROGRESSIVE_CHECKPOINTS_MS[i]) {
-                        triggeredCheckpoints[i] = true
-                        if (matchInFlight.compareAndSet(false, true)) {
-                            val snapshot = recorder.snapshotPcmBytes()
-                            launchProgressiveMatch(currentSession, fpid, snapshot)
+            val startTimeMs = System.currentTimeMillis()
+            val triggeredCheckpoints = BooleanArray(PROGRESSIVE_CHECKPOINTS_MS.size)
+            val maxMs = AudioRecognitionRecorder.MAX_RECORD_SECONDS * 1_000L
+
+            timerJob = viewModelScope.launch {
+                while (isActive && sessionSeq.get() == currentSession && recorder.isRecording) {
+                    val elapsed = (System.currentTimeMillis() - startTimeMs).coerceIn(0L, maxMs)
+                    _elapsedMsFlow.value = elapsed
+                    val hint = when {
+                        elapsed < 3_600L -> "正在聆听周围旋律…"
+                        elapsed < 6_600L -> "正在提取声纹特征…"
+                        elapsed < 9_600L -> "正在精准比对曲库…"
+                        else -> "正在进行深度识别…"
+                    }
+                    val cur = _uiState.value
+                    if (cur.phase == AudioRecognizePhase.LISTENING && cur.statusHint != hint) {
+                        _uiState.update { state ->
+                            if (state.phase == AudioRecognizePhase.LISTENING && state.statusHint != hint) {
+                                state.copy(statusHint = hint)
+                            } else {
+                                state
+                            }
                         }
                     }
+
+                    for (i in PROGRESSIVE_CHECKPOINTS_MS.indices) {
+                        if (!triggeredCheckpoints[i] && elapsed >= PROGRESSIVE_CHECKPOINTS_MS[i]) {
+                            triggeredCheckpoints[i] = true
+                            if (matchInFlight.compareAndSet(false, true)) {
+                                val snapshot = recorder.snapshotPcmBytes()
+                                launchProgressiveMatch(currentSession, fpid, snapshot)
+                            }
+                        }
+                    }
+                    delay(80L)
                 }
-                delay(80L)
             }
         }
     }
@@ -244,9 +309,11 @@ class AudioRecognizeViewModel : ViewModel() {
         val currentSession = sessionSeq.get()
         val sessionFpid = activeSessionFpid.get().takeIf { it > 0L } ?: System.currentTimeMillis()
         val pcm = recorder.snapshotPcmBytes()
-        recorder.stopAndRelease()
+        startJob?.cancel()
+        startJob = null
         timerJob?.cancel()
         timerJob = null
+        stopRecorderInBackground(expectedSession = currentSession)
         _audioLevelFlow.value = 0f
         triggerFinalMatch(currentSession, sessionFpid, pcm)
         return true
@@ -257,11 +324,26 @@ class AudioRecognizeViewModel : ViewModel() {
     }
 
     fun removeHistoryRecord(record: RecognizedSongRecord) {
-        VipManager.recognizeHistoryRepo.removeRecord(record)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { VipManager.recognizeHistoryRepo.removeRecord(record) }
+        }
     }
 
     fun clearHistory() {
-        VipManager.recognizeHistoryRepo.clear()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { VipManager.recognizeHistoryRepo.clear() }
+        }
+    }
+
+    private fun stopRecorderInBackground(expectedSession: Long) {
+        recorder.signalStopNonBlocking()
+        recorderIoScope.launch {
+            recorderMutex.withLock {
+                if (sessionSeq.get() == expectedSession) {
+                    recorder.stopAndRelease()
+                }
+            }
+        }
     }
 
     private fun launchProgressiveMatch(sessionId: Long, fpid: Long, pcmBytes: ByteArray) {
@@ -289,9 +371,16 @@ class AudioRecognizeViewModel : ViewModel() {
     }
 
     private fun triggerFinalMatch(sessionId: Long, fpid: Long, pcmBytes: ByteArray) {
+        if (sessionSeq.get() != sessionId) return
+        startJob?.cancel()
+        startJob = null
         timerJob?.cancel()
         timerJob = null
-        recorder.stopAndRelease()
+        // 必须在任何早退分支之前先取消在途分段匹配并复位 matchInFlight，防旧结果覆写 NO_MATCH
+        matchJob?.cancel()
+        matchJob = null
+        matchInFlight.set(false)
+        stopRecorderInBackground(expectedSession = sessionId)
         _audioLevelFlow.value = 0f
 
         if (pcmBytes.size < 16_000) {
@@ -313,7 +402,6 @@ class AudioRecognizeViewModel : ViewModel() {
             )
         }
 
-        matchJob?.cancel()
         matchJob = viewModelScope.launch {
             try {
                 val resp = VipManager.music.recognizeAudioPcm(pcmBytes = pcmBytes, fpid = fpid)
@@ -354,17 +442,23 @@ class AudioRecognizeViewModel : ViewModel() {
         serverTimeMs: Int
     ) {
         if (sessionSeq.get() != sessionId) return
+        startJob?.cancel()
+        startJob = null
         timerJob?.cancel()
         timerJob = null
-        recorder.stopAndRelease()
+        stopRecorderInBackground(expectedSession = sessionId)
         _audioLevelFlow.value = 0f
 
         val top = candidates.firstOrNull()
         if (top != null) {
-            VipManager.recognizeHistoryRepo.addRecord(
-                song = top.song,
-                confidencePercent = top.confidencePercent
-            )
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    VipManager.recognizeHistoryRepo.addRecord(
+                        song = top.song,
+                        confidencePercent = top.confidencePercent
+                    )
+                }
+            }
         }
         _uiState.update {
             it.copy(
@@ -379,14 +473,16 @@ class AudioRecognizeViewModel : ViewModel() {
     }
 
     private fun stopListeningInternal(resetToIdle: Boolean) {
-        sessionSeq.incrementAndGet()
+        val stopSeq = sessionSeq.incrementAndGet()
         activeSessionFpid.set(0L)
+        startJob?.cancel()
+        startJob = null
         timerJob?.cancel()
         timerJob = null
         matchJob?.cancel()
         matchJob = null
         matchInFlight.set(false)
-        recorder.stopAndRelease()
+        stopRecorderInBackground(expectedSession = stopSeq)
         _audioLevelFlow.value = 0f
         if (resetToIdle) {
             _elapsedMsFlow.value = 0L

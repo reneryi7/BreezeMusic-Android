@@ -751,29 +751,39 @@ internal fun CarQrLoginOverlay(
     val activeStatus = if (isQqTab) loginState.qqQrStatus else loginState.qrStatus
     val qrBitmap = remember(activeQrRaw) { decodeQr(activeQrRaw) }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xCC040812))
-            .softCardClickable(shape = RoundedCornerShape(0.dp), clip = false, pressScale = 1f, onClick = onDismiss),
+            .softCardClickable(shape = RoundedCornerShape(0.dp), clip = false, pressScale = 1f, onClick = onDismiss)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
+        val isCompactHeight = maxHeight < 520.dp
+        val isCompactWidth = maxWidth < 400.dp
+        val qrSize = minOf(maxWidth * 0.58f, maxHeight * 0.42f, 252.dp).coerceIn(144.dp, 252.dp)
+
         Surface(
             shape = RoundedCornerShape(30.dp),
             color = Color(0xF60C1526),
             contentColor = Color.White,
             modifier = Modifier
                 .widthIn(max = 560.dp)
-                .fillMaxWidth(0.88f)
+                .fillMaxWidth(0.92f)
+                .heightIn(max = maxHeight)
                 .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(30.dp))
                 .softCardClickable(shape = RoundedCornerShape(30.dp), clip = false, pressScale = 1f, onClick = {})
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = if (isCompactWidth) 18.dp else 28.dp,
+                        vertical = if (isCompactHeight) 14.dp else 22.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 10.dp else 16.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -782,15 +792,20 @@ internal fun CarQrLoginOverlay(
                 ) {
                     Text(
                         text = "车机大屏扫码登录",
-                        fontSize = 20.sp,
+                        fontSize = if (isCompactWidth) 17.5.sp else 20.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
                     )
                     Surface(
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.10f),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(if (isCompactHeight) 38.dp else 44.dp)
                             .softCardClickable(shape = CircleShape, onClick = onDismiss)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -802,7 +817,7 @@ internal fun CarQrLoginOverlay(
                 // 酷狗扫码 / QQ 扫码双大屏切换
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CarChoicePill(
                         label = "酷狗音乐扫码",
@@ -820,13 +835,13 @@ internal fun CarQrLoginOverlay(
                     )
                 }
 
-                // 高对比度纯白底框大二维码
+                // 高对比度纯白底框大二维码（矮屏/窄分屏自适应缩放）
                 Box(
                     modifier = Modifier
-                        .size(252.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .size(qrSize)
+                        .clip(RoundedCornerShape(if (qrSize < 180.dp) 18.dp else 24.dp))
                         .background(Color.White)
-                        .padding(14.dp),
+                        .padding(if (qrSize < 180.dp) 10.dp else 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     if (qrBitmap != null) {
@@ -842,7 +857,7 @@ internal fun CarQrLoginOverlay(
 
                 Text(
                     text = activeStatus,
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White.copy(alpha = 0.88f)
                 )
@@ -867,7 +882,7 @@ internal fun CarQrLoginOverlay(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(

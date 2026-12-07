@@ -32,7 +32,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.concept.music.BuildConfig
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionState
 import com.concept.music.service.AppPermissionType
@@ -490,10 +489,13 @@ internal fun PermissionsSectionContent(
     onTogglePermission: (AppPermissionType, Boolean) -> Unit,
     onEnableAll: () -> Unit
 ) {
+    val visiblePermissionTypes = remember { AppPermissionManager.visiblePermissions() }
     val enabledCount = permissionState.enabledCount
     val totalCount = permissionState.totalCount
-    val coreDisabledCount = AppPermissionType.entries
-        .count { it != AppPermissionType.MUSIC_DOWNLOAD && !permissionState.isEnabled(it) }
+    val coreDisabledCount = permissionState.coreDisabledCount
+    val isDownloadPermissionVisible = remember(visiblePermissionTypes) {
+        AppPermissionType.MUSIC_DOWNLOAD in visiblePermissionTypes
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // 1. 顶部大气概览 Hero 卡片
@@ -560,7 +562,7 @@ internal fun PermissionsSectionContent(
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
                                         text = when {
-                                            coreDisabledCount == 0 && permissionState.musicDownloadEnabled ->
+                                            coreDisabledCount == 0 && (!isDownloadPermissionVisible || permissionState.musicDownloadEnabled) ->
                                                 "全部 $totalCount 项权限均已开启"
                                             coreDisabledCount == 0 ->
                                                 "核心功能权限已就绪 · 音乐下载默认关闭"
@@ -660,12 +662,7 @@ internal fun PermissionsSectionContent(
             }
         }
 
-        // 2. 逐项权限公开说明与独立开关卡片（批量在后台 IO 异步查询 12 项系统权限状态，彻底消除进页首帧主线程同步 Binder IPC 卡顿）
-        val visiblePermissionTypes = remember {
-            AppPermissionType.entries.filter { perm ->
-                !(BuildConfig.IS_TABLET_FLAVOR && perm == AppPermissionType.BLUETOOTH_CAR_INTERCONNECT)
-            }
-        }
+        // 2. 逐项权限公开说明与独立开关卡片（批量在后台 IO 异步查询系统权限状态，彻底消除进页首帧主线程同步 Binder IPC 卡顿）
         var systemGrantMap by remember {
             mutableStateOf<Map<AppPermissionType, com.concept.music.service.SystemPermissionGrantStatus>>(emptyMap())
         }

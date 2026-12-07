@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.os.Looper
 import com.concept.music.data.kugou.KrcDecoder
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.LocalAudioTrack
 import com.concept.music.data.model.LocalCloudDefaultTab
 import com.concept.music.data.model.LocalLibrarySummary
@@ -21,24 +22,29 @@ import com.concept.music.data.model.stripKnownAudioFileExtension
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.service.LocalAudioMetadataParser
-import com.google.gson.Gson
+import com.concept.music.util.AtomicFilePersistence
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.ArrayDeque
-import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class LocalLyricResolution(
@@ -46,14 +52,38 @@ data class LocalLyricResolution(
     val sourceLabel: String
 )
 
-private data class PersistedLocalMusicIndex(
+internal data class PersistedLocalMusicIndex(
     @SerializedName("version") val version: Int = 1,
     @SerializedName("folders") val folders: List<LocalMusicFolder> = emptyList(),
     @SerializedName("lyricFolders") val lyricFolders: List<LocalLyricFolder> = emptyList(),
     @SerializedName("tracks") val tracks: List<LocalAudioTrack> = emptyList(),
     @SerializedName("externalLyricIndex") val externalLyricIndex: Map<String, String> = emptyMap(),
     @SerializedName("nextOrder") val nextOrder: Long = 1L
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PersistedLocalMusicIndex {
+        val rawFolders = (folders as Any?) as? Iterable<*>
+        val rawLyricFolders = (lyricFolders as Any?) as? Iterable<*>
+        val rawTracks = (tracks as Any?) as? Iterable<*>
+        val rawExternal = (externalLyricIndex as Any?) as? Map<*, *>
+        val cleanExternal = LinkedHashMap<String, String>()
+        rawExternal?.forEach { (k, v) ->
+            val key = k as? String
+            val value = v as? String
+            if (!key.isNullOrBlank() && !value.isNullOrBlank()) {
+                cleanExternal[key] = value
+            }
+        }
+        return PersistedLocalMusicIndex(
+            version = version.coerceAtLeast(1),
+            folders = rawFolders?.filterIsInstance<LocalMusicFolder>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            lyricFolders = rawLyricFolders?.filterIsInstance<LocalLyricFolder>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            tracks = rawTracks?.filterIsInstance<LocalAudioTrack>()?.map { it.sanitizeFromJson() } ?: emptyList(),
+            externalLyricIndex = cleanExternal,
+            nextOrder = nextOrder.coerceAtLeast(1L)
+        )
+    }
+}
 
 private data class ScannedDocEntry(
     val uri: Uri,
@@ -139,6 +169,7 @@ class LocalMusicRepository(private val context: Context?) {
     private val gson get() = com.concept.music.data.kugou.KugouSigner.gson
     private val scanMutex = Mutex()
     private val indexLoadLock = Any()
+    private val coverWriteLocks = ConcurrentHashMap<String, Any>()
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val indexLoaded = AtomicBoolean(false)
     @Volatile
@@ -268,8 +299,8 @@ class LocalMusicRepository(private val context: Context?) {
 
         scanMutex.withLock {
             ensureIndexLoaded()
-            runCatching {
-                runCatching {
+            suspendRunCatching {
+                suspendRunCatching {
                     ctx.contentResolver.takePersistableUriPermission(
                         treeUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -307,7 +338,7 @@ class LocalMusicRepository(private val context: Context?) {
         }
         scanMutex.withLock {
             ensureIndexLoaded()
-            runCatching {
+            suspendRunCatching {
                 val target = _folders.value.firstOrNull { it.id == folderId }
                     ?: throw IllegalArgumentException("未找到该本地目录")
                 val updated = scanSingleFolderLocked(ctx, target)
@@ -327,10 +358,11 @@ class LocalMusicRepository(private val context: Context?) {
         }
         scanMutex.withLock {
             ensureIndexLoaded()
-            runCatching {
+            suspendRunCatching {
                 val currentFolders = _folders.value.toList()
                 for (folder in currentFolders) {
-                    runCatching { scanSingleFolderLocked(ctx, folder) }
+                    currentCoroutineContext().ensureActive()
+                    suspendRunCatching { scanSingleFolderLocked(ctx, folder) }
                 }
                 // 同时刷新独立歌词目录索引
                 val currentLyricFolders = _lyricFolders.value.toList()
@@ -353,7 +385,7 @@ class LocalMusicRepository(private val context: Context?) {
             // 若该目录不再被歌词目录使用，释放持久化权限
             val stillUsedByLyric = _lyricFolders.value.any { it.treeUri == target.treeUri }
             if (!stillUsedByLyric) {
-                runCatching {
+                suspendRunCatching {
                     ctx.contentResolver.releasePersistableUriPermission(
                         Uri.parse(target.treeUri),
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -415,8 +447,8 @@ class LocalMusicRepository(private val context: Context?) {
         }
         scanMutex.withLock {
             ensureIndexLoaded()
-            runCatching {
-                runCatching {
+            suspendRunCatching {
+                suspendRunCatching {
                     ctx.contentResolver.takePersistableUriPermission(
                         treeUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -450,7 +482,7 @@ class LocalMusicRepository(private val context: Context?) {
             _lyricFolders.value = updatedFolders
             val stillUsedByMusic = _folders.value.any { it.treeUri == target.treeUri }
             if (!stillUsedByMusic) {
-                runCatching {
+                suspendRunCatching {
                     ctx.contentResolver.releasePersistableUriPermission(
                         Uri.parse(target.treeUri),
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -469,7 +501,7 @@ class LocalMusicRepository(private val context: Context?) {
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.LOCAL_AUDIO_IMPORT)) {
             return@withContext false
         }
-        runCatching {
+        suspendRunCatching {
             ctx.contentResolver.takePersistableUriPermission(
                 lyricUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -576,7 +608,7 @@ class LocalMusicRepository(private val context: Context?) {
     // 高速 SAF 游标 BFS 扫描与增量合并
     // =========================================================================
 
-    private fun scanSingleFolderLocked(ctx: Context, folder: LocalMusicFolder): LocalMusicFolder {
+    private suspend fun scanSingleFolderLocked(ctx: Context, folder: LocalMusicFolder): LocalMusicFolder {
         val treeUri = Uri.parse(folder.treeUri)
         _scanProgress.value = LocalScanProgress(
             isScanning = true,
@@ -587,6 +619,8 @@ class LocalMusicRepository(private val context: Context?) {
         )
 
         val audioDocs = mutableListOf<ScannedDocEntry>()
+        val seenAudioDocIds = HashSet<String>()
+        val seenAudioUris = HashSet<String>()
         val sidecarLyrics = hashMapOf<String, String>() // key = "$parentDocId|${baseNameLower}" -> uri
 
         try {
@@ -604,52 +638,117 @@ class LocalMusicRepository(private val context: Context?) {
             )
 
             var scannedFileCount = 0
+            var isRootQuery = true
             while (queue.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
                 val parentId = queue.removeFirst()
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-                ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                if (isRootQuery) {
+                    isRootQuery = false
+                    // 根目录首次查询返回 null 或抛异常时直接中止，严禁以空列表覆盖已有目录曲库并触发孤儿封面误删
+                    val rootCursor = ctx.contentResolver.query(childrenUri, projection, null, null, null)
+                        ?: throw IOException("无法访问本地目录")
+                    rootCursor.use { cursor ->
+                        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-                    while (cursor.moveToNext()) {
-                        val docId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else continue
-                        val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
-                        if (name.isBlank() || name.startsWith(".")) continue
-                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                        while (cursor.moveToNext()) {
+                            currentCoroutineContext().ensureActive()
+                            val docId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else continue
+                            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
+                            if (name.isBlank() || name.startsWith(".")) continue
+                            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
 
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (visited.add(docId) && visited.size < 4096) {
-                                queue.addLast(docId)
+                            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                if (visited.add(docId) && visited.size < 4096) {
+                                    queue.addLast(docId)
+                                }
+                                continue
                             }
-                            continue
-                        }
 
-                        scannedFileCount++
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        when {
-                            LocalAudioMetadataParser.isSupportedAudioFileName(name) -> {
-                                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                                val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                                audioDocs.add(ScannedDocEntry(docUri, name, parentId, size, mod))
-                            }
-                            LocalAudioMetadataParser.isSupportedLyricFileName(name) -> {
-                                val baseLower = name.substringBeforeLast('.').lowercase(Locale.ROOT)
-                                val sidecarKey = "$parentId|$baseLower"
-                                // 同目录下优先 .krc 逐字歌词，其次 .lrc
-                                if (!sidecarLyrics.containsKey(sidecarKey) || name.endsWith(".krc", ignoreCase = true)) {
-                                    sidecarLyrics[sidecarKey] = docUri.toString()
+                            scannedFileCount++
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val docUriStr = docUri.toString()
+                            when {
+                                LocalAudioMetadataParser.isSupportedAudioFileName(name) -> {
+                                    if (seenAudioDocIds.add(docId) && seenAudioUris.add(docUriStr)) {
+                                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                                        val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                                        audioDocs.add(ScannedDocEntry(docUri, name, parentId, size, mod))
+                                    }
+                                }
+                                LocalAudioMetadataParser.isSupportedLyricFileName(name) -> {
+                                    val baseLower = name.substringBeforeLast('.').lowercase(Locale.ROOT)
+                                    val sidecarKey = "$parentId|$baseLower"
+                                    // 同目录下优先 .krc 逐字歌词，其次 .lrc
+                                    if (!sidecarLyrics.containsKey(sidecarKey) || name.endsWith(".krc", ignoreCase = true)) {
+                                        sidecarLyrics[sidecarKey] = docUriStr
+                                    }
                                 }
                             }
-                        }
 
-                        if (scannedFileCount % 25 == 0) {
-                            _scanProgress.value = _scanProgress.value.copy(
-                                scannedFiles = scannedFileCount,
-                                message = "正在检索「${folder.displayName}」($scannedFileCount 个文件)…"
-                            )
+                            if (scannedFileCount % 25 == 0) {
+                                _scanProgress.value = _scanProgress.value.copy(
+                                    scannedFiles = scannedFileCount,
+                                    message = "正在检索「${folder.displayName}」($scannedFileCount 个文件)…"
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 子目录查询独立异常隔离，防止单个无权/损坏子目录中断整盘扫描
+                    suspendRunCatching {
+                        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                            while (cursor.moveToNext()) {
+                                currentCoroutineContext().ensureActive()
+                                val docId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else continue
+                                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
+                                if (name.isBlank() || name.startsWith(".")) continue
+                                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+
+                                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                    if (visited.add(docId) && visited.size < 4096) {
+                                        queue.addLast(docId)
+                                    }
+                                    continue
+                                }
+
+                                scannedFileCount++
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                val docUriStr = docUri.toString()
+                                when {
+                                    LocalAudioMetadataParser.isSupportedAudioFileName(name) -> {
+                                        if (seenAudioDocIds.add(docId) && seenAudioUris.add(docUriStr)) {
+                                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                                            val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                                            audioDocs.add(ScannedDocEntry(docUri, name, parentId, size, mod))
+                                        }
+                                    }
+                                    LocalAudioMetadataParser.isSupportedLyricFileName(name) -> {
+                                        val baseLower = name.substringBeforeLast('.').lowercase(Locale.ROOT)
+                                        val sidecarKey = "$parentId|$baseLower"
+                                        if (!sidecarLyrics.containsKey(sidecarKey) || name.endsWith(".krc", ignoreCase = true)) {
+                                            sidecarLyrics[sidecarKey] = docUriStr
+                                        }
+                                    }
+                                }
+
+                                if (scannedFileCount % 25 == 0) {
+                                    _scanProgress.value = _scanProgress.value.copy(
+                                        scannedFiles = scannedFileCount,
+                                        message = "正在检索「${folder.displayName}」($scannedFileCount 个文件)…"
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -669,96 +768,97 @@ class LocalMusicRepository(private val context: Context?) {
             }
             val parsedCount = java.util.concurrent.atomic.AtomicInteger(0)
 
-            fun parseDocAt(idx: Int): LocalAudioTrack {
+            suspend fun parseDocSafeAt(idx: Int): LocalAudioTrack? {
                 val doc = audioDocs[idx]
                 val uriStr = doc.uri.toString()
                 val baseLower = doc.displayName.substringBeforeLast('.').lowercase(Locale.ROOT)
                 val sidecarUri = sidecarLyrics["${doc.parentDocId}|$baseLower"].orEmpty()
                 val existing = existingByUri[uriStr]
 
-                val track = if (existing != null &&
-                    existing.fileSizeBytes == doc.sizeBytes &&
-                    existing.lastModifiedMs == doc.lastModifiedMs &&
-                    (existing.coverFilePath.isBlank() || File(existing.coverFilePath).exists())
-                ) {
-                    existing.copy(
-                        folderName = folder.displayName,
-                        sidecarLyricUri = sidecarUri
-                    )
-                } else {
-                    val trackId = sha1Hex(uriStr).take(20)
-                    val parsed = LocalAudioMetadataParser.parseFromContentUri(
-                        context = ctx,
-                        uri = doc.uri,
-                        fileName = doc.displayName,
-                        fileSizeBytes = doc.sizeBytes
-                    )
-                    val coverPath = parsed.coverBytes?.let { bytes ->
-                        saveScaledCoverToFilesDir(ctx, trackId, bytes)
-                    }.orEmpty()
-                    LocalAudioTrack(
-                        id = trackId,
-                        uri = uriStr,
-                        fileName = doc.displayName,
-                        folderId = folder.id,
-                        folderName = folder.displayName,
-                        title = parsed.title,
-                        artist = parsed.artist,
-                        artists = parsed.artists,
-                        album = parsed.album,
-                        year = parsed.year,
-                        format = parsed.format,
-                        qualityTier = parsed.qualityTier,
-                        sampleRateHz = parsed.sampleRateHz,
-                        bitDepth = parsed.bitDepth,
-                        bitrateKbps = parsed.bitrateKbps,
-                        durationMs = parsed.durationMs,
-                        fileSizeBytes = doc.sizeBytes,
-                        lastModifiedMs = doc.lastModifiedMs,
-                        addedOrder = assignedOrders[idx],
-                        coverFilePath = coverPath,
-                        embeddedLyric = parsed.embeddedLyric,
-                        sidecarLyricUri = sidecarUri,
-                        manualLyricUri = existing?.manualLyricUri.orEmpty()
-                    )
+                return try {
+                    // 单文件解析独立异常隔离，坏文件绝不拖垮同目录其余正常音频
+                    suspendRunCatching {
+                        if (existing != null &&
+                            existing.fileSizeBytes == doc.sizeBytes &&
+                            existing.lastModifiedMs == doc.lastModifiedMs &&
+                            (existing.coverFilePath.isBlank() || File(existing.coverFilePath).exists())
+                        ) {
+                            existing.copy(
+                                folderName = folder.displayName,
+                                sidecarLyricUri = sidecarUri
+                            )
+                        } else {
+                            val trackId = sha1Hex(uriStr).take(20)
+                            val parsed = LocalAudioMetadataParser.parseFromContentUri(
+                                context = ctx,
+                                uri = doc.uri,
+                                fileName = doc.displayName,
+                                fileSizeBytes = doc.sizeBytes
+                            )
+                            val coverPath = parsed.coverBytes?.let { bytes ->
+                                saveScaledCoverToFilesDir(ctx, trackId, bytes)
+                            }.orEmpty()
+                            LocalAudioTrack(
+                                id = trackId,
+                                uri = uriStr,
+                                fileName = doc.displayName,
+                                folderId = folder.id,
+                                folderName = folder.displayName,
+                                title = parsed.title,
+                                artist = parsed.artist,
+                                artists = parsed.artists,
+                                album = parsed.album,
+                                year = parsed.year,
+                                format = parsed.format,
+                                qualityTier = parsed.qualityTier,
+                                sampleRateHz = parsed.sampleRateHz,
+                                bitDepth = parsed.bitDepth,
+                                bitrateKbps = parsed.bitrateKbps,
+                                durationMs = parsed.durationMs,
+                                fileSizeBytes = doc.sizeBytes,
+                                lastModifiedMs = doc.lastModifiedMs,
+                                addedOrder = assignedOrders[idx],
+                                coverFilePath = coverPath,
+                                embeddedLyric = parsed.embeddedLyric,
+                                sidecarLyricUri = sidecarUri,
+                                manualLyricUri = existing?.manualLyricUri.orEmpty()
+                            )
+                        }
+                    }.getOrElse { existing }
+                } finally {
+                    val done = parsedCount.incrementAndGet()
+                    if (done % 5 == 0 || done == totalDocs) {
+                        _scanProgress.value = LocalScanProgress(
+                            isScanning = true,
+                            currentFolderName = folder.displayName,
+                            scannedFiles = totalDocs,
+                            importedTracks = done,
+                            message = "正在解析音质与标签 ($done/$totalDocs)…"
+                        )
+                    }
                 }
-                val done = parsedCount.incrementAndGet()
-                if (done % 5 == 0 || done == totalDocs) {
-                    _scanProgress.value = LocalScanProgress(
-                        isScanning = true,
-                        currentFolderName = folder.displayName,
-                        scannedFiles = totalDocs,
-                        importedTracks = done,
-                        message = "正在解析音质与标签 ($done/$totalDocs)…"
-                    )
-                }
-                return track
             }
 
-            // 文件数 >= 6 时启用有界 4 路多核并发流式解析，大幅缩短大曲库（FLAC/MP3/M4A）导入与封面缩略落盘耗时
+            // 文件数 >= 6 时启用有界协程并发（coroutineScope + Semaphore），支持结构化即时取消
             val workerCount = if (totalDocs >= 6) {
                 Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             } else 1
             if (workerCount > 1) {
-                val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
-                val pool = java.util.concurrent.Executors.newFixedThreadPool(workerCount)
-                try {
-                    val futures = (0 until workerCount).map {
-                        pool.submit {
-                            while (true) {
-                                val idx = nextIndex.getAndIncrement()
-                                if (idx >= totalDocs) break
-                                results[idx] = parseDocAt(idx)
+                val semaphore = Semaphore(workerCount)
+                coroutineScope {
+                    for (idx in 0 until totalDocs) {
+                        launch(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                currentCoroutineContext().ensureActive()
+                                results[idx] = parseDocSafeAt(idx)
                             }
                         }
                     }
-                    futures.forEach { it.get() }
-                } finally {
-                    pool.shutdownNow()
                 }
             } else {
                 for (idx in 0 until totalDocs) {
-                    results[idx] = parseDocAt(idx)
+                    currentCoroutineContext().ensureActive()
+                    results[idx] = parseDocSafeAt(idx)
                 }
             }
             val folderTracks = ArrayList<LocalAudioTrack>(totalDocs).apply {
@@ -782,11 +882,12 @@ class LocalMusicRepository(private val context: Context?) {
             gcOrphanCovers(ctx)
             return updatedFolder
         } finally {
+            coverWriteLocks.clear()
             _scanProgress.value = LocalScanProgress(isScanning = false)
         }
     }
 
-    private fun rebuildExternalLyricIndexLocked(
+    private suspend fun rebuildExternalLyricIndexLocked(
         ctx: Context,
         lyricFolders: List<LocalLyricFolder>
     ): List<LocalLyricFolder> {
@@ -800,8 +901,9 @@ class LocalMusicRepository(private val context: Context?) {
         )
 
         for (lf in lyricFolders) {
+            currentCoroutineContext().ensureActive()
             var count = 0
-            runCatching {
+            suspendRunCatching {
                 val treeUri = Uri.parse(lf.treeUri)
                 val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 val queue = ArrayDeque<String>()
@@ -809,33 +911,37 @@ class LocalMusicRepository(private val context: Context?) {
                 val visited = hashSetOf(rootDocId)
 
                 while (queue.isNotEmpty()) {
+                    currentCoroutineContext().ensureActive()
                     val parentId = queue.removeFirst()
                     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-                    ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                        while (cursor.moveToNext()) {
-                            val docId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else continue
-                            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
-                            if (name.isBlank() || name.startsWith(".")) continue
-                            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
-                            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                                if (visited.add(docId) && visited.size < 2048) queue.addLast(docId)
-                            } else if (LocalAudioMetadataParser.isSupportedLyricFileName(name)) {
-                                count++
-                                val uriStr = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
-                                val key = normalizeMatchKey(name)
-                                if (key.isNotBlank() && (!mergedIndex.containsKey(key) || name.endsWith(".krc", ignoreCase = true))) {
-                                    mergedIndex[key] = uriStr
-                                }
-                                // 若文件名形如 "歌手 - 歌名.lrc"，同时建立纯歌名兜底键
-                                val base = name.substringBeforeLast('.')
-                                val dashIdx = base.indexOf(" - ")
-                                if (dashIdx > 0 && dashIdx + 3 < base.length) {
-                                    val titleOnlyKey = normalizeMatchKey(base.substring(dashIdx + 3))
-                                    if (titleOnlyKey.isNotBlank() && !mergedIndex.containsKey(titleOnlyKey)) {
-                                        mergedIndex[titleOnlyKey] = uriStr
+                    suspendRunCatching {
+                        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                            while (cursor.moveToNext()) {
+                                currentCoroutineContext().ensureActive()
+                                val docId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else continue
+                                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
+                                if (name.isBlank() || name.startsWith(".")) continue
+                                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                    if (visited.add(docId) && visited.size < 2048) queue.addLast(docId)
+                                } else if (LocalAudioMetadataParser.isSupportedLyricFileName(name)) {
+                                    count++
+                                    val uriStr = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
+                                    val key = normalizeMatchKey(name)
+                                    if (key.isNotBlank() && (!mergedIndex.containsKey(key) || name.endsWith(".krc", ignoreCase = true))) {
+                                        mergedIndex[key] = uriStr
+                                    }
+                                    // 若文件名形如 "歌手 - 歌名.lrc"，同时建立纯歌名兜底键
+                                    val base = name.substringBeforeLast('.')
+                                    val dashIdx = base.indexOf(" - ")
+                                    if (dashIdx > 0 && dashIdx + 3 < base.length) {
+                                        val titleOnlyKey = normalizeMatchKey(base.substring(dashIdx + 3))
+                                        if (titleOnlyKey.isNotBlank() && !mergedIndex.containsKey(titleOnlyKey)) {
+                                            mergedIndex[titleOnlyKey] = uriStr
+                                        }
                                     }
                                 }
                             }
@@ -871,10 +977,14 @@ class LocalMusicRepository(private val context: Context?) {
         val ctx = context?.applicationContext ?: return
         val file = File(ctx.filesDir, INDEX_FILE_NAME)
         if (!file.exists()) return
-        runCatching {
+        try {
             val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
                 gson.fromJson(reader, PersistedLocalMusicIndex::class.java)
-            } ?: return@runCatching
+            }?.sanitizeFromJson()
+            if (parsed == null) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(file)
+                return
+            }
             val safeTracks = parsed.tracks.map { t ->
                 val safeArtists = t.artists.ifEmpty { LocalMusicQueryEngine.splitArtistNames(t.artist) }
                 if (safeArtists === t.artists) t else t.copy(artists = safeArtists)
@@ -886,6 +996,8 @@ class LocalMusicRepository(private val context: Context?) {
             externalLyricIndex = parsed.externalLyricIndex
             nextAddedOrder = parsed.nextOrder.coerceAtLeast((safeTracks.maxOfOrNull { it.addedOrder } ?: 0L) + 1L)
             _summary.value = LocalMusicQueryEngine.summarize(safeTracks, parsed.folders, parsed.lyricFolders)
+        } catch (_: Throwable) {
+            AtomicFilePersistence.backupCorruptFileIfNeeded(file)
         }
     }
 
@@ -899,16 +1011,9 @@ class LocalMusicRepository(private val context: Context?) {
                 externalLyricIndex = externalLyricIndex,
                 nextOrder = nextAddedOrder
             )
-            val tmpFile = File(ctx.filesDir, "$INDEX_FILE_NAME.tmp")
             val dstFile = File(ctx.filesDir, INDEX_FILE_NAME)
-            tmpFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+            AtomicFilePersistence.writeJsonAtomically(dstFile) { writer ->
                 gson.toJson(payload, writer)
-            }
-            if (!tmpFile.renameTo(dstFile)) {
-                dstFile.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    gson.toJson(payload, writer)
-                }
-                tmpFile.delete()
             }
         }
     }
@@ -939,39 +1044,47 @@ class LocalMusicRepository(private val context: Context?) {
             if (outFile.exists() && outFile.length() > 128L) {
                 return@runCatching outFile.absolutePath
             }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-            var sampleSize = 1
-            while ((bounds.outWidth / sampleSize) > COVER_MAX_DIMENSION * 2 ||
-                (bounds.outHeight / sampleSize) > COVER_MAX_DIMENSION * 2
-            ) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                ?: return@runCatching null
-            val finalBitmap = if (decoded.width > COVER_MAX_DIMENSION || decoded.height > COVER_MAX_DIMENSION) {
-                val scale = COVER_MAX_DIMENSION.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
-                val w = (decoded.width * scale).toInt().coerceAtLeast(1)
-                val h = (decoded.height * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, w, h, true).also {
-                    if (it !== decoded) decoded.recycle()
+            val lock = coverWriteLocks.computeIfAbsent(dedupName) { Any() }
+            synchronized(lock) {
+                if (outFile.exists() && outFile.length() > 128L) {
+                    return@synchronized outFile.absolutePath
                 }
-            } else decoded
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@synchronized null
 
-            try {
-                FileOutputStream(outFile).use { fos ->
-                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+                var sampleSize = 1
+                while ((bounds.outWidth / sampleSize) > COVER_MAX_DIMENSION * 2 ||
+                    (bounds.outHeight / sampleSize) > COVER_MAX_DIMENSION * 2
+                ) {
+                    sampleSize *= 2
                 }
-            } finally {
-                finalBitmap.recycle()
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: return@synchronized null
+                val finalBitmap = if (decoded.width > COVER_MAX_DIMENSION || decoded.height > COVER_MAX_DIMENSION) {
+                    val scale = COVER_MAX_DIMENSION.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                    val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else decoded
+
+                try {
+                    AtomicFilePersistence.writeFileAtomically(outFile) { fos ->
+                        if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, 86, fos)) {
+                            throw IOException("压缩本地专辑封面失败: $dedupName")
+                        }
+                    }
+                } finally {
+                    finalBitmap.recycle()
+                }
+                outFile.absolutePath
             }
-            outFile.absolutePath
         }.getOrNull()
     }
 

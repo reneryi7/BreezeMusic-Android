@@ -15,8 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -466,6 +465,17 @@ private fun CarMyLibraryDrawerContent(
             }
         }
     }
+    val launchFolderPickerSafely: () -> Unit = {
+        runCatching {
+            folderPicker.launch(null)
+        }.onFailure {
+            Toast.makeText(
+                context,
+                "当前车机系统未内置目录选择器，请使用自动扫描或 U 盘读取",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     LaunchedEffect(subView) {
         when (subView) {
@@ -514,7 +524,7 @@ private fun CarMyLibraryDrawerContent(
                             label = "选 U 盘 / 目录",
                             selected = true,
                             accent = ConceptMintAccent,
-                            onClick = { folderPicker.launch(null) }
+                            onClick = launchFolderPickerSafely
                         )
                         CarChoicePill(
                             label = if (localScanProgress.isScanning) "扫描中" else "刷新",
@@ -603,7 +613,7 @@ private fun CarMyLibraryDrawerContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 18.dp)
                     ) {
-                        items(visiblePlaylists, key = { it.id }) { pl ->
+                        itemsIndexed(visiblePlaylists, key = { idx, pl -> "pl_${pl.id}_$idx" }) { _, pl ->
                             CarGlassPlaylistRow(
                                 playlist = pl,
                                 thumbSizePx = thumbSizePx,
@@ -655,7 +665,7 @@ private fun CarMyLibraryDrawerContent(
                             "尚未导入本地或 U 盘音乐目录，支持 FLAC / WAV / MP3 / DSD 离线无损畅播"
                         },
                         actionLabel = "选择 U 盘 / 音乐目录",
-                        onAction = { folderPicker.launch(null) }
+                        onAction = launchFolderPickerSafely
                     )
                 } else {
                     LazyColumn(
@@ -734,7 +744,7 @@ private fun CarRadioDrawerContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 18.dp)
         ) {
-            items(channels, key = { it.id }) { channel: FmChannel ->
+            itemsIndexed(channels, key = { idx, ch -> "radio_${ch.id}_$idx" }) { _, channel: FmChannel ->
                 val isLoading = loadingChannelId == channel.id
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -749,20 +759,26 @@ private fun CarRadioDrawerContent(
                             onClick = {
                                 loadingChannelId = channel.id
                                 scope.launch {
-                                    val prevSongs = homeViewModel.getCachedFmChannelSongs(channel.id)
-                                    val songs = runCatching {
-                                        homeViewModel.getFmChannelSongs(
-                                            channelId = channel.id,
-                                            size = 24,
-                                            forceNextBatch = true,
-                                            excludeSongs = prevSongs
-                                        )
-                                    }.getOrDefault(prevSongs)
-                                    loadingChannelId = null
-                                    if (songs.isNotEmpty()) {
-                                        onPlayStation(songs)
-                                    } else {
-                                        Toast.makeText(context, "电台暂时无曲目，请稍后再试", Toast.LENGTH_SHORT).show()
+                                    try {
+                                        val prevSongs = homeViewModel.getCachedFmChannelSongs(channel.id)
+                                        val songs = runCatching {
+                                            homeViewModel.getFmChannelSongs(
+                                                channelId = channel.id,
+                                                size = 24,
+                                                forceNextBatch = true,
+                                                excludeSongs = prevSongs
+                                            )
+                                        }.getOrElse { e ->
+                                            if (e is kotlinx.coroutines.CancellationException) throw e
+                                            prevSongs
+                                        }
+                                        if (songs.isNotEmpty()) {
+                                            onPlayStation(songs)
+                                        } else {
+                                            Toast.makeText(context, "电台暂时无曲目，请稍后再试", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        loadingChannelId = null
                                     }
                                 }
                             }

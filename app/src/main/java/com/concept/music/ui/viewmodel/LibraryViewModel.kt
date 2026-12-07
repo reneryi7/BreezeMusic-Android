@@ -195,10 +195,18 @@ class LibraryViewModel(
     internal var rankArtistEnrichJob: Job? = null
     internal var purchasedAssetsJob: Job? = null
     internal var cloudDiskJob: Job? = null
+    internal var cloudDiskPreloadJob: Job? = null
     internal var cloudDiskCoverFillJob: Job? = null
+    internal val cloudUploadRunnerLock = Any()
+    @Volatile
     internal var cloudUploadRunnerJob: Job? = null
+    @Volatile
     internal var cloudUploadActiveTaskId: String? = null
+    @Volatile
     internal var cloudUploadCurrentTaskJob: Job? = null
+    internal val cloudDiskDeletingFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val accountGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    internal val favoriteToggleInFlightKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     internal var loginDevicesJob: Job? = null
     internal var claimJob: Job? = null
     internal var loginJob: Job? = null
@@ -215,6 +223,9 @@ class LibraryViewModel(
     internal var loadedLibraryAuth: AuthState? = null
     @Volatile
     internal var latestCloudPlaylists: List<Playlist> = emptyList()
+
+    internal fun isSameAccountContext(expectedUid: String?, expectedGeneration: Long): Boolean =
+        accountGeneration.get() == expectedGeneration && accountState.value.currentId == expectedUid
 
     internal fun mergePlaylistsWithLocalStore(userId: String?, cloudPlaylists: List<Playlist>): List<Playlist> {
         return VipManager.localPlaylists.mergeWithCloudPlaylists(
@@ -287,16 +298,35 @@ class LibraryViewModel(
                         loadedLibraryAuth = state.auth
                         hydratedUidOnBoot = state.currentId
                         if (isActualAccountSwitch || needsDiskHydrate) {
+                            accountGeneration.incrementAndGet()
+                            musicLibraryJob?.cancel()
+                            librarySilentPreloadJob?.cancel()
+                            purchasedAssetsJob?.cancel()
                             latestCloudPlaylists = emptyList()
+                            favoriteToggleInFlightKeys.clear()
                             cloudDiskJob?.cancel()
+                            cloudDiskPreloadJob?.cancel()
                             cloudDiskCoverFillJob?.cancel()
-                            cloudUploadCurrentTaskJob?.cancel()
-                            cloudUploadRunnerJob?.cancel()
-                            cloudUploadActiveTaskId = null
+                            synchronized(cloudUploadRunnerLock) {
+                                cloudUploadCurrentTaskJob?.cancel()
+                                cloudUploadRunnerJob?.cancel()
+                                cloudUploadCurrentTaskJob = null
+                                cloudUploadRunnerJob = null
+                                cloudUploadActiveTaskId = null
+                            }
+                            cloudDiskDeletingFlag.set(false)
                             _cloudUploadTasks.value = emptyList()
                             loginDevicesJob?.cancel()
                             rankArtistEnrichJob?.cancel()
                             LocalBlacklistFilter.clear()
+                            _likedSongs.value = emptyList()
+                            _librarySongs.value = emptyList()
+                            _followedArtists.value = emptyList()
+                            _purchasedSongs.value = emptyList()
+                            _purchasedAlbums.value = emptyList()
+                            _userGrade.value = UserGradeInfo()
+                            _libraryLoading.value = false
+                            _libraryError.value = null
                             _cloudDiskSummary.value = CloudDiskSummary()
                             _cloudDiskLoading.value = false
                             _cloudDiskLoadingMore.value = false
@@ -314,21 +344,23 @@ class LibraryViewModel(
                             _loginDevicesLoading.value = false
                             _loginDevicesError.value = null
                         }
+                        val targetUid = state.currentId
+                        val targetGen = accountGeneration.get()
                         if (needsDiskHydrate) {
-                            hydrateLibraryFromLocalCache(state.currentId)
-                            refreshLocalListenRanksInternal(state.currentId, enrichAvatars = false)
-                            refreshLocalStatsAndHistoryInternal(state.currentId)
+                            hydrateLibraryFromLocalCache(targetUid)
+                            refreshLocalListenRanksInternal(targetUid, enrichAvatars = false)
+                            refreshLocalStatsAndHistoryInternal(targetUid)
                         }
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
                         // 无论是否有本地缓存，冷启动阶段均错峰让出前段网络与 CPU 给发现页首屏与自动续播，
                         // 彻底杜绝清缓存重启后 0ms 抢跑造成 gateway.kugou.com 拥堵与 GC 尖峰
                         delay(if (hasCached) 1_900L else 850L)
-                        if (!isActive || !viewModelScope.isActive) return@collect
+                        if (!isActive || !viewModelScope.isActive || !isSameAccountContext(targetUid, targetGen)) return@collect
                         loadMusicLibrary()
-                        if (!isActive || !viewModelScope.isActive) return@collect
+                        if (!isActive || !viewModelScope.isActive || !isSameAccountContext(targetUid, targetGen)) return@collect
                         if (state.auth == AuthState.READY) {
                             delay(2_200L)
-                            if (isActive && viewModelScope.isActive && accountState.value.currentId == state.currentId) {
+                            if (isActive && viewModelScope.isActive && isSameAccountContext(targetUid, targetGen)) {
                                 preloadCloudDiskSummarySilently()
                             }
                         }
@@ -422,6 +454,7 @@ class LibraryViewModel(
      */
     fun refreshPlaylistsOnly() {
         val userId = accountState.value.currentId
+        val gen = accountGeneration.get()
         if (userId == null || accountState.value.auth != AuthState.READY) {
             refreshMergedPlaylistsFromLocalStore(userId)
             return
@@ -431,20 +464,24 @@ class LibraryViewModel(
             _libraryError.value = null
             try {
                 val lists = VipManager.music.userPlaylists()
-                if (accounts.state.value.currentId == userId) {
+                if (isSameAccountContext(userId, gen)) {
                     publishCloudPlaylists(userId, lists, persistToCache = true)
                     val likedPl = lists.firstOrNull { it.isLiked }
                     if (likedPl != null) {
-                        val likedTracks = runCatching { VipManager.music.playlistSongs(likedPl) }.getOrDefault(_likedSongs.value)
-                        _likedSongs.value = likedTracks
+                        val likedTracks = suspendRunCatching { VipManager.music.playlistSongs(likedPl) }.getOrNull()
+                        if (likedTracks != null && isSameAccountContext(userId, gen)) {
+                            _likedSongs.value = likedTracks
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (accounts.state.value.currentId == userId && _playlists.value.isEmpty()) {
+                if (isSameAccountContext(userId, gen) && _playlists.value.isEmpty()) {
                     _libraryError.value = e.message ?: "歌单列表刷新失败"
                 }
             } finally {
-                if (accounts.state.value.currentId == userId) {
+                if (isSameAccountContext(userId, gen)) {
                     _libraryLoading.value = false
                 }
             }
@@ -453,31 +490,46 @@ class LibraryViewModel(
 
     internal fun loadSectionSongsOnly(section: String, forceRefresh: Boolean) {
         val userId = accountState.value.currentId
+        val gen = accountGeneration.get()
         if (section == "最近") {
             _libraryLoading.value = true
             _libraryError.value = null
             musicLibraryJob?.cancel()
             musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
-                val localHistory = VipManager.history.get(userId)
-                if (localHistory.isNotEmpty()) {
-                    _librarySongs.value = localHistory
-                    _libraryLoading.value = false
-                }
-                val cloudLatest = if (userId != null && accountState.value.auth == AuthState.READY) {
-                    runCatching { VipManager.music.latestListenSongs(pageSize = 200) }.getOrDefault(emptyList())
-                } else emptyList()
-                val mergedHistory = if (cloudLatest.isNotEmpty()) {
-                    deduplicateAndMergeSongs(localHistory + cloudLatest).also {
-                        VipManager.history.saveAll(userId, it)
+                val selfJob = coroutineContext[Job]
+                try {
+                    val localHistory = VipManager.history.get(userId)
+                    if (!isSameAccountContext(userId, gen)) return@launch
+                    if (localHistory.isNotEmpty() && _librarySection.value == "最近") {
+                        _librarySongs.value = localHistory
+                        _libraryLoading.value = false
                     }
-                } else {
-                    deduplicateAndMergeSongs(localHistory)
+                    val cloudLatest = if (userId != null && accountState.value.auth == AuthState.READY) {
+                        suspendRunCatching { VipManager.music.latestListenSongs(pageSize = 200) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    if (!isSameAccountContext(userId, gen)) return@launch
+                    val mergedHistory = if (cloudLatest.isNotEmpty()) {
+                        deduplicateAndMergeSongs(localHistory + cloudLatest).also {
+                            if (isSameAccountContext(userId, gen)) {
+                                VipManager.history.saveAll(userId, it)
+                            }
+                        }
+                    } else {
+                        deduplicateAndMergeSongs(localHistory)
+                    }
+                    if (isSameAccountContext(userId, gen)) {
+                        if (_librarySection.value == "最近") {
+                            _librarySongs.value = mergedHistory
+                        }
+                        _recentHistorySongs.value = mergedHistory
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                        _libraryLoading.value = false
+                    }
                 }
-                _librarySongs.value = mergedHistory
-                if (accountState.value.currentId == userId) {
-                    _recentHistorySongs.value = mergedHistory
-                }
-                _libraryLoading.value = false
             }
             return
         }
@@ -491,6 +543,7 @@ class LibraryViewModel(
             }
             musicLibraryJob?.cancel()
             musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
+                val selfJob = coroutineContext[Job]
                 if (_librarySongs.value.isEmpty() || forceRefresh) {
                     _libraryLoading.value = true
                 }
@@ -498,27 +551,38 @@ class LibraryViewModel(
                 try {
                     val lists = latestCloudPlaylists.ifEmpty {
                         if (userId != null && accountState.value.auth == AuthState.READY) {
-                            runCatching { VipManager.music.userPlaylists() }.getOrDefault(emptyList()).also {
-                                publishCloudPlaylists(userId, it, persistToCache = true)
+                            suspendRunCatching { VipManager.music.userPlaylists() }.getOrDefault(emptyList()).also {
+                                if (isSameAccountContext(userId, gen)) {
+                                    publishCloudPlaylists(userId, it, persistToCache = true)
+                                }
                             }
                         } else emptyList()
                     }
+                    if (!isSameAccountContext(userId, gen)) return@launch
                     val likedPl = lists.firstOrNull { it.isLiked }
                     val likedTracks = if (likedPl != null) {
-                        runCatching {
+                        suspendRunCatching {
                             VipManager.music.playlistSongs(likedPl) { partial ->
-                                if (partial.isNotEmpty()) {
+                                if (partial.isNotEmpty() && isSameAccountContext(userId, gen) && _librarySection.value == "我喜欢") {
                                     _librarySongs.value = partial
                                     _libraryLoading.value = false
                                 }
                             }
-                        }.getOrDefault(_likedSongs.value)
+                        }.getOrDefault(if (isSameAccountContext(userId, gen)) _likedSongs.value else emptyList())
                     } else emptyList()
-                    _likedSongs.value = likedTracks
-                    _librarySongs.value = likedTracks
-                    VipManager.discoverCache.saveLikedSongs(userId, likedTracks, allowEmpty = true)
+                    if (isSameAccountContext(userId, gen)) {
+                        _likedSongs.value = likedTracks
+                        if (_librarySection.value == "我喜欢") {
+                            _librarySongs.value = likedTracks
+                        }
+                        VipManager.discoverCache.saveLikedSongs(userId, likedTracks, allowEmpty = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } finally {
-                    _libraryLoading.value = false
+                    if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                        _libraryLoading.value = false
+                    }
                 }
             }
             return
@@ -560,6 +624,7 @@ class LibraryViewModel(
             _librarySongs.value = if (!forceRefresh) initialMergedCached else emptyList()
             musicLibraryJob?.cancel()
             musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
+                val selfJob = coroutineContext[Job]
                 if (initialMergedCached.isEmpty() || forceRefresh) {
                     _libraryLoading.value = true
                 }
@@ -567,20 +632,23 @@ class LibraryViewModel(
                 try {
                     val cloudLists = latestCloudPlaylists.ifEmpty {
                         if (userId != null && accountState.value.auth == AuthState.READY) {
-                            runCatching { VipManager.music.userPlaylists() }.getOrDefault(emptyList()).also {
-                                publishCloudPlaylists(userId, it, persistToCache = true)
+                            suspendRunCatching { VipManager.music.userPlaylists() }.getOrDefault(emptyList()).also {
+                                if (isSameAccountContext(userId, gen)) {
+                                    publishCloudPlaylists(userId, it, persistToCache = true)
+                                }
                             }
                         } else emptyList()
                     }
+                    if (!isSameAccountContext(userId, gen)) return@launch
                     val selected = cloudLists.firstOrNull {
                         (it.isCreatedByMe || it.isFavorite) && it.matchesIdentifier(targetPlaylistId)
                     }
                     val effectiveInfoQueryId = selected?.listCreateGid?.takeIf { it.startsWith("collection_", ignoreCase = true) }
                         ?: selected?.specialId?.takeIf { it.isNotBlank() && it != "0" }
                         ?: targetPlaylistId
-                    val extInfoDef = async { runCatching { VipManager.music.playlistInfo(effectiveInfoQueryId) }.getOrNull() }
+                    val extInfoDef = async { suspendRunCatching { VipManager.music.playlistInfo(effectiveInfoQueryId) }.getOrNull() }
                     val progressCallback: (List<Song>) -> Unit = { partial ->
-                        if (partial.isNotEmpty()) {
+                        if (partial.isNotEmpty() && isSameAccountContext(userId, gen) && _librarySection.value == section) {
                             val mergedPartial = if (selected != null) {
                                 VipManager.localPlaylists.mergeCloudAndAttachedLocalTracks(
                                     userId = userId,
@@ -595,14 +663,15 @@ class LibraryViewModel(
                     }
 
                     if (selected != null) {
-                        val tracks = runCatching {
+                        val tracks = suspendRunCatching {
                             VipManager.music.playlistSongs(selected, onProgress = progressCallback)
                         }.getOrDefault(emptyList())
                         val extInfo = extInfoDef.await()
+                        if (!isSameAccountContext(userId, gen)) return@launch
                         val finalCloudTracks = if (tracks.isNotEmpty()) {
                             tracks
                         } else {
-                            runCatching {
+                            suspendRunCatching {
                                 VipManager.music.fetchPlaylistSongsAll(
                                     collectionId = effectiveInfoQueryId,
                                     onProgress = progressCallback,
@@ -610,6 +679,7 @@ class LibraryViewModel(
                                 )
                             }.getOrDefault(emptyList())
                         }
+                        if (!isSameAccountContext(userId, gen)) return@launch
                         if (finalCloudTracks.isNotEmpty()) {
                             VipManager.discoverCache.savePlaylistSongs(targetPlaylistId, finalCloudTracks, allowEmpty = false)
                         }
@@ -619,7 +689,9 @@ class LibraryViewModel(
                             cloudTracks = finalCloudTracks,
                             localMusicRepo = VipManager.localMusic
                         )
-                        _librarySongs.value = mergedTracks
+                        if (_librarySection.value == section) {
+                            _librarySongs.value = mergedTracks
+                        }
                         val firstTrackCover = finalCloudTracks.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
                         val cloudCoverWasBlank = selected.coverUrl.isBlank() && extInfo?.coverUrl.isNullOrBlank()
                         val enriched = selected.copy(
@@ -631,27 +703,31 @@ class LibraryViewModel(
                         )
                         VipManager.music.cacheCollectedPlaylistMeta(enriched)
                         val updatedCloud = latestCloudPlaylists.map { if (it.isSamePlaylistAs(selected)) enriched else it }
-                        publishCloudPlaylists(userId, updatedCloud, persistToCache = true)
-                        if (cloudCoverWasBlank && selected.isCreatedByMe && !selected.isPureLocalPlaylist && finalCloudTracks.isNotEmpty()) {
-                            syncCloudPlaylistAutoCoverIfNeeded(
-                                uid = userId,
-                                targetPlaylist = selected,
-                                candidateSongs = finalCloudTracks,
-                                onlyWhenBlank = false
-                            )
+                        if (isSameAccountContext(userId, gen)) {
+                            publishCloudPlaylists(userId, updatedCloud, persistToCache = true)
+                            if (cloudCoverWasBlank && selected.isCreatedByMe && !selected.isPureLocalPlaylist && finalCloudTracks.isNotEmpty()) {
+                                syncCloudPlaylistAutoCoverIfNeeded(
+                                    uid = userId,
+                                    targetPlaylist = selected,
+                                    candidateSongs = finalCloudTracks,
+                                    onlyWhenBlank = false
+                                )
+                            }
                         }
                     } else {
                         val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
                         val extPlaylist = extInfoDef.await()
+                        if (!isSameAccountContext(userId, gen)) return@launch
                         val resolvedSpecialHint = extPlaylist?.specialId?.ifBlank { cachedMetaHint?.specialId.orEmpty() }
                             ?: cachedMetaHint?.specialId.orEmpty()
-                        val trackList = runCatching {
+                        val trackList = suspendRunCatching {
                             VipManager.music.fetchPlaylistSongsAll(
                                 collectionId = extPlaylist?.globalCollectionId?.ifBlank { targetPlaylistId } ?: targetPlaylistId,
                                 onProgress = progressCallback,
                                 specialIdHint = resolvedSpecialHint
                             )
                         }.getOrDefault(emptyList())
+                        if (!isSameAccountContext(userId, gen)) return@launch
                         val parsedTargetGid = Playlist.parseCollectionGid(targetPlaylistId)
                         val baseResolved = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
                             id = targetPlaylistId,
@@ -704,18 +780,26 @@ class LibraryViewModel(
                                 it.matchesIdentifier(targetPlaylistId) || it.isSamePlaylistAs(resolvedPl)
                             } + resolvedPl
                         }
-                        publishCloudPlaylists(userId, updatedCloud, persistToCache = false)
-                        _librarySongs.value = trackList
-                        if (matchedFavorite != null && trackList.isNotEmpty()) {
-                            VipManager.discoverCache.savePlaylistSongs(targetPlaylistId, trackList, allowEmpty = false)
+                        if (isSameAccountContext(userId, gen)) {
+                            publishCloudPlaylists(userId, updatedCloud, persistToCache = false)
+                            if (_librarySection.value == section) {
+                                _librarySongs.value = trackList
+                            }
+                            if (matchedFavorite != null && trackList.isNotEmpty()) {
+                                VipManager.discoverCache.savePlaylistSongs(targetPlaylistId, trackList, allowEmpty = false)
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    if (_librarySongs.value.isEmpty()) {
+                    if (isSameAccountContext(userId, gen) && _librarySection.value == section && _librarySongs.value.isEmpty()) {
                         _libraryError.value = e.message ?: "歌单加载失败"
                     }
                 } finally {
-                    _libraryLoading.value = false
+                    if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                        _libraryLoading.value = false
+                    }
                 }
             }
             return
@@ -735,14 +819,15 @@ class LibraryViewModel(
 
     fun refreshPurchasedAssets() {
         val userId = accountState.value.currentId ?: return
+        val gen = accountGeneration.get()
         if (accountState.value.auth != AuthState.READY) return
         purchasedAssetsJob?.cancel()
         purchasedAssetsJob = viewModelScope.launch {
-            val songsDef = async { runCatching { VipManager.music.userPurchasedSongs() }.getOrNull() }
-            val albumsDef = async { runCatching { VipManager.music.userPurchasedAlbums() }.getOrNull() }
+            val songsDef = async { suspendRunCatching { VipManager.music.userPurchasedSongs() }.getOrNull() }
+            val albumsDef = async { suspendRunCatching { VipManager.music.userPurchasedAlbums() }.getOrNull() }
             val pSongs = songsDef.await()
             val pAlbums = albumsDef.await()
-            if (accounts.state.value.currentId == userId) {
+            if (isSameAccountContext(userId, gen)) {
                 if (!pSongs.isNullOrEmpty()) {
                     _purchasedSongs.value = pSongs
                     VipManager.discoverCache.savePurchasedSongs(userId, pSongs)
@@ -762,10 +847,11 @@ class LibraryViewModel(
     // 刷新关注歌手列表
     fun refreshFollowedArtists() {
         val userId = accountState.value.currentId ?: return
+        val gen = accountGeneration.get()
         if (accountState.value.auth != AuthState.READY) return
         viewModelScope.launch {
-            val artists = runCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
-            if (accounts.state.value.currentId == userId) {
+            val artists = suspendRunCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
+            if (isSameAccountContext(userId, gen)) {
                 _followedArtists.value = artists
             }
         }
@@ -785,6 +871,8 @@ class LibraryViewModel(
             onResult(false, false, "请先登录酷狗账号")
             return
         }
+        val uid = accountState.value.currentId
+        val gen = accountGeneration.get()
         val artistId = artist.id.trim()
         if (artistId.isBlank() || artistId == "0") {
             onResult(false, false, "无效的歌手 ID")
@@ -804,12 +892,13 @@ class LibraryViewModel(
                         (it.targetUserId.isNotBlank() && it.targetUserId == artistId) ||
                         (matchedItem != null && it.id == matchedItem.id)
                 }
-                val ok = runCatching {
+                val ok = suspendRunCatching {
                     VipManager.music.unfollowArtist(
                         artistId = matchedItem?.id?.ifBlank { artistId } ?: artistId,
                         fallbackTargetUserId = matchedItem?.targetUserId.orEmpty()
                     )
                 }.getOrDefault(false)
+                if (!isSameAccountContext(uid, gen)) return@launch
                 if (ok) {
                     onResult(true, false, "已取消关注 ${artist.name}")
                 } else {
@@ -824,7 +913,8 @@ class LibraryViewModel(
                     songCount = artist.songCount
                 )
                 _followedArtists.value = listOf(added) + prevList
-                val ok = runCatching { VipManager.music.followArtist(artistId) }.getOrDefault(false)
+                val ok = suspendRunCatching { VipManager.music.followArtist(artistId) }.getOrDefault(false)
+                if (!isSameAccountContext(uid, gen)) return@launch
                 if (ok) {
                     onResult(true, true, "已关注歌手 ${artist.name}")
                 } else {
@@ -926,6 +1016,7 @@ class LibraryViewModel(
 
     internal fun loadMusicLibrary() {
         val userId = accountState.value.currentId
+        val gen = accountGeneration.get()
         val section = librarySection.value
 
         if (section == "最近") {
@@ -933,30 +1024,46 @@ class LibraryViewModel(
             _libraryError.value = null
             musicLibraryJob?.cancel()
             musicLibraryJob = viewModelScope.launch {
-                val localHistory = VipManager.history.get(userId)
-                val cloudLatest = if (userId != null && accountState.value.auth == AuthState.READY) {
-                    runCatching { VipManager.music.latestListenSongs(pageSize = 200) }.getOrDefault(emptyList())
-                } else emptyList()
+                val selfJob = coroutineContext[Job]
+                try {
+                    val localHistory = VipManager.history.get(userId)
+                    val cloudLatest = if (userId != null && accountState.value.auth == AuthState.READY) {
+                        suspendRunCatching { VipManager.music.latestListenSongs(pageSize = 200) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    if (!isSameAccountContext(userId, gen)) return@launch
 
-                val mergedHistory = if (cloudLatest.isNotEmpty()) {
-                    deduplicateAndMergeSongs(localHistory + cloudLatest).also {
-                        VipManager.history.saveAll(userId, it)
+                    val mergedHistory = if (cloudLatest.isNotEmpty()) {
+                        deduplicateAndMergeSongs(localHistory + cloudLatest).also {
+                            if (isSameAccountContext(userId, gen)) {
+                                VipManager.history.saveAll(userId, it)
+                            }
+                        }
+                    } else {
+                        deduplicateAndMergeSongs(localHistory)
                     }
-                } else {
-                    deduplicateAndMergeSongs(localHistory)
-                }
-                _librarySongs.value = mergedHistory
-                if (userId != null && accountState.value.auth == AuthState.READY) {
-                    launch { ListeningGradeManager.syncGrade(forceRefresh = false) }
-                    refreshPurchasedAssets()
-                    launch {
-                        val artists = runCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
-                        if (accounts.state.value.currentId == userId) {
-                            _followedArtists.value = artists
+                    if (isSameAccountContext(userId, gen)) {
+                        if (_librarySection.value == "最近") {
+                            _librarySongs.value = mergedHistory
+                        }
+                        _recentHistorySongs.value = mergedHistory
+                        if (userId != null && accountState.value.auth == AuthState.READY) {
+                            launch { ListeningGradeManager.syncGrade(forceRefresh = false) }
+                            refreshPurchasedAssets()
+                            launch {
+                                val artists = suspendRunCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
+                                if (isSameAccountContext(userId, gen)) {
+                                    _followedArtists.value = artists
+                                }
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                        _libraryLoading.value = false
+                    }
                 }
-                _libraryLoading.value = false
             }
             return
         }
@@ -978,13 +1085,15 @@ class LibraryViewModel(
                 }
                 musicLibraryJob?.cancel()
                 musicLibraryJob = viewModelScope.launch {
+                    val selfJob = coroutineContext[Job]
                     _libraryLoading.value = true
                     _libraryError.value = null
                     try {
-                        val infoDef = async { runCatching { VipManager.music.playlistInfo(targetPlaylistId) }.getOrNull() }
-                        val songsDef = async { runCatching { VipManager.music.fetchPlaylistSongsAll(targetPlaylistId) }.getOrDefault(emptyList()) }
+                        val infoDef = async { suspendRunCatching { VipManager.music.playlistInfo(targetPlaylistId) }.getOrNull() }
+                        val songsDef = async { suspendRunCatching { VipManager.music.fetchPlaylistSongsAll(targetPlaylistId) }.getOrDefault(emptyList()) }
                         val extPlaylist = infoDef.await()
                         val trackList = songsDef.await()
+                        if (!isSameAccountContext(userId, gen)) return@launch
                         val parsedGuestGid = Playlist.parseCollectionGid(targetPlaylistId)
                         val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
                         val resolvedPl = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
@@ -1004,12 +1113,22 @@ class LibraryViewModel(
                         val updatedCloud = (latestCloudPlaylists.filterNot {
                             it.id == targetPlaylistId || it.id == resolvedPl.id || it.globalCollectionId == targetPlaylistId
                         } + resolvedPl)
-                        publishCloudPlaylists(null, updatedCloud, persistToCache = false)
-                        _librarySongs.value = trackList
+                        if (isSameAccountContext(userId, gen)) {
+                            publishCloudPlaylists(null, updatedCloud, persistToCache = false)
+                            if (_librarySection.value == section) {
+                                _librarySongs.value = trackList
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        _libraryError.value = e.message ?: "歌单加载失败"
+                        if (isSameAccountContext(userId, gen)) {
+                            _libraryError.value = e.message ?: "歌单加载失败"
+                        }
                     } finally {
-                        _libraryLoading.value = false
+                        if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                            _libraryLoading.value = false
+                        }
                     }
                 }
                 return
@@ -1026,19 +1145,20 @@ class LibraryViewModel(
         musicLibraryJob?.cancel()
         // 统一在 Dispatchers.IO 执行云端歌单同步与本地歌单锁合并，彻底避免主线程竞争 LocalPlaylistRepository 写盘锁
         musicLibraryJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
             _libraryLoading.value = true; _libraryError.value = null
             try {
                 val targetPlaylistId: String? = if (section.startsWith("歌单:")) section.removePrefix("歌单:") else null
                 val isPureLocalTarget = LocalPlaylistRepository.isPureLocalPlaylistId(targetPlaylistId)
                 val extInfoDef: Deferred<Playlist?>? = if (targetPlaylistId != null && !isPureLocalTarget) {
-                    async<Playlist?> { runCatching { VipManager.music.playlistInfo(targetPlaylistId) }.getOrNull() }
+                    async<Playlist?> { suspendRunCatching { VipManager.music.playlistInfo(targetPlaylistId) }.getOrNull() }
                 } else null
                 val cachedSpecialHint = if (targetPlaylistId != null && !isPureLocalTarget) {
                     VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)?.specialId.orEmpty()
                 } else ""
                 val extSongsDef: Deferred<List<Song>>? = if (targetPlaylistId != null && !isPureLocalTarget) {
                     async<List<Song>> {
-                        runCatching {
+                        suspendRunCatching {
                             VipManager.music.fetchPlaylistSongsAll(
                                 collectionId = targetPlaylistId,
                                 specialIdHint = cachedSpecialHint
@@ -1048,12 +1168,14 @@ class LibraryViewModel(
                 } else null
 
                 val lists = VipManager.music.userPlaylists()
-                if (accounts.state.value.currentId != userId) return@launch
+                if (!isSameAccountContext(userId, gen)) return@launch
                 publishCloudPlaylists(userId, lists, persistToCache = true)
                 val likedPl = lists.firstOrNull { it.isLiked }
                 val likedTracks = if (likedPl != null) {
-                    runCatching { VipManager.music.playlistSongs(likedPl) }.getOrDefault(_likedSongs.value)
+                    suspendRunCatching { VipManager.music.playlistSongs(likedPl) }.getOrNull()
+                        ?: if (isSameAccountContext(userId, gen)) _likedSongs.value else emptyList()
                 } else emptyList()
+                if (!isSameAccountContext(userId, gen)) return@launch
                 _likedSongs.value = likedTracks
                 if (likedTracks.isNotEmpty()) {
                     VipManager.discoverCache.saveLikedSongs(userId, likedTracks)
@@ -1068,25 +1190,30 @@ class LibraryViewModel(
                     }
                 }
                 when (section) {
-                    "我创建的歌单", "收藏的歌单" -> _librarySongs.value = emptyList()
-                    "我喜欢" -> _librarySongs.value = likedTracks
+                    "我创建的歌单", "收藏的歌单" -> if (_librarySection.value == section) _librarySongs.value = emptyList()
+                    "我喜欢" -> if (_librarySection.value == section) _librarySongs.value = likedTracks
                     else -> {
                         if (isPureLocalTarget && targetPlaylistId != null) {
-                            _librarySongs.value = VipManager.localPlaylists.getLocalPlaylistTracks(
-                                playlistId = targetPlaylistId,
-                                localMusicRepo = VipManager.localMusic
-                            )
+                            if (_librarySection.value == section) {
+                                _librarySongs.value = VipManager.localPlaylists.getLocalPlaylistTracks(
+                                    playlistId = targetPlaylistId,
+                                    localMusicRepo = VipManager.localMusic
+                                )
+                            }
                         } else if (selected != null) {
-                            val tracks = runCatching { VipManager.music.playlistSongs(selected) }.getOrDefault(emptyList())
+                            val tracks = suspendRunCatching { VipManager.music.playlistSongs(selected) }.getOrDefault(emptyList())
                             val finalCloudTracks = tracks.ifEmpty { extSongsDef?.await().orEmpty() }
+                            val extInfo = extInfoDef?.await()
+                            if (!isSameAccountContext(userId, gen)) return@launch
                             val mergedTracks = VipManager.localPlaylists.mergeCloudAndAttachedLocalTracks(
                                 userId = userId,
                                 playlist = selected,
                                 cloudTracks = finalCloudTracks,
                                 localMusicRepo = VipManager.localMusic
                             )
-                            _librarySongs.value = mergedTracks
-                            val extInfo = extInfoDef?.await()
+                            if (_librarySection.value == section) {
+                                _librarySongs.value = mergedTracks
+                            }
                             val firstTrackCover = finalCloudTracks.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
                             val cloudCoverWasBlank = selected.coverUrl.isBlank() && extInfo?.coverUrl.isNullOrBlank()
                             val enriched = selected.copy(
@@ -1097,19 +1224,22 @@ class LibraryViewModel(
                             )
                             VipManager.music.cacheCollectedPlaylistMeta(enriched)
                             val updatedCloud = latestCloudPlaylists.map { if (it.isSamePlaylistAs(selected)) enriched else it }
-                            publishCloudPlaylists(userId, updatedCloud, persistToCache = true)
-                            if (cloudCoverWasBlank && selected.isCreatedByMe && !selected.isPureLocalPlaylist && finalCloudTracks.isNotEmpty()) {
-                                syncCloudPlaylistAutoCoverIfNeeded(
-                                    uid = userId,
-                                    targetPlaylist = selected,
-                                    candidateSongs = finalCloudTracks,
-                                    onlyWhenBlank = false
-                                )
+                            if (isSameAccountContext(userId, gen)) {
+                                publishCloudPlaylists(userId, updatedCloud, persistToCache = true)
+                                if (cloudCoverWasBlank && selected.isCreatedByMe && !selected.isPureLocalPlaylist && finalCloudTracks.isNotEmpty()) {
+                                    syncCloudPlaylistAutoCoverIfNeeded(
+                                        uid = userId,
+                                        targetPlaylist = selected,
+                                        candidateSongs = finalCloudTracks,
+                                        onlyWhenBlank = false
+                                    )
+                                }
                             }
                         } else if (targetPlaylistId != null) {
                             val cachedMetaHint = VipManager.music.peekCollectedPlaylistMetaById(targetPlaylistId)
                             val extPlaylist = extInfoDef?.await()
                             val trackList = extSongsDef?.await().orEmpty()
+                            if (!isSameAccountContext(userId, gen)) return@launch
                             val parsedTargetGid = Playlist.parseCollectionGid(targetPlaylistId)
                             val baseResolved = (extPlaylist ?: cachedMetaHint?.copy(isFavorite = false, isCreatedByMe = false, listId = 0L) ?: Playlist(
                                 id = targetPlaylistId,
@@ -1157,18 +1287,30 @@ class LibraryViewModel(
                                     it.matchesIdentifier(targetPlaylistId) || it.isSamePlaylistAs(resolvedPl)
                                 } + resolvedPl
                             }
-                            publishCloudPlaylists(userId, updatedCloud, persistToCache = false)
-                            _librarySongs.value = trackList
+                            if (isSameAccountContext(userId, gen)) {
+                                publishCloudPlaylists(userId, updatedCloud, persistToCache = false)
+                                if (_librarySection.value == section) {
+                                    _librarySongs.value = trackList
+                                }
+                            }
                         }
                     }
                 }
-                scheduleStaggeredLibrarySilentPreload(userId, lists)
+                if (isSameAccountContext(userId, gen)) {
+                    scheduleStaggeredLibrarySilentPreload(userId, lists, gen)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val hasCachedSnapshot = _playlists.value.isNotEmpty() || _librarySongs.value.isNotEmpty()
-                if (accounts.state.value.currentId == userId && !hasCachedSnapshot) {
+                if (isSameAccountContext(userId, gen) && !hasCachedSnapshot) {
                     _libraryError.value = e.message ?: "音乐库加载失败"
                 }
-            } finally { if (accounts.state.value.currentId == userId) _libraryLoading.value = false }
+            } finally {
+                if (isSameAccountContext(userId, gen) && musicLibraryJob === selfJob) {
+                    _libraryLoading.value = false
+                }
+            }
         }
     }
 
@@ -1176,25 +1318,29 @@ class LibraryViewModel(
      * 启动进入页面后错峰逐项静默加载「我的」其余子板块（听歌等级、关注歌手、已购资产、云端最近播放、自建/收藏歌单曲目），
      * 保证每次启动所有板块均完成最新刷新，且全程单并发 + 帧间让出，完全不影响启动速度与前台流畅度。
      */
-    internal fun scheduleStaggeredLibrarySilentPreload(userId: String, playlists: List<Playlist>) {
+    internal fun scheduleStaggeredLibrarySilentPreload(
+        userId: String,
+        playlists: List<Playlist>,
+        expectedGen: Long = accountGeneration.get()
+    ) {
         librarySilentPreloadJob?.cancel()
         librarySilentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
             // 推迟至冷启动首屏稳态 5.5s 后，仅静默同步轻量的听歌等级与最近 50 首云端播放记录；
             // 关注歌手、已购专辑/单曲与各歌单曲目全部按需在用户切至对应 Tab/详情页时加载，
             // 彻底消除冷启动后台 N+1 请求雪崩与数千首歌曲全量 enrichSongsPrivilegeLite 制造的 450MB 堆垃圾。
             delay(5_500L)
-            if (accounts.state.value.currentId != userId || accountState.value.auth != AuthState.READY) return@launch
+            if (!isSameAccountContext(userId, expectedGen) || accountState.value.auth != AuthState.READY) return@launch
 
             // 1. 静默同步听歌等级
-            runCatching { ListeningGradeManager.syncGrade(forceRefresh = false) }
+            suspendRunCatching { ListeningGradeManager.syncGrade(forceRefresh = false) }
             delay(600L)
-            if (accounts.state.value.currentId != userId) return@launch
+            if (!isSameAccountContext(userId, expectedGen)) return@launch
 
             // 2. 轻量静默同步云端最近 50 首播放记录（合并本地历史）
-            runCatching {
+            suspendRunCatching {
                 val localHistory = VipManager.history.get(userId)
                 val cloudLatest = VipManager.music.latestListenSongs(pageSize = 50)
-                if (cloudLatest.isNotEmpty() && accounts.state.value.currentId == userId) {
+                if (cloudLatest.isNotEmpty() && isSameAccountContext(userId, expectedGen)) {
                     val merged = deduplicateAndMergeSongs(localHistory + cloudLatest)
                     VipManager.history.saveAll(userId, merged)
                     _recentHistorySongs.value = merged
@@ -1211,8 +1357,11 @@ class LibraryViewModel(
             onResult?.invoke(false, "请先登录酷狗账号")
             return
         }
+        val uid = accountState.value.currentId
+        val gen = accountGeneration.get()
         viewModelScope.launch {
             val result = ListeningGradeManager.syncGrade(forceRefresh = true)
+            if (!isSameAccountContext(uid, gen)) return@launch
             if (result.isSuccess) {
                 val grade = result.getOrNull()
                 if (grade != null) _userGrade.value = grade

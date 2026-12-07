@@ -1,5 +1,9 @@
 package com.concept.music.util
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -15,6 +19,8 @@ import java.net.UnknownHostException
 import java.util.Locale
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 网络传输与供应链安全守卫模块：
@@ -36,6 +42,33 @@ internal object NetworkSecurityGuards {
 
     private val SAFE_TAG_CLEAN_REGEX = Regex("""[^a-zA-Z0-9._+-]""")
 
+    private val REDIRECT_SENSITIVE_HEADER_NAMES = setOf(
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
+        "x-auth-token"
+    )
+
+    internal fun isSameHttpOrigin(a: HttpUrl, b: HttpUrl): Boolean =
+        a.scheme.equals(b.scheme, ignoreCase = true) &&
+            a.host.trimEnd('.').equals(b.host.trimEnd('.'), ignoreCase = true) &&
+            a.port == b.port
+
+    internal fun stripSensitiveHeadersOnRedirect(
+        headers: Map<String, String>,
+        fromUrl: HttpUrl,
+        toUrl: HttpUrl
+    ): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        val isHttpsDowngrade = fromUrl.isHttps && !toUrl.isHttps
+        val isCrossOrigin = !isSameHttpOrigin(fromUrl, toUrl)
+        if (!isCrossOrigin && !isHttpsDowngrade) return headers
+        return headers.filterKeys { key ->
+            key.trim().lowercase(Locale.ROOT) !in REDIRECT_SENSITIVE_HEADER_NAMES
+        }
+    }
+
     // 缓存 baseClient 对应的无重定向安全派生实例，避免每次图片/音频分片请求重复构建 OkHttpClient 与拦截器链
     private val publicNoRedirectClientCache = WeakHashMap<OkHttpClient, OkHttpClient>()
     private val loopbackTestNoRedirectClientCache = WeakHashMap<OkHttpClient, OkHttpClient>()
@@ -45,13 +78,61 @@ internal object NetworkSecurityGuards {
         val expiresAtNanos: Long
     )
 
-    // 短期公网 DNS 内存缓存（120s TTL，最大 256 项）+ 同主机单飞去重锁：
+    private class RefCountedDnsLock {
+        var waiters: Int = 0
+    }
+
+    // 短期公网 DNS 内存缓存（120s TTL，最大 256 项）+ 同主机引用计数单飞去重锁：
     // 已通过 isDisallowedNonPublicHost + isNonPublicInetAddress 校验的公网主机直接复用结果，
-    // 且冷启动/并发图片风暴访问同一域名时仅执行 1 次 netd getaddrinfo IPC。
+    // 且冷启动/并发图片风暴访问同一域名时仅执行 1 次 netd getaddrinfo IPC；切网自动失效。
     private const val PUBLIC_DNS_CACHE_TTL_NANOS = 120_000_000_000L
     private const val MAX_PUBLIC_DNS_CACHE_ENTRIES = 256
     private val publicDnsCache = ConcurrentHashMap<String, CachedPublicDnsEntry>()
-    private val inFlightDnsLocks = ConcurrentHashMap<String, Any>()
+    private val inFlightDnsLocksGuard = Any()
+    private val inFlightDnsLocks = HashMap<String, RefCountedDnsLock>()
+    private val dnsCacheGeneration = AtomicLong(0L)
+    private val networkDnsInvalidationRegistered = AtomicBoolean(false)
+
+    fun clearPublicDnsCache() {
+        dnsCacheGeneration.incrementAndGet()
+        publicDnsCache.clear()
+    }
+
+    /**
+     * 幂等注册系统默认网络变化回调：在 Wi-Fi / 蜂窝 / VPN 切换或链路 DNS 属性更新时主动清空公网 DNS 缓存，
+     * 防止切网后继续复用旧网络解析出的不可达或过期地址。
+     */
+    fun registerNetworkChangeDnsInvalidation(context: Context) {
+        if (!networkDnsInvalidationRegistered.compareAndSet(false, true)) return
+        val appContext = context.applicationContext ?: context
+        val connectivityManager = runCatching {
+            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull()
+        if (connectivityManager == null) {
+            networkDnsInvalidationRegistered.set(false)
+            return
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                clearPublicDnsCache()
+            }
+
+            override fun onLost(network: Network) {
+                clearPublicDnsCache()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                clearPublicDnsCache()
+            }
+        }
+        val registered = runCatching {
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            true
+        }.getOrDefault(false)
+        if (!registered) {
+            networkDnsInvalidationRegistered.set(false)
+        }
+    }
 
     val publicOnlyDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -66,7 +147,11 @@ internal object NetworkSecurityGuards {
                 }
                 publicDnsCache.remove(normalizedHost, cached)
             }
-            val hostLock = inFlightDnsLocks.computeIfAbsent(normalizedHost) { Any() }
+            val hostLock = synchronized(inFlightDnsLocksGuard) {
+                val lock = inFlightDnsLocks.getOrPut(normalizedHost) { RefCountedDnsLock() }
+                lock.waiters++
+                lock
+            }
             return try {
                 synchronized(hostLock) {
                     val lockedNow = System.nanoTime()
@@ -76,23 +161,33 @@ internal object NetworkSecurityGuards {
                         }
                         publicDnsCache.remove(normalizedHost, cached)
                     }
+                    val lookupGeneration = dnsCacheGeneration.get()
                     val resolved = Dns.SYSTEM.lookup(hostname)
                     val safeAddresses = resolved.filter { addr -> !isNonPublicInetAddress(addr) }
                     if (safeAddresses.isEmpty()) {
                         throw UnknownHostException("Blocked private/loopback DNS resolution for host: $hostname")
                     }
-                    if (publicDnsCache.size >= MAX_PUBLIC_DNS_CACHE_ENTRIES) {
-                        publicDnsCache.clear()
+                    if (dnsCacheGeneration.get() == lookupGeneration) {
+                        if (publicDnsCache.size >= MAX_PUBLIC_DNS_CACHE_ENTRIES) {
+                            publicDnsCache.clear()
+                        }
+                        publicDnsCache[normalizedHost] = CachedPublicDnsEntry(
+                            addresses = safeAddresses,
+                            expiresAtNanos = lockedNow + PUBLIC_DNS_CACHE_TTL_NANOS
+                        )
                     }
-                    publicDnsCache[normalizedHost] = CachedPublicDnsEntry(
-                        addresses = safeAddresses,
-                        expiresAtNanos = lockedNow + PUBLIC_DNS_CACHE_TTL_NANOS
-                    )
                     safeAddresses
                 }
             } finally {
-                if (inFlightDnsLocks.size > MAX_PUBLIC_DNS_CACHE_ENTRIES) {
-                    inFlightDnsLocks.clear()
+                // 仅当该主机无其他等待线程时按 key 原子移除锁对象，杜绝破坏并发单飞互斥
+                synchronized(inFlightDnsLocksGuard) {
+                    val current = inFlightDnsLocks[normalizedHost]
+                    if (current === hostLock) {
+                        current.waiters--
+                        if (current.waiters <= 0) {
+                            inFlightDnsLocks.remove(normalizedHost)
+                        }
+                    }
                 }
             }
         }
@@ -146,9 +241,18 @@ internal object NetworkSecurityGuards {
 
                 if ((b0 and 0xFE) == 0xFC) return true
 
+                // RFC 6666 丢弃专用段：100::/64（前 8 字节 01 00 00 00 00 00 00 00）
+                if (b0 == 0x01 && b1 == 0x00 && b2 == 0x00 && b3 == 0x00 &&
+                    b4 == 0x00 && b5 == 0x00 && bytes[6].toInt() == 0 && bytes[7].toInt() == 0
+                ) {
+                    return true
+                }
+
                 if (b0 == 0x20 && b1 == 0x01) {
                     if (b2 == 0x00 && b3 == 0x00) return true
                     if (b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) return true
+                    // RFC 4843 ORCHID (2001:10::/28) 与 RFC 7343 ORCHIDv2 (2001:20::/28)
+                    if (b2 == 0x00 && ((b3 and 0xF0) == 0x10 || (b3 and 0xF0) == 0x20)) return true
                     if (b2 == 0x0D && b3 == 0xB8) return true
                 }
 
@@ -317,13 +421,14 @@ internal object NetworkSecurityGuards {
     ): Response {
         val safeHopsClient = obtainSafeHopsClient(baseClient, allowEntryLoopbackForTest)
         var currentUrl = initialUrl.trim()
+        var currentHeaders = headers
         for (hop in 0..maxRedirects) {
             val allowThisHopLoopback = allowEntryLoopbackForTest && hop == 0
             if (!isSafeExternalMediaUrl(currentUrl, allowLoopbackForTest = allowThisHopLoopback)) {
                 throw SecurityException("已拦截指向非公网或不安全地址的外部媒体请求: $currentUrl")
             }
             val reqBuilder = Request.Builder().url(currentUrl).get()
-            for ((k, v) in headers) {
+            for ((k, v) in currentHeaders) {
                 reqBuilder.header(k, v)
             }
             val call = safeHopsClient.newCall(reqBuilder.build())
@@ -334,14 +439,17 @@ internal object NetworkSecurityGuards {
                 if (loc.isEmpty()) {
                     return resp
                 }
-                val resolvedNext = resp.request.url.resolve(loc)?.toString()
+                val fromHttpUrl = resp.request.url
+                val resolvedNextUrl = fromHttpUrl.resolve(loc)
+                val resolvedNext = resolvedNextUrl?.toString()
                 resp.close()
-                if (resolvedNext.isNullOrBlank()) {
+                if (resolvedNextUrl == null || resolvedNext.isNullOrBlank()) {
                     throw SecurityException("外部媒体重定向目标无效: $loc")
                 }
                 if (!isSafeExternalMediaUrl(resolvedNext, allowLoopbackForTest = false)) {
                     throw SecurityException("已拦截指向内网或不受信任地址的外部媒体重定向: $resolvedNext")
                 }
+                currentHeaders = stripSensitiveHeadersOnRedirect(currentHeaders, fromHttpUrl, resolvedNextUrl)
                 currentUrl = resolvedNext
                 continue
             }
@@ -421,25 +529,29 @@ internal object NetworkSecurityGuards {
     ): Response {
         val noRedirectClient = obtainSafeHopsClient(baseClient, allowEntryLoopbackForTest = false)
         var currentUrl = initialUrl.trim()
+        var currentHeaders = headers
         for (hop in 0..maxRedirects) {
             if (!isSafeUpdateProbeHopUrl(currentUrl, requireGitHubOfficialHost = requireGitHubOfficialHost)) {
                 throw SecurityException("已拦截不安全的更新探测地址: $currentUrl")
             }
             val reqBuilder = Request.Builder().url(currentUrl).get()
-            for ((k, v) in headers) {
+            for ((k, v) in currentHeaders) {
                 reqBuilder.header(k, v)
             }
             val resp = noRedirectClient.newCall(reqBuilder.build()).execute()
             if (resp.code in setOf(301, 302, 303, 307, 308)) {
                 val loc = resp.header("Location")?.trim().orEmpty()
                 if (loc.isEmpty()) return resp
-                val nextUrl = resp.request.url.resolve(loc)?.toString()
+                val fromHttpUrl = resp.request.url
+                val nextHttpUrl = fromHttpUrl.resolve(loc)
+                val nextUrl = nextHttpUrl?.toString()
                 resp.close()
-                if (nextUrl.isNullOrBlank() ||
+                if (nextHttpUrl == null || nextUrl.isNullOrBlank() ||
                     !isSafeUpdateProbeHopUrl(nextUrl, requireGitHubOfficialHost = requireGitHubOfficialHost)
                 ) {
                     throw SecurityException("已拦截不安全的更新重定向目标: $loc")
                 }
+                currentHeaders = stripSensitiveHeadersOnRedirect(currentHeaders, fromHttpUrl, nextHttpUrl)
                 currentUrl = nextUrl
                 continue
             }

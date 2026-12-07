@@ -18,13 +18,60 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.concept.music.data.kugou.suspendRunCatching
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
+
+/**
+ * 统一安全异步 Future 桥接器：
+ * - 任意异常通过 `future.setException(t)` 完整回传，根除协程失败时 Media3/Android Auto 永不完成的挂起 Future；
+ * - 协程取消或服务销毁时经 `invokeOnCompletion` 同步取消 Future；外部取消 Future 时反向取消在途协程。
+ */
+private fun <T> CoroutineScope.launchSettableFuture(
+    block: suspend CoroutineScope.() -> T
+): ListenableFuture<T> {
+    val future = SettableFuture.create<T>()
+    val job = launch {
+        try {
+            val result = block()
+            if (!future.isDone) {
+                future.set(result)
+            }
+        } catch (ce: CancellationException) {
+            if (!future.isDone) {
+                future.cancel(false)
+            }
+            throw ce
+        } catch (t: Throwable) {
+            if (!future.isDone) {
+                future.setException(t)
+            }
+        }
+    }
+    job.invokeOnCompletion {
+        if (!future.isDone) {
+            future.cancel(false)
+        }
+    }
+    future.addListener(
+        {
+            if (future.isCancelled && job.isActive) {
+                job.cancel()
+            }
+        },
+        MoreExecutors.directExecutor()
+    )
+    return future
+}
 
 internal fun PlaybackService.createCarMediaLibrarySessionCallback(
     exoPlayer: ExoPlayer,
@@ -126,9 +173,8 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         if (!isVerifiedSystemOrSelfController(browser) && !isVerifiedCarHostController(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-        libraryScope.launch {
-            val allItems = runCatching {
+        return libraryScope.launchSettableFuture {
+            val allItems = suspendRunCatching {
                 CarMediaLibraryHelper.loadChildrenForParent(applicationContext, parentId)
             }.getOrDefault(emptyList())
             val paged = if (page >= 0 && pageSize > 0 && pageSize < Int.MAX_VALUE / 2) {
@@ -138,9 +184,8 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
             } else {
                 allItems
             }
-            future.set(LibraryResult.ofItemList(ImmutableList.copyOf(paged), params))
+            LibraryResult.ofItemList(ImmutableList.copyOf(paged), params)
         }
-        return future
     }
 
     @OptIn(UnstableApi::class)
@@ -162,8 +207,7 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
                 MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
             )
         }
-        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-        libraryScope.launch {
+        return libraryScope.launchSettableFuture {
             val lookup = CarMediaLibraryHelper.lookupSongAndContextQueue(rawMediaId)
             val resolvedPair = if (lookup != null) {
                 CarMediaLibraryHelper.resolvePlayableItemForCarSelection(applicationContext, lookup.first)
@@ -178,20 +222,15 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
                     queue = lookup.second,
                     isPersonalFm = isFm
                 )
-                future.set(
-                    MediaSession.MediaItemsWithStartPosition(
-                        listOf(playableMediaItem),
-                        0,
-                        startPositionMs.coerceAtLeast(0L)
-                    )
+                MediaSession.MediaItemsWithStartPosition(
+                    listOf(playableMediaItem),
+                    0,
+                    startPositionMs.coerceAtLeast(0L)
                 )
             } else {
-                future.set(
-                    MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
-                )
+                MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
             }
         }
-        return future
     }
 
     override fun onAddMediaItems(
@@ -206,10 +245,10 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         if (!isVerifiedSystemOrSelfController(controller) && !isVerifiedCarHostController(controller)) {
             return Futures.immediateFuture(mutableListOf())
         }
-        val future = SettableFuture.create<MutableList<MediaItem>>()
-        libraryScope.launch {
+        val itemsSnapshot = mediaItems.toList()
+        return libraryScope.launchSettableFuture {
             val out = mutableListOf<MediaItem>()
-            for (rawItem in mediaItems) {
+            for (rawItem in itemsSnapshot) {
                 if (rawItem.mediaId.startsWith(CarMediaLibraryHelper.PREFIX_TRACK)) {
                     val lookup = CarMediaLibraryHelper.lookupSongAndContextQueue(rawItem.mediaId)
                     val resolved = lookup?.let {
@@ -229,9 +268,8 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
                     out.add(rawItem)
                 }
             }
-            future.set(out)
+            out
         }
-        return future
     }
 
     override fun onSearch(
@@ -243,17 +281,15 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         if (!isVerifiedSystemOrSelfController(browser) && !isVerifiedCarHostController(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        val future = SettableFuture.create<LibraryResult<Void>>()
-        libraryScope.launch {
-            val items = runCatching {
+        return libraryScope.launchSettableFuture {
+            val items = suspendRunCatching {
                 CarMediaLibraryHelper.searchVoiceTracks(applicationContext, query, params?.extras)
             }.getOrDefault(emptyList())
             runCatching {
                 session.notifySearchResultChanged(browser, query, items.size, params)
             }
-            future.set(LibraryResult.ofVoid(params))
+            LibraryResult.ofVoid(params)
         }
-        return future
     }
 
     override fun onGetSearchResult(
@@ -267,13 +303,12 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         if (!isVerifiedSystemOrSelfController(browser) && !isVerifiedCarHostController(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_PERMISSION_DENIED))
         }
-        val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-        libraryScope.launch {
+        return libraryScope.launchSettableFuture {
             val cached = CarMediaLibraryHelper.getCachedVoiceSearchResults(query)
             val allItems = if (cached.isNotEmpty()) {
                 cached
             } else {
-                runCatching {
+                suspendRunCatching {
                     CarMediaLibraryHelper.searchVoiceTracks(applicationContext, query, params?.extras)
                 }.getOrDefault(emptyList())
             }
@@ -284,9 +319,8 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
             } else {
                 allItems
             }
-            future.set(LibraryResult.ofItemList(ImmutableList.copyOf(paged), params))
+            LibraryResult.ofItemList(ImmutableList.copyOf(paged), params)
         }
-        return future
     }
 
     @OptIn(UnstableApi::class)
@@ -299,47 +333,63 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
                 MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
             )
         }
-        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-        libraryScope.launch {
-            val resumed = runCatching {
-                val appCtx = applicationContext
+        return libraryScope.launchSettableFuture {
+            val appCtx = applicationContext
+            val resumptionData = withContext(Dispatchers.IO) {
+                runCatching { com.concept.music.data.vip.VipManager.initialize(appCtx) }
                 val p = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
                 val uid = runCatching { com.concept.music.data.vip.VipManager.accounts.state.value.currentId ?: "guest" }
                     .getOrDefault("guest")
-                val rawJson = p.getString("saved_queue_json_$uid", null)
-                    ?: p.getString("saved_queue_json", null)
-                val queue = if (!rawJson.isNullOrBlank()) {
+                val rawJson = PlaybackCoordinator.readPersistedQueueJson(
+                    appCtx,
+                    p,
+                    uid.takeIf { it != "guest" }
+                )
+                val parsedQueue = if (!rawJson.isNullOrBlank()) {
                     runCatching {
                         val type = object : com.google.gson.reflect.TypeToken<List<com.concept.music.data.model.Song>>() {}.type
                         com.concept.music.data.kugou.KugouSigner.gson
                             .fromJson<List<com.concept.music.data.model.Song>>(rawJson, type)
-                            ?.map { it.sanitizeFromJson() }
+                            ?.map { PlaybackCoordinator.sanitizePersistedStartupSong(it) }
                             .orEmpty()
                     }.getOrDefault(emptyList())
                 } else emptyList()
+                val effectiveQueue = parsedQueue.ifEmpty {
+                    val singleJson = p.getString("saved_current_song_json_$uid", null)
+                    if (singleJson.isNullOrBlank()) {
+                        emptyList()
+                    } else {
+                        runCatching {
+                            com.concept.music.data.kugou.KugouSigner.gson
+                                .fromJson(singleJson, com.concept.music.data.model.Song::class.java)
+                                ?.let { listOf(PlaybackCoordinator.sanitizePersistedStartupSong(it)) }
+                                .orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                }
                 val idx = p.getInt("saved_current_index_$uid", p.getInt("saved_current_index", 0))
-                    .coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+                    .coerceIn(0, (effectiveQueue.size - 1).coerceAtLeast(0))
                 val savedPos = p.getLong("saved_position_ms_$uid", p.getLong("saved_position_ms", 0L))
                     .coerceAtLeast(0L)
-                val targetSong = queue.getOrNull(idx)
-                if (targetSong != null) {
-                    val resolved = CarMediaLibraryHelper.resolvePlayableItemForCarSelection(appCtx, targetSong)
-                    if (resolved != null) {
-                        PlaybackCoordinator.adoptCarSelectedSongInBackground(
-                            context = appCtx,
-                            resolvedSong = resolved.first,
-                            queue = queue,
-                            isPersonalFm = false
-                        )
-                        MediaSession.MediaItemsWithStartPosition(listOf(resolved.second), 0, savedPos)
-                    } else null
+                val isPersonalFm = p.getBoolean("saved_is_personal_fm_$uid", false)
+                Triple(effectiveQueue, effectiveQueue.getOrNull(idx), savedPos to isPersonalFm)
+            }
+            val (queue, targetSong, posAndFm) = resumptionData
+            val (savedPos, isPersonalFm) = posAndFm
+            val resumed = if (targetSong != null) {
+                val resolved = CarMediaLibraryHelper.resolvePlayableItemForCarSelection(appCtx, targetSong)
+                if (resolved != null) {
+                    PlaybackCoordinator.adoptCarSelectedSongInBackground(
+                        context = appCtx,
+                        resolvedSong = resolved.first,
+                        queue = queue,
+                        isPersonalFm = isPersonalFm
+                    )
+                    MediaSession.MediaItemsWithStartPosition(listOf(resolved.second), 0, savedPos)
                 } else null
-            }.getOrNull()
-            future.set(
-                resumed ?: MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
-            )
+            } else null
+            resumed ?: MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         }
-        return future
     }
 
     override fun onSetRating(

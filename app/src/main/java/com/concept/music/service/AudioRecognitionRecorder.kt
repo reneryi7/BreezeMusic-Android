@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -24,6 +26,8 @@ class AudioRecognitionRecorder {
         const val BYTES_PER_SAMPLE = 2
         const val MAX_RECORD_SECONDS = 12
         const val MAX_PCM_BYTES = TARGET_SAMPLE_RATE * BYTES_PER_SAMPLE * MAX_RECORD_SECONDS
+        private const val ZERO_READ_TIMEOUT_NANOS = 1_500_000_000L // 连续 0 字节读取超过 1.5s 判定硬件异常退出
+        private const val ZERO_READ_BACKOFF_MS = 20L
 
         private val CANDIDATE_SAMPLE_RATES = intArrayOf(8_000, 16_000, 44_100)
         // 遵循 Android CDD 规范：优先选用 VOICE_RECOGNITION（100Hz–4kHz 平坦频响，避免激进通话降噪与 AGC 破坏音乐频谱），不支持时回退 MIC
@@ -109,12 +113,62 @@ class AudioRecognitionRecorder {
         }
     }
 
+    private class RecordingSession(
+        val id: Long,
+        val record: AudioRecord
+    ) {
+        private val recordLock = Any()
+
+        @Volatile
+        var stopped: Boolean = false
+
+        @Volatile
+        private var released: Boolean = false
+
+        /**
+         * 仅发停录信号并打断阻塞的 JNI read()，绝不调用 release()，消除与工作线程 JNI read() 并发崩溃。
+         */
+        fun requestStop() {
+            stopped = true
+            synchronized(recordLock) {
+                if (!released) {
+                    runCatching {
+                        if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            record.stop()
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * 由持有该句柄的工作线程（或在启动失败时由 start()）按专属引用执行幂等释放。
+         */
+        fun releaseOwned() {
+            stopped = true
+            synchronized(recordLock) {
+                if (!released) {
+                    released = true
+                    runCatching {
+                        if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            record.stop()
+                        }
+                    }
+                    runCatching { record.release() }
+                }
+            }
+        }
+    }
+
     private val recordingFlag = AtomicBoolean(false)
+    private val sessionIdGen = AtomicLong(0L)
+    private val lifecycleLock = Any()
+    private val openLock = Any()
     private val bufferLock = Any()
     private val pcmBuffer = ByteArrayOutputStream(TARGET_SAMPLE_RATE * BYTES_PER_SAMPLE * 6)
 
     @Volatile
-    private var activeRecord: AudioRecord? = null
+    private var activeSession: RecordingSession? = null
 
     @Volatile
     private var workerThread: Thread? = null
@@ -125,8 +179,35 @@ class AudioRecognitionRecorder {
     val isRecording: Boolean
         get() = recordingFlag.get()
 
+    private fun isMainThread(): Boolean = runCatching {
+        val mainLooper = Looper.getMainLooper()
+        mainLooper != null && Looper.myLooper() == mainLooper
+    }.getOrDefault(false)
+
     /**
-     * 启动麦克风采集；成功返回 true，硬件初始化失败返回 false。
+     * 非阻塞快速停录信号：递增 sessionId 以立即打断耗时 openBestAudioRecord()，
+     * 并对当前句柄调用 stop() + interrupt() 打断阻塞 read()，绝不在主线程执行 join() 或越权 release()。
+     */
+    fun signalStopNonBlocking() {
+        val prevSession: RecordingSession?
+        val prevThread: Thread?
+        synchronized(lifecycleLock) {
+            sessionIdGen.incrementAndGet()
+            recordingFlag.set(false)
+            prevSession = activeSession
+            activeSession = null
+            prevThread = workerThread
+            workerThread = null
+        }
+        prevSession?.requestStop()
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            prevThread.interrupt()
+        }
+        smoothedLevel = 0f
+    }
+
+    /**
+     * 启动麦克风采集；成功返回 true，硬件初始化失败或被并发停录打断返回 false。
      */
     @SuppressLint("MissingPermission")
     fun start(
@@ -134,93 +215,194 @@ class AudioRecognitionRecorder {
         onMaxDurationReached: () -> Unit,
         onHardwareError: (String) -> Unit
     ): Boolean {
-        stopAndRelease()
-        synchronized(bufferLock) {
-            pcmBuffer.reset()
+        val mySessionId: Long
+        val prevSession: RecordingSession?
+        val prevThread: Thread?
+        synchronized(lifecycleLock) {
+            mySessionId = sessionIdGen.incrementAndGet()
+            recordingFlag.set(false)
+            prevSession = activeSession
+            activeSession = null
+            prevThread = workerThread
+            workerThread = null
         }
-        smoothedLevel = 0f
 
-        val initResult = openBestAudioRecord()
-        if (initResult == null) {
-            onHardwareError("无法初始化麦克风，请检查系统录音权限或确认麦克风未被其他应用占用")
-            return false
+        prevSession?.requestStop()
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            prevThread.interrupt()
         }
-        val (record, sampleRate, minBufBytes) = initResult
-        activeRecord = record
 
-        try {
-            record.startRecording()
-            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                runCatching { record.release() }
-                activeRecord = null
-                onHardwareError("麦克风启动失败，可能正被通话或其他录音应用占用")
+        // 串行化硬件打开与启动，防止并发连点同时占用麦克风；stopAndRelease() 不等待此锁可随时递增 sessionId 打断
+        synchronized(openLock) {
+            if (prevThread != null && prevThread !== Thread.currentThread() && !isMainThread()) {
+                runCatching { prevThread.join(250L) }
+            }
+            if (sessionIdGen.get() != mySessionId) {
                 return false
             }
-        } catch (t: Throwable) {
-            runCatching { record.release() }
-            activeRecord = null
-            onHardwareError(t.message?.takeIf { it.isNotBlank() } ?: "麦克风启动异常")
-            return false
-        }
 
-        recordingFlag.set(true)
-        val chunkSamples = (sampleRate / 25).coerceAtLeast(320) // ~40ms 帧粒度
-        val readShorts = ShortArray(chunkSamples.coerceAtLeast(minBufBytes / 4))
+            synchronized(bufferLock) {
+                pcmBuffer.reset()
+            }
+            smoothedLevel = 0f
 
-        val thread = Thread({
-            var hitMax = false
-            try {
-                while (recordingFlag.get()) {
-                    val read = record.read(readShorts, 0, readShorts.size)
-                    if (read > 0) {
-                        val energy = computeNormalizedEnergy(readShorts, read)
-                        val prev = smoothedLevel
-                        val alpha = if (energy > prev) 0.42f else 0.18f
-                        val next = (prev + (energy - prev) * alpha).coerceIn(0f, 1f)
-                        smoothedLevel = if (abs(next) < 0.002f) 0f else next
-                        onAudioLevel(smoothedLevel)
+            val initResult = openBestAudioRecord(mySessionId)
+            if (sessionIdGen.get() != mySessionId) {
+                initResult?.first?.let { rec -> runCatching { rec.release() } }
+                return false
+            }
+            if (initResult == null) {
+                onHardwareError("无法初始化麦克风，请检查系统录音权限或确认麦克风未被其他应用占用")
+                return false
+            }
 
-                        val pcmChunk = downsampleMono16BitTo8kHzBytes(readShorts, read, sampleRate)
-                        var currentSize: Int
-                        synchronized(bufferLock) {
-                            val remain = (MAX_PCM_BYTES - pcmBuffer.size()).coerceAtLeast(0)
-                            if (remain > 0 && pcmChunk.isNotEmpty()) {
-                                pcmBuffer.write(pcmChunk, 0, minOf(remain, pcmChunk.size))
+            val (record, sampleRate, minBufBytes) = initResult
+            val session = RecordingSession(id = mySessionId, record = record)
+
+            val chunkSamples = (sampleRate / 25).coerceAtLeast(320) // ~40ms 帧粒度
+            val readShorts = ShortArray(chunkSamples.coerceAtLeast(minBufBytes / 4))
+
+            val thread = Thread({
+                var hitMax = false
+                var consecutiveZeroStartNs = 0L
+                try {
+                    while (recordingFlag.get() && !session.stopped && sessionIdGen.get() == mySessionId) {
+                        val read = record.read(readShorts, 0, readShorts.size)
+                        if (read > 0) {
+                            consecutiveZeroStartNs = 0L
+                            val energy = computeNormalizedEnergy(readShorts, read)
+                            val prev = smoothedLevel
+                            val alpha = if (energy > prev) 0.42f else 0.18f
+                            val next = (prev + (energy - prev) * alpha).coerceIn(0f, 1f)
+                            smoothedLevel = if (abs(next) < 0.002f) 0f else next
+                            if (sessionIdGen.get() == mySessionId) {
+                                onAudioLevel(smoothedLevel)
                             }
-                            currentSize = pcmBuffer.size()
-                        }
-                        if (currentSize >= MAX_PCM_BYTES) {
-                            hitMax = true
-                            recordingFlag.set(false)
+
+                            val pcmChunk = downsampleMono16BitTo8kHzBytes(readShorts, read, sampleRate)
+                            var currentSize = -1
+                            synchronized(bufferLock) {
+                                if (sessionIdGen.get() == mySessionId) {
+                                    val remain = (MAX_PCM_BYTES - pcmBuffer.size()).coerceAtLeast(0)
+                                    if (remain > 0 && pcmChunk.isNotEmpty()) {
+                                        pcmBuffer.write(pcmChunk, 0, minOf(remain, pcmChunk.size))
+                                    }
+                                    currentSize = pcmBuffer.size()
+                                }
+                            }
+                            if (currentSize < 0) {
+                                break
+                            }
+                            if (currentSize >= MAX_PCM_BYTES) {
+                                hitMax = true
+                                session.stopped = true
+                                if (sessionIdGen.get() == mySessionId) {
+                                    recordingFlag.set(false)
+                                }
+                                break
+                            }
+                        } else if (read == 0) {
+                            if (!recordingFlag.get() || session.stopped || sessionIdGen.get() != mySessionId) {
+                                break
+                            }
+                            val nowNs = System.nanoTime()
+                            if (consecutiveZeroStartNs == 0L) {
+                                consecutiveZeroStartNs = nowNs
+                            } else if (nowNs - consecutiveZeroStartNs >= ZERO_READ_TIMEOUT_NANOS) {
+                                session.stopped = true
+                                if (sessionIdGen.get() == mySessionId) {
+                                    recordingFlag.set(false)
+                                    onHardwareError("麦克风长时间无音频数据输入，可能已被系统静音或其他应用占用")
+                                }
+                                break
+                            }
+                            Thread.sleep(ZERO_READ_BACKOFF_MS)
+                        } else {
+                            // 覆盖全部 read < 0 错误码（含 ERROR_DEAD_OBJECT(-6)、ERROR(-1)、ERROR_INVALID_OPERATION(-3)、ERROR_BAD_VALUE(-2)）
+                            val stillActive = recordingFlag.get() && !session.stopped && sessionIdGen.get() == mySessionId
+                            session.stopped = true
+                            if (stillActive) {
+                                recordingFlag.set(false)
+                                val errMsg = when (read) {
+                                    AudioRecord.ERROR_DEAD_OBJECT -> "音频采集通道已失效，请重新尝试识曲"
+                                    else -> "音频流读取中断（错误码 $read），请重试"
+                                }
+                                onHardwareError(errMsg)
+                            }
                             break
                         }
-                    } else if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_BAD_VALUE) {
+                    }
+                } catch (_: InterruptedException) {
+                    // 主动取消
+                } catch (t: Throwable) {
+                    val stillActive = recordingFlag.get() && !session.stopped && sessionIdGen.get() == mySessionId
+                    session.stopped = true
+                    if (stillActive) {
                         recordingFlag.set(false)
-                        onHardwareError("音频流读取中断，请重试")
-                        break
+                        onHardwareError(t.message?.takeIf { it.isNotBlank() } ?: "录音过程中出现异常")
+                    }
+                } finally {
+                    releaseHardwareLocked(session)
+                    synchronized(lifecycleLock) {
+                        if (activeSession === session) {
+                            activeSession = null
+                        }
+                        if (workerThread === Thread.currentThread()) {
+                            workerThread = null
+                        }
+                        if (sessionIdGen.get() == mySessionId) {
+                            recordingFlag.set(false)
+                        }
+                    }
+                    if (sessionIdGen.get() == mySessionId) {
+                        smoothedLevel = 0f
+                        onAudioLevel(0f)
+                        if (hitMax) {
+                            onMaxDurationReached()
+                        }
                     }
                 }
-            } catch (_: InterruptedException) {
-                // 主动取消
-            } catch (t: Throwable) {
-                if (recordingFlag.get()) {
-                    recordingFlag.set(false)
-                    onHardwareError(t.message ?: "录音过程中出现异常")
-                }
-            } finally {
-                releaseHardwareLocked()
-                onAudioLevel(0f)
-                if (hitMax) {
-                    onMaxDurationReached()
+            }, "BreezeAudioRecognizeThread").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY + 1
+            }
+
+            var startErrorMessage: String? = null
+            val startedOk = synchronized(lifecycleLock) {
+                if (sessionIdGen.get() != mySessionId) {
+                    false
+                } else {
+                    try {
+                        record.startRecording()
+                        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                            startErrorMessage = "麦克风启动失败，可能正被通话或其他录音应用占用"
+                            false
+                        } else {
+                            activeSession = session
+                            workerThread = thread
+                            recordingFlag.set(true)
+                            thread.start()
+                            true
+                        }
+                    } catch (t: Throwable) {
+                        activeSession = null
+                        workerThread = null
+                        recordingFlag.set(false)
+                        startErrorMessage = t.message?.takeIf { it.isNotBlank() } ?: "麦克风启动异常"
+                        false
+                    }
                 }
             }
-        }, "BreezeAudioRecognizeThread").apply {
-            isDaemon = true
-            priority = Thread.NORM_PRIORITY + 1
+
+            if (!startedOk) {
+                releaseHardwareLocked(session)
+                if (startErrorMessage != null && sessionIdGen.get() == mySessionId) {
+                    onHardwareError(startErrorMessage!!)
+                }
+                return false
+            }
+            return true
         }
-        workerThread = thread
-        thread.start()
-        return true
     }
 
     /**
@@ -238,46 +420,41 @@ class AudioRecognitionRecorder {
     }
 
     /**
-     * 幂等停止录音并立即释放系统麦克风资源
+     * 幂等停止录音并安全通知工作线程释放麦克风资源：
+     * - 立即递增 sessionId 打断耗时中的 openBestAudioRecord()；
+     * - 通过 session.requestStop() + interrupt() 打断阻塞中的 read()；
+     * - 仅在非主线程短暂等待工作线程自然退出；绝不在超时后对仍在 JNI read() 的句柄直接调用 release()。
      */
     fun stopAndRelease() {
-        recordingFlag.set(false)
-        val rec = activeRecord
-        if (rec != null) {
-            runCatching {
-                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    rec.stop()
-                }
+        val prevSession: RecordingSession?
+        val prevThread: Thread?
+        synchronized(lifecycleLock) {
+            sessionIdGen.incrementAndGet()
+            recordingFlag.set(false)
+            prevSession = activeSession
+            activeSession = null
+            prevThread = workerThread
+            workerThread = null
+        }
+        prevSession?.requestStop()
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            prevThread.interrupt()
+            if (!isMainThread()) {
+                runCatching { prevThread.join(250L) }
             }
         }
-        val t = workerThread
-        workerThread = null
-        if (t != null && t !== Thread.currentThread()) {
-            t.interrupt()
-            runCatching { t.join(250L) }
-        }
-        releaseHardwareLocked()
         smoothedLevel = 0f
     }
 
-    @Synchronized
-    private fun releaseHardwareLocked() {
-        val rec = activeRecord
-        activeRecord = null
-        if (rec != null) {
-            runCatching {
-                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    rec.stop()
-                }
-            }
-            runCatching { rec.release() }
-        }
+    private fun releaseHardwareLocked(expectedSession: RecordingSession) {
+        expectedSession.releaseOwned()
     }
 
     @SuppressLint("MissingPermission")
-    private fun openBestAudioRecord(): Triple<AudioRecord, Int, Int>? {
+    private fun openBestAudioRecord(expectedSessionId: Long): Triple<AudioRecord, Int, Int>? {
         for (source in CANDIDATE_AUDIO_SOURCES) {
             for (rate in CANDIDATE_SAMPLE_RATES) {
+                if (sessionIdGen.get() != expectedSessionId) return null
                 val minBuf = AudioRecord.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_IN_MONO,
@@ -294,6 +471,10 @@ class AudioRecognitionRecorder {
                         bufSize
                     )
                 }.getOrNull() ?: continue
+                if (sessionIdGen.get() != expectedSessionId) {
+                    runCatching { candidate.release() }
+                    return null
+                }
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
                     return Triple(candidate, rate, bufSize)
                 }

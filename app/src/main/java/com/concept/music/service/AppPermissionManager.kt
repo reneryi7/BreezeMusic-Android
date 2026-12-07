@@ -10,14 +10,18 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.concept.music.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 项目中声明、获取或调用的系统权限与硬件能力枚举：
@@ -180,10 +184,14 @@ data class AppPermissionState(
     }
 
     val enabledCount: Int
-        get() = AppPermissionType.entries.count { isEnabled(it) }
+        get() = AppPermissionManager.visiblePermissions().count { isEnabled(it) }
 
     val totalCount: Int
-        get() = AppPermissionType.entries.size
+        get() = AppPermissionManager.visiblePermissions().size
+
+    val coreDisabledCount: Int
+        get() = AppPermissionManager.visiblePermissions()
+            .count { it != AppPermissionType.MUSIC_DOWNLOAD && !isEnabled(it) }
 
     fun withPermission(type: AppPermissionType, enabled: Boolean): AppPermissionState = when (type) {
         AppPermissionType.NETWORK_ACCESS -> copy(networkAccessEnabled = enabled)
@@ -216,11 +224,50 @@ object AppPermissionManager {
     @Volatile
     private var lastHandledClipboardSignature: Int = 0
 
+    internal var isTabletFlavorOverrideForTest: Boolean? = null
+    internal var isCarFlavorOverrideForTest: Boolean? = null
+
+    private val mainToastHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
+
+    private fun showToastOnMain(context: Context, message: String, duration: Int = Toast.LENGTH_SHORT) {
+        val appCtx = context.applicationContext ?: context
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            runCatching { Toast.makeText(appCtx, message, duration).show() }
+        } else {
+            (mainToastHandler ?: Handler(mainLooper)).post {
+                runCatching { Toast.makeText(appCtx, message, duration).show() }
+            }
+        }
+    }
+
+    /**
+     * 按当前构建变体返回权限中心可见与统计的权限列表：
+     * - 平板版 (`tablet`) 排除 `BLUETOOTH_CAR_INTERCONNECT`；
+     * - 车机独立版 (`car`) 排除 Manifest 已移除的 `SYSTEM_OVERLAY` 与 `BLUETOOTH_CAR_INTERCONNECT`；
+     * - 手机版 (`phone`) 返回全部 12 项权限。
+     */
+    fun visiblePermissions(): List<AppPermissionType> {
+        val isTablet = isTabletFlavorOverrideForTest ?: BuildConfig.IS_TABLET_FLAVOR
+        val isCar = isCarFlavorOverrideForTest ?: BuildConfig.IS_CAR_FLAVOR
+        return AppPermissionType.entries.filter { perm ->
+            when {
+                isCar -> perm != AppPermissionType.SYSTEM_OVERLAY &&
+                    perm != AppPermissionType.BLUETOOTH_CAR_INTERCONNECT
+                isTablet -> perm != AppPermissionType.BLUETOOTH_CAR_INTERCONNECT
+                else -> true
+            }
+        }
+    }
+
     private val _state = MutableStateFlow(AppPermissionState())
     val state = _state.asStateFlow()
 
     var onMotionPermissionSyncedCallback: ((Boolean) -> Unit)? = null
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
         val appCtx = context.applicationContext ?: context
@@ -261,8 +308,7 @@ object AppPermissionManager {
         type: AppPermissionType,
         enabled: Boolean
     ) {
-        val updated = _state.value.withPermission(type, enabled)
-        _state.value = updated
+        _state.update { it.withPermission(type, enabled) }
         prefs?.edit()?.putBoolean(type.key, enabled)?.apply()
 
         when (type) {
@@ -271,14 +317,23 @@ object AppPermissionManager {
                     runCatching { SystemLyricBridge.setFloatingCapsuleEnabled(false) }
                 }
             }
+            AppPermissionType.MUSIC_DOWNLOAD,
+            AppPermissionType.STORAGE_EXPORT -> {
+                if (!enabled) {
+                    runCatching { MusicDownloadManager.pauseAllByPermissionRevokedIfNeeded(context) }
+                }
+            }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
                 runCatching { PlaybackService.updateBackgroundGuardianWakeMode(enabled) }
                 if (!enabled) {
+                    runCatching { VipGuardianManager.cancelPendingAutoGuardian(context) }
                     if (context != null) {
                         runCatching { VipGuardianManager.setEnabled(context, false) }
                     } else {
                         runCatching { VipGuardianManager.syncAutoClaimPreference(false) }
                     }
+                } else if (context != null) {
+                    runCatching { VipGuardianManager.resyncAfterPermissionRestored(context) }
                 }
             }
             AppPermissionType.MOTION_ORIENTATION -> {
@@ -313,6 +368,11 @@ object AppPermissionManager {
             ?.putBoolean("motion_orientation_sensor_enabled", true)
             ?.apply()
         onMotionPermissionSyncedCallback?.invoke(true)
+        runCatching { PlaybackService.updateBackgroundGuardianWakeMode(true) }
+        if (context != null) {
+            runCatching { CarSessionManager.reevaluateActiveConnections(context) }
+            runCatching { VipGuardianManager.resyncAfterPermissionRestored(context) }
+        }
     }
 
     /**
@@ -336,9 +396,16 @@ object AppPermissionManager {
             ?.putBoolean("motion_orientation_sensor_enabled", true)
             ?.apply()
         onMotionPermissionSyncedCallback?.invoke(true)
+        runCatching { PlaybackService.updateBackgroundGuardianWakeMode(true) }
+        if (context != null) {
+            runCatching { CarSessionManager.reevaluateActiveConnections(context) }
+            runCatching { VipGuardianManager.resyncAfterPermissionRestored(context) }
+        }
     }
 
     fun resetForTest() {
+        isTabletFlavorOverrideForTest = null
+        isCarFlavorOverrideForTest = null
         _state.value = AppPermissionState()
         lastSelfCopiedSignature = 0
         lastHandledClipboardSignature = 0
@@ -361,21 +428,21 @@ object AppPermissionManager {
                     ) == PackageManager.PERMISSION_GRANTED
                 }
                 Build.VERSION.SDK_INT >= 33 -> {
-                    Environment.isExternalStorageManager() ||
+                    runCatching { Environment.isExternalStorageManager() }.getOrDefault(false) ||
                         ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.READ_MEDIA_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
                 }
                 else -> {
-                    Environment.isExternalStorageManager() ||
+                    runCatching { Environment.isExternalStorageManager() }.getOrDefault(false) ||
                         ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.READ_EXTERNAL_STORAGE
                         ) == PackageManager.PERMISSION_GRANTED
                 }
             }
-        }.getOrDefault(true)
+        }.getOrDefault(false)
     }
 
     /**
@@ -632,11 +699,11 @@ object AppPermissionManager {
         toastMessage: String? = "已复制到剪贴板"
     ): Boolean {
         if (!isPermissionEnabled(AppPermissionType.CLIPBOARD_ACCESS)) {
-            Toast.makeText(
+            showToastOnMain(
                 context,
                 "已在「设置 - 权限管理」中关闭剪贴板读写权限",
                 Toast.LENGTH_SHORT
-            ).show()
+            )
             return false
         }
         return runCatching {
@@ -647,7 +714,7 @@ object AppPermissionManager {
             lastSelfCopiedSignature = sig
             markClipboardTextHandled(text)
             if (!toastMessage.isNullOrBlank()) {
-                Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+                showToastOnMain(context, toastMessage, Toast.LENGTH_SHORT)
             }
             true
         }.getOrDefault(false)
@@ -662,11 +729,11 @@ object AppPermissionManager {
     ): String? {
         if (!isPermissionEnabled(AppPermissionType.CLIPBOARD_ACCESS)) {
             if (notifyIfDisabled) {
-                Toast.makeText(
+                showToastOnMain(
                     context,
                     "已在「设置 - 权限管理」中关闭剪贴板读写权限",
                     Toast.LENGTH_SHORT
-                ).show()
+                )
             }
             return null
         }
@@ -729,7 +796,9 @@ object AppPermissionManager {
             }
             AppPermissionType.STORAGE_EXPORT,
             AppPermissionType.MUSIC_DOWNLOAD -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                val isAllFilesGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted) {
                     openAllFilesAccessSettings(context)
                 } else {
                     openAppDetailsSettings(context)
@@ -737,7 +806,7 @@ object AppPermissionManager {
             }
             AppPermissionType.BACKGROUND_GUARDIAN -> {
                 if (!isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
-                    Toast.makeText(context, "请先开启「后台播放保护与每日 VIP 签到」权限开关", Toast.LENGTH_SHORT).show()
+                    showToastOnMain(context, "请先开启「后台播放保护与每日 VIP 签到」权限开关", Toast.LENGTH_SHORT)
                     return
                 }
                 runCatching {
@@ -773,7 +842,7 @@ object AppPermissionManager {
             }
             context.startActivity(intent)
         }.onFailure {
-            Toast.makeText(context, "无法打开系统应用设置页面", Toast.LENGTH_SHORT).show()
+            showToastOnMain(context, "无法打开系统应用设置页面", Toast.LENGTH_SHORT)
         }
     }
 }

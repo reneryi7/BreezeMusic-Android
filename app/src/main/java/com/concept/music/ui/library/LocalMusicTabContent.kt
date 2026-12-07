@@ -91,6 +91,7 @@ internal fun LocalMusicTabContent(
     summary: LocalLibrarySummary,
     scanProgress: LocalScanProgress,
     searchQuery: String,
+    onSearchQueryChange: (String) -> Unit = {},
     primaryTab: LocalPrimaryTab,
     onSelectPrimaryTab: (LocalPrimaryTab) -> Unit,
     qualityFilter: LocalQualityFilter,
@@ -144,6 +145,15 @@ internal fun LocalMusicTabContent(
     // 切换钻取页或进入多选时收起浮窗
     LaunchedEffect(drillDown, selectionMode) {
         activePopup = ActiveSecondaryPopup.NONE
+    }
+
+    // 退出多选时通过副作用安全收起全部批量弹窗，严禁在组合阶段写状态
+    LaunchedEffect(selectionMode) {
+        if (!selectionMode) {
+            showBatchAddToPlaylistDialog = false
+            showCreateLocalPlaylistDialog = false
+            showBatchRemoveTracksDialog = false
+        }
     }
 
     // 当尚未导入任何文件夹且无歌曲（也未处于扫描态）时，展示极简无框引导舞台
@@ -256,6 +266,12 @@ internal fun LocalMusicTabContent(
             sortOption = sortOption,
             searchQuery = searchQuery
         )
+    }
+
+    LaunchedEffect(selectionMode, selectedTrackIds, showBatchAddToPlaylistDialog, activeDisplayedTracks) {
+        if (showBatchAddToPlaylistDialog && (!selectionMode || activeDisplayedTracks.none { it.id in selectedTrackIds })) {
+            showBatchAddToPlaylistDialog = false
+        }
     }
 
     val rootListState = rememberLazyListState()
@@ -689,6 +705,7 @@ internal fun LocalMusicTabContent(
                                         cardBg = cardBg,
                                         onResetFilter = {
                                             onSelectQualityFilter(LocalQualityFilter.ALL)
+                                            onSearchQueryChange("")
                                         },
                                         onPickMusicFolder = onPickMusicFolder
                                     )
@@ -697,7 +714,7 @@ internal fun LocalMusicTabContent(
                         } else {
                             itemsIndexed(
                                 items = pageDisplayedTracks,
-                                key = { _, track -> "local_track_${track.id}" },
+                                key = { idx, track -> "local_track_${track.id}_$idx" },
                                 contentType = { _, _ -> "local_track_row" }
                             ) { index, track ->
                                 val songModel = pageDisplayedSongs.getOrElse(index) { track.toSong() }
@@ -748,13 +765,19 @@ internal fun LocalMusicTabContent(
                                             LocalFilterEmptyCard(
                                                 hasAnyFilter = qualityFilter != LocalQualityFilter.ALL || searchQuery.isNotBlank(),
                                                 cardBg = cardBg,
-                                                onResetFilter = { onSelectQualityFilter(LocalQualityFilter.ALL) },
+                                                onResetFilter = {
+                                                    onSelectQualityFilter(LocalQualityFilter.ALL)
+                                                    onSearchQueryChange("")
+                                                },
                                                 onPickMusicFolder = onPickMusicFolder
                                             )
                                         }
                                     }
                                 } else {
-                                    items(items = displayedFolders, key = { "folder_card_${it.first.id}" }) { (folder, matchingTracks) ->
+                                    itemsIndexed(
+                                        items = displayedFolders,
+                                        key = { idx, item -> "folder_card_${item.first.id}_$idx" }
+                                    ) { _, (folder, matchingTracks) ->
                                         Box(modifier = itemAnimModifier) {
                                             LocalFolderGroupCard(
                                                 folder = folder,
@@ -795,13 +818,19 @@ internal fun LocalMusicTabContent(
                                             LocalFilterEmptyCard(
                                                 hasAnyFilter = qualityFilter != LocalQualityFilter.ALL || searchQuery.isNotBlank(),
                                                 cardBg = cardBg,
-                                                onResetFilter = { onSelectQualityFilter(LocalQualityFilter.ALL) },
+                                                onResetFilter = {
+                                                    onSelectQualityFilter(LocalQualityFilter.ALL)
+                                                    onSearchQueryChange("")
+                                                },
                                                 onPickMusicFolder = onPickMusicFolder
                                             )
                                         }
                                     }
                                 } else {
-                                    items(items = displayedArtists, key = { "artist_group_${it.normalizedKey}" }) { group ->
+                                    itemsIndexed(
+                                        items = displayedArtists,
+                                        key = { idx, group -> "artist_group_${group.normalizedKey}_$idx" }
+                                    ) { _, group ->
                                         Box(modifier = itemAnimModifier) {
                                             LocalArtistGroupCard(
                                                 group = group,
@@ -824,13 +853,19 @@ internal fun LocalMusicTabContent(
                                             LocalFilterEmptyCard(
                                                 hasAnyFilter = qualityFilter != LocalQualityFilter.ALL || searchQuery.isNotBlank(),
                                                 cardBg = cardBg,
-                                                onResetFilter = { onSelectQualityFilter(LocalQualityFilter.ALL) },
+                                                onResetFilter = {
+                                                    onSelectQualityFilter(LocalQualityFilter.ALL)
+                                                    onSearchQueryChange("")
+                                                },
                                                 onPickMusicFolder = onPickMusicFolder
                                             )
                                         }
                                     }
                                 } else {
-                                    items(items = displayedAlbums, key = { "album_group_${it.normalizedKey}" }) { group ->
+                                    itemsIndexed(
+                                        items = displayedAlbums,
+                                        key = { idx, group -> "album_group_${group.normalizedKey}_$idx" }
+                                    ) { _, group ->
                                         Box(modifier = itemAnimModifier) {
                                             LocalAlbumGroupCard(
                                                 group = group,
@@ -971,8 +1006,6 @@ internal fun LocalMusicTabContent(
                 },
                 onDismiss = { showBatchAddToPlaylistDialog = false }
             )
-        } else {
-            showBatchAddToPlaylistDialog = false
         }
     }
 

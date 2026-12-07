@@ -16,10 +16,10 @@ import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.data.repository.LocalPlaylistRepository
 import com.concept.music.data.vip.VipManager
+import com.concept.music.util.BoundedLruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 实时歌词元数据输出模式：
@@ -123,33 +123,38 @@ object CarAvrcpLyricFormatter {
         }
     }
 
+    private data class FirstVocalCacheSnapshot(
+        val lyricRef: LyricData,
+        val title: String,
+        val artist: String,
+        val firstVocalIndex: Int
+    )
+
     @Volatile
-    private var cachedFirstVocalLyricRef: LyricData? = null
-    @Volatile
-    private var cachedFirstVocalTitle: String = ""
-    @Volatile
-    private var cachedFirstVocalArtist: String = ""
-    @Volatile
-    private var cachedFirstVocalIndex: Int = -1
+    private var cachedFirstVocalSnapshot: FirstVocalCacheSnapshot? = null
 
     private fun resolveFirstVocalIndexCached(
         lyricData: LyricData,
         origTitle: String,
         origArtist: String
     ): Int {
-        if (cachedFirstVocalLyricRef === lyricData &&
-            cachedFirstVocalTitle == origTitle &&
-            cachedFirstVocalArtist == origArtist
+        val snap = cachedFirstVocalSnapshot
+        if (snap != null &&
+            snap.lyricRef === lyricData &&
+            snap.title == origTitle &&
+            snap.artist == origArtist
         ) {
-            return cachedFirstVocalIndex
+            return snap.firstVocalIndex
         }
         val idx = lyricData.lines.indexOfFirst {
             !isCreditMetadataLine(it, origTitle, origArtist) && !isInstrumentalPlaceholderLine(it.text)
         }
-        cachedFirstVocalLyricRef = lyricData
-        cachedFirstVocalTitle = origTitle
-        cachedFirstVocalArtist = origArtist
-        cachedFirstVocalIndex = idx
+        cachedFirstVocalSnapshot = FirstVocalCacheSnapshot(
+            lyricRef = lyricData,
+            title = origTitle,
+            artist = origArtist,
+            firstVocalIndex = idx
+        )
         return idx
     }
 
@@ -185,7 +190,7 @@ object CarAvrcpLyricFormatter {
 
         val lines = lyricData.lines
         val firstVocalIndex = resolveFirstVocalIndexCached(lyricData, origTitle, origArtist)
-        if (firstVocalIndex < 0) {
+        if (firstVocalIndex < 0 || firstVocalIndex >= lines.size) {
             return CarAvrcpMetadataSnapshot(
                 avrTitle = origTitle,
                 avrArtist = origArtist,
@@ -283,7 +288,7 @@ object CarAvrcpLyricFormatter {
 
         val lines = lyricData.lines
         val firstVocalIndex = resolveFirstVocalIndexCached(lyricData, origTitle, origArtist)
-        if (firstVocalIndex < 0) {
+        if (firstVocalIndex < 0 || firstVocalIndex >= lines.size) {
             return CarAvrcpMetadataSnapshot(
                 avrTitle = origTitle,
                 avrArtist = origArtist,
@@ -440,7 +445,7 @@ object CarMediaLibraryHelper {
     const val PREFIX_TRACK = "breeze_car_track|"
     const val PREFIX_VOICE_SEARCH = "breeze_voice_search:"
 
-    private val voiceSearchResultsByKey = ConcurrentHashMap<String, List<MediaItem>>()
+    private val voiceSearchResultsByKey = BoundedLruCache<String, List<MediaItem>>(maxEntries = 32)
 
     /**
      * 规范化解析车载语音助手（小迪 / 小爱 / 小艺 / Google Assistant）下发的点歌查询与结构化 Extras：
@@ -560,21 +565,26 @@ object CarMediaLibraryHelper {
         "com.samsung.android.carlink"             // Samsung Auto
     )
 
-    private val trackLookupById = ConcurrentHashMap<String, Song>()
-    private val queueLookupByParentId = ConcurrentHashMap<String, List<Song>>()
-    private val playlistMetaById = ConcurrentHashMap<String, Playlist>()
+    private val trackLookupById = BoundedLruCache<String, Song>(maxEntries = 1024)
+    private val queueLookupByParentId = BoundedLruCache<String, List<Song>>(maxEntries = 64)
+    private val playlistMetaById = BoundedLruCache<String, Playlist>(maxEntries = 128)
+
+    private val accountCacheLock = Any()
 
     @Volatile
     private var lastLoadedAccountUid: String? = null
 
     private fun clearLookupCachesIfAccountChanged(activeUid: String?) {
         val normalized = activeUid?.trim()?.takeIf { it.isNotEmpty() } ?: "guest"
-        if (lastLoadedAccountUid != null && lastLoadedAccountUid != normalized) {
-            trackLookupById.clear()
-            queueLookupByParentId.clear()
-            playlistMetaById.clear()
+        synchronized(accountCacheLock) {
+            if (lastLoadedAccountUid != null && lastLoadedAccountUid != normalized) {
+                trackLookupById.clear()
+                queueLookupByParentId.clear()
+                playlistMetaById.clear()
+                voiceSearchResultsByKey.clear()
+            }
+            lastLoadedAccountUid = normalized
         }
-        lastLoadedAccountUid = normalized
     }
 
     fun isKnownCarProjectionPackage(packageName: String): Boolean {
@@ -703,7 +713,7 @@ object CarMediaLibraryHelper {
             return if (rawMediaId.isNotBlank()) "" to rawMediaId else null
         }
         val payload = rawMediaId.removePrefix(PREFIX_TRACK)
-        val sep = payload.indexOf('|')
+        val sep = payload.lastIndexOf('|')
         if (sep < 0) return "" to payload
         val parentKey = payload.substring(0, sep)
         val songId = payload.substring(sep + 1)

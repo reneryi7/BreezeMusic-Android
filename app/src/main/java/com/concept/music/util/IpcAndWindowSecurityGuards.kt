@@ -4,16 +4,25 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.NoSuchAlgorithmException
+import java.security.NoSuchProviderException
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import java.util.WeakHashMap
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -31,14 +40,31 @@ internal object IpcAndWindowSecurityGuards {
     private const val KEY_INTERNAL_IPC_TOKEN_ENC = "internal_ipc_cap_token_enc_v2"
     internal const val IPC_KEYSTORE_ALIAS = "concept_music_ipc_token_aes256_v1"
     private const val IPC_TOKEN_ENC_PREFIX = "enc_v1:"
+    private val KEYSTORE_RETRY_BACKOFF_MS = longArrayOf(25L, 60L)
 
     private val secureRandom = SecureRandom()
+    private val keystoreLock = Any()
 
     @Volatile
     private var cachedIpcToken: String? = null
 
+    /**
+     * 仅在 `context == null`、`prefs == null` 或 AndroidKeyStore 瞬时不可用（且尚未加载磁盘持久化令牌）时使用的进程内临时回退令牌：
+     * 严禁写入 [cachedIpcToken]，避免污染后续传入真实 [Context] 时的磁盘令牌读取；
+     * 同时保证同一进程内无 Context 场景下的签发与校验语义自洽。
+     */
+    @Volatile
+    private var ephemeralFallbackToken: String? = null
+
     @Volatile
     private var cachedIpcSecretKey: SecretKey? = null
+
+    private sealed class DecryptIpcTokenResult {
+        data class Success(val token: String) : DecryptIpcTokenResult()
+        data object AbsentOrCorrupt : DecryptIpcTokenResult()
+        data object PermanentKeyInvalid : DecryptIpcTokenResult()
+        data object TransientFailure : DecryptIpcTokenResult()
+    }
 
     private data class WindowSecurityState(
         var activeCount: Int = 0,
@@ -49,36 +75,152 @@ internal object IpcAndWindowSecurityGuards {
     private val protectedViewPrevFilter = WeakHashMap<View, Boolean>()
     private val protectedViewCounts = WeakHashMap<View, Int>()
 
+    private fun generateRandomHexToken(): String {
+        val randomBytes = ByteArray(32)
+        secureRandom.nextBytes(randomBytes)
+        return randomBytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    internal fun isIpcKeystoreKeyPermanentlyInvalid(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is UserNotAuthenticatedException) {
+                return false
+            }
+            if (cur is KeyPermanentlyInvalidatedException ||
+                cur is UnrecoverableKeyException ||
+                cur is InvalidKeyException
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun isIpcCiphertextPermanentlyCorrupt(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is AEADBadTagException ||
+                cur is BadPaddingException ||
+                cur is IllegalBlockSizeException ||
+                cur is IllegalArgumentException
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun isAndroidKeyStoreUnavailable(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is NoSuchAlgorithmException || cur is NoSuchProviderException) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun sleepBackoffQuietly(delayMs: Long): Boolean {
+        return try {
+            Thread.sleep(delayMs)
+            true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    private fun generateIpcKeystoreKey(): SecretKey {
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(
+                    IPC_KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+            )
+            generateKey()
+        }
+    }
+
     private fun getOrCreateIpcKeystoreKey(forceRecreate: Boolean = false): SecretKey? {
         if (!forceRecreate && cachedIpcSecretKey != null) {
             return cachedIpcSecretKey
         }
-        return runCatching {
-            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        synchronized(keystoreLock) {
+            if (!forceRecreate && cachedIpcSecretKey != null) {
+                return cachedIpcSecretKey
+            }
             if (forceRecreate) {
-                runCatching { ks.deleteEntry(IPC_KEYSTORE_ALIAS) }
                 cachedIpcSecretKey = null
+                for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+                    try {
+                        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        runCatching { ks.deleteEntry(IPC_KEYSTORE_ALIAS) }
+                        val recreated = generateIpcKeystoreKey()
+                        cachedIpcSecretKey = recreated
+                        return recreated
+                    } catch (t: Throwable) {
+                        if (isAndroidKeyStoreUnavailable(t)) return null
+                    }
+                    if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size &&
+                        !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])
+                    ) {
+                        return null
+                    }
+                }
+                return null
             }
-            val existing = if (!forceRecreate) {
-                runCatching { ks.getKey(IPC_KEYSTORE_ALIAS, null) as? SecretKey }.getOrNull()
-            } else null
-            val resolved = existing ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-                init(
-                    KeyGenParameterSpec.Builder(
-                        IPC_KEYSTORE_ALIAS,
-                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                    )
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .setKeySize(256)
-                        .setRandomizedEncryptionRequired(true)
-                        .build()
-                )
-                generateKey()
+
+            for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+                try {
+                    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                    val existing = ks.getKey(IPC_KEYSTORE_ALIAS, null) as? SecretKey
+                    if (existing != null) {
+                        cachedIpcSecretKey = existing
+                        return existing
+                    }
+                    if (!ks.containsAlias(IPC_KEYSTORE_ALIAS)) {
+                        val generated = generateIpcKeystoreKey()
+                        cachedIpcSecretKey = generated
+                        return generated
+                    }
+                    // 别名已存在但 getKey 瞬时返回 null：严禁覆写销毁既有 KeyStore 密钥，短暂退避重试
+                } catch (t: Throwable) {
+                    if (isAndroidKeyStoreUnavailable(t)) return null
+                    if (isIpcKeystoreKeyPermanentlyInvalid(t)) {
+                        // 仅在确认为永久密钥失效（KeyPermanentlyInvalidatedException / UnrecoverableKeyException）时重建密钥
+                        return runCatching {
+                            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                            runCatching { ks.deleteEntry(IPC_KEYSTORE_ALIAS) }
+                            cachedIpcSecretKey = null
+                            generateIpcKeystoreKey().also { cachedIpcSecretKey = it }
+                        }.getOrNull()
+                    }
+                    // 瞬时 KeyStore/TEE/Binder 异常：保留原密钥并走退避重试
+                }
+                if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size &&
+                    !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])
+                ) {
+                    return null
+                }
             }
-            cachedIpcSecretKey = resolved
-            resolved
-        }.getOrNull()
+            return null
+        }
     }
 
     private fun encryptIpcTokenForPrefs(token: String): String? {
@@ -92,26 +234,74 @@ internal object IpcAndWindowSecurityGuards {
                 Base64.getEncoder().encodeToString(encrypted)
         }
         val key = getOrCreateIpcKeystoreKey(forceRecreate = false) ?: return null
-        return runCatching { encodeWithKey(key) }.getOrElse {
-            val rebuilt = getOrCreateIpcKeystoreKey(forceRecreate = true) ?: return null
-            runCatching { encodeWithKey(rebuilt) }.getOrNull()
+        try {
+            return encodeWithKey(key)
+        } catch (t: Throwable) {
+            if (isIpcKeystoreKeyPermanentlyInvalid(t)) {
+                val rebuilt = getOrCreateIpcKeystoreKey(forceRecreate = true) ?: return null
+                return runCatching { encodeWithKey(rebuilt) }.getOrNull()
+            }
+            // Fail-Safe：瞬时 AndroidKeyStore 故障绝不 forceRecreate 销毁原密钥，短暂退避重试后降级返回 null
+            for (delayMs in KEYSTORE_RETRY_BACKOFF_MS) {
+                if (!sleepBackoffQuietly(delayMs)) return null
+                val retryKey = getOrCreateIpcKeystoreKey(forceRecreate = false) ?: continue
+                try {
+                    return encodeWithKey(retryKey)
+                } catch (retryErr: Throwable) {
+                    if (isIpcKeystoreKeyPermanentlyInvalid(retryErr)) {
+                        val rebuilt = getOrCreateIpcKeystoreKey(forceRecreate = true) ?: return null
+                        return runCatching { encodeWithKey(rebuilt) }.getOrNull()
+                    }
+                }
+            }
+            return null
         }
     }
 
-    private fun decryptIpcTokenFromPrefs(stored: String?): String? {
+    private fun decryptIpcTokenFromPrefs(stored: String?): DecryptIpcTokenResult {
         val raw = stored?.trim().orEmpty()
-        if (!raw.startsWith(IPC_TOKEN_ENC_PREFIX)) return null
+        if (!raw.startsWith(IPC_TOKEN_ENC_PREFIX)) return DecryptIpcTokenResult.AbsentOrCorrupt
         val payload = raw.removePrefix(IPC_TOKEN_ENC_PREFIX)
         val parts = payload.split(":")
-        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return null
-        val key = getOrCreateIpcKeystoreKey(forceRecreate = false) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.getDecoder().decode(parts[0])))
-            cipher.updateAAD(KEY_INTERNAL_IPC_TOKEN.toByteArray(Charsets.UTF_8))
-            val plain = String(cipher.doFinal(Base64.getDecoder().decode(parts[1])), Charsets.UTF_8)
-            plain.takeIf { it.length >= 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
-        }.getOrNull()
+        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+            return DecryptIpcTokenResult.AbsentOrCorrupt
+        }
+        val ivBytes = runCatching { Base64.getDecoder().decode(parts[0]) }.getOrNull()
+            ?: return DecryptIpcTokenResult.AbsentOrCorrupt
+        val cipherBytes = runCatching { Base64.getDecoder().decode(parts[1]) }.getOrNull()
+            ?: return DecryptIpcTokenResult.AbsentOrCorrupt
+
+        for (attempt in 0..KEYSTORE_RETRY_BACKOFF_MS.size) {
+            val key = getOrCreateIpcKeystoreKey(forceRecreate = false)
+            if (key == null) {
+                return DecryptIpcTokenResult.TransientFailure
+            }
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, ivBytes))
+                cipher.updateAAD(KEY_INTERNAL_IPC_TOKEN.toByteArray(Charsets.UTF_8))
+                val plain = String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+                val valid = plain.takeIf { it.length >= 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
+                return if (valid != null) {
+                    DecryptIpcTokenResult.Success(valid)
+                } else {
+                    DecryptIpcTokenResult.AbsentOrCorrupt
+                }
+            } catch (t: Throwable) {
+                if (isIpcKeystoreKeyPermanentlyInvalid(t)) {
+                    return DecryptIpcTokenResult.PermanentKeyInvalid
+                }
+                if (isIpcCiphertextPermanentlyCorrupt(t)) {
+                    return DecryptIpcTokenResult.AbsentOrCorrupt
+                }
+                if (attempt < KEYSTORE_RETRY_BACKOFF_MS.size &&
+                    !sleepBackoffQuietly(KEYSTORE_RETRY_BACKOFF_MS[attempt])
+                ) {
+                    return DecryptIpcTokenResult.TransientFailure
+                }
+            }
+        }
+        return DecryptIpcTokenResult.TransientFailure
     }
 
     fun getOrCreateInternalIpcToken(context: Context?): String {
@@ -122,41 +312,50 @@ internal object IpcAndWindowSecurityGuards {
                 context?.applicationContext?.getSharedPreferences(IPC_PREFS_NAME, Context.MODE_PRIVATE)
                     ?: context?.getSharedPreferences(IPC_PREFS_NAME, Context.MODE_PRIVATE)
             }.getOrNull()
-
-            val encryptedStored = runCatching { prefs?.getString(KEY_INTERNAL_IPC_TOKEN_ENC, null) }.getOrNull()
-            val decryptedExisting = decryptIpcTokenFromPrefs(encryptedStored)
-            if (decryptedExisting != null) {
-                runCatching {
-                    if (prefs?.contains(KEY_INTERNAL_IPC_TOKEN) == true) {
-                        prefs.edit().remove(KEY_INTERNAL_IPC_TOKEN).apply()
-                    }
-                }
-                cachedIpcToken = decryptedExisting
-                return decryptedExisting
+            if (context == null || prefs == null) {
+                // 严禁在无有效 Context/SharedPreferences 时写入 cachedIpcToken，防止污染后续真实 Context 的磁盘令牌读取
+                return ephemeralFallbackToken ?: generateRandomHexToken().also { ephemeralFallbackToken = it }
             }
 
-            val legacyPlain = runCatching { prefs?.getString(KEY_INTERNAL_IPC_TOKEN, null) }
+            val encryptedStored = runCatching { prefs.getString(KEY_INTERNAL_IPC_TOKEN_ENC, null) }.getOrNull()
+            when (val decryptResult = decryptIpcTokenFromPrefs(encryptedStored)) {
+                is DecryptIpcTokenResult.Success -> {
+                    runCatching {
+                        if (prefs.contains(KEY_INTERNAL_IPC_TOKEN)) {
+                            prefs.edit().remove(KEY_INTERNAL_IPC_TOKEN).apply()
+                        }
+                    }
+                    cachedIpcToken = decryptResult.token
+                    ephemeralFallbackToken = null
+                    return decryptResult.token
+                }
+                DecryptIpcTokenResult.TransientFailure -> {
+                    // KeyStore 瞬时不可用：保留磁盘既有密文与 KeyStore 原密钥，严禁污染 cachedIpcToken
+                    return ephemeralFallbackToken ?: generateRandomHexToken().also { ephemeralFallbackToken = it }
+                }
+                DecryptIpcTokenResult.PermanentKeyInvalid -> {
+                    getOrCreateIpcKeystoreKey(forceRecreate = true)
+                }
+                DecryptIpcTokenResult.AbsentOrCorrupt -> Unit
+            }
+
+            val legacyPlain = runCatching { prefs.getString(KEY_INTERNAL_IPC_TOKEN, null) }
                 .getOrNull()
                 ?.takeIf { it.length >= 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
-            val resolvedToken = legacyPlain ?: run {
-                val randomBytes = ByteArray(32)
-                secureRandom.nextBytes(randomBytes)
-                randomBytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            }
+            val resolvedToken = legacyPlain ?: generateRandomHexToken()
 
             // Fail-Closed 加密持久化：仅在成功由 AndroidKeyStore 加密后才写入磁盘，严禁明文落盘
             val encryptedPayload = encryptIpcTokenForPrefs(resolvedToken)
             runCatching {
-                val editor = prefs?.edit()
-                if (editor != null) {
-                    if (encryptedPayload != null) {
-                        editor.putString(KEY_INTERNAL_IPC_TOKEN_ENC, encryptedPayload)
-                    }
-                    editor.remove(KEY_INTERNAL_IPC_TOKEN)
-                    editor.apply()
+                val editor = prefs.edit()
+                if (encryptedPayload != null) {
+                    editor.putString(KEY_INTERNAL_IPC_TOKEN_ENC, encryptedPayload)
                 }
+                editor.remove(KEY_INTERNAL_IPC_TOKEN)
+                editor.apply()
             }
             cachedIpcToken = resolvedToken
+            ephemeralFallbackToken = null
             return resolvedToken
         }
     }

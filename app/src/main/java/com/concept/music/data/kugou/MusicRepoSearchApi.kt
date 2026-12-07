@@ -9,8 +9,11 @@ import com.concept.music.data.model.SearchIntent
 import com.concept.music.data.model.SearchResult
 import com.concept.music.data.model.Song
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private val SEARCH_TOKEN_CLEAN_REGEX = Regex("""[\s《》〈〉「」『』【】()（）\[\]"'“”‘’·\-_:：,，.。!！?？/\\]+""")
 private val SEARCH_BRACKET_STRIP_REGEX = Regex("""[（(\[【][^）)\]】]*[）)\]】]""")
@@ -221,7 +224,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
     }
 
     var gatewayHadRawSongs = false
-    val gatewayResult = runCatching {
+    val gatewayResult = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/v2/search/song",
             session = session,
@@ -247,7 +250,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
         gatewayHadRawSongs = rawSongs.isNotEmpty()
-        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
         val songs = finalizeSearchSongs(enriched)
         val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
@@ -260,7 +263,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
                 normalizeSearchToken(s.title) == normKw || extractBaseSongTitle(s.title) == normKw
             }
             if (exactHits == 0) {
-                val fused = runCatching {
+                val fused = suspendRunCatching {
                     fuseLyricSearchIntoSongs(
                         keyword = keyword,
                         primarySongs = gatewayResult.songs,
@@ -274,7 +277,8 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         return gatewayResult
     }
 
-    val webResult = runCatching {
+    currentCoroutineContext().ensureActive()
+    val webResult = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/song_search_v2",
             host = "https://songsearch.kugou.com",
@@ -291,7 +295,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         ).requireSuccess()
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
-        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
         val songs = finalizeSearchSongs(enriched)
         val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
@@ -299,7 +303,8 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
 
     if (webResult != null && webResult.songs.isNotEmpty()) return webResult
 
-    return runCatching {
+    currentCoroutineContext().ensureActive()
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/search/song",
             host = "http://mobilecdnbj.kugou.com",
@@ -316,7 +321,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
         ).requireSuccess()
         val dataObj = response.data.obj("data") ?: response.data
         val rawSongs = parseSongs(response.data)
-        val enriched = runCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
+        val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawSongs) }.getOrDefault(rawSongs)
         val songs = finalizeSearchSongs(enriched)
         val total = if (rawSongs.isNotEmpty() && songs.isEmpty()) 0 else (dataObj.number("total") ?: songs.size)
         SearchResult(songs = songs, total = total, page = page, pageSize = pageSize)
@@ -327,7 +332,7 @@ internal suspend fun MusicApiRepository.searchSongsImpl(keyword: String, page: I
 
 internal suspend fun MusicApiRepository.searchHotImpl(): List<String> {
     // 对齐 MakcRe/KuGouMusicApi module/search_hot.js (/api/v3/search/hot_tab, x-router: msearch.kugou.com) + /v3/search/hot 双通道
-    val hotTabKeywords = runCatching {
+    val hotTabKeywords = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/search/hot_tab",
             query = mapOf(
@@ -344,7 +349,8 @@ internal suspend fun MusicApiRepository.searchHotImpl(): List<String> {
         lists.mapNotNull { it.text("keyword") ?: it.text("name") }.filter { it.isNotBlank() }
     }.getOrNull()
     if (!hotTabKeywords.isNullOrEmpty()) return hotTabKeywords.distinct()
-    val cdnHotKeywords = runCatching {
+    currentCoroutineContext().ensureActive()
+    val cdnHotKeywords = suspendRunCatching {
         val resp = transport.callAdvanced(
             path = "/api/v3/search/hot_tab",
             host = "http://msearchcdn.kugou.com",
@@ -357,12 +363,14 @@ internal suspend fun MusicApiRepository.searchHotImpl(): List<String> {
             .filter { it.isNotBlank() }
     }.getOrNull()
     if (!cdnHotKeywords.isNullOrEmpty()) return cdnHotKeywords.distinct()
-    val rankHotSongs = runCatching {
+    currentCoroutineContext().ensureActive()
+    val rankHotSongs = suspendRunCatching {
         rankSongs(6666, page = 1, pageSize = 20).ifEmpty { rankSongs(8888, page = 1, pageSize = 20) }
             .map { it.title.trim() }.filter { it.isNotBlank() && it != "未知歌曲" }.distinct()
     }.getOrNull()
     if (!rankHotSongs.isNullOrEmpty()) return rankHotSongs
 
+    currentCoroutineContext().ensureActive()
     return try {
         val response = transport.callAdvanced(
             path = "/v3/search/hot",
@@ -372,6 +380,8 @@ internal suspend fun MusicApiRepository.searchHotImpl(): List<String> {
         ).requireSuccess()
         response.data.objects("info").mapNotNull { it.text("keyword") ?: it.text("tagname") }
             .ifEmpty { defaultHotKeywords() }
+    } catch (c: CancellationException) {
+        throw c
     } catch (_: Exception) {
         defaultHotKeywords()
     }
@@ -380,7 +390,7 @@ internal suspend fun MusicApiRepository.searchHotImpl(): List<String> {
 internal suspend fun MusicApiRepository.searchSuggestImpl(keyword: String): List<String> {
     if (keyword.isBlank()) return emptyList()
     // 优先对齐 MakcRe/KuGouMusicApi module/search_suggest.js (/v2/getSearchTip, x-router: searchtip.kugou.com)
-    val v2Tips = runCatching {
+    val v2Tips = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/v2/getSearchTip",
             query = mapOf(
@@ -400,6 +410,7 @@ internal suspend fun MusicApiRepository.searchSuggestImpl(keyword: String): List
     }.getOrNull()
     if (!v2Tips.isNullOrEmpty()) return v2Tips
 
+    currentCoroutineContext().ensureActive()
     return try {
         val response = transport.callAdvanced(
             path = "/getSearchTip",
@@ -410,6 +421,8 @@ internal suspend fun MusicApiRepository.searchSuggestImpl(keyword: String): List
         ).requireSuccess()
         val candidates = response.data.objects("data").flatMap { it.objects("RecordDatas") }
         candidates.mapNotNull { it.text("HintInfo") }.filter { it.isNotBlank() }.distinct()
+    } catch (c: CancellationException) {
+        throw c
     } catch (_: Exception) {
         emptyList()
     }
@@ -574,14 +587,16 @@ internal fun MusicApiRepository.extractBaseSongTitleImpl(rawTitle: String): Stri
 internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): ComplexSearchResult = coroutineScope {
     if (keyword.isBlank()) return@coroutineScope ComplexSearchResult()
 
-    val songsDeferred = async { runCatching { searchSongs(keyword, page = 1, pageSize = 35) }.getOrNull() }
-    val albumsDeferred = async { runCatching { searchAlbums(keyword, page = 1, pageSize = 15) }.getOrNull() }
-    val playlistsDeferred = async { runCatching { searchPlaylists(keyword, page = 1, pageSize = 15) }.getOrNull() }
-    val artistsDeferred = async { runCatching { searchArtists(keyword, page = 1, pageSize = 12, allowSongFallback = false) }.getOrNull() }
+    val songsDeferred = async { suspendRunCatching { searchSongs(keyword, page = 1, pageSize = 35) }.getOrNull() }
+    val albumsDeferred = async { suspendRunCatching { searchAlbums(keyword, page = 1, pageSize = 15) }.getOrNull() }
+    val playlistsDeferred = async { suspendRunCatching { searchPlaylists(keyword, page = 1, pageSize = 15) }.getOrNull() }
+    val artistsDeferred = async { suspendRunCatching { searchArtists(keyword, page = 1, pageSize = 12, allowSongFallback = false) }.getOrNull() }
 
     val rawSongs = (songsDeferred.await()?.songs ?: emptyList()).filter { it.hasCopyright }
     val rawAlbums = albumsDeferred.await() ?: emptyList()
-    val rawPlaylists = playlistsDeferred.await() ?: emptyList()
+    val rawPlaylists = (playlistsDeferred.await() ?: emptyList())
+        .filter { it.id.isNotBlank() }
+        .distinctBy { it.id.trim() }
     val rawArtists = artistsDeferred.await() ?: emptyList()
 
     val cleanKw = keyword.trim()
@@ -794,7 +809,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
         val exactTitleHits = rankedSongs.take(8).count { s ->
             normalizeSearchToken(s.title) == normKw || extractBaseSongTitle(s.title) == normKw
         }
-        runCatching {
+        suspendRunCatching {
             fuseLyricSearchIntoSongs(
                 keyword = cleanKw,
                 primarySongs = rankedSongs,
@@ -813,7 +828,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
             if (verifiedDirectArtists.isNotEmpty()) {
                 val first = verifiedDirectArtists[0]
                 val enrichedFirst = if (first.id.isNotBlank() && (first.avatarUrl.isBlank() || (first.songCount == 0 && first.albumCount == 0))) {
-                    runCatching { artistDetail(first.id) }.getOrNull()?.let { detailed ->
+                    suspendRunCatching { artistDetail(first.id) }.getOrNull()?.let { detailed ->
                         first.copy(
                             name = detailed.name.ifBlank { first.name },
                             avatarUrl = detailed.avatarUrl.ifBlank { first.avatarUrl },
@@ -847,7 +862,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
                 } else null
                 if (baseOrig != null && baseOrig.id.isNotBlank() && baseOrig.id != "0") {
                     primaryArtistItem = if (baseOrig.songCount == 0 && baseOrig.albumCount == 0) {
-                        runCatching { artistDetail(baseOrig.id) }.getOrNull()?.let { detailed ->
+                        suspendRunCatching { artistDetail(baseOrig.id) }.getOrNull()?.let { detailed ->
                             baseOrig.copy(
                                 name = detailed.name.ifBlank { baseOrig.name },
                                 avatarUrl = detailed.avatarUrl.ifBlank { baseOrig.avatarUrl },
@@ -920,7 +935,7 @@ internal suspend fun MusicApiRepository.searchComplexImpl(keyword: String): Comp
         }.take(6)
         SearchIntent.PLAYLIST -> sortedPlaylists
         SearchIntent.ARTIST -> sortedPlaylists
-    }
+    }.filter { it.id.isNotBlank() }.distinctBy { it.id.trim() }
 
     ComplexSearchResult(
         songs = finalRankedSongs,
@@ -936,7 +951,7 @@ internal suspend fun MusicApiRepository.searchAlbumsImpl(keyword: String, page: 
     if (keyword.isBlank()) return emptyList()
     val session = accounts.context()?.session
 
-    val fromGateway = runCatching {
+    val fromGateway = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/v1/search/album",
             session = session,
@@ -959,7 +974,8 @@ internal suspend fun MusicApiRepository.searchAlbumsImpl(keyword: String, page: 
     }.getOrNull()
     if (!fromGateway.isNullOrEmpty()) return fromGateway
 
-    return runCatching {
+    currentCoroutineContext().ensureActive()
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/search/album",
             host = "http://mobilecdnbj.kugou.com",
@@ -1020,7 +1036,7 @@ internal suspend fun MusicApiRepository.searchPlaylistsImpl(keyword: String, pag
     if (keyword.isBlank()) return emptyList()
     val session = accounts.context()?.session
 
-    val fromGateway = runCatching {
+    val fromGateway = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/v1/search/special",
             session = session,
@@ -1042,7 +1058,8 @@ internal suspend fun MusicApiRepository.searchPlaylistsImpl(keyword: String, pag
     }.getOrNull()
     if (!fromGateway.isNullOrEmpty()) return fromGateway
 
-    return runCatching {
+    currentCoroutineContext().ensureActive()
+    return suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/api/v3/search/special",
             host = "http://mobilecdnbj.kugou.com",
@@ -1064,11 +1081,12 @@ internal fun MusicApiRepository.parsePlaylistItems(root: JsonObject): List<Playl
     val dataObj = root.obj("data") ?: root
     val array = listOf("lists", "info", "data", "special").asSequence()
         .mapNotNull { dataObj.arr(it) ?: root.arr(it) }.firstOrNull() ?: return emptyList()
+    val seenIds = HashSet<String>()
     return array.filter { it.isJsonObject }.map { it.asJsonObject }.mapNotNull { o ->
         val gid = (o.text("global_collection_id") ?: o.text("gid") ?: "").trim()
         val specialId = (o.text("specialid")?.takeIf { it != "0" } ?: o.text("id")?.takeIf { it != "0" } ?: "").trim()
         val id = gid.ifBlank { specialId }
-        if (id.isBlank()) return@mapNotNull null
+        if (id.isBlank() || !seenIds.add(id)) return@mapNotNull null
         val parsedGid = Playlist.parseCollectionGid(gid)
         val createUserId = (o.text("suid")?.takeIf { it != "0" }
             ?: o.text("userid")?.takeIf { it != "0" }
@@ -1130,7 +1148,7 @@ internal suspend fun MusicApiRepository.searchArtistsImpl(
     val session = accounts.context()?.session
 
     val gatewayDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/v1/search/author",
                 session = session,
@@ -1153,7 +1171,7 @@ internal suspend fun MusicApiRepository.searchArtistsImpl(
     }
 
     val cdnDef = async {
-        runCatching {
+        suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/api/v3/search/singer",
                 host = "http://mobilecdnbj.kugou.com",
@@ -1205,7 +1223,7 @@ internal suspend fun MusicApiRepository.searchArtistsImpl(
     } else if (!allowSongFallback) {
         return@coroutineScope emptyList()
     } else {
-        runCatching {
+        suspendRunCatching {
             val songs = searchSongs(keyword, page = 1, pageSize = 20).songs
             val artists = mutableListOf<ArtistItem>()
             val seen = mutableSetOf<String>()
@@ -1235,7 +1253,7 @@ internal suspend fun MusicApiRepository.searchArtistsImpl(
             if (idx < 12 && item.id.isNotBlank() && item.id != "0" &&
                 (item.avatarUrl.isBlank() || (item.songCount == 0 && item.albumCount == 0))
             ) {
-                val detailed = runCatching { artistDetail(item.id) }.getOrNull()
+                val detailed = suspendRunCatching { artistDetail(item.id) }.getOrNull()
                 val mergedItem = if (detailed != null) {
                     item.copy(
                         name = item.name.ifBlank { detailed.name },
@@ -1246,7 +1264,7 @@ internal suspend fun MusicApiRepository.searchArtistsImpl(
                     )
                 } else item
                 if (mergedItem.avatarUrl.isBlank()) {
-                    val fallbackCover = runCatching {
+                    val fallbackCover = suspendRunCatching {
                         artistSongs(item.id, page = 1, pageSize = 3).firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
                             ?: artistAlbums(item.id, page = 1, pageSize = 3).firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl
                     }.getOrNull().orEmpty()

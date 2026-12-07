@@ -57,6 +57,7 @@ internal fun CarCompactSplitCardStage(
     cabinMode: CarCabinAcousticMode,
     accentPrimary: Color,
     accentSecondary: Color,
+    isRenderActive: Boolean = true,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -68,202 +69,244 @@ internal fun CarCompactSplitCardStage(
 ) {
     val curLine = playerState.currentLyric.lines.getOrNull(playerState.currentLyricIndex)?.text.orEmpty()
     val nextLine = playerState.currentLyric.lines.getOrNull(playerState.currentLyricIndex + 1)?.text.orEmpty()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val carReducedMotion = LocalReducedMotionEnabled.current
+    val effectiveMarqueeActive = isRenderActive && isScreenVisible && !carReducedMotion
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = layoutSpec.horizontalPadding, vertical = layoutSpec.verticalPadding),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // 顶部单行微章
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        val availW = maxWidth
+        val availH = maxHeight
+        val isShortHeight = availH < 520.dp
+        val isNarrowWidth = availW < 320.dp
+        val vPad = if (isShortHeight) 10.dp else layoutSpec.verticalPadding
+        val hPad = if (isNarrowWidth) 12.dp else layoutSpec.horizontalPadding
+        val coverSide = minOf(availW * 0.48f, availH * 0.28f, 168.dp).coerceIn(84.dp, 168.dp)
+
+        val basePlay = if (isShortHeight) minOf(layoutSpec.primaryPlayButtonDp, 58.dp) else layoutSpec.primaryPlayButtonDp
+        val baseSec = if (isShortHeight) minOf(layoutSpec.secondaryControlButtonDp, 46.dp) else layoutSpec.secondaryControlButtonDp
+        val baseFav = if (isShortHeight) 42.dp else 48.dp
+        val rawDockW = basePlay + 8.dp + baseSec * 2 + baseFav + 24.dp
+        val innerW = (availW - hPad * 2).coerceAtLeast(180.dp)
+        val dockScale = if (rawDockW > innerW) (innerW / rawDockW).coerceIn(0.70f, 1f) else 1f
+        val playBtnDp = (basePlay * dockScale).coerceAtLeast(48.dp)
+        val secBtnDp = (baseSec * dockScale).coerceAtLeast(40.dp)
+        val favBtnDp = (baseFav * dockScale).coerceAtLeast(36.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = availH)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = hPad, vertical = vPad),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = if (isShortHeight) Arrangement.spacedBy(10.dp) else Arrangement.SpaceBetween
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color.White.copy(alpha = 0.12f),
-                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp), onClick = onOpenCabinAcoustic)
+            // 顶部单行微章
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp), onClick = onOpenCabinAcoustic)
+                ) {
+                    Text(
+                        text = cabinMode.shortBadge,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ConceptCyanAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CarBlindControlButton(
+                        icon = Icons.Rounded.DarkMode,
+                        contentDesc = "护眼",
+                        sizeDp = 36.dp,
+                        iconSizeDp = 18.dp,
+                        tint = Color.White,
+                        bgColor = Color.White.copy(alpha = 0.12f),
+                        onClick = onToggleNightEyeCare
+                    )
+                    CarBlindControlButton(
+                        icon = Icons.Rounded.Settings,
+                        contentDesc = "设置",
+                        sizeDp = 36.dp,
+                        iconSizeDp = 18.dp,
+                        tint = Color.White,
+                        bgColor = Color.White.copy(alpha = 0.12f),
+                        onClick = onOpenSettings
+                    )
+                }
+            }
+
+            // 大封面（按分屏与矮屏高度自适应缩放）
+            Box(
+                modifier = Modifier
+                    .size(coverSide)
+                    .clip(RoundedCornerShape(if (coverSide < 120.dp) 18.dp else 26.dp))
+                    .background(Color(0xFF121A2A))
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.18f),
+                        RoundedCornerShape(if (coverSide < 120.dp) 18.dp else 26.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (song.coverUrl.isNotBlank()) {
+                    val carCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                        rawUrl = song.coverUrl,
+                        sizePx = renderCaps.coverDecodeSizePx,
+                        targetCdnSize = if (renderCaps.coverDecodeSizePx <= 280) "240" else "480"
+                    )
+                    AsyncImage(
+                        model = carCoverModel,
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = accentSecondary,
+                        modifier = Modifier.size((coverSide * 0.40f).coerceIn(36.dp, 64.dp))
+                    )
+                }
+            }
+
+            // 歌名 + 歌手 + 两行流光歌词
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = cabinMode.shortBadge,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ConceptCyanAccent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CarBlindControlButton(
-                    icon = Icons.Rounded.DarkMode,
-                    contentDesc = "护眼",
-                    sizeDp = 36.dp,
-                    iconSizeDp = 18.dp,
-                    tint = Color.White,
-                    bgColor = Color.White.copy(alpha = 0.12f),
-                    onClick = onToggleNightEyeCare
-                )
-                CarBlindControlButton(
-                    icon = Icons.Rounded.Settings,
-                    contentDesc = "设置",
-                    sizeDp = 36.dp,
-                    iconSizeDp = 18.dp,
-                    tint = Color.White,
-                    bgColor = Color.White.copy(alpha = 0.12f),
-                    onClick = onOpenSettings
-                )
-            }
-        }
-
-        // 大封面
-        Box(
-            modifier = Modifier
-                .size(168.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xFF121A2A))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(26.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (song.coverUrl.isNotBlank()) {
-                val carCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
-                    rawUrl = song.coverUrl,
-                    sizePx = renderCaps.coverDecodeSizePx,
-                    targetCdnSize = if (renderCaps.coverDecodeSizePx <= 280) "240" else "480"
-                )
-                AsyncImage(
-                    model = carCoverModel,
-                    contentDescription = song.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = accentSecondary, modifier = Modifier.size(64.dp))
-            }
-        }
-
-        // 歌名 + 歌手 + 两行流光歌词
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = song.title.ifBlank { "未知歌曲" },
-                fontSize = 21.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-                maxLines = 1,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-            )
-            Text(
-                text = song.artist.ifBlank { "未知歌手" },
-                fontSize = 13.5.sp,
-                color = Color.White.copy(alpha = 0.68f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            AnimatedContent(
-                targetState = curLine,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "splitLyric"
-            ) { activeText ->
-                Text(
-                    text = activeText.ifBlank { "♪ 微风音乐车机 ♪" },
-                    fontSize = layoutSpec.lyricActiveFontSp.sp,
+                    text = song.title.ifBlank { "未知歌曲" },
+                    fontSize = if (isShortHeight) 18.sp else 21.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = accentSecondary.readableOnDarkSurface(0.60f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.basicMarquee(
+                        iterations = if (effectiveMarqueeActive) Int.MAX_VALUE else 0
+                    )
                 )
-            }
-            if (nextLine.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = nextLine,
-                    fontSize = layoutSpec.lyricInactiveFontSp.sp,
-                    color = Color.White.copy(alpha = 0.45f),
-                    textAlign = TextAlign.Center,
+                    text = song.artist.ifBlank { "未知歌手" },
+                    fontSize = if (isShortHeight) 12.5.sp else 13.5.sp,
+                    color = Color.White.copy(alpha = 0.68f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(if (isShortHeight) 6.dp else 12.dp))
+                AnimatedContent(
+                    targetState = curLine,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                    label = "splitLyric"
+                ) { activeText ->
+                    Text(
+                        text = activeText.ifBlank { "♪ 微风音乐车机 ♪" },
+                        fontSize = (if (isShortHeight) layoutSpec.lyricActiveFontSp * 0.88f else layoutSpec.lyricActiveFontSp).sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentSecondary.readableOnDarkSurface(0.60f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (nextLine.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = nextLine,
+                        fontSize = layoutSpec.lyricInactiveFontSp.sp,
+                        color = Color.White.copy(alpha = 0.45f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-        }
 
-        // 三大盲操键 + 红心
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CarBlindControlButton(
-                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDesc = "喜欢",
-                sizeDp = 48.dp,
-                iconSizeDp = 24.dp,
-                tint = if (isFavorite) ConceptCoralAccent else Color.White.copy(alpha = 0.85f),
-                bgColor = Color.White.copy(alpha = 0.10f),
-                onClick = onToggleFavorite
-            )
-            CarBlindControlButton(
-                icon = Icons.Rounded.SkipPrevious,
-                contentDesc = "上一首",
-                sizeDp = layoutSpec.secondaryControlButtonDp,
-                iconSizeDp = 30.dp,
-                tint = Color.White,
-                bgColor = Color.White.copy(alpha = 0.12f),
-                onClick = onPrevious
-            )
-            CarPlayButtonWithBufferingHalo(
-                sizeDp = layoutSpec.primaryPlayButtonDp,
-                isPlaying = playerState.isPlaying,
-                isBuffering = playerState.loading && playerState.isPlaying,
-                accentPrimary = accentPrimary,
-                accentSecondary = accentSecondary,
-                iconSizeDp = 36.dp,
-                onClick = onTogglePlay
-            )
-            CarBlindControlButton(
-                icon = Icons.Rounded.SkipNext,
-                contentDesc = "下一首",
-                sizeDp = layoutSpec.secondaryControlButtonDp,
-                iconSizeDp = 30.dp,
-                tint = Color.White,
-                bgColor = Color.White.copy(alpha = 0.12f),
-                onClick = onNext
-            )
-        }
+            // 三大盲操键 + 红心
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CarBlindControlButton(
+                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDesc = "喜欢",
+                    sizeDp = favBtnDp,
+                    iconSizeDp = (24.dp * dockScale).coerceAtLeast(18.dp),
+                    tint = if (isFavorite) ConceptCoralAccent else Color.White.copy(alpha = 0.85f),
+                    bgColor = Color.White.copy(alpha = 0.10f),
+                    onClick = onToggleFavorite
+                )
+                CarBlindControlButton(
+                    icon = Icons.Rounded.SkipPrevious,
+                    contentDesc = "上一首",
+                    sizeDp = secBtnDp,
+                    iconSizeDp = (30.dp * dockScale).coerceAtLeast(22.dp),
+                    tint = Color.White,
+                    bgColor = Color.White.copy(alpha = 0.12f),
+                    onClick = onPrevious
+                )
+                CarPlayButtonWithBufferingHalo(
+                    sizeDp = playBtnDp,
+                    isPlaying = playerState.isPlaying,
+                    isBuffering = playerState.loading && playerState.isPlaying,
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    iconSizeDp = (36.dp * dockScale).coerceAtLeast(24.dp),
+                    onClick = onTogglePlay
+                )
+                CarBlindControlButton(
+                    icon = Icons.Rounded.SkipNext,
+                    contentDesc = "下一首",
+                    sizeDp = secBtnDp,
+                    iconSizeDp = (30.dp * dockScale).coerceAtLeast(22.dp),
+                    tint = Color.White,
+                    bgColor = Color.White.copy(alpha = 0.12f),
+                    onClick = onNext
+                )
+            }
 
-        // 底部紧凑水源与队列入口条
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CarChoicePill(
-                label = "水源",
-                selected = false,
-                accent = accentSecondary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOpenDrawer(CarDrawerType.PERSONAL_FM) }
-            )
-            CarChoicePill(
-                label = "歌单",
-                selected = false,
-                accent = accentSecondary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOpenDrawer(CarDrawerType.MY_LIBRARY) }
-            )
-            CarChoicePill(
-                label = "队列",
-                selected = false,
-                accent = accentSecondary,
-                modifier = Modifier.weight(1f),
-                onClick = { onOpenDrawer(CarDrawerType.PLAY_QUEUE) }
-            )
+            // 底部紧凑水源与队列入口条
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CarChoicePill(
+                    label = "水源",
+                    selected = false,
+                    accent = accentSecondary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenDrawer(CarDrawerType.PERSONAL_FM) }
+                )
+                CarChoicePill(
+                    label = "歌单",
+                    selected = false,
+                    accent = accentSecondary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenDrawer(CarDrawerType.MY_LIBRARY) }
+                )
+                CarChoicePill(
+                    label = "队列",
+                    selected = false,
+                    accent = accentSecondary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenDrawer(CarDrawerType.PLAY_QUEUE) }
+                )
+            }
         }
     }
 }
@@ -312,9 +355,12 @@ internal fun CarNightEyeCareStage(
         }
 
         Column(
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(top = 52.dp)
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = song?.title?.ifBlank { "微风音乐车机" } ?: "微风音乐车机",

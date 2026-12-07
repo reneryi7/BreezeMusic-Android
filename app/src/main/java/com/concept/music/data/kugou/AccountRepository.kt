@@ -8,11 +8,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Clock
-import java.util.concurrent.atomic.AtomicLong
 
 class AccountRepository(private val store: SessionStore, private val auth: AuthRepository,
     private val transport: KugouTransport, private val clock: Clock = Clock.systemUTC()) {
-    private val generation = AtomicLong(0L)
+    private data class AccountSnapshot(
+        val currentId: String? = null,
+        val session: KugouSession? = null,
+        val generation: Long = 0L
+    )
+
+    private val snapshotLock = Any()
+    @Volatile
+    private var activeSnapshot = AccountSnapshot()
     private val refreshMutex = Mutex()
     // 记录最近一次成功获取/刷新会话的时间戳（按 userId 隔离），防止并发微服务的 20010 在短时间内连环轰炸 /v5/login_by_token
     private val lastVerifiedSessionByUser = mutableMapOf<String, Pair<String, Long>>()
@@ -20,13 +27,41 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
     val state = mutable.asStateFlow()
     init { select(store.activeId()) }
     fun device(): DeviceIdentity = store.device()
-    fun context(): AccountContext? = state.value.currentId?.let { id -> store.session(id)?.let { AccountContext(it, generation.get()) } }
-    fun isCurrent(context: AccountContext): Boolean = state.value.currentId == context.session.userId && generation.get() == context.generation
+    fun context(): AccountContext? {
+        val snap = activeSnapshot
+        val id = snap.currentId ?: return null
+        val cached = snap.session
+        if (cached != null && cached.userId == id) {
+            return AccountContext(cached, snap.generation)
+        }
+        val loaded = store.session(id) ?: return null
+        synchronized(snapshotLock) {
+            val cur = activeSnapshot
+            if (cur.generation != snap.generation || cur.currentId != id) {
+                val latestId = cur.currentId ?: return null
+                val latestSession = cur.session?.takeIf { it.userId == latestId } ?: return null
+                return AccountContext(latestSession, cur.generation)
+            }
+            activeSnapshot = cur.copy(session = loaded)
+            return AccountContext(loaded, cur.generation)
+        }
+    }
+    fun isCurrent(context: AccountContext): Boolean {
+        val snap = activeSnapshot
+        return snap.currentId == context.session.userId && snap.generation == context.generation
+    }
     fun ensureCurrent(context: AccountContext) { if (!isCurrent(context)) throw CancellationException("账号已切换") }
     fun select(id: String?) {
-        generation.incrementAndGet()
+        synchronized(snapshotLock) {
+            selectLocked(id)
+        }
+    }
+    private fun selectLocked(id: String?) {
+        val nextGen = activeSnapshot.generation + 1L
         store.setActive(id)
-        val saved = store.accounts().find { it.userId == id }
+        val accountsList = store.accounts()
+        val saved = accountsList.find { it.userId == id }
+        val loadedSession = id?.let { store.session(it) }
         // 冷启动/切换账号检测到本地加密会话存在且未标记失效时，直接信任本地 token 进入 READY，
         // 绝不再进入 RESTORING 无条件触发 /v5/login_by_token(plat=1) 顶掉官方 App。
         val nextAuth = when {
@@ -34,46 +69,60 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
             !store.hasSessionRecord(id) || saved?.needsLogin == true -> AuthState.NEEDS_LOGIN
             else -> AuthState.READY
         }
+        activeSnapshot = AccountSnapshot(
+            currentId = id,
+            session = loadedSession,
+            generation = nextGen
+        )
         mutable.value = AccountState(
-            accounts = store.accounts(),
+            accounts = accountsList,
             currentId = id,
             profile = saved?.let { AccountProfile(it.userId, it.nickname, it.avatarUrl) },
             auth = nextAuth
         )
     }
     fun accept(result: LoginResult.Success) {
-        store.saveSession(result.session)
-        val list = store.accounts()
-        val old = list.find { it.userId == result.session.userId }
-        val saved = (old ?: SavedAccount(result.session.userId)).copy(nickname = result.profile.nickname,
-            avatarUrl = result.profile.avatarUrl, needsLogin = false)
-        store.saveAccounts(list.filterNot { it.userId == saved.userId } + saved)
-        generation.incrementAndGet()
-        store.setActive(saved.userId)
-        synchronized(lastVerifiedSessionByUser) {
-            lastVerifiedSessionByUser[saved.userId] = result.session.token to clock.millis()
+        synchronized(snapshotLock) {
+            store.saveSession(result.session)
+            val list = store.accounts()
+            val old = list.find { it.userId == result.session.userId }
+            val saved = (old ?: SavedAccount(result.session.userId)).copy(nickname = result.profile.nickname,
+                avatarUrl = result.profile.avatarUrl, needsLogin = false)
+            store.saveAccounts(list.filterNot { it.userId == saved.userId } + saved)
+            val nextGen = activeSnapshot.generation + 1L
+            store.setActive(saved.userId)
+            activeSnapshot = AccountSnapshot(
+                currentId = saved.userId,
+                session = result.session,
+                generation = nextGen
+            )
+            synchronized(lastVerifiedSessionByUser) {
+                lastVerifiedSessionByUser[saved.userId] = result.session.token to clock.millis()
+            }
+            // 新登录已直接拿到酷狗登录网关颁发的最新有效会话，直接进入 READY 状态，
+            // 避免刚登录 50ms 内立刻被 restore() 再次冗余调用 /v5/login_by_token
+            mutable.value = AccountState(
+                accounts = store.accounts(),
+                currentId = saved.userId,
+                profile = AccountProfile(saved.userId, saved.nickname, saved.avatarUrl),
+                auth = AuthState.READY,
+                profileFresh = false,
+                message = null
+            )
         }
-        // 新登录已直接拿到酷狗登录网关颁发的最新有效会话，直接进入 READY 状态，
-        // 避免刚登录 50ms 内立刻被 restore() 再次冗余调用 /v5/login_by_token
-        mutable.value = AccountState(
-            accounts = store.accounts(),
-            currentId = saved.userId,
-            profile = AccountProfile(saved.userId, saved.nickname, saved.avatarUrl),
-            auth = AuthState.READY,
-            profileFresh = false,
-            message = null
-        )
     }
     fun remove(id: String) {
-        synchronized(lastVerifiedSessionByUser) { lastVerifiedSessionByUser.remove(id) }
-        store.removeSession(id)
-        store.saveAccounts(store.accounts().filterNot { it.userId == id })
-        if (id == state.value.currentId) select(null) else mutable.update { it.copy(accounts = store.accounts()) }
+        synchronized(snapshotLock) {
+            synchronized(lastVerifiedSessionByUser) { lastVerifiedSessionByUser.remove(id) }
+            store.removeSession(id)
+            store.saveAccounts(store.accounts().filterNot { it.userId == id })
+            if (id == activeSnapshot.currentId) selectLocked(null) else mutable.update { it.copy(accounts = store.accounts()) }
+        }
     }
     fun setAuto(enabled: Boolean) { updateCurrent { it.copy(autoClaim = enabled) } }
     fun completed(context: AccountContext, day: String) { ensureCurrent(context); updateCurrent { it.copy(completedDay = day) } }
     private fun updateCurrent(transform: (SavedAccount) -> SavedAccount) {
-        val curId = state.value.currentId ?: return
+        val curId = activeSnapshot.currentId ?: return
         val existing = store.accounts()
         if (existing.none { it.userId == curId }) return
         store.saveAccounts(existing.map { if (it.userId == curId) transform(it) else it })
@@ -84,48 +133,60 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
      * 仅当密文缺失/损坏无法读出有效 token 时才将状态转为 NEEDS_LOGIN；真正续签由业务请求触发 20010/20018 时按需单飞执行。
      */
     suspend fun restore() {
-        val currentId = state.value.currentId ?: return
+        val snap = activeSnapshot
+        val currentId = snap.currentId ?: return
         if (state.value.auth == AuthState.NEEDS_LOGIN) return
-        val expectedGen = generation.get()
         val session = store.session(currentId)
         if (session == null || session.token.isBlank()) {
-            val staleCtx = AccountContext(KugouSession(currentId, ""), expectedGen)
+            val staleCtx = AccountContext(KugouSession(currentId, ""), snap.generation)
             if (isCurrent(staleCtx)) {
                 invalidate(staleCtx)
             }
             return
         }
-        val context = AccountContext(session, expectedGen)
+        synchronized(snapshotLock) {
+            val cur = activeSnapshot
+            if (cur.generation == snap.generation && cur.currentId == currentId) {
+                activeSnapshot = cur.copy(session = session)
+            }
+        }
+        val context = AccountContext(session, snap.generation)
         ensureCurrent(context)
         mutable.update { it.copy(auth = AuthState.READY, message = null) }
     }
 
     /**
      * 按需单飞静默续签：
-     * - 仅在业务请求真实触发 20010/20018 ([onInvalidSession] = true) 时向 /v5/login_by_token 发起单飞续签；
-     * - 非失效场景下的旁路探测（例如 VIP 激活后发现 vipToken 为空）直接复用当前有效 token，避免把扫码会话刷成移动端引发互踢；
-     * - 账号已进入 NEEDS_LOGIN 或 15 秒内已校验过同一 token 时直接短路，彻底杜绝并发重试风暴与续签死循环。
+     * - 仅在业务请求真实触发 20010/20018 ([onInvalidSession] = true) 或显式强制续签 ([forceRefresh] = true，如 VIP 激活后拉取新 vipToken) 时向 /v5/login_by_token 发起单飞续签；
+     * - 非失效且非强制场景下的旁路探测直接复用当前有效 token，避免把扫码会话刷成移动端引发互踢；
+     * - 账号已进入 NEEDS_LOGIN 时立即拒绝；非强制场景在 15 秒内已校验过同一 token 时直接短路，彻底杜绝并发重试风暴与续签死循环。
      */
     suspend fun refreshSession(
         context: AccountContext,
-        onInvalidSession: Boolean = false
+        onInvalidSession: Boolean = false,
+        forceRefresh: Boolean = false
     ): KugouSession = refreshMutex.withLock {
         ensureCurrent(context)
         if (state.value.auth == AuthState.NEEDS_LOGIN || state.value.current?.needsLogin == true) {
             throw ApiFailure(20010, "登录已失效，请重新登录")
         }
-        val latest = store.session(context.session.userId) ?: throw ApiFailure(20010, "请重新登录")
-        if (latest.token != context.session.token) return@withLock latest
-        if (!onInvalidSession && latest.token.isNotBlank() && state.value.auth == AuthState.READY) {
+        val snapBefore = activeSnapshot
+        val latest = snapBefore.session?.takeIf { it.userId == context.session.userId && snapBefore.generation == context.generation }
+            ?: store.session(context.session.userId)
+            ?: throw ApiFailure(20010, "请重新登录")
+        if (!forceRefresh && latest.token != context.session.token) return@withLock latest
+        if (!forceRefresh && !onInvalidSession && latest.token.isNotBlank() && state.value.auth == AuthState.READY) {
             return@withLock latest
         }
-        val nowMs = clock.millis()
-        val recentlyVerified = synchronized(lastVerifiedSessionByUser) {
-            val rec = lastVerifiedSessionByUser[context.session.userId]
-            rec != null && rec.first == latest.token && (nowMs - rec.second) in 0L..15_000L
-        }
-        if (recentlyVerified && state.value.auth == AuthState.READY) {
-            return@withLock latest
+        if (!forceRefresh) {
+            val nowMs = clock.millis()
+            val recentlyVerified = synchronized(lastVerifiedSessionByUser) {
+                val rec = lastVerifiedSessionByUser[context.session.userId]
+                rec != null && rec.first == latest.token && (nowMs - rec.second) in 0L..15_000L
+            }
+            if (recentlyVerified && state.value.auth == AuthState.READY) {
+                return@withLock latest
+            }
         }
         val refreshed = try {
             auth.refresh(latest)
@@ -133,13 +194,16 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
             if (failure.invalidSession) invalidate(context)
             throw failure
         }
-        ensureCurrent(context)
-        if (store.accounts().none { it.userId == context.session.userId }) {
-            throw CancellationException("账号已移除")
-        }
-        store.saveSession(refreshed.session)
-        synchronized(lastVerifiedSessionByUser) {
-            lastVerifiedSessionByUser[context.session.userId] = refreshed.session.token to clock.millis()
+        synchronized(snapshotLock) {
+            ensureCurrent(context)
+            if (store.accounts().none { it.userId == context.session.userId }) {
+                throw CancellationException("账号已移除")
+            }
+            store.saveSession(refreshed.session)
+            activeSnapshot = activeSnapshot.copy(session = refreshed.session)
+            synchronized(lastVerifiedSessionByUser) {
+                lastVerifiedSessionByUser[context.session.userId] = refreshed.session.token to clock.millis()
+            }
         }
         updateCurrent { it.copy(needsLogin = false) }
         refreshed.session
@@ -147,7 +211,10 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
 
     suspend fun <T> authenticated(context: AccountContext, block: suspend (KugouSession) -> T): T {
         ensureCurrent(context)
-        val latest = store.session(context.session.userId) ?: throw ApiFailure(20010, "请重新登录")
+        val snap = activeSnapshot
+        val latest = snap.session?.takeIf { it.userId == context.session.userId && snap.generation == context.generation }
+            ?: store.session(context.session.userId)
+            ?: throw ApiFailure(20010, "请重新登录")
         try { return block(latest).also { ensureCurrent(context) } }
         catch (e: ApiFailure) {
             if (!e.invalidSession) throw e
@@ -158,10 +225,12 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         }
     }
     private fun invalidate(context: AccountContext) {
-        ensureCurrent(context)
-        synchronized(lastVerifiedSessionByUser) { lastVerifiedSessionByUser.remove(context.session.userId) }
-        updateCurrent { it.copy(needsLogin = true) }
-        mutable.update { it.copy(auth = AuthState.NEEDS_LOGIN, profileFresh = false, message = "登录已失效，请重新登录") }
+        synchronized(snapshotLock) {
+            ensureCurrent(context)
+            synchronized(lastVerifiedSessionByUser) { lastVerifiedSessionByUser.remove(context.session.userId) }
+            updateCurrent { it.copy(needsLogin = true) }
+            mutable.update { it.copy(auth = AuthState.NEEDS_LOGIN, profileFresh = false, message = "登录已失效，请重新登录") }
+        }
     }
     suspend fun refreshProfile(context: AccountContext) {
         try {

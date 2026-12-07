@@ -123,7 +123,7 @@ fun MiniPlayerBar(
     }
 
     // 全设备满帧原生 VSYNC 驱动黑胶连续旋转（GPU 纯矩阵 rotationZ 零光栅化开销，起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
-    LaunchedEffect(effectiveMiniPlaying, isPlaying, reducedMotion) {
+    LaunchedEffect(effectiveMiniPlaying, isPlaying, isLifecycleStarted, isVisibleOnScreen, reducedMotion) {
         if (effectiveMiniPlaying) {
             // 从静止起转时先执行 480ms 二次加速（末速度精准匹配 360°/16s = 22.5°/s，C1 角速度连续零顿挫）
             if (!wasMiniVinylPlaying) {
@@ -139,7 +139,7 @@ fun MiniPlayerBar(
                     animationSpec = tween(durationMillis = 16000, easing = LinearEasing)
                 )
             }
-        } else if (wasMiniVinylPlaying && isVisibleOnScreen && !reducedMotion) {
+        } else if (wasMiniVinylPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
             rotationAnim.animateTo(
                 targetValue = rotationAnim.value + 11f,

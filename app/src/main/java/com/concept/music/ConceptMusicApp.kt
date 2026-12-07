@@ -29,10 +29,45 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
+
+internal fun shouldClearFullRuntimeCachesOnTrimMemory(level: Int): Boolean =
+    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+        level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+        level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
 
 class ConceptMusicApp : Application(), ImageLoaderFactory {
     companion object {
+        private val deferredCoreInitDone = AtomicBoolean(false)
+        private val deferredVipGuardianInitDone = AtomicBoolean(false)
+
+        /**
+         * 幂等按需初始化错峰次级服务：
+         * - 常规冷启动由 Application 延迟 650ms 在 IO 线程触发，确保首帧绘制与起播音频零竞争；
+         * - 若在 0~650ms 窗口内被广播/小组件/页面提前触发，可安全同步补齐且杜绝重复初始化。
+         */
+        internal fun ensureDeferredServicesInitialized(
+            context: android.content.Context,
+            includeVipGuardian: Boolean = !BuildConfig.IS_CAR_FLAVOR
+        ) {
+            val appCtx = context.applicationContext ?: context
+            if (deferredCoreInitDone.compareAndSet(false, true)) {
+                runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
+                if (BuildConfig.IS_CAR_FLAVOR) {
+                    runCatching { CarSessionManager.init(appCtx) }
+                } else {
+                    runCatching { SystemLyricBridge.init(appCtx) }
+                    runCatching { MusicDownloadManager.init(appCtx) }
+                    runCatching { AmbientSoundManager.init(appCtx) }
+                    runCatching { FocusPodManager.init(appCtx) }
+                }
+            }
+            if (includeVipGuardian && deferredVipGuardianInitDone.compareAndSet(false, true)) {
+                runCatching { VipGuardianManager.init(appCtx) }
+            }
+        }
+
         private const val IMAGE_REFERER = "https://www.kugou.com/"
         private const val IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         private const val MAX_IMAGE_REDIRECT_HOPS = 5
@@ -54,6 +89,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         }
         ThemeManager.init(this)
         com.concept.music.service.AppPermissionManager.init(this)
+        runCatching { com.concept.music.util.SecurityGuards.registerNetworkChangeDnsInvalidation(this) }
         VipManager.initialize(this)
         val appCtx = applicationContext
         // 将 SharedPreferences 加载、音效参数预热、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
@@ -75,17 +111,12 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             // 非首声次级服务与磁盘配置错峰初始化，将冷启动头 650ms 100% 让给首页首帧绘制、本地缓存水合与起播音频链路
             launch {
                 delay(650L)
-                runCatching { com.concept.music.widget.BreezeWidgetPrefs.init(appCtx) }
                 if (BuildConfig.IS_CAR_FLAVOR) {
-                    runCatching { CarSessionManager.init(appCtx) }
+                    ensureDeferredServicesInitialized(appCtx, includeVipGuardian = false)
                     delay(8_000L)
-                    runCatching { VipGuardianManager.init(appCtx) }
+                    ensureDeferredServicesInitialized(appCtx, includeVipGuardian = true)
                 } else {
-                    runCatching { SystemLyricBridge.init(appCtx) }
-                    runCatching { MusicDownloadManager.init(appCtx) }
-                    runCatching { AmbientSoundManager.init(appCtx) }
-                    runCatching { FocusPodManager.init(appCtx) }
-                    runCatching { VipGuardianManager.init(appCtx) }
+                    ensureDeferredServicesInitialized(appCtx, includeVipGuardian = true)
                 }
             }
         }
@@ -206,10 +237,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                 runCatching { VipManager.music.trimNonEssentialRuntimeCaches() }
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
-        ) {
+        // 修复 TRIM_MEMORY_UI_HIDDEN(20) > TRIM_MEMORY_RUNNING_LOW(10) 常量大小陷阱：
+        // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片与元数据缓存，真正保留切后台播放态豁免。
+        if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {
             runCatching { imageLoader.memoryCache?.clear() }
             runCatching { VipManager.music.clearRuntimeMetadataCache() }
         }

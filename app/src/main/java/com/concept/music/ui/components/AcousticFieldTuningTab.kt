@@ -41,17 +41,6 @@ internal fun AcousticFieldTuningTab(
     state: AudioEffectState
 ) {
     val context = LocalContext.current
-    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    androidx.compose.runtime.DisposableEffect(isScreenVisible) {
-        if (isScreenVisible) {
-            com.concept.music.service.AudioRhythmTelemetry.acquireConsumer()
-        }
-        onDispose {
-            if (isScreenVisible) {
-                com.concept.music.service.AudioRhythmTelemetry.releaseConsumer()
-            }
-        }
-    }
     val cardBg = conceptFloatingCardColor()
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface

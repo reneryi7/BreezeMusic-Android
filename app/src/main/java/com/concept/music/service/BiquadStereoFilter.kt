@@ -47,77 +47,120 @@ internal class BiquadStereoFilter {
         isBypass = true
     }
 
+    private fun applyNormalizedCoefficients(nb0: Double, nb1: Double, nb2: Double, na1: Double, na2: Double) {
+        if (nb0.isFinite() && nb1.isFinite() && nb2.isFinite() && na1.isFinite() && na2.isFinite()) {
+            b0 = nb0
+            b1 = nb1
+            b2 = nb2
+            a1 = na1
+            a2 = na2
+            isBypass = false
+        } else {
+            setBypass()
+        }
+    }
+
     fun configurePeaking(freqHz: Double, sampleRate: Int, gainDb: Double, q: Double = 1.414) {
-        if (abs(gainDb) < 0.04 || sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !gainDb.isFinite() || !q.isFinite() || abs(gainDb) < 0.04) {
             setBypass()
             return
         }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(18.0, nyquist)
+        val nyquistLimit = sampleRate * 0.45
+        if (freqHz >= nyquistLimit || nyquistLimit <= 18.0) {
+            setBypass()
+            return
+        }
+        val fc = freqHz.coerceIn(18.0, nyquistLimit)
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * fc / sampleRate
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.25, 10.0))
 
-        val invA0 = 1.0 / (1.0 + alpha / a)
-        b0 = (1.0 + alpha * a) * invA0
-        b1 = (-2.0 * cosW0) * invA0
-        b2 = (1.0 - alpha * a) * invA0
-        a1 = (-2.0 * cosW0) * invA0
-        a2 = (1.0 - alpha / a) * invA0
-        isBypass = false
+        val a0 = 1.0 + alpha / a
+        if (!a0.isFinite() || abs(a0) < 1e-18) {
+            setBypass()
+            return
+        }
+        val invA0 = 1.0 / a0
+        applyNormalizedCoefficients(
+            nb0 = (1.0 + alpha * a) * invA0,
+            nb1 = (-2.0 * cosW0) * invA0,
+            nb2 = (1.0 - alpha * a) * invA0,
+            na1 = (-2.0 * cosW0) * invA0,
+            na2 = (1.0 - alpha / a) * invA0
+        )
     }
 
     fun configureLowShelf(freqHz: Double, sampleRate: Int, gainDb: Double, slope: Double = 0.90) {
-        if (abs(gainDb) < 0.04 || sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !gainDb.isFinite() || !slope.isFinite() || abs(gainDb) < 0.04) {
             setBypass()
             return
         }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(18.0, nyquist)
+        val nyquistLimit = sampleRate * 0.45
+        if (freqHz >= nyquistLimit || nyquistLimit <= 18.0) {
+            setBypass()
+            return
+        }
+        val fc = freqHz.coerceIn(18.0, nyquistLimit)
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * fc / sampleRate
         val cosW0 = cos(w0)
         val sinW0 = sin(w0)
         val s = slope.coerceIn(0.35, 2.5)
-        val alpha = (sinW0 / 2.0) * sqrt((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
-        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        val alpha = (sinW0 / 2.0) * sqrt(((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).coerceAtLeast(0.0))
+        val twoSqrtAAlpha = 2.0 * sqrt(a.coerceAtLeast(0.0)) * alpha
 
-        val invA0 = 1.0 / ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
-        b0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0
-        b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0
-        b2 = (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0
-        a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0
-        a2 = ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
-        isBypass = false
+        val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+        if (!a0.isFinite() || abs(a0) < 1e-18) {
+            setBypass()
+            return
+        }
+        val invA0 = 1.0 / a0
+        applyNormalizedCoefficients(
+            nb0 = (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0,
+            nb1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0,
+            nb2 = (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0,
+            na1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0,
+            na2 = ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
+        )
     }
 
     fun configureHighShelf(freqHz: Double, sampleRate: Int, gainDb: Double, slope: Double = 0.85) {
-        if (abs(gainDb) < 0.04 || sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !gainDb.isFinite() || !slope.isFinite() || abs(gainDb) < 0.04) {
             setBypass()
             return
         }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(200.0, nyquist)
+        val nyquistLimit = sampleRate * 0.45
+        if (freqHz >= nyquistLimit || nyquistLimit <= 200.0) {
+            setBypass()
+            return
+        }
+        val fc = freqHz.coerceIn(200.0, nyquistLimit)
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * fc / sampleRate
         val cosW0 = cos(w0)
         val sinW0 = sin(w0)
         val s = slope.coerceIn(0.35, 2.5)
-        val alpha = (sinW0 / 2.0) * sqrt((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0)
-        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        val alpha = (sinW0 / 2.0) * sqrt(((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).coerceAtLeast(0.0))
+        val twoSqrtAAlpha = 2.0 * sqrt(a.coerceAtLeast(0.0)) * alpha
 
-        val invA0 = 1.0 / ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
-        b0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0
-        b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0
-        b2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0
-        a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0
-        a2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
-        isBypass = false
+        val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+        if (!a0.isFinite() || abs(a0) < 1e-18) {
+            setBypass()
+            return
+        }
+        val invA0 = 1.0 / a0
+        applyNormalizedCoefficients(
+            nb0 = (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) * invA0,
+            nb1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) * invA0,
+            nb2 = (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) * invA0,
+            na1 = (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) * invA0,
+            na2 = ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) * invA0
+        )
     }
 
     fun configureNotch(freqHz: Double, sampleRate: Int, gainDb: Double, q: Double = 2.5) {
-        if (sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !gainDb.isFinite() || !q.isFinite() || freqHz >= sampleRate * 0.45) {
             setBypass()
             return
         }
@@ -126,43 +169,63 @@ internal class BiquadStereoFilter {
     }
 
     fun configureLowPass(freqHz: Double, sampleRate: Int, q: Double = 0.7071) {
-        if (sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !q.isFinite()) {
             setBypass()
             return
         }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(20.0, nyquist)
+        val nyquistLimit = sampleRate * 0.45
+        if (freqHz >= nyquistLimit || nyquistLimit <= 20.0) {
+            setBypass()
+            return
+        }
+        val fc = freqHz.coerceIn(20.0, nyquistLimit)
         val w0 = 2.0 * PI * fc / sampleRate
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.4, 4.0))
 
-        val invA0 = 1.0 / (1.0 + alpha)
-        b0 = ((1.0 - cosW0) * 0.5) * invA0
-        b1 = (1.0 - cosW0) * invA0
-        b2 = ((1.0 - cosW0) * 0.5) * invA0
-        a1 = (-2.0 * cosW0) * invA0
-        a2 = (1.0 - alpha) * invA0
-        isBypass = false
+        val a0 = 1.0 + alpha
+        if (!a0.isFinite() || abs(a0) < 1e-18) {
+            setBypass()
+            return
+        }
+        val invA0 = 1.0 / a0
+        applyNormalizedCoefficients(
+            nb0 = ((1.0 - cosW0) * 0.5) * invA0,
+            nb1 = (1.0 - cosW0) * invA0,
+            nb2 = ((1.0 - cosW0) * 0.5) * invA0,
+            na1 = (-2.0 * cosW0) * invA0,
+            na2 = (1.0 - alpha) * invA0
+        )
     }
 
     fun configureHighPass(freqHz: Double, sampleRate: Int, q: Double = 0.7071) {
-        if (sampleRate <= 0) {
+        if (sampleRate <= 0 || !freqHz.isFinite() || !q.isFinite()) {
             setBypass()
             return
         }
-        val nyquist = sampleRate * 0.475
-        val fc = freqHz.coerceIn(16.0, nyquist)
+        val nyquistLimit = sampleRate * 0.45
+        if (freqHz >= nyquistLimit || nyquistLimit <= 16.0) {
+            setBypass()
+            return
+        }
+        val fc = freqHz.coerceIn(16.0, nyquistLimit)
         val w0 = 2.0 * PI * fc / sampleRate
         val cosW0 = cos(w0)
         val alpha = sin(w0) / (2.0 * q.coerceIn(0.4, 4.0))
 
-        val invA0 = 1.0 / (1.0 + alpha)
-        b0 = ((1.0 + cosW0) * 0.5) * invA0
-        b1 = -(1.0 + cosW0) * invA0
-        b2 = ((1.0 + cosW0) * 0.5) * invA0
-        a1 = (-2.0 * cosW0) * invA0
-        a2 = (1.0 - alpha) * invA0
-        isBypass = false
+        val a0 = 1.0 + alpha
+        if (!a0.isFinite() || abs(a0) < 1e-18) {
+            setBypass()
+            return
+        }
+        val invA0 = 1.0 / a0
+        applyNormalizedCoefficients(
+            nb0 = ((1.0 + cosW0) * 0.5) * invA0,
+            nb1 = -(1.0 + cosW0) * invA0,
+            nb2 = ((1.0 + cosW0) * 0.5) * invA0,
+            na1 = (-2.0 * cosW0) * invA0,
+            na2 = (1.0 - alpha) * invA0
+        )
     }
 
     /**
@@ -207,7 +270,9 @@ internal class BiquadStereoFilter {
         }
 
         // 极端输入防发散自愈保护（常规输入下零触发，避免每样本分支打断流水线）
-        if (!(ly1 >= -4.0 && ly1 <= 4.0) || !(ry1 >= -4.0 && ry1 <= 4.0)) {
+        if (!(ly1 >= -4.0 && ly1 <= 4.0) || !(ry1 >= -4.0 && ry1 <= 4.0) ||
+            !(ly2 >= -4.0 && ly2 <= 4.0) || !(ry2 >= -4.0 && ry2 <= 4.0)
+        ) {
             for (k in 0 until frames) {
                 val vl = bufL[k]
                 if (!(vl >= -4.0 && vl <= 4.0)) bufL[k] = if (vl.isFinite()) vl.coerceIn(-4.0, 4.0) else 0.0
@@ -218,17 +283,21 @@ internal class BiquadStereoFilter {
             if (!(ly2 >= -4.0 && ly2 <= 4.0)) ly2 = if (ly2.isFinite()) ly2.coerceIn(-4.0, 4.0) else 0.0
             if (!(ry1 >= -4.0 && ry1 <= 4.0)) ry1 = if (ry1.isFinite()) ry1.coerceIn(-4.0, 4.0) else 0.0
             if (!(ry2 >= -4.0 && ry2 <= 4.0)) ry2 = if (ry2.isFinite()) ry2.coerceIn(-4.0, 4.0) else 0.0
+            if (!lx1.isFinite()) lx1 = 0.0
+            if (!lx2.isFinite()) lx2 = 0.0
+            if (!rx1.isFinite()) rx1 = 0.0
+            if (!rx2.isFinite()) rx2 = 0.0
         }
 
-        // 块尾清除 IEEE-754 次正规数 (Denormal Flush)
-        x1L = if (abs(lx1) < 1e-18) 0.0 else lx1
-        x2L = if (abs(lx2) < 1e-18) 0.0 else lx2
-        y1L = if (abs(ly1) < 1e-18) 0.0 else ly1
-        y2L = if (abs(ly2) < 1e-18) 0.0 else ly2
-        x1R = if (abs(rx1) < 1e-18) 0.0 else rx1
-        x2R = if (abs(rx2) < 1e-18) 0.0 else rx2
-        y1R = if (abs(ry1) < 1e-18) 0.0 else ry1
-        y2R = if (abs(ry2) < 1e-18) 0.0 else ry2
+        // 块尾清除 IEEE-754 次正规数 (Denormal Flush) 与非有限值自愈
+        x1L = if (!lx1.isFinite() || abs(lx1) < 1e-18) 0.0 else lx1
+        x2L = if (!lx2.isFinite() || abs(lx2) < 1e-18) 0.0 else lx2
+        y1L = if (!ly1.isFinite() || abs(ly1) < 1e-18) 0.0 else ly1
+        y2L = if (!ly2.isFinite() || abs(ly2) < 1e-18) 0.0 else ly2
+        x1R = if (!rx1.isFinite() || abs(rx1) < 1e-18) 0.0 else rx1
+        x2R = if (!rx2.isFinite() || abs(rx2) < 1e-18) 0.0 else rx2
+        y1R = if (!ry1.isFinite() || abs(ry1) < 1e-18) 0.0 else ry1
+        y2R = if (!ry2.isFinite() || abs(ry2) < 1e-18) 0.0 else ry2
     }
 
     /**
@@ -424,8 +493,18 @@ internal class StereoSchroederReverb {
         }
     }
 
+    private fun softClampFeedback(v: Float): Float {
+        if (!v.isFinite()) return 0f
+        val a = abs(v)
+        if (a <= 1.5f) return v
+        val excess = a - 1.5f
+        val limited = 1.5f + 0.5f * (excess / (excess + 0.5f))
+        return if (v >= 0f) limited else -limited
+    }
+
     /**
      * 滤波器外循环、采样内循环的块主序立体声混响处理（极高 L1 缓存局部性，零堆分配，位掩码延迟索引）。
+     * 对全部反馈状态施加软限幅，并在块尾检测到非有限值 (!isFinite) 时自动重置清零自愈，彻底根除混响反馈永久中毒。
      */
     fun processBlockStereo(bufL: DoubleArray, bufR: DoubleArray, frames: Int, mode: ReverbMode) {
         if (frames <= 0) return
@@ -438,6 +517,7 @@ internal class StereoSchroederReverb {
         reverbInputHpf.processBlockStereo(cleanL, cleanR, frames)
         reverbInputLpf.processBlockStereo(cleanL, cleanR, frames)
 
+        var corrupted = false
         val monoIn = blockMonoIn
         val pdBuf = preDelayBuffer
         val pdMask = preDelayMask
@@ -445,9 +525,13 @@ internal class StereoSchroederReverb {
         var pdWrite = preDelayWriteIdx
         var i = 0
         while (i < frames) {
-            val rawMono = ((cleanL[i] + cleanR[i]) * 0.24).toFloat()
+            val rawMonoF = ((cleanL[i] + cleanR[i]) * 0.24).toFloat()
+            val safeMono = if (rawMonoF.isFinite()) softClampFeedback(rawMonoF) else {
+                corrupted = true
+                0f
+            }
             monoIn[i] = pdBuf[(pdWrite + pdOffset) and pdMask]
-            pdBuf[pdWrite] = rawMono
+            pdBuf[pdWrite] = safeMono
             pdWrite = (pdWrite + 1) and pdMask
             i++
         }
@@ -488,8 +572,8 @@ internal class StereoSchroederReverb {
                     val delayedR = cBufR[cIdxR]
                     cStoreL = delayedL * damp2 + cStoreL * damp1
                     cStoreR = delayedR * damp2 + cStoreR * damp1
-                    cBufL[cIdxL] = mIn + cStoreL * feedback
-                    cBufR[cIdxR] = mIn + cStoreR * feedback
+                    cBufL[cIdxL] = softClampFeedback(mIn + cStoreL * feedback)
+                    cBufR[cIdxR] = softClampFeedback(mIn + cStoreR * feedback)
                     accL[k] += delayedL
                     accR[k] += delayedR
                     cIdxL++
@@ -500,9 +584,17 @@ internal class StereoSchroederReverb {
                 if (cIdxR >= cLenR) cIdxR = 0
             }
             combWriteIdxL[c] = cIdxL
-            combFilterStoreL[c] = if (abs(cStoreL) < 1e-18f) 0f else cStoreL
+            if (!cStoreL.isFinite()) {
+                corrupted = true
+                cStoreL = 0f
+            }
+            combFilterStoreL[c] = if (abs(cStoreL) < 1e-18f) 0f else softClampFeedback(cStoreL)
             combWriteIdxR[c] = cIdxR
-            combFilterStoreR[c] = if (abs(cStoreR) < 1e-18f) 0f else cStoreR
+            if (!cStoreR.isFinite()) {
+                corrupted = true
+                cStoreR = 0f
+            }
+            combFilterStoreR[c] = if (abs(cStoreR) < 1e-18f) 0f else softClampFeedback(cStoreR)
         }
 
         // 归一化 4 路梳状和
@@ -536,8 +628,8 @@ internal class StereoSchroederReverb {
                     val revR = accR[k]
                     val bufOutL = apBufL[apIdxL]
                     val bufOutR = apBufR[apIdxR]
-                    apBufL[apIdxL] = revL + bufOutL * 0.5f
-                    apBufR[apIdxR] = revR + bufOutR * 0.5f
+                    apBufL[apIdxL] = softClampFeedback(revL + bufOutL * 0.5f)
+                    apBufR[apIdxR] = softClampFeedback(revR + bufOutR * 0.5f)
                     accL[k] = bufOutL - revL * 0.5f
                     accR[k] = bufOutR - revR * 0.5f
                     apIdxL++
@@ -555,9 +647,24 @@ internal class StereoSchroederReverb {
         val dry = 1.0 - wet * 0.22
         i = 0
         while (i < frames) {
-            bufL[i] = bufL[i] * dry + accL[i].toDouble() * wet
-            bufR[i] = bufR[i] * dry + accR[i].toDouble() * wet
+            val outL = bufL[i] * dry + accL[i].toDouble() * wet
+            val outR = bufR[i] * dry + accR[i].toDouble() * wet
+            if (outL.isFinite()) {
+                bufL[i] = outL
+            } else {
+                bufL[i] = 0.0
+                corrupted = true
+            }
+            if (outR.isFinite()) {
+                bufR[i] = outR
+            } else {
+                bufR[i] = 0.0
+                corrupted = true
+            }
             i++
+        }
+        if (corrupted) {
+            resetAll()
         }
     }
 
@@ -625,7 +732,15 @@ internal class StereoSchroederReverb {
 
         val wet = cachedReverbWet
         val dry = 1f - wet * 0.22f
-        outPair[0] = inL * dry + revL * wet
-        outPair[1] = inR * dry + revR * wet
+        val outL = inL * dry + revL * wet
+        val outR = inR * dry + revR * wet
+        if (!outL.isFinite() || !outR.isFinite()) {
+            resetAll()
+            outPair[0] = if (inL.isFinite()) inL else 0f
+            outPair[1] = if (inR.isFinite()) inR else 0f
+        } else {
+            outPair[0] = outL
+            outPair[1] = outR
+        }
     }
 }

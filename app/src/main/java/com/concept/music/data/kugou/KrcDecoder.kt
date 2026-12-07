@@ -3,16 +3,12 @@ package com.concept.music.data.kugou
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricLine
 import com.concept.music.data.model.LyricWord
-import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.Inflater
 
 object KrcDecoder {
     private val XOR_KEY = intArrayOf(64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105)
     private const val MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024 // 2 MB 解压上限防炸弹
-    // 复用线程局部 Inflater 与可扩展输出缓冲，彻底消除每次解码的 native zlib 分配/释放与 ByteArrayOutputStream 二次拷贝
-    private val INFLATER_TL: ThreadLocal<Inflater> = ThreadLocal.withInitial { Inflater() }
-    private val OUT_BUF_TL: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(16384) }
 
     internal fun unescapeLyricEntities(raw: String): String {
         val firstAmp = raw.indexOf('&')
@@ -92,11 +88,10 @@ object KrcDecoder {
                 }
             }
 
-            val inflater = INFLATER_TL.get()!!
-            inflater.reset()
+            val inflater = Inflater()
             try {
                 inflater.setInput(workBuf, workOffset, payloadLen)
-                var outBuf = OUT_BUF_TL.get()!!
+                var outBuf = ByteArray((payloadLen * 3).coerceIn(4096, 65536))
                 var totalRead = 0
                 while (!inflater.finished()) {
                     if (totalRead == outBuf.size) {
@@ -105,13 +100,12 @@ object KrcDecoder {
                             throw IllegalStateException("KRC 解压体积超出安全上限")
                         }
                         outBuf = outBuf.copyOf(nextCap)
-                        if (outBuf.size <= 131072) {
-                            OUT_BUF_TL.set(outBuf)
-                        }
                     }
                     val count = inflater.inflate(outBuf, totalRead, outBuf.size - totalRead)
                     if (count == 0) {
-                        if (inflater.needsInput() || inflater.needsDictionary()) break
+                        if (!inflater.finished()) {
+                            return ""
+                        }
                         break
                     }
                     totalRead += count
@@ -121,7 +115,7 @@ object KrcDecoder {
                 }
                 String(outBuf, 0, totalRead, Charsets.UTF_8)
             } finally {
-                inflater.reset()
+                inflater.end()
             }
         } catch (_: Exception) {
             ""

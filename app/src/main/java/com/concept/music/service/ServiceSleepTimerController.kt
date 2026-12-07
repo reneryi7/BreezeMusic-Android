@@ -20,12 +20,38 @@ import kotlinx.coroutines.launch
  */
 internal object ServiceSleepTimerController {
     private val serviceSleepScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile
     private var serviceSleepJob: Job? = null
     private val _sleepTimerState = MutableStateFlow(PlaybackService.ServiceSleepTimerState())
     val sleepTimerState: StateFlow<PlaybackService.ServiceSleepTimerState> = _sleepTimerState.asStateFlow()
 
     @Volatile
+    var selectedPresetMinutes: Int = 0
+
+    @Volatile
     private var pendingViewModelTrackEndStopAckUntilMs: Long = 0L
+
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
+
+    private inline fun onPlayerMain(
+        crossinline activePlayerProvider: () -> ExoPlayer?,
+        crossinline action: (ExoPlayer) -> Unit
+    ) {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            activePlayerProvider()?.let { p -> runCatching { action(p) } }
+        } else {
+            (mainHandler ?: Handler(mainLooper)).post {
+                activePlayerProvider()?.let { p -> runCatching { action(p) } }
+            }
+        }
+    }
+
+    fun updateSelectedPresetMinutes(minutes: Int) {
+        selectedPresetMinutes = minutes.coerceAtLeast(0)
+    }
 
     fun safeServiceElapsedRealtime(): Long =
         runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L).takeIf { it > 0L }
@@ -50,23 +76,10 @@ internal object ServiceSleepTimerController {
         serviceSleepJob?.cancel()
         serviceSleepJob = null
         pendingViewModelTrackEndStopAckUntilMs = 0L
-        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        fun onPlayerMain(action: (ExoPlayer) -> Unit) {
-            val p = activePlayerProvider() ?: return
-            if (mainLooper == null || Looper.myLooper() == mainLooper) {
-                runCatching { action(p) }
-            } else {
-                Handler(mainLooper).post { runCatching { action(p) } }
-            }
-        }
         if (minutes <= 0) {
-            onPlayerMain { p ->
+            selectedPresetMinutes = 0
+            onPlayerMain(activePlayerProvider) { p ->
                 p.volume = 1f
-                if (stopAfterCurrentSong) {
-                    while (p.mediaItemCount > p.currentMediaItemIndex + 1) {
-                        p.removeMediaItem(p.mediaItemCount - 1)
-                    }
-                }
             }
             _sleepTimerState.value = PlaybackService.ServiceSleepTimerState(
                 remainingSec = 0L,
@@ -94,10 +107,11 @@ internal object ServiceSleepTimerController {
                 if (remSec <= 0L) break
                 if (remSec in 1L..5L && !stopPrefSnapshot) {
                     val fadeVol = (remSec / 5f).coerceIn(0.10f, 1f)
-                    onPlayerMain { it.volume = fadeVol }
+                    onPlayerMain(activePlayerProvider) { it.volume = fadeVol }
                 }
                 delay(1000L)
             }
+            selectedPresetMinutes = 0
             var shouldWaitTrackEnd = false
             _sleepTimerState.update { latest ->
                 shouldWaitTrackEnd = latest.stopAfterCurrentSong
@@ -107,14 +121,12 @@ internal object ServiceSleepTimerController {
                 )
             }
             if (shouldWaitTrackEnd) {
-                onPlayerMain { playerInst ->
+                // 不再破坏性 removeMediaItem 破坏预载队列，仅恢复满音量并交由播完当前曲目拦截停播
+                onPlayerMain(activePlayerProvider) { playerInst ->
                     playerInst.volume = 1f
-                    while (playerInst.mediaItemCount > playerInst.currentMediaItemIndex + 1) {
-                        playerInst.removeMediaItem(playerInst.mediaItemCount - 1)
-                    }
                 }
             } else {
-                onPlayerMain { playerInst ->
+                onPlayerMain(activePlayerProvider) { playerInst ->
                     playerInst.pause()
                     playerInst.volume = 1f
                 }
@@ -122,7 +134,10 @@ internal object ServiceSleepTimerController {
         }
     }
 
-    fun updateSleepStopAfterCurrentSongPref(stopAfter: Boolean) {
+    fun updateSleepStopAfterCurrentSongPref(
+        stopAfter: Boolean,
+        activePlayerProvider: (() -> ExoPlayer?)? = null
+    ) {
         _sleepTimerState.update { cur ->
             val nextPending = if (cur.remainingSec > 0L) stopAfter else cur.pendingStopAtTrackEnd && stopAfter
             cur.copy(
@@ -130,19 +145,36 @@ internal object ServiceSleepTimerController {
                 pendingStopAtTrackEnd = nextPending
             )
         }
+        if (stopAfter && activePlayerProvider != null) {
+            onPlayerMain(activePlayerProvider) { p -> p.volume = 1f }
+        }
+    }
+
+    fun clearPendingTrackEndStop(activePlayerProvider: (() -> ExoPlayer?)? = null) {
+        var cleared = false
+        _sleepTimerState.update { cur ->
+            if (cur.pendingStopAtTrackEnd && cur.remainingSec == 0L) {
+                cleared = true
+                cur.copy(pendingStopAtTrackEnd = false)
+            } else {
+                cur
+            }
+        }
+        if (cleared) {
+            pendingViewModelTrackEndStopAckUntilMs = 0L
+            if (activePlayerProvider != null) {
+                onPlayerMain(activePlayerProvider) { p -> p.volume = 1f }
+            }
+        }
     }
 
     fun cancelServiceSleepTimer(activePlayerProvider: () -> ExoPlayer?) {
         serviceSleepJob?.cancel()
         serviceSleepJob = null
+        selectedPresetMinutes = 0
         pendingViewModelTrackEndStopAckUntilMs = 0L
-        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        activePlayerProvider()?.let { p ->
-            if (mainLooper == null || Looper.myLooper() == mainLooper) {
-                runCatching { p.volume = 1f }
-            } else {
-                Handler(mainLooper).post { runCatching { p.volume = 1f } }
-            }
+        onPlayerMain(activePlayerProvider) { p ->
+            p.volume = 1f
         }
         _sleepTimerState.update {
             it.copy(

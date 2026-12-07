@@ -202,7 +202,11 @@ internal fun RedesignedDedicatedLyricPage(
                     }
                 }
 
-                LaunchedEffect(activeTimelineIndex, isUserScrubbing, timeline.items.size) {
+                LaunchedEffect(timeline) {
+                    isUserScrubbing = false
+                }
+
+                LaunchedEffect(activeTimelineIndex, isUserScrubbing, timeline) {
                     if (!isUserScrubbing && activeTimelineIndex in timeline.items.indices) {
                         val layoutInfo = listState.layoutInfo
                         val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(360)
@@ -915,17 +919,29 @@ internal fun DrawPhaseKaraokeWordCell(
     dimColor: Color,
     liftPx: Float = 3.2f,
     scaleBoost: Float = 0.036f,
+    maxWidthPx: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    val layoutResult = remember(text, baseStyle) {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = LocalDensity.current
+    val resolvedMaxWidthPx = remember(maxWidthPx, configuration.screenWidthDp, density) {
+        if (maxWidthPx > 0) {
+            maxWidthPx.coerceAtLeast(1)
+        } else {
+            with(density) { (configuration.screenWidthDp.dp - 48.dp).coerceAtLeast(120.dp).toPx().roundToInt() }
+                .coerceAtLeast(1)
+        }
+    }
+    val layoutResult = remember(text, baseStyle, resolvedMaxWidthPx) {
         textMeasurer.measure(
             text = text,
             style = baseStyle,
-            maxLines = 1,
-            softWrap = false
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            softWrap = true,
+            maxLines = 3,
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = resolvedMaxWidthPx)
         )
     }
-    val density = LocalDensity.current
     val widthDp = with(density) { layoutResult.size.width.toDp() }
     val heightDp = with(density) { layoutResult.size.height.toDp() }
 
@@ -1055,26 +1071,30 @@ private fun DedicatedActiveKaraokeWords(
     }
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
-    FlowRow(
-        horizontalArrangement = flowArrangement,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        words.forEachIndexed { index, word ->
-            DrawPhaseKaraokeWordCell(
-                text = word.text,
-                wordStartMs = word.startTimeMs,
-                wordDurationMs = word.durationMs,
-                wordState = resolveKaraokeWordState(index, activeSlot),
-                positionState = sampledPosMsState,
-                textMeasurer = textMeasurer,
-                baseStyle = baseStyle,
-                activePrimaryColor = activePrimaryColor,
-                activeSecondaryColor = activeSecondaryColor,
-                dimColor = dimColor,
-                liftPx = 3.4f,
-                scaleBoost = 0.038f
-            )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val containerMaxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 0
+        FlowRow(
+            horizontalArrangement = flowArrangement,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            words.forEachIndexed { index, word ->
+                DrawPhaseKaraokeWordCell(
+                    text = word.text,
+                    wordStartMs = word.startTimeMs,
+                    wordDurationMs = word.durationMs,
+                    wordState = resolveKaraokeWordState(index, activeSlot),
+                    positionState = sampledPosMsState,
+                    textMeasurer = textMeasurer,
+                    baseStyle = baseStyle,
+                    activePrimaryColor = activePrimaryColor,
+                    activeSecondaryColor = activeSecondaryColor,
+                    dimColor = dimColor,
+                    liftPx = 3.4f,
+                    scaleBoost = 0.038f,
+                    maxWidthPx = containerMaxWidthPx
+                )
+            }
         }
     }
 }

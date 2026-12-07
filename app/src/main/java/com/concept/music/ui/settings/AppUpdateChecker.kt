@@ -155,10 +155,19 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
     apiBodyJson: String?,
     redirectFinalUrl: String? = null
 ): UpdateCheckResult {
-    val cleanLocal = extractCleanSemverString(localVersionName).ifBlank {
+    val rawLocal = localVersionName.trim().ifBlank { BuildConfig.VERSION_NAME }
+    val localForCompare = rawLocal.removePrefix("v").removePrefix("V")
+    val cleanLocal = extractCleanSemverString(rawLocal).ifBlank {
         extractCleanSemverString(BuildConfig.VERSION_NAME)
     }
     val localDisplay = "v$cleanLocal"
+
+    fun toRemoteCompareTag(rawTag: String, fallbackVer: String): String {
+        val base = rawTag.trim().takeIf { extractCleanSemverString(it).any(Char::isDigit) }
+            ?: fallbackVer.trim()
+        if (base.isBlank()) return ""
+        return if (base.startsWith("v", ignoreCase = true)) base else "v$base"
+    }
 
     if (apiHttpCode in 200..299 && !apiBodyJson.isNullOrBlank()) {
         runCatching {
@@ -190,10 +199,11 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
                 val rawTitle = candidate.get("name")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
                 val candidateVer = extractCleanSemverString(rawTag).takeIf { it.any { c -> c.isDigit() } }
                     ?: extractCleanSemverString(rawTitle)
-                if (candidateVer.isNotBlank()) {
-                    if (bestJson == null || isRemoteVersionNewer("v$candidateVer", bestVersionStr)) {
+                val candidateCompareTag = toRemoteCompareTag(rawTag, candidateVer)
+                if (candidateVer.isNotBlank() && candidateCompareTag.isNotBlank()) {
+                    if (bestJson == null || isRemoteVersionNewer(candidateCompareTag, bestVersionStr.removePrefix("v").removePrefix("V"))) {
                         bestJson = candidate
-                        bestVersionStr = candidateVer
+                        bestVersionStr = rawTag.ifBlank { candidateVer }
                     }
                 }
             }
@@ -249,8 +259,8 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
                 }
                 val apkDownloadUrl = preferredApkUrl ?: htmlUrl
 
-                val compareTag = if (effectiveVer.isNotBlank()) "v$effectiveVer" else rawTagName
-                return if (compareTag.isNotBlank() && isRemoteVersionNewer("v$compareTag".replace("vv", "v"), cleanLocal)) {
+                val compareTag = toRemoteCompareTag(rawTagName, effectiveVer)
+                return if (compareTag.isNotBlank() && isRemoteVersionNewer(compareTag, localForCompare)) {
                     val normalizedTag = if (effectiveVer.isNotBlank()) {
                         "v$effectiveVer"
                     } else if (rawTagName.startsWith("v", ignoreCase = true)) {
@@ -287,8 +297,8 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
             .substringBefore("#")
             .trim()
         val effectiveVer = extractCleanSemverString(rawTag)
-        val compareTag = if (effectiveVer.isNotBlank()) "v$effectiveVer" else rawTag
-        if (compareTag.isNotBlank() && isRemoteVersionNewer("v$compareTag".replace("vv", "v"), cleanLocal)) {
+        val compareTag = toRemoteCompareTag(rawTag, effectiveVer)
+        if (compareTag.isNotBlank() && isRemoteVersionNewer(compareTag, localForCompare)) {
             val normalizedTag = if (effectiveVer.isNotBlank()) {
                 "v$effectiveVer"
             } else if (rawTag.startsWith("v", ignoreCase = true)) {
@@ -316,7 +326,13 @@ internal fun resolveUpdateCheckFromApiOrRedirect(
         )
     }
 
-    if (apiHttpCode == 404 || apiHttpCode == 403 || apiHttpCode == 429 || !redirectFinalUrl.isNullOrBlank()) {
+    if (apiHttpCode == 403 || apiHttpCode == 429) {
+        return UpdateCheckResult.Error(
+            "检查更新请求触发频率限制 (HTTP $apiHttpCode)，请稍后重试或点击前往 Releases 查看"
+        )
+    }
+
+    if (apiHttpCode == 404 || !redirectFinalUrl.isNullOrBlank()) {
         return UpdateCheckResult.UpToDate(
             versionText = localDisplay,
             message = "您正在使用最新正式版，暂无可用更新"
@@ -419,9 +435,7 @@ internal suspend fun checkGitHubLatestRelease(
     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
         return@withContext UpdateCheckResult.Error("已在权限管理中关闭「网络访问」权限，请先开启后再检查更新")
     }
-    val cleanLocal = extractCleanSemverString(localVersionName).ifBlank {
-        extractCleanSemverString(BuildConfig.VERSION_NAME)
-    }
+    val rawLocalVersion = localVersionName.trim().ifBlank { BuildConfig.VERSION_NAME }
     val fastClient = NetworkClientProvider.baseClient.newBuilder()
         .dns(SecurityGuards.publicOnlyDns)
         .followRedirects(false)
@@ -453,7 +467,7 @@ internal suspend fun checkGitHubLatestRelease(
             } else null
             if (code in 200..299 && !body.isNullOrBlank()) {
                 resolveUpdateCheckFromApiOrRedirect(
-                    localVersionName = cleanLocal,
+                    localVersionName = rawLocalVersion,
                     apiHttpCode = code,
                     apiBodyJson = body,
                     redirectFinalUrl = null
@@ -488,7 +502,7 @@ internal suspend fun checkGitHubLatestRelease(
             }
             if (targetUrl.contains("/releases/tag/")) {
                 resolveUpdateCheckFromApiOrRedirect(
-                    localVersionName = cleanLocal,
+                    localVersionName = rawLocalVersion,
                     apiHttpCode = 200,
                     apiBodyJson = null,
                     redirectFinalUrl = targetUrl

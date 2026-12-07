@@ -46,10 +46,17 @@ internal class NativeDesktopLyricView(
     private var hudRevealProgress = 0f
     private var settingsExpandProgress = 0f
 
+    private val frameTickRunnable = Runnable {
+        if (isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
     private val hudAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 220L
         interpolator = DecelerateInterpolator()
         addUpdateListener { anim ->
+            if (!isAttachedToWindow) return@addUpdateListener
             hudRevealProgress = anim.animatedValue as Float
             invalidate()
         }
@@ -59,6 +66,7 @@ internal class NativeDesktopLyricView(
         duration = 260L
         interpolator = DecelerateInterpolator()
         addUpdateListener { anim ->
+            if (!isAttachedToWindow) return@addUpdateListener
             settingsExpandProgress = anim.animatedValue as Float
             requestLayout()
             onRequestWindowLayoutUpdate()
@@ -206,6 +214,7 @@ internal class NativeDesktopLyricView(
     private var lastLayoutLocked: Boolean? = null
 
     fun onPlaybackUpdated() {
+        if (!isAttachedToWindow) return
         val st = SystemLyricBridge.state.value
         if (st.desktopFontSize != lastLayoutFontSize || st.floatingCapsuleLocked != lastLayoutLocked) {
             lastLayoutFontSize = st.desktopFontSize
@@ -214,6 +223,17 @@ internal class NativeDesktopLyricView(
             onRequestWindowLayoutUpdate()
         }
         postInvalidateOnAnimation()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(frameTickRunnable)
+        hudAnimator.cancel()
+        settingsAnimator.cancel()
+        showHud = false
+        showSettingsPanel = false
+        hudRevealProgress = 0f
+        settingsExpandProgress = 0f
+        super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -446,13 +466,15 @@ internal class NativeDesktopLyricView(
         val hasAnimatedKaraokeRow = layoutPlan.rows.any {
             it.isActiveKaraoke && (it.words.isNotEmpty() || it.lineDurationMs > 0L)
         }
+        removeCallbacks(frameTickRunnable)
         if (SystemLyricBridge.isPlayingSnapshot &&
+            isAttachedToWindow &&
             isShown &&
             windowVisibility == VISIBLE &&
             SystemLyricBridge.isScreenInteractive(context) &&
             (hasAnimatedKaraokeRow || interludeProgress >= 0f)
         ) {
-            postInvalidateDelayed(16L)
+            postDelayed(frameTickRunnable, 16L)
         }
     }
 
@@ -645,10 +667,13 @@ internal class NativeDesktopLyricView(
     }
 
     private fun ellipsizeToWidth(text: String, paint: Paint, maxWidth: Float): String {
-        if (paint.measureText(text) <= maxWidth) return text
+        if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
         val ellipsisW = paint.measureText("…")
         val targetW = (maxWidth - ellipsisW).coerceAtLeast(1f)
-        val fitChars = paint.breakText(text, true, targetW, null).coerceAtLeast(1)
+        var fitChars = paint.breakText(text, true, targetW, null).coerceAtLeast(1)
+        if (fitChars < text.length && Character.isHighSurrogate(text[fitChars - 1])) {
+            fitChars = (fitChars - 1).coerceAtLeast(0)
+        }
         return if (fitChars >= text.length) text else text.substring(0, fitChars) + "…"
     }
 
@@ -699,14 +724,24 @@ internal class NativeDesktopLyricView(
         drawPlumpPlayModeIcon(canvas, modeCx, cy, 19f * d, SystemLyricBridge.playModeSnapshot, modeColor)
         if (alpha > 0.5f) {
             hitRegions.add(RectF(modeCx - hitR, cy - hitR, modeCx + hitR, cy + hitR) to {
-                val nextMode = when (SystemLyricBridge.playModeSnapshot) {
-                    PlayMode.REPEAT_ALL -> PlayMode.REPEAT_ONE
-                    PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
-                    PlayMode.SHUFFLE -> PlayMode.REPEAT_ALL
+                val callback = SystemLyricBridge.onCyclePlayModeCallback
+                val effectiveMode = if (callback != null) {
+                    val nextMode = when (SystemLyricBridge.playModeSnapshot) {
+                        PlayMode.REPEAT_ALL -> PlayMode.REPEAT_ONE
+                        PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
+                        PlayMode.SHUFFLE -> PlayMode.REPEAT_ALL
+                    }
+                    SystemLyricBridge.playModeSnapshot = nextMode
+                    callback.invoke()
+                    nextMode
+                } else {
+                    PlaybackCoordinator.handleCyclePlayModeFromWidget(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                    SystemLyricBridge.playModeSnapshot
                 }
-                SystemLyricBridge.playModeSnapshot = nextMode
-                SystemLyricBridge.onCyclePlayModeCallback?.invoke()
-                val modeLabel = when (nextMode) {
+                val modeLabel = when (effectiveMode) {
                     PlayMode.REPEAT_ALL -> "列表循环"
                     PlayMode.REPEAT_ONE -> "单曲循环"
                     PlayMode.SHUFFLE -> "随机播放"
@@ -720,7 +755,15 @@ internal class NativeDesktopLyricView(
         drawPlumpSkipIcon(canvas, prevCx, cy, 19f * d, isNext = false, color = whiteColor)
         if (alpha > 0.5f) {
             hitRegions.add(RectF(prevCx - hitR, cy - hitR, prevCx + hitR, cy + hitR) to {
-                SystemLyricBridge.onPreviousCallback?.invoke()
+                val callback = SystemLyricBridge.onPreviousCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    PlaybackCoordinator.handleSkipToPrevious(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                }
             })
         }
 
@@ -735,7 +778,16 @@ internal class NativeDesktopLyricView(
         )
         if (alpha > 0.5f) {
             hitRegions.add(RectF(playCx - hitR * 1.15f, cy - hitR, playCx + hitR * 1.15f, cy + hitR) to {
-                SystemLyricBridge.onTogglePlayCallback?.invoke()
+                val callback = SystemLyricBridge.onTogglePlayCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    val activePlayer = PlaybackService.activePlayerOrNull()
+                    val handled = PlaybackCoordinator.handleTogglePlay(context.applicationContext, activePlayer)
+                    if (handled && activePlayer != null && activePlayer.mediaItemCount > 0) {
+                        SystemLyricBridge.isPlayingSnapshot = activePlayer.playWhenReady
+                    }
+                }
                 invalidate()
             })
         }
@@ -744,7 +796,15 @@ internal class NativeDesktopLyricView(
         drawPlumpSkipIcon(canvas, nextCx, cy, 19f * d, isNext = true, color = whiteColor)
         if (alpha > 0.5f) {
             hitRegions.add(RectF(nextCx - hitR, cy - hitR, nextCx + hitR, cy + hitR) to {
-                SystemLyricBridge.onNextCallback?.invoke()
+                val callback = SystemLyricBridge.onNextCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    PlaybackCoordinator.handleSkipToNext(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                }
             })
         }
 

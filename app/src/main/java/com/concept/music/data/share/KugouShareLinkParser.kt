@@ -1,6 +1,11 @@
 package com.concept.music.data.share
 
 import com.concept.music.data.kugou.NetworkClientProvider
+import com.concept.music.data.kugou.asSafeJsonArray
+import com.concept.music.data.kugou.asSafeJsonObject
+import com.concept.music.data.kugou.asSafeLong
+import com.concept.music.data.kugou.asSafeString
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.service.AppPermissionManager
@@ -9,11 +14,23 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed class ParsedKugouShareDescriptor {
     data class SingleSongDescriptor(
@@ -94,14 +111,6 @@ object KugouShareLinkParser {
     )
 
     private val HEX_32_REGEX = Regex("""^[0-9a-fA-F]{32}$""")
-
-    private val PHP_PARAM_REGEX = Regex(
-        """var\s+phpParam\s*=\s*(\{[\s\S]*?\})\s*;"""
-    )
-
-    private val SMARTY_DATA_REGEX = Regex(
-        """var\s+dataFromSmarty\s*=\s*(\[[\s\S]*?\])\s*;"""
-    )
 
     private val GLOBAL_COLLECTION_ID_VAR_REGEX = Regex(
         """(?:var\s+)?globalCollectionId\s*=\s*["']([^"']+)["']"""
@@ -193,32 +202,32 @@ object KugouShareLinkParser {
     /**
      * 第一级（纯本地零网络开销）：直接从分享文本、Scheme、Query、Fragment 中解包歌曲或歌单标识
      */
-    fun parseShareTextDirectly(rawText: String): ParsedKugouShareDescriptor? {
+    fun parseShareTextDirectly(rawText: String): ParsedKugouShareDescriptor? = runCatching {
         val text = rawText.trim()
-        if (text.isEmpty()) return null
+        if (text.isEmpty()) return@runCatching null
 
         // 1. 直接匹配 kugouyouth:// 或 kugou:// Scheme
         SCHEME_REGEX.find(text)?.value?.let { schemeUrl ->
-            parseSchemeUri(cleanTrailingPunctuation(schemeUrl))?.let { return it }
+            parseSchemeUri(cleanTrailingPunctuation(schemeUrl))?.let { return@runCatching it }
         }
 
         // 2. 扫描文本中的 HTTP URL
         val urls = extractCandidateUrls(text)
         for (url in urls) {
             if (url.startsWith("kugou", ignoreCase = true)) {
-                parseSchemeUri(url)?.let { return it }
+                parseSchemeUri(url)?.let { return@runCatching it }
             } else {
-                parseUrlParametersOnly(url)?.let { return it }
+                parseUrlParametersOnly(url)?.let { return@runCatching it }
             }
         }
 
         // 3. 若整段文本本身就是 URL 编码过的或裸 JSON
         if (text.startsWith("{") && text.endsWith("}")) {
-            parseWakeupJsonPayload(text, sourceUrl = "")?.let { return it }
+            parseWakeupJsonPayload(text, sourceUrl = "")?.let { return@runCatching it }
         }
 
-        return null
-    }
+        null
+    }.getOrNull()
 
     internal fun parseSchemeUri(schemeUri: String): ParsedKugouShareDescriptor? {
         val qIdx = schemeUri.indexOf('?')
@@ -362,18 +371,20 @@ object KugouShareLinkParser {
         return null
     }
 
-    internal fun parseWakeupJsonPayload(jsonText: String, sourceUrl: String = ""): ParsedKugouShareDescriptor? {
-        val rootObj = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return null
-        val cmdStr = rootObj.get("cmd")?.asString?.trim().orEmpty()
+    internal fun parseWakeupJsonPayload(jsonText: String, sourceUrl: String = ""): ParsedKugouShareDescriptor? = runCatching {
+        val rootObj = runCatching { JsonParser.parseString(jsonText) }.getOrNull().asSafeJsonObject()
+            ?: return@runCatching null
+        val cmdStr = rootObj.get("cmd").asSafeString()?.trim().orEmpty()
 
         val innerObj: JsonObject = when {
             rootObj.has("jsonStr") -> {
-                val el: JsonElement = rootObj.get("jsonStr")
+                val el: JsonElement? = rootObj.get("jsonStr")
                 when {
-                    el.isJsonObject -> el.asJsonObject
-                    el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
-                        val str = urlDecodeRepeatedly(el.asString)
-                        runCatching { JsonParser.parseString(str).asJsonObject }.getOrNull() ?: rootObj
+                    el == null || el.isJsonNull -> rootObj
+                    el.isJsonObject -> el.asSafeJsonObject() ?: rootObj
+                    el.isJsonPrimitive -> {
+                        val str = el.asSafeString()?.let { urlDecodeRepeatedly(it) }.orEmpty()
+                        runCatching { JsonParser.parseString(str) }.getOrNull().asSafeJsonObject() ?: rootObj
                     }
                     else -> rootObj
                 }
@@ -402,7 +413,7 @@ object KugouShareLinkParser {
                 ?: if (!gcid.startsWith("collection_", ignoreCase = true)) {
                     listId.takeIf { it != "0" && it != "2" }.orEmpty()
                 } else ""
-            return ParsedKugouShareDescriptor.PlaylistDescriptor(
+            return@runCatching ParsedKugouShareDescriptor.PlaylistDescriptor(
                 globalCollectionId = gcid,
                 specialId = cleanSpecialId,
                 listId = listId,
@@ -432,7 +443,7 @@ object KugouShareLinkParser {
             (albumAudioId.isNotBlank() && albumAudioId != "0")
         ) {
             val (artistHint, titleHint) = splitArtistAndTitle(fileName)
-            return ParsedKugouShareDescriptor.SingleSongDescriptor(
+            return@runCatching ParsedKugouShareDescriptor.SingleSongDescriptor(
                 hash = if (HEX_32_REGEX.matches(hash)) hash else "",
                 hash320 = if (HEX_32_REGEX.matches(hash320)) hash320 else "",
                 hashFlac = if (HEX_32_REGEX.matches(hashFlac)) hashFlac else "",
@@ -448,26 +459,26 @@ object KugouShareLinkParser {
         // 若是 H5 唤醒包装 cmd=103303 且内含 url
         val nestedUrl = innerObj.stringOrEmpty("url")
         if (nestedUrl.isNotBlank()) {
-            parseUrlParametersOnly(nestedUrl)?.let { return it }
+            parseUrlParametersOnly(nestedUrl)?.let { return@runCatching it }
         }
 
-        return null
-    }
+        null
+    }.getOrNull()
 
     /**
      * 第三级（HTML 落地页解析）：从 `m.kugou.com/mixsong/xxx.html`、`m3ws.kugou.com/plist/list/xxx`、
      * `www.kugou.com/share/zlist.html` 等页面的内嵌脚本变量与 DOM 属性中提取歌曲或歌单信息。
      */
-    fun parseHtmlContent(html: String, currentUrl: String = ""): ParsedKugouShareDescriptor? {
-        if (html.isBlank()) return null
+    fun parseHtmlContent(html: String, currentUrl: String = ""): ParsedKugouShareDescriptor? = runCatching {
+        if (html.isBlank()) return@runCatching null
 
         // 0. 匹配官方酷狗音乐歌单分享页 `window.$output = {...}` (如 m.kugou.com/songlist/gcid_xxx/)
         extractBalancedJsonObject(html, "window.\$output")?.let { outputJsonStr ->
-            val rootObj = runCatching { JsonParser.parseString(outputJsonStr).asJsonObject }.getOrNull()
+            val rootObj = runCatching { JsonParser.parseString(outputJsonStr) }.getOrNull().asSafeJsonObject()
             if (rootObj != null) {
                 val gcid = rootObj.stringOrEmpty("gcid")
-                val infoObj = rootObj.getAsJsonObject("info")
-                val listInfoObj = infoObj?.getAsJsonObject("listinfo")
+                val infoObj = rootObj.get("info").asSafeJsonObject()
+                val listInfoObj = infoObj?.get("listinfo").asSafeJsonObject()
                 val specialId = listInfoObj?.stringOrEmpty("specialid")
                     ?.ifBlank { rootObj.stringOrEmpty("specialid") }
                     .orEmpty()
@@ -483,11 +494,10 @@ object KugouShareLinkParser {
                     .orEmpty()
 
                 val embeddedSongs = mutableListOf<ParsedKugouShareDescriptor.SingleSongDescriptor>()
-                val listArr = infoObj?.getAsJsonArray("list")
+                val listArr = infoObj?.get("list").asSafeJsonArray()
                 if (listArr != null) {
                     for (el in listArr) {
-                        if (!el.isJsonObject) continue
-                        val sObj = el.asJsonObject
+                        val sObj = el.asSafeJsonObject() ?: continue
                         val h = sObj.stringOrEmpty("hash").uppercase()
                         val rawName = sObj.stringOrEmpty("name").ifBlank { sObj.stringOrEmpty("filename") }
                         val (sArtist, sTitle) = splitArtistAndTitle(rawName)
@@ -496,9 +506,7 @@ object KugouShareLinkParser {
                         val mixId = sObj.stringOrEmpty("album_audio_id").ifBlank { sObj.stringOrEmpty("mixsongid") }
                         val timelen = sObj.longOrZero("timelen").takeIf { it > 0L } ?: sObj.longOrZero("duration")
                         val durSec = if (timelen > 1000L) timelen / 1000L else timelen
-                        val transParam = if (sObj.has("trans_param") && sObj.get("trans_param").isJsonObject) {
-                            sObj.getAsJsonObject("trans_param")
-                        } else null
+                        val transParam = sObj.get("trans_param").asSafeJsonObject()
                         val sCover = transParam?.stringOrEmpty("union_cover")?.replace("{size}", "480").orEmpty()
                         if (HEX_32_REGEX.matches(h) || mixId.isNotBlank() || auId.isNotBlank()) {
                             embeddedSongs.add(
@@ -519,7 +527,7 @@ object KugouShareLinkParser {
                 }
 
                 if ((specialId.isNotBlank() && specialId != "0") || gcid.isNotBlank() || embeddedSongs.isNotEmpty()) {
-                    return ParsedKugouShareDescriptor.PlaylistDescriptor(
+                    return@runCatching ParsedKugouShareDescriptor.PlaylistDescriptor(
                         globalCollectionId = gcid,
                         specialId = specialId.takeIf { it != "0" }.orEmpty(),
                         titleHint = title,
@@ -532,13 +540,12 @@ object KugouShareLinkParser {
             }
         }
 
-        // 1. 匹配移动端单曲页 `var phpParam = {...};`
-        val phpParamJsonStr = PHP_PARAM_REGEX.find(html)?.groupValues?.getOrNull(1)
-            ?: extractBalancedJsonObject(html, "phpParam")
+        // 1. 匹配移动端单曲页 `var phpParam = {...};`（线性引号感知括号平衡扫描，免疫字符串内 `};` 与回溯风险）
+        val phpParamJsonStr = extractBalancedJsonObject(html, "phpParam")
         phpParamJsonStr?.let { jsonStr ->
-            val obj = runCatching { JsonParser.parseString(jsonStr).asJsonObject }.getOrNull()
+            val obj = runCatching { JsonParser.parseString(jsonStr) }.getOrNull().asSafeJsonObject()
             if (obj != null) {
-                val songInfoData = obj.getAsJsonObject("song_info")?.getAsJsonObject("data")
+                val songInfoData = obj.get("song_info").asSafeJsonObject()?.get("data").asSafeJsonObject()
                 val hash = obj.stringOrEmpty("hash")
                     .ifBlank { songInfoData?.stringOrEmpty("hash").orEmpty() }
                     .uppercase()
@@ -573,7 +580,7 @@ object KugouShareLinkParser {
                 val finalArtist = singerName.ifBlank { parsedArtist }
 
                 if (hash.length == 32 || albumAudioId.isNotBlank()) {
-                    return ParsedKugouShareDescriptor.SingleSongDescriptor(
+                    return@runCatching ParsedKugouShareDescriptor.SingleSongDescriptor(
                         hash = if (HEX_32_REGEX.matches(hash)) hash else "",
                         hash320 = if (HEX_32_REGEX.matches(hash320)) hash320 else "",
                         hashFlac = if (HEX_32_REGEX.matches(hashFlac)) hashFlac else "",
@@ -605,7 +612,7 @@ object KugouShareLinkParser {
 
         val resolvedGcid = gcidFromVar.ifBlank { gcidFromBase64Attr }.ifBlank { gcidFromJson }
         if (resolvedGcid.isNotBlank() || (specialIdFromVar.isNotBlank() && specialIdFromVar != "0")) {
-            return ParsedKugouShareDescriptor.PlaylistDescriptor(
+            return@runCatching ParsedKugouShareDescriptor.PlaylistDescriptor(
                 globalCollectionId = resolvedGcid,
                 specialId = specialIdFromVar.takeIf { it != "0" }.orEmpty(),
                 titleHint = specialNameFromVar,
@@ -613,14 +620,13 @@ object KugouShareLinkParser {
             )
         }
 
-        // 3. 匹配桌面端分享页 `var dataFromSmarty = [...];`
-        SMARTY_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { arrayStr ->
-            val arr = runCatching { JsonParser.parseString(arrayStr).asJsonArray }.getOrNull()
+        // 3. 匹配桌面端分享页 `var dataFromSmarty = [...];`（线性引号感知括号平衡扫描）
+        extractBalancedJsonArray(html, "dataFromSmarty")?.let { arrayStr ->
+            val arr = runCatching { JsonParser.parseString(arrayStr) }.getOrNull().asSafeJsonArray()
             if (arr != null && arr.size() > 0) {
                 val songs = mutableListOf<ParsedKugouShareDescriptor.SingleSongDescriptor>()
                 for (el in arr) {
-                    if (!el.isJsonObject) continue
-                    val item = el.asJsonObject
+                    val item = el.asSafeJsonObject() ?: continue
                     val h = item.stringOrEmpty("hash").uppercase()
                     val songName = item.stringOrEmpty("song_name")
                     val authorName = item.stringOrEmpty("author_name")
@@ -647,25 +653,25 @@ object KugouShareLinkParser {
 
                 val urlDesc = parseUrlParametersOnly(currentUrl)
                 if (urlDesc is ParsedKugouShareDescriptor.PlaylistDescriptor) {
-                    return urlDesc.copy(embeddedSongs = songs)
+                    return@runCatching urlDesc.copy(embeddedSongs = songs)
                 }
                 val isPlaylistPage = currentUrl.contains("zlist.html", ignoreCase = true) ||
                     currentUrl.contains("plist", ignoreCase = true) ||
                     songs.size > 1
                 if (isPlaylistPage && songs.isNotEmpty()) {
-                    return ParsedKugouShareDescriptor.PlaylistDescriptor(
+                    return@runCatching ParsedKugouShareDescriptor.PlaylistDescriptor(
                         embeddedSongs = songs,
                         sourceUrl = currentUrl
                     )
                 }
                 if (songs.isNotEmpty()) {
-                    return songs.first()
+                    return@runCatching songs.first()
                 }
             }
         }
 
-        return null
-    }
+        null
+    }.getOrNull()
 
     /**
      * 完整多级异步解析入口：
@@ -696,18 +702,55 @@ object KugouShareLinkParser {
             .filter { it.startsWith("http", ignoreCase = true) && com.concept.music.util.SecurityGuards.isTrustedKugouShareUrl(it) }
             .take(MAX_CANDIDATE_SHARE_URLS_TO_PROBE)
         for (initialUrl in candidateUrls) {
-            resolveHttpShareUrl(initialUrl, userAgent = MOBILE_UA)?.let { return@withContext it }
+            currentCoroutineContext().ensureActive()
+            resolveHttpShareUrlSuspend(initialUrl, userAgent = MOBILE_UA)?.let { return@withContext it }
             // 若移动端 UA 被某些旧版短链重定向到酷狗错误页，使用桌面端 UA 重试以捕获 zlist.html?global_collection_id=...
-            resolveHttpShareUrl(initialUrl, userAgent = DESKTOP_UA)?.let { return@withContext it }
+            resolveHttpShareUrlSuspend(initialUrl, userAgent = DESKTOP_UA)?.let { return@withContext it }
         }
 
         return@withContext direct
     }
 
+    private suspend fun executeCancellableRequest(
+        client: OkHttpClient,
+        request: Request
+    ): Response = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            @OptIn(ExperimentalCoroutinesApi::class)
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response) {
+                        runCatching { response.close() }
+                    }
+                } else {
+                    runCatching { response.close() }
+                }
+            }
+        })
+    }
+
     internal fun resolveHttpShareUrl(
         startUrl: String,
         userAgent: String,
-        clientOverrideForTest: okhttp3.OkHttpClient? = null
+        clientOverrideForTest: OkHttpClient? = null
+    ): ParsedKugouShareDescriptor? = runBlocking {
+        resolveHttpShareUrlSuspend(
+            startUrl = startUrl,
+            userAgent = userAgent,
+            clientOverrideForTest = clientOverrideForTest
+        )
+    }
+
+    internal suspend fun resolveHttpShareUrlSuspend(
+        startUrl: String,
+        userAgent: String,
+        clientOverrideForTest: OkHttpClient? = null
     ): ParsedKugouShareDescriptor? {
         if (!com.concept.music.util.SecurityGuards.isTrustedKugouShareUrl(startUrl)) {
             return null
@@ -724,6 +767,7 @@ object KugouShareLinkParser {
         var bestPartialDescriptor: ParsedKugouShareDescriptor? = parseUrlParametersOnly(currentUrl)
 
         for (hop in 0 until 6) {
+            currentCoroutineContext().ensureActive()
             if (!com.concept.music.util.SecurityGuards.isTrustedKugouShareUrl(currentUrl)) {
                 return bestPartialDescriptor
             }
@@ -743,7 +787,9 @@ object KugouShareLinkParser {
                     .build()
             }.getOrNull() ?: break
 
-            val response = runCatching { noRedirectClient.newCall(request).execute() }.getOrNull() ?: break
+            val response = suspendRunCatching {
+                executeCancellableRequest(noRedirectClient, request)
+            }.getOrNull() ?: break
             response.use { resp ->
                 val code = resp.code
                 if (code in 300..399) {
@@ -800,39 +846,85 @@ object KugouShareLinkParser {
         }
     }
 
-    private fun extractBalancedJsonObject(text: String, variableAnchor: String): String? {
-        val anchorIdx = text.indexOf(variableAnchor)
-        if (anchorIdx < 0) return null
-        val startBraceIdx = text.indexOf('{', anchorIdx + variableAnchor.length)
-        if (startBraceIdx < 0) return null
+    private fun isJsIdentifierChar(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch == '_' || ch == '$'
 
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (i in startBraceIdx until text.length) {
-            val ch = text[i]
-            if (escaped) {
-                escaped = false
+    private fun extractBalancedJsonObject(text: String, variableAnchor: String): String? =
+        extractAssignedBalancedJson(text, variableAnchor, '{', '}')
+
+    private fun extractBalancedJsonArray(text: String, variableAnchor: String): String? =
+        extractAssignedBalancedJson(text, variableAnchor, '[', ']')
+
+    /**
+     * 线性括号平衡扫描器：定位 `<variableAnchor> = <openChar>...<closeChar>` 赋值表达式，
+     * 正确处理单/双引号字符串与反斜杠转义，避免正则 `[\s\S]*?` 误截断或回溯风险。
+     */
+    private fun extractAssignedBalancedJson(
+        text: String,
+        variableAnchor: String,
+        openChar: Char,
+        closeChar: Char
+    ): String? {
+        if (text.isEmpty() || variableAnchor.isEmpty()) return null
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val anchorIdx = text.indexOf(variableAnchor, searchFrom)
+            if (anchorIdx < 0) return null
+            val anchorEnd = anchorIdx + variableAnchor.length
+            val leftOk = anchorIdx == 0 || !isJsIdentifierChar(text[anchorIdx - 1])
+            val rightOk = anchorEnd >= text.length || !isJsIdentifierChar(text[anchorEnd])
+            if (!leftOk || !rightOk) {
+                searchFrom = anchorEnd
                 continue
             }
-            if (ch == '\\' && inString) {
-                escaped = true
+
+            var pos = anchorEnd
+            while (pos < text.length && text[pos].isWhitespace()) pos++
+            if (pos >= text.length || text[pos] != '=') {
+                searchFrom = anchorEnd
                 continue
             }
-            if (ch == '"') {
-                inString = !inString
+            if (pos + 1 < text.length && text[pos + 1] == '=') {
+                searchFrom = pos + 2
                 continue
             }
-            if (!inString) {
-                if (ch == '{') {
+            pos++
+            while (pos < text.length && text[pos].isWhitespace()) pos++
+            if (pos >= text.length || text[pos] != openChar) {
+                searchFrom = pos
+                continue
+            }
+
+            val startIdx = pos
+            var depth = 0
+            var quoteChar = '\u0000'
+            var escaped = false
+            for (i in startIdx until text.length) {
+                val ch = text[i]
+                if (quoteChar != '\u0000') {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == quoteChar) {
+                        quoteChar = '\u0000'
+                    }
+                    continue
+                }
+                if (ch == '"' || ch == '\'') {
+                    quoteChar = ch
+                    continue
+                }
+                if (ch == openChar) {
                     depth++
-                } else if (ch == '}') {
+                } else if (ch == closeChar) {
                     depth--
                     if (depth == 0) {
-                        return text.substring(startBraceIdx, i + 1)
+                        return text.substring(startIdx, i + 1)
                     }
                 }
             }
+            return null
         }
         return null
     }
@@ -949,15 +1041,9 @@ object KugouShareLinkParser {
         return "collection_" + decodedParts.joinToString("_")
     }
 
-    private fun JsonObject.stringOrEmpty(key: String): String {
-        val el = get(key) ?: return ""
-        if (el.isJsonNull) return ""
-        return runCatching { el.asString.trim() }.getOrDefault("")
-    }
+    private fun JsonObject.stringOrEmpty(key: String): String =
+        get(key).asSafeString()?.trim().orEmpty()
 
-    private fun JsonObject.longOrZero(key: String): Long {
-        val el = get(key) ?: return 0L
-        if (el.isJsonNull) return 0L
-        return runCatching { el.asLong }.getOrDefault(0L)
-    }
+    private fun JsonObject.longOrZero(key: String): Long =
+        get(key).asSafeLong() ?: 0L
 }

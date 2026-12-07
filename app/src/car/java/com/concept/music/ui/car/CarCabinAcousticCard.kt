@@ -52,6 +52,7 @@ import kotlin.math.sin
  * - 严格践行车机极简安全原则：只呈现 4 大车载声学模式与 3 档导航闪避，彻底剥离 26 款手机蝰蛇与 10 段工程滑杆；
  * - 车厢轮廓与四座几何通过 `drawWithCache` 缓存，ECO 省电档自动静态化零帧循环唤醒。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CarCabinAcousticOverlayCard(
     renderCaps: CarRenderCapabilities,
@@ -81,7 +82,8 @@ internal fun CarCabinAcousticOverlayCard(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xB8040812))
-            .softCardClickable(shape = RoundedCornerShape(0.dp), clip = false, pressScale = 1f, onClick = onDismiss),
+            .softCardClickable(shape = RoundedCornerShape(0.dp), clip = false, pressScale = 1f, onClick = onDismiss)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -90,276 +92,416 @@ internal fun CarCabinAcousticOverlayCard(
             contentColor = Color.White,
             modifier = Modifier
                 .widthIn(max = 860.dp)
-                .fillMaxWidth(0.90f)
+                .fillMaxWidth(0.94f)
                 .heightIn(max = 580.dp)
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(30.dp))
                 .softCardClickable(shape = RoundedCornerShape(30.dp), clip = false, pressScale = 1f, onClick = {})
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                // 顶栏
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isNarrowSplit = maxWidth < 540.dp
+                val hPad = if (isNarrowSplit) 16.dp else 24.dp
+                val vPad = if (isNarrowSplit) 16.dp else 20.dp
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = hPad, vertical = vPad),
+                    verticalArrangement = Arrangement.spacedBy(if (isNarrowSplit) 14.dp else 16.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                    // 顶栏
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(ConceptCyanAccent.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .padding(end = 10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = ConceptCyanAccent,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "64-bit 座舱声学矩阵",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "实时母带 DSP · 当前：${carState.cabinAcousticMode.label}",
-                                fontSize = 13.sp,
-                                color = ConceptCyanAccent
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.10f),
-                        modifier = Modifier
-                            .size(46.dp)
-                            .softCardClickable(shape = CircleShape, onClick = onDismiss)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-
-                // 中央主体：左俯视可视化车厢声场 + 右四模式超大盲操卡
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 俯视车厢皇帝位声场画布
-                    Box(
-                        modifier = Modifier
-                            .width(230.dp)
-                            .height(270.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        accentColor.copy(alpha = 0.16f),
-                                        Color(0xFF070C17)
-                                    )
-                                )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CabinTopDownAcousticCanvas(
-                            mode = carState.cabinAcousticMode,
-                            wavePhaseProvider = { wavePhaseState.value },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp)
-                        )
-                    }
-
-                    // 4 大声学模式盲操卡片
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CarCabinAcousticMode.entries.forEach { mode ->
-                            val selected = carState.cabinAcousticMode == mode
-                            val highlight = when (mode) {
-                                CarCabinAcousticMode.DRIVER_SWEET_SPOT -> ConceptCyanAccent
-                                CarCabinAcousticMode.FULL_CABIN_SURROUND -> ConceptMintAccent
-                                CarCabinAcousticMode.CAR_SUBWOOFER -> ConceptCoralAccent
-                                CarCabinAcousticMode.DIRECT_BYPASS -> ConceptPrimary
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (selected) highlight.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) highlight.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.07f),
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                    .softCardClickable(
-                                        shape = RoundedCornerShape(18.dp),
-                                        onClick = { CarSessionManager.setCabinAcousticMode(mode) }
-                                    )
+                                    .size(if (isNarrowSplit) 38.dp else 44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(ConceptCyanAccent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = ConceptCyanAccent,
+                                    modifier = Modifier.size(if (isNarrowSplit) 21.dp else 24.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "64-bit 座舱声学矩阵",
+                                    fontSize = if (isNarrowSplit) 17.5.sp else 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "实时母带 DSP · 当前：${carState.cabinAcousticMode.label}",
+                                    fontSize = 12.5.sp,
+                                    color = ConceptCyanAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier
+                                .size(if (isNarrowSplit) 40.dp else 46.dp)
+                                .softCardClickable(shape = CircleShape, onClick = onDismiss)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // 中央主体：宽屏左画布右盲操卡；窄分屏（< 540.dp）自动切换上下纵向布局防挤压
+                    if (isNarrowSplit) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CarCabinAcousticCanvasPanel(
+                                mode = carState.cabinAcousticMode,
+                                accentColor = accentColor,
+                                wavePhaseProvider = { wavePhaseState.value },
+                                innerPaddingDp = 12.dp,
+                                modifier = Modifier
+                                    .width(184.dp)
+                                    .height(192.dp)
+                            )
+                            CarCabinAcousticModeCardsColumn(
+                                activeMode = carState.cabinAcousticMode,
+                                isCompact = true,
+                                onSelectMode = { CarSessionManager.setCabinAcousticMode(it) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CarCabinAcousticCanvasPanel(
+                                mode = carState.cabinAcousticMode,
+                                accentColor = accentColor,
+                                wavePhaseProvider = { wavePhaseState.value },
+                                innerPaddingDp = 16.dp,
+                                modifier = Modifier
+                                    .width(230.dp)
+                                    .height(270.dp)
+                            )
+                            CarCabinAcousticModeCardsColumn(
+                                activeMode = carState.cabinAcousticMode,
+                                isCompact = false,
+                                onSelectMode = { CarSessionManager.setCabinAcousticMode(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 底部：智能导航语音平滑闪避快捷条
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.06f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = if (isNarrowSplit) 14.dp else 18.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) highlight else Color.White.copy(alpha = 0.25f))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Navigation,
+                                        contentDescription = null,
+                                        tint = ConceptMintAccent,
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
                                         Text(
-                                            text = mode.label,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (selected) highlight else Color.White,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = mode.subtitle,
-                                            fontSize = 12.sp,
-                                            color = Color.White.copy(alpha = 0.68f),
+                                            text = "智能导航语音平滑闪避",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = "180ms 渐隐 · 350ms 防抽搐保持 · 650ms 渐显恢复",
+                                            fontSize = 12.sp,
+                                            color = Color.White.copy(alpha = 0.62f)
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = carState.smartNavDuckingEnabled,
+                                    onCheckedChange = { CarSessionManager.setSmartNavDuckingEnabled(it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = ConceptMintAccent
+                                    )
+                                )
+                            }
+
+                            if (carState.smartNavDuckingEnabled) {
+                                val gainOptions = listOf("轻柔 20%" to 0.20f, "均衡 28%" to 0.28f, "饱满 40%" to 0.40f)
+                                if (isNarrowSplit) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        gainOptions.forEach { (label, gain) ->
+                                            val active = abs(carState.navDuckingTargetGain - gain) < 0.025f
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (active) ConceptMintAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f),
+                                                modifier = Modifier.softCardClickable(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    onClick = { CarSessionManager.setNavDuckingTargetGain(gain) }
+                                                )
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (active) ConceptMintAccent else Color.White.copy(alpha = 0.80f),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (carState.navSpectralDuckingEnabled) {
+                                                ConceptCyanAccent.copy(alpha = 0.22f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.07f)
+                                            },
+                                            modifier = Modifier.softCardClickable(
+                                                shape = RoundedCornerShape(14.dp),
+                                                onClick = {
+                                                    CarSessionManager.setNavSpectralDuckingEnabled(!carState.navSpectralDuckingEnabled)
+                                                }
+                                            )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "1.85kHz 人声避让",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (carState.navSpectralDuckingEnabled) ConceptCyanAccent else Color.White.copy(alpha = 0.65f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        gainOptions.forEach { (label, gain) ->
+                                            val active = abs(carState.navDuckingTargetGain - gain) < 0.025f
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (active) ConceptMintAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .softCardClickable(
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        onClick = { CarSessionManager.setNavDuckingTargetGain(gain) }
+                                                    )
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 10.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (active) ConceptMintAccent else Color.White.copy(alpha = 0.80f),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (carState.navSpectralDuckingEnabled) {
+                                                ConceptCyanAccent.copy(alpha = 0.22f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.07f)
+                                            },
+                                            modifier = Modifier
+                                                .softCardClickable(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    onClick = {
+                                                        CarSessionManager.setNavSpectralDuckingEnabled(!carState.navSpectralDuckingEnabled)
+                                                    }
+                                                )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "1.85kHz 人声避让",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (carState.navSpectralDuckingEnabled) ConceptCyanAccent else Color.White.copy(alpha = 0.65f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
 
-                // 底部：智能导航语音平滑闪避快捷条
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White.copy(alpha = 0.06f),
-                    modifier = Modifier.fillMaxWidth()
+@Composable
+private fun CarCabinAcousticCanvasPanel(
+    mode: CarCabinAcousticMode,
+    accentColor: Color,
+    wavePhaseProvider: () -> Float,
+    innerPaddingDp: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.radialGradient(
+                    listOf(
+                        accentColor.copy(alpha = 0.16f),
+                        Color(0xFF070C17)
+                    )
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        CabinTopDownAcousticCanvas(
+            mode = mode,
+            wavePhaseProvider = wavePhaseProvider,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPaddingDp)
+        )
+    }
+}
+
+@Composable
+private fun CarCabinAcousticModeCardsColumn(
+    activeMode: CarCabinAcousticMode,
+    isCompact: Boolean,
+    onSelectMode: (CarCabinAcousticMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CarCabinAcousticMode.entries.forEach { mode ->
+            val selected = activeMode == mode
+            val highlight = when (mode) {
+                CarCabinAcousticMode.DRIVER_SWEET_SPOT -> ConceptCyanAccent
+                CarCabinAcousticMode.FULL_CABIN_SURROUND -> ConceptMintAccent
+                CarCabinAcousticMode.CAR_SUBWOOFER -> ConceptCoralAccent
+                CarCabinAcousticMode.DIRECT_BYPASS -> ConceptPrimary
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (selected) highlight.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) highlight.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.07f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .softCardClickable(
+                        shape = RoundedCornerShape(18.dp),
+                        onClick = { onSelectMode(mode) }
+                    )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Navigation,
-                                    contentDescription = null,
-                                    tint = ConceptMintAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "智能导航语音平滑闪避",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "180ms 渐隐 · 350ms 防抽搐保持 · 650ms 渐显恢复",
-                                        fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.62f)
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = carState.smartNavDuckingEnabled,
-                                onCheckedChange = { CarSessionManager.setSmartNavDuckingEnabled(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = ConceptMintAccent
-                                )
-                            )
-                        }
-
-                        if (carState.smartNavDuckingEnabled) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf("轻柔 20%" to 0.20f, "均衡 28%" to 0.28f, "饱满 40%" to 0.40f).forEach { (label, gain) ->
-                                    val active = abs(carState.navDuckingTargetGain - gain) < 0.025f
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (active) ConceptMintAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .softCardClickable(
-                                                shape = RoundedCornerShape(14.dp),
-                                                onClick = { CarSessionManager.setNavDuckingTargetGain(gain) }
-                                            )
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (active) ConceptMintAccent else Color.White.copy(alpha = 0.80f)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (carState.navSpectralDuckingEnabled) {
-                                        ConceptCyanAccent.copy(alpha = 0.22f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.07f)
-                                    },
-                                    modifier = Modifier
-                                        .softCardClickable(
-                                            shape = RoundedCornerShape(14.dp),
-                                            onClick = {
-                                                CarSessionManager.setNavSpectralDuckingEnabled(!carState.navSpectralDuckingEnabled)
-                                            }
-                                        )
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "1.85kHz 人声避让",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (carState.navSpectralDuckingEnabled) ConceptCyanAccent else Color.White.copy(alpha = 0.65f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) highlight else Color.White.copy(alpha = 0.25f))
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = mode.label,
+                            fontSize = if (isCompact) 15.sp else 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (selected) highlight else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = mode.subtitle,
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

@@ -10,6 +10,8 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal fun MusicApiRepository.parseSongsImpl(root: JsonObject): List<Song> {
@@ -324,27 +326,27 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
     }
 
     // 提取全格式品质特征码与文件大小（严禁将 hash_super / SuperFileHash 蝰蛇合成流当成原生 Hi-Res！）
-    val topExplicitResSize = (o.number("ResFileSize") ?: o.number("HiResFileSize") ?: o.number("hiresfilesize")
-        ?: o.number("filesize_res") ?: audioInfo?.number("filesize_res") ?: replaceAudioInfo?.number("filesize_res") ?: 0).toLong()
+    val topExplicitResSize = o.longVal("ResFileSize") ?: o.longVal("HiResFileSize") ?: o.longVal("hiresfilesize")
+        ?: o.longVal("filesize_res") ?: audioInfo?.longVal("filesize_res") ?: replaceAudioInfo?.longVal("filesize_res") ?: 0L
 
-    val sqSize = (o.number("SQFileSize") ?: o.number("sqfilesize") ?: o.number("filesize_flac")
-        ?: o.number("filesize_sq")
-        ?: audioInfo?.number("filesize_flac") ?: audioInfo?.number("sqfilesize")
-        ?: replaceAudioInfo?.number("filesize_flac")
-        ?: relateSqSize.takeIf { it > 0 } ?: 0).toLong()
+    val sqSize = o.longVal("SQFileSize") ?: o.longVal("sqfilesize") ?: o.longVal("filesize_flac")
+        ?: o.longVal("filesize_sq")
+        ?: audioInfo?.longVal("filesize_flac") ?: audioInfo?.longVal("sqfilesize")
+        ?: replaceAudioInfo?.longVal("filesize_flac")
+        ?: relateSqSize.takeIf { it > 0L } ?: 0L
 
-    val hqSize = (o.number("HQFileSize") ?: o.number("320filesize") ?: o.number("filesize_320")
-        ?: o.number("filesize_hq")
-        ?: audioInfo?.number("filesize_320") ?: audioInfo?.number("320filesize")
-        ?: replaceAudioInfo?.number("filesize_320")
-        ?: transParam?.number("ogg_320_filesize")
-        ?: relateHqSize.takeIf { it > 0 } ?: 0).toLong()
+    val hqSize = o.longVal("HQFileSize") ?: o.longVal("320filesize") ?: o.longVal("filesize_320")
+        ?: o.longVal("filesize_hq")
+        ?: audioInfo?.longVal("filesize_320") ?: audioInfo?.longVal("320filesize")
+        ?: replaceAudioInfo?.longVal("filesize_320")
+        ?: transParam?.longVal("ogg_320_filesize")
+        ?: relateHqSize.takeIf { it > 0L } ?: 0L
 
-    val stdSize = (o.number("FileSize") ?: o.number("filesize") ?: o.number("filesize_128")
-        ?: audioInfo?.number("filesize_128") ?: audioInfo?.number("filesize")
-        ?: replaceAudioInfo?.number("filesize_128")
-        ?: transParam?.number("ogg_128_filesize")
-        ?: relateStdSize.takeIf { it > 0 } ?: 0).toLong()
+    val stdSize = o.longVal("FileSize") ?: o.longVal("filesize") ?: o.longVal("filesize_128")
+        ?: audioInfo?.longVal("filesize_128") ?: audioInfo?.longVal("filesize")
+        ?: replaceAudioInfo?.longVal("filesize_128")
+        ?: transParam?.longVal("ogg_128_filesize")
+        ?: relateStdSize.takeIf { it > 0L } ?: 0L
 
     val sqHash = o.text("SQFileHash")?.takeIf { isValidHash(it) }
         ?: o.text("sqhash")?.takeIf { isValidHash(it) }
@@ -393,7 +395,7 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         ?: audioInfo?.text("res_hash")?.takeIf { isValidHash(it) }
 
     val verifiedExplicitResHash = explicitTopResHash?.takeIf {
-        ((topExplicitResSize <= 0L && sqSize <= 0L && o.number("ResFileSize") == null) || (topExplicitResSize >= 7_500_000L && (sqSize <= 0L || topExplicitResSize > sqSize)))
+        ((topExplicitResSize <= 0L && sqSize <= 0L && o.longVal("ResFileSize") == null) || (topExplicitResSize >= 7_500_000L && (sqSize <= 0L || topExplicitResSize > sqSize)))
     }
 
     val resHashCandidate = verifiedExplicitResHash
@@ -426,10 +428,10 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         ?: relateMp3StdHash.takeIf { isValidHash(it) }
         ?: relateStdHash
 
-    val rawMp3Size128 = (o.number("FileSize") ?: o.number("filesize") ?: o.number("128filesize") ?: o.number("filesize_128")
-        ?: audioInfo?.number("filesize_128") ?: audioInfo?.number("filesize")
-        ?: replaceAudioInfo?.number("filesize_128")
-        ?: relateMp3StdSize.takeIf { it > 0 } ?: stdSize).toLong()
+    val rawMp3Size128 = o.longVal("FileSize") ?: o.longVal("filesize") ?: o.longVal("128filesize") ?: o.longVal("filesize_128")
+        ?: audioInfo?.longVal("filesize_128") ?: audioInfo?.longVal("filesize")
+        ?: replaceAudioInfo?.longVal("filesize_128")
+        ?: relateMp3StdSize.takeIf { it > 0L } ?: stdSize
 
     val stdHash = transParam?.text("ogg_128_hash")?.takeIf { isValidHash(it) }
         ?: rawMp3Hash128
@@ -439,7 +441,7 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
 
     val resHash = resHashCandidate.takeIf {
         it.isNotBlank() &&
-            ((resSize <= 0L && sqSize <= 0L && o.number("ResFileSize") == null) || (resSize >= 7_500_000L && (sqSize <= 0L || resSize > sqSize))) &&
+            ((resSize <= 0L && sqSize <= 0L && o.longVal("ResFileSize") == null) || (resSize >= 7_500_000L && (sqSize <= 0L || resSize > sqSize))) &&
             !it.equals(sqHash, ignoreCase = true) &&
             !it.equals(hqHash, ignoreCase = true) &&
             !it.equals(stdHash, ignoreCase = true)
@@ -661,7 +663,7 @@ internal suspend fun MusicApiRepository.fetchViperSoundEffectsImpl(): Map<String
     val session = accounts.context()?.session
 
     // 1. 尝试调用酷狗音效社区与音效详情网关 (get_model / get_mode_info)
-    runCatching {
+    suspendRunCatching {
         val resp = transport.call(
             path = "/v1/get_model",
             session = session,
@@ -695,7 +697,7 @@ internal suspend fun MusicApiRepository.fetchViperSoundEffectsImpl(): Map<String
         val fetchedExtra = coroutineScope {
             missingIds.map { modeId ->
                 async {
-                    runCatching {
+                    suspendRunCatching {
                         val infoResp = transport.call(
                             path = "/v1/get_mode_info",
                             session = session,
@@ -759,7 +761,8 @@ internal suspend fun MusicApiRepository.resolveSharedMusicTextImpl(
 
             var playlistObj: Playlist? = null
             for (cid in candidateIds) {
-                val info = runCatching { playlistInfo(cid) }.getOrNull()
+                currentCoroutineContext().ensureActive()
+                val info = suspendRunCatching { playlistInfo(cid) }.getOrNull()
                 if (info != null) {
                     playlistObj = info
                     break
@@ -791,7 +794,7 @@ internal suspend fun MusicApiRepository.resolveSharedMusicTextImpl(
                         mixSongId = sDesc.albumAudioId
                     )
                 }
-                runCatching { enrichSongsPrivilegeLite(rawList) }.getOrDefault(rawList)
+                suspendRunCatching { enrichSongsPrivilegeLite(rawList) }.getOrDefault(rawList)
             } else emptyList()
 
             val effectivePlaylist = playlistObj ?: if (targetId.isNotBlank() || fallbackSongs.isNotEmpty()) {
@@ -843,8 +846,15 @@ internal suspend fun MusicApiRepository.enrichSongForShareImpl(song: Song): Song
     if (candidateHash.isBlank()) return@withContext song
     val albumIdLong = song.albumId.trim().toLongOrNull() ?: 0L
 
-    val m3wsUpdated = runCatching {
-        val paramsJson = "[{\"hash\":\"$candidateHash\",\"albumid\":$albumIdLong}]"
+    val m3wsUpdated = suspendRunCatching {
+        val paramsJson = KugouSigner.gson.toJson(
+            JsonArray().apply {
+                add(JsonObject().apply {
+                    addProperty("hash", candidateHash)
+                    addProperty("albumid", albumIdLong)
+                })
+            }
+        )
         val resp = transport.callAdvanced(
             path = "/api/v1/song/get_by_hashs_album",
             host = "https://m3ws.kugou.com",
@@ -852,20 +862,22 @@ internal suspend fun MusicApiRepository.enrichSongForShareImpl(song: Song): Song
             sign = false,
             includeDefaultParams = false
         )
-        val item = resp.data.arr("data")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-            ?: return@runCatching null
+        val item = resp.data.arr("data")?.firstOrNull()?.asSafeJsonObject()
+            ?: return@suspendRunCatching null
         val extra = item.obj("extra")
         val mp3Hash = (extra?.text("128hash") ?: item.text("hash"))
             ?.takeIf { isValidHash(it) }?.uppercase().orEmpty()
-        val mp3Size = (extra?.number("128filesize") ?: item.number("filesize") ?: 0).toLong()
+        val mp3Size = extra?.longVal("128filesize") ?: item.longVal("filesize") ?: 0L
         val h320 = extra?.text("320hash")?.takeIf { isValidHash(it) }?.uppercase().orEmpty()
-        val s320 = (extra?.number("320filesize") ?: 0).toLong()
+        val s320 = extra?.longVal("320filesize") ?: 0L
         val hSq = extra?.text("sqhash")?.takeIf { isValidHash(it) }?.uppercase().orEmpty()
-        val sSq = (extra?.number("sqfilesize") ?: 0).toLong()
+        val sSq = extra?.longVal("sqfilesize") ?: 0L
         val resolvedAlbumId = (item.text("albumid") ?: item.text("album_id"))
             ?.takeIf { it != "0" && it.isNotBlank() }.orEmpty()
-        val resolvedAlbumAudioId = (item.number("album_audio_id") ?: 0).toLong()
-        val durSec = (item.number("duration") ?: extra?.number("timelength")?.let { it / 1000 } ?: 0).toLong()
+        val resolvedAlbumAudioId = item.longVal("album_audio_id")
+            ?: item.longVal("mixsongid")
+            ?: 0L
+        val durSec = item.longVal("duration") ?: extra?.longVal("timelength")?.let { it / 1000L } ?: 0L
 
         song.copy(
             mp3Hash128 = mp3Hash.ifBlank { song.mp3Hash128.ifBlank { song.hash128.ifBlank { song.hash } } },
@@ -884,7 +896,7 @@ internal suspend fun MusicApiRepository.enrichSongForShareImpl(song: Song): Song
     if (m3wsUpdated != null) return@withContext m3wsUpdated
 
     // 兜底：若 m3ws 未命中，走 privilege_lite 补全
-    runCatching { enrichSongsPrivilegeLite(listOf(song)).firstOrNull() }.getOrNull() ?: song
+    suspendRunCatching { enrichSongsPrivilegeLite(listOf(song)).firstOrNull() }.getOrNull() ?: song
 }
 
 /**
@@ -919,7 +931,7 @@ internal suspend fun MusicApiRepository.enrichPlaylistForShareImpl(playlist: Pla
         ?: mergedCached.id.takeIf { it.isNotBlank() && it != "0" }
         ?: return@withContext mergedCached
 
-    val remote = runCatching { playlistInfo(queryId) }.getOrNull() ?: return@withContext mergedCached
+    val remote = suspendRunCatching { playlistInfo(queryId) }.getOrNull() ?: return@withContext mergedCached
     val finalPl = mergedCached.copy(
         coverUrl = mergedCached.coverUrl.ifBlank { remote.coverUrl },
         description = mergedCached.description.ifBlank { remote.description },
@@ -956,7 +968,7 @@ internal suspend fun MusicApiRepository.resolveSharedSingleSong(
     // 1. 若有 albumAudioId 或 audioId，调用 /kmr/v2/audio 补全 hash 与基础信息
     val entityId = albumAudioId.takeIf { it > 0L } ?: audioId.takeIf { it > 0L } ?: 0L
     if (entityId > 0L && (hash.isBlank() || title.isBlank() || artist.isBlank() || coverUrl.isBlank())) {
-        runCatching {
+        suspendRunCatching {
             val dataArr = JsonArray().apply {
                 add(JsonObject().apply { addProperty("entity_id", entityId) })
             }
@@ -971,7 +983,8 @@ internal suspend fun MusicApiRepository.resolveSharedSingleSong(
                 body = body,
                 headers = mapOf("x-router" to "openapi.kugou.com", "KG-TID" to "238"),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             )
             val item = resp.data.arr("data")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
             val baseObj = item?.obj("base")
@@ -1008,7 +1021,7 @@ internal suspend fun MusicApiRepository.resolveSharedSingleSong(
                 ).takeUnless { it.contains("singerimg", ignoreCase = true) }.orEmpty()
             }
             if (durationMs <= 0L) {
-                val rawDur = audioObj?.number("duration")?.toLong() ?: audioObj?.number("timelength")?.toLong() ?: 0L
+                val rawDur = audioObj?.longVal("duration") ?: audioObj?.longVal("timelength") ?: 0L
                 if (rawDur > 0L) {
                     durationMs = if (rawDur in 1L until 10000L) rawDur * 1000L else rawDur
                 }
@@ -1035,7 +1048,7 @@ internal suspend fun MusicApiRepository.resolveSharedSingleSong(
         mixSongId = if (albumAudioId > 0L) albumAudioId.toString() else ""
     )
 
-    val enriched = runCatching { enrichSongsPrivilegeLite(listOf(seedSong)).firstOrNull() }.getOrNull() ?: seedSong
+    val enriched = suspendRunCatching { enrichSongsPrivilegeLite(listOf(seedSong)).firstOrNull() }.getOrNull() ?: seedSong
 
     // 从 privilegeLiteObjCache 提取可能缺失的歌名、歌手、album_audio_id
     val cachedPrivObj = listOf(enriched.hash, enriched.hash128, enriched.hash320, enriched.hashFlac)
@@ -1065,7 +1078,9 @@ internal suspend fun MusicApiRepository.resolveSharedSingleSong(
             finalArtist = rawSinger
         }
         if (finalAlbumAudioId <= 0L) {
-            finalAlbumAudioId = cachedPrivObj.number("album_audio_id")?.toLong() ?: 0L
+            finalAlbumAudioId = cachedPrivObj.longVal("album_audio_id")
+                ?: cachedPrivObj.longVal("mixsongid")
+                ?: 0L
         }
         if (finalCover.isBlank()) {
             finalCover = imageUrl(

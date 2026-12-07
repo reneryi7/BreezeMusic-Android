@@ -12,7 +12,8 @@ data class UserGradeInfo(
     val currentBaseScore: Long = 0L,
     val progressPercent: Float = 0f,
     val totalListenSeconds: Long = 0L,
-    val nextLevelRemainMinutes: Long = 0L
+    val nextLevelRemainMinutes: Long = 0L,
+    val rawServerDsec: Long = 0L
 ) {
     // 兼容别名与辅助构造函数
     constructor(
@@ -32,7 +33,8 @@ data class UserGradeInfo(
         currentBaseScore = currentBaseScore,
         progressPercent = if (nextLevelProgress <= 1f) nextLevelProgress * 100f else nextLevelProgress,
         totalListenSeconds = listenDurationSeconds,
-        nextLevelRemainMinutes = nextLevelRemainMinutes
+        nextLevelRemainMinutes = nextLevelRemainMinutes,
+        rawServerDsec = 0L
     )
 
     val effectiveListenMinutes: Long
@@ -97,7 +99,8 @@ data class UserGradeInfo(
             totalListenSeconds = safeSec,
             totalListenMinutes = newMins,
             progressPercent = pct,
-            nextLevelRemainMinutes = remainMins
+            nextLevelRemainMinutes = remainMins,
+            rawServerDsec = rawServerDsec
         )
     }
 
@@ -220,7 +223,16 @@ data class PurchasedSongItem(
     val singerName: String,
     val buyTime: String = "",
     val song: Song? = null
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PurchasedSongItem = PurchasedSongItem(
+        songId = ((songId as Any?) as? String) ?: "",
+        songName = ((songName as Any?) as? String) ?: "",
+        singerName = ((singerName as Any?) as? String) ?: "",
+        buyTime = ((buyTime as Any?) as? String) ?: "",
+        song = ((song as Any?) as? Song)?.sanitizeFromJson()
+    )
+}
 
 @Immutable
 data class PurchasedAlbumItem(
@@ -230,4 +242,14 @@ data class PurchasedAlbumItem(
     val coverUrl: String,
     val songCount: Int = 0,
     val buyTime: String = ""
-)
+) {
+    @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
+    fun sanitizeFromJson(): PurchasedAlbumItem = PurchasedAlbumItem(
+        albumId = ((albumId as Any?) as? String) ?: "",
+        albumName = ((albumName as Any?) as? String) ?: "",
+        singerName = ((singerName as Any?) as? String) ?: "",
+        coverUrl = ((coverUrl as Any?) as? String) ?: "",
+        songCount = songCount,
+        buyTime = ((buyTime as Any?) as? String) ?: ""
+    )
+}

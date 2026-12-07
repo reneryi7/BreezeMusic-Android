@@ -143,9 +143,11 @@ internal fun rememberActiveTimelineIndex(
     currentLyricIndex: Int,
     currentPositionMs: Long,
     isPlaying: Boolean,
-    isRenderActive: Boolean,
-    positionProvider: () -> Long
+    isRenderActive: Boolean = true,
+    positionProvider: () -> Long,
+    isScreenVisible: Boolean = rememberIsScreenActiveAndVisible()
 ): Int {
+    val effectiveRenderActive = isRenderActive && isScreenVisible
     val latestProvider by rememberUpdatedState(positionProvider)
     var activeIndex by remember(timeline) {
         mutableIntStateOf(timeline.getItemIndexAt(latestProvider()))
@@ -156,11 +158,11 @@ internal fun rememberActiveTimelineIndex(
         activeIndex = timeline.getItemIndexAt(latestProvider())
     }
 
-    // 仅在播放且页面真正可见时按“下一时间轴边界”精准休眠唤醒
-    LaunchedEffect(timeline, isPlaying, isRenderActive) {
+    // 仅在播放且页面前后台均可见时按“下一时间轴边界”精准休眠唤醒；后台/息屏立即停帧省电
+    LaunchedEffect(timeline, isPlaying, effectiveRenderActive) {
         val nowPos = latestProvider()
         activeIndex = timeline.getItemIndexAt(nowPos)
-        if (!isPlaying || !isRenderActive || timeline.isEmpty) return@LaunchedEffect
+        if (!isPlaying || !effectiveRenderActive || timeline.isEmpty) return@LaunchedEffect
 
         while (isActive) {
             val pos = latestProvider()

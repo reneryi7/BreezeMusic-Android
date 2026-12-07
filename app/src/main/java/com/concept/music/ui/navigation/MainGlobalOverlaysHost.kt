@@ -99,7 +99,6 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     var detectedSharedTarget by overlayState.detectedSharedTargetState
     var multiArtistPickerSong by overlayState.multiArtistPickerSongState
     var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
-    var isGlobalSheetDismissing by overlayState.isGlobalSheetDismissingState
 
         // 独立轻量预热当前正在播放曲目的高清封面与主色调色板，保证点击迷你条展开全屏播放页零闪烁、零异步取色延迟
         ActiveSongCoverAndPalettePrewarmEffect(currentSong = currentSong)
@@ -338,9 +337,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             SongActionBottomSheet(
                 song = targetSong,
                 isFavorite = isTargetLiked,
-                onDismissStart = { isGlobalSheetDismissing = true },
+                // 歌曲操作菜单支持连环跳转分享/加入歌单/下载/详情抽屉：
+                // 退场期间保持菜单占位直到 onDismiss 与后续弹窗同步提交，彻底杜绝底栏与迷你条在切换间隙闪现。
+                onDismissStart = {},
                 onDismiss = {
-                    isGlobalSheetDismissing = false
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ACTION_SHEET)
                     actionSheetSong = null
                     actionSheetRemoveCallback = null
                 },
@@ -360,6 +361,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     songToAddToPlaylist = targetSong
                 },
                 onShareSong = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.SONG_SHARE)
                     songToShare = targetSong
                 },
                 onDownloadSong = {
@@ -407,16 +409,18 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                             onDone(ok)
                         }
                     },
-                    onDismissStart = { isGlobalSheetDismissing = true },
+                    onDismissStart = {
+                        overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.PLAYLIST_SORT)
+                    },
                     onDismiss = {
+                        overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.PLAYLIST_SORT)
                         globalPlaylistSortIsCreatedByMe = null
-                        isGlobalSheetDismissing = false
                     }
                 )
             } else {
                 LaunchedEffect(sortIsCreated) {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.PLAYLIST_SORT)
                     globalPlaylistSortIsCreatedByMe = null
-                    isGlobalSheetDismissing = false
                 }
             }
         }
@@ -510,9 +514,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 song = songToDownload!!,
                 onDismiss = { songToDownload = null },
                 onOpenDownloadSettings = {
-                    songToDownload = null
+                    overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                     showNowPlaying = false
-                    navController.navigate("settings") { launchSingleTop = true }
+                    navController.safeNavigate("settings")
                 }
             )
         }
@@ -521,9 +525,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val shareTarget = songToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 song = shareTarget,
-                onDismissStart = { isGlobalSheetDismissing = true },
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.SONG_SHARE)
+                },
                 onDismiss = {
-                    isGlobalSheetDismissing = false
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.SONG_SHARE)
                     songToShare = null
                 }
             )
@@ -533,9 +539,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val sharePlaylistTarget = playlistToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 playlist = sharePlaylistTarget,
-                onDismissStart = { isGlobalSheetDismissing = true },
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.PLAYLIST_SHARE)
+                },
                 onDismiss = {
-                    isGlobalSheetDismissing = false
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.PLAYLIST_SHARE)
                     playlistToShare = null
                 }
             )
@@ -547,6 +555,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 target = target,
                 onDismiss = { detectedSharedTarget = null },
                 onPlaySongNow = { sharedSong ->
+                    overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                     musicPlayerViewModel.playSongInCurrentQueue(sharedSong)
                     showNowPlaying = true
                 },
@@ -556,9 +565,13 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 },
                 onOpenPlaylist = { playlistId, _, fallbackSongs ->
                     if (playlistId.isNotBlank() && !playlistId.startsWith("shared_playlist_")) {
+                        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                         showNowPlaying = false
-                        navController.navigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}") { launchSingleTop = true }
+                        navController.safeNavigate(
+                            "playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId, "like")}"
+                        )
                     } else if (fallbackSongs.isNotEmpty()) {
+                        overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                         musicPlayerViewModel.playSong(fallbackSongs.first(), fallbackSongs)
                         showNowPlaying = true
                     }
@@ -623,22 +636,24 @@ internal fun IsolatedWidgetFavoriteSyncHost(
     libraryViewModel: LibraryViewModel
 ) {
     val context = LocalContext.current
-    val currentSongFlow = remember(musicPlayerViewModel) {
-        musicPlayerViewModel.uiState
-            .map { it.currentSong }
-            .distinctUntilChanged()
-    }
-    val currentSong by currentSongFlow.collectAsState(initial = musicPlayerViewModel.uiState.value.currentSong)
-    val likedSongs by libraryViewModel.likedSongs.collectAsState()
-    val isLiked = remember(currentSong?.id, likedSongs) {
-        libraryViewModel.isSongLiked(currentSong, likedSongs)
-    }
-    LaunchedEffect(currentSong?.id, isLiked) {
-        if (currentSong != null) {
-            com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
-                context = context.applicationContext,
-                isFavorite = isLiked
-            )
+    // 单源零重组监听当前曲目与「我喜欢」列表变更，统一同步系统媒体通知/锁屏/控制中心/流体云与桌面小组件红心；
+    // 当 activeSong == null（如冷启动队列尚未水合）时严格跳过，防止误发 isFavorite = false 覆写状态。
+    LaunchedEffect(musicPlayerViewModel, libraryViewModel, context) {
+        kotlinx.coroutines.flow.combine(
+            musicPlayerViewModel.uiState.map { it.currentSong }.distinctUntilChanged(),
+            libraryViewModel.likedSongs
+        ) { activeSong, likedList ->
+            if (activeSong == null) null
+            else activeSong.id to libraryViewModel.isSongLiked(activeSong, likedList)
+        }.distinctUntilChanged().collect { snapshot ->
+            if (snapshot != null) {
+                val isLikedNow = snapshot.second
+                com.concept.music.service.PlaybackCoordinator.updateCurrentSongFavoriteState(isLikedNow)
+                com.concept.music.service.ConceptMusicWidgetUpdater.updateState(
+                    context = context.applicationContext,
+                    isFavorite = isLikedNow
+                )
+            }
         }
     }
 }

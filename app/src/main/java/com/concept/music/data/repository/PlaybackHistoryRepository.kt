@@ -11,6 +11,7 @@ import com.concept.music.data.model.PurchasedAlbumItem
 import com.concept.music.data.model.PurchasedSongItem
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
+import com.concept.music.util.AtomicFilePersistence
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,6 +131,10 @@ fun deduplicateAndMergeSongs(songs: List<Song>): List<Song> =
     SongIdentityIndex.deduplicateAndMergeFast(songs)
 
 open class PlaybackHistoryRepository(private val context: Context?) {
+    companion object {
+        const val MAX_HISTORY_ENTRIES = 3_000
+    }
+
     private val prefs: SharedPreferences? by lazy {
         try {
             context?.applicationContext?.getSharedPreferences("play_history", Context.MODE_PRIVATE)
@@ -160,33 +165,55 @@ open class PlaybackHistoryRepository(private val context: Context?) {
         return File(dir, "$safeName.json")
     }
 
+    @Synchronized
     open fun get(userId: String?): List<Song> {
         val key = "songs_${userId ?: "guest"}"
         memoryHistory[key]?.let { return it }
-        return runCatching {
-            val file = historyFileFor(key)
-            val raw = when {
-                file != null && file.exists() -> file.readText(Charsets.UTF_8)
-                else -> prefs?.getString(key, "[]") ?: "[]"
+        val file = historyFileFor(key)
+        val deduped = if (file != null && file.exists()) {
+            try {
+                val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    KugouSigner.gson.fromJson<List<Song?>>(reader, object : TypeToken<List<Song?>>() {}.type)
+                }
+                if (parsed == null) {
+                    AtomicFilePersistence.backupCorruptFileIfNeeded(file)
+                    emptyList()
+                } else {
+                    deduplicateAndMergeSongs(parsed.filterNotNull().map { it.sanitizeFromJson() })
+                        .take(MAX_HISTORY_ENTRIES)
+                }
+            } catch (_: Throwable) {
+                AtomicFilePersistence.backupCorruptFileIfNeeded(file)
+                emptyList()
             }
-            val parsed = KugouSigner.gson.fromJson<List<Song>>(raw, object : TypeToken<List<Song>>() {}.type) ?: emptyList()
-            val deduped = deduplicateAndMergeSongs(parsed)
-            memoryHistory[key] = deduped
-            deduped
-        }.getOrDefault(emptyList())
+        } else {
+            runCatching {
+                val raw = prefs?.getString(key, "[]") ?: "[]"
+                val parsed = KugouSigner.gson.fromJson<List<Song?>>(raw, object : TypeToken<List<Song?>>() {}.type)
+                    ?.filterNotNull()
+                    ?.map { it.sanitizeFromJson() }
+                    ?: emptyList()
+                deduplicateAndMergeSongs(parsed).take(MAX_HISTORY_ENTRIES)
+            }.getOrDefault(emptyList())
+        }
+        memoryHistory[key] = deduped
+        return deduped
     }
 
     private fun persistHistoryAsync(key: String, songs: List<Song>) {
         ioScope.launch {
             runCatching {
-                val json = KugouSigner.gson.toJson(songs)
                 val file = historyFileFor(key)
                 if (file != null) {
-                    file.writeText(json, Charsets.UTF_8)
+                    file.parentFile?.let { dir -> if (!dir.exists()) dir.mkdirs() }
+                    AtomicFilePersistence.writeJsonAtomically(file) { writer ->
+                        KugouSigner.gson.toJson(songs, writer)
+                    }
                     if (prefs?.contains(key) == true) {
                         prefs?.edit()?.remove(key)?.apply()
                     }
                 } else {
+                    val json = KugouSigner.gson.toJson(songs)
                     prefs?.edit()?.putString(key, json)?.apply()
                 }
                 Unit
@@ -200,8 +227,9 @@ open class PlaybackHistoryRepository(private val context: Context?) {
         val current = get(userId)
         val matchedExisting = current.firstOrNull { isSameMusicTrack(it, song) }
         val mergedTop = if (matchedExisting != null) mergeTrackHigherQuality(song, matchedExisting) else song
-        // 移除 100 首截断上限，完整保留用户全量听歌历史记录
-        val updated = listOf(mergedTop) + current.filterNot { isSameMusicTrack(it, song) }
+        // 保留最近 3000 条去重听歌历史（远高于旧 100 首上限，同时避免长期无限膨胀导致 OOM）
+        val updated = (listOf(mergedTop) + current.filterNot { isSameMusicTrack(it, song) })
+            .take(MAX_HISTORY_ENTRIES)
         memoryHistory[key] = updated
         _historyVersion.value += 1
         persistHistoryAsync(key, updated)
@@ -210,7 +238,7 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     @Synchronized
     open fun saveAll(userId: String?, songs: List<Song>) {
         val key = "songs_${userId ?: "guest"}"
-        val deduped = deduplicateAndMergeSongs(songs)
+        val deduped = deduplicateAndMergeSongs(songs).take(MAX_HISTORY_ENTRIES)
         memoryHistory[key] = deduped
         _historyVersion.value += 1
         persistHistoryAsync(key, deduped)
@@ -219,7 +247,8 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     @Synchronized
     open fun clear(userId: String?) {
         val key = "songs_${userId ?: "guest"}"
-        memoryHistory.remove(key)
+        // 先置空列表再异步串行删盘，彻底杜绝删盘完成前并发 get() 读旧文件导致已清空历史复活
+        memoryHistory[key] = emptyList()
         _historyVersion.value += 1
         ioScope.launch {
             runCatching {
@@ -270,7 +299,7 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryCloudDiskSummary = ConcurrentHashMap<String, CloudDiskSummary>()
     private val memoryDailyHistoryIndex = ConcurrentHashMap<String, List<String>>()
 
-    private val songListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Song>>() {}.type }
+    private val songListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Song?>>() {}.type }
     private val stringListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<String>>() {}.type }
     private val rankListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<RankItem>>() {}.type }
     private val fmChannelListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<FmChannel>>() {}.type }
@@ -324,15 +353,9 @@ class DiscoverLocalCache(context: Context? = null) {
             runCatching {
                 val f = playlistFileFor(key)
                 if (f != null) {
-                    val tmp = File(f.parentFile, "${f.name}.tmp")
-                    tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    f.parentFile?.mkdirs()
+                    AtomicFilePersistence.writeJsonAtomically(f) { writer ->
                         KugouSigner.gson.toJson(payload, writer)
-                    }
-                    if (!tmp.renameTo(f)) {
-                        f.bufferedWriter(Charsets.UTF_8).use { writer ->
-                            KugouSigner.gson.toJson(payload, writer)
-                        }
-                        runCatching { tmp.delete() }
                     }
                     if (prefs?.contains(key) == true) {
                         prefs?.edit()?.remove(key)?.apply()
@@ -348,13 +371,13 @@ class DiscoverLocalCache(context: Context? = null) {
     private fun getSongList(key: String, useDedicatedFile: Boolean = true): List<Song> {
         memorySongListMap[key]?.let { return it }
         return runCatching {
-            val rawList: List<Song> = if (useDedicatedFile && playlistCacheDir != null) {
-                readDedicatedJson<List<Song>>(key, songListType) ?: return emptyList()
+            val rawList: List<Song?> = if (useDedicatedFile && playlistCacheDir != null) {
+                readDedicatedJson<List<Song?>>(key, songListType) ?: return emptyList()
             } else {
                 val raw = prefs?.getString(key, null) ?: return emptyList()
                 KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
             }
-            val list = rawList.map { sanitizeCachedSong(it) }
+            val list = rawList.filterNotNull().map { sanitizeCachedSong(it) }
             memorySongListMap[key] = list
             list
         }.getOrDefault(emptyList())
@@ -460,12 +483,9 @@ class DiscoverLocalCache(context: Context? = null) {
         cacheIoScope.launch {
             runCatching {
                 val f = playlistFileFor(key) ?: return@launch
-                val tmp = File(f.parentFile, "${f.name}.tmp")
-                val json = KugouSigner.gson.toJson(summary)
-                tmp.writeText(json, Charsets.UTF_8)
-                if (!tmp.renameTo(f)) {
-                    f.writeText(json, Charsets.UTF_8)
-                    runCatching { tmp.delete() }
+                f.parentFile?.mkdirs()
+                AtomicFilePersistence.writeJsonAtomically(f) { writer ->
+                    KugouSigner.gson.toJson(summary, writer)
                 }
             }
         }
@@ -631,15 +651,18 @@ class DiscoverLocalCache(context: Context? = null) {
         memorySongListMap.clear()
         memoryRankList.clear()
         memoryFmChannelList.clear()
+        memoryFmRotationState.clear()
         memoryPlaylistList.clear()
         memoryPurchasedAlbumList.clear()
         memoryPurchasedSongList.clear()
         memoryCloudDiskSummary.clear()
         memoryDailyHistoryIndex.clear()
-        runCatching { prefs?.edit()?.clear()?.apply() }
-        runCatching {
-            playlistCacheDir?.listFiles()?.forEach { f ->
-                if (f.isFile) runCatching { f.delete() }
+        cacheIoScope.launch {
+            runCatching { prefs?.edit()?.clear()?.apply() }
+            runCatching {
+                playlistCacheDir?.listFiles()?.forEach { f ->
+                    if (f.isFile) runCatching { f.delete() }
+                }
             }
         }
     }

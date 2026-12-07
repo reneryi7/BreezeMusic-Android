@@ -1,24 +1,32 @@
 package com.concept.music.service
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import com.concept.music.data.kugou.NetworkClientProvider
+import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
 import com.concept.music.util.SecurityGuards
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 enum class DownloadTaskStatus(val label: String) {
     QUEUED("排队中"),
@@ -79,51 +87,91 @@ internal fun MusicDownloadManager.downloadAudioStreamToFileImpl(
     destFile: File,
     expectedSize: Long,
     allowEntryLoopbackForTest: Boolean = false,
+    coroutineJob: Job? = null,
     onProgress: (Long, Long) -> Unit
 ) {
+    if (coroutineJob != null && !coroutineJob.isActive) {
+        throw CancellationException("下载任务已取消")
+    }
     if (!SecurityGuards.isSafeExternalMediaUrl(url, allowLoopbackForTest = allowEntryLoopbackForTest)) {
         throw SecurityException("拒绝下载非公网或不安全的音频流地址")
     }
-    SecurityGuards.executeSafeExternalMediaGet(
-        baseClient = NetworkClientProvider.baseClient,
-        initialUrl = url,
-        headers = mapOf(
-            "User-Agent" to "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi",
-            "Referer" to "https://www.kugou.com/"
-        ),
-        maxRedirects = 5,
-        allowEntryLoopbackForTest = allowEntryLoopbackForTest
-    ).use { resp ->
-        if (!resp.isSuccessful) {
-            throw IllegalStateException("音频下载响应异常 (HTTP ${resp.code})")
+    val activeCall = AtomicReference<Call?>(null)
+    val cancelHandle = coroutineJob?.invokeOnCompletion { cause ->
+        if (cause != null) {
+            runCatching { activeCall.get()?.cancel() }
         }
-        val body = resp.body ?: throw IllegalStateException("音频响应体为空")
-        val contentLength = body.contentLength()
-        if (contentLength > SecurityGuards.MAX_AUDIO_STREAM_BYTES) {
-            throw IOException("音频响应大小异常 (${contentLength} bytes)，已阻断写入")
-        }
-        val total = contentLength.takeIf { it > 0L } ?: expectedSize
-        var downloaded = 0L
-        var lastNotifyBytes = 0L
-        destFile.parentFile?.mkdirs()
-        body.byteStream().use { input ->
-            FileOutputStream(destFile).use { output ->
-                val buffer = ByteArray(32 * 1024)
-                var read: Int
-                while (input.read(buffer).also { read = it } != -1) {
-                    if (read == 0) continue
-                    if (downloaded + read > SecurityGuards.MAX_AUDIO_STREAM_BYTES) {
-                        throw IOException("音频流超出最大允许体积上限，已中止下载")
-                    }
-                    output.write(buffer, 0, read)
-                    downloaded += read
-                    if (downloaded - lastNotifyBytes >= 128 * 1024L || downloaded == total) {
-                        lastNotifyBytes = downloaded
-                        onProgress(downloaded, total)
-                    }
+    }
+    var completedNormally = false
+    try {
+        SecurityGuards.executeSafeExternalMediaGet(
+            baseClient = NetworkClientProvider.baseClient,
+            initialUrl = url,
+            headers = mapOf(
+                "User-Agent" to "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi",
+                "Referer" to "https://www.kugou.com/"
+            ),
+            maxRedirects = 5,
+            allowEntryLoopbackForTest = allowEntryLoopbackForTest,
+            onCallCreated = { call ->
+                activeCall.set(call)
+                if (coroutineJob != null && !coroutineJob.isActive) {
+                    runCatching { call.cancel() }
                 }
-                output.flush()
             }
+        ).use { resp ->
+            if (coroutineJob != null && !coroutineJob.isActive) {
+                throw CancellationException("下载任务已取消")
+            }
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("音频下载响应异常 (HTTP ${resp.code})")
+            }
+            val body = resp.body ?: throw IllegalStateException("音频响应体为空")
+            val contentLength = body.contentLength()
+            if (contentLength > SecurityGuards.MAX_AUDIO_STREAM_BYTES) {
+                throw IOException("音频响应大小异常 (${contentLength} bytes)，已阻断写入")
+            }
+            val total = contentLength.takeIf { it > 0L } ?: expectedSize
+            var downloaded = 0L
+            var lastNotifyBytes = 0L
+            destFile.parentFile?.mkdirs()
+            body.byteStream().use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        if (coroutineJob != null && !coroutineJob.isActive) {
+                            throw CancellationException("下载任务已取消")
+                        }
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read == 0) continue
+                        if (downloaded + read > SecurityGuards.MAX_AUDIO_STREAM_BYTES) {
+                            throw IOException("音频流超出最大允许体积上限，已中止下载")
+                        }
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (downloaded - lastNotifyBytes >= 128 * 1024L || downloaded == total) {
+                            lastNotifyBytes = downloaded
+                            onProgress(downloaded, total)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            completedNormally = true
+        }
+    } catch (t: Throwable) {
+        if (coroutineJob != null && !coroutineJob.isActive) {
+            throw (t as? CancellationException) ?: CancellationException("下载任务已取消").apply { initCause(t) }
+        }
+        throw t
+    } finally {
+        cancelHandle?.dispose()
+        if (!completedNormally) {
+            runCatching { activeCall.getAndSet(null)?.cancel() }
+            runCatching { destFile.delete() }
+        } else {
+            activeCall.set(null)
         }
     }
 }
@@ -132,40 +180,129 @@ internal fun MusicDownloadManager.downloadAudioStreamToFileImpl(
  * 获取歌曲高清专辑封面图片字节（优先 1000x1000 原图，其次 480x480，若 Song 缺少 coverUrl 则通过 albumId 查询专辑详情，对齐 kgmusicbot get_album_cover）
  */
 internal suspend fun MusicDownloadManager.fetchHighDefCoverBytesImpl(song: Song): ByteArray? = withContext(Dispatchers.IO) {
+    val job = currentCoroutineContext()[Job]
     var baseCoverUrl = song.coverUrl.trim()
     if (baseCoverUrl.isBlank() && song.albumId.isNotBlank() && song.albumId != "0") {
-        baseCoverUrl = runCatching {
+        baseCoverUrl = suspendRunCatching {
             VipManager.music.albumDetail(song.albumId)?.coverUrl.orEmpty()
         }.getOrDefault("")
     }
     val candidates = buildHighDefCoverUrlCandidates(baseCoverUrl)
     for (url in candidates) {
+        if (job != null && !job.isActive) throw CancellationException("封面下载已取消")
         if (!SecurityGuards.isSafeExternalMediaUrl(url)) continue
-        val bytes = runCatching {
-            SecurityGuards.executeSafeExternalMediaGet(
-                baseClient = NetworkClientProvider.baseClient,
-                initialUrl = url,
-                headers = mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14)",
-                    "Referer" to "https://www.kugou.com/"
-                ),
-                maxRedirects = 4
-            ).use { resp ->
-                if (resp.isSuccessful) {
-                    SecurityGuards.readBoundedBytes(resp.body, SecurityGuards.MAX_COVER_IMAGE_BYTES)
-                        .takeIf { it.size > 512 && SecurityGuards.isSafeImagePayload(it) }
-                } else null
-            }
-        }.getOrNull()
+        val activeCall = AtomicReference<Call?>(null)
+        val cancelHandle = job?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { activeCall.get()?.cancel() }
+        }
+        val bytes = try {
+            suspendRunCatching {
+                SecurityGuards.executeSafeExternalMediaGet(
+                    baseClient = NetworkClientProvider.baseClient,
+                    initialUrl = url,
+                    headers = mapOf(
+                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14)",
+                        "Referer" to "https://www.kugou.com/"
+                    ),
+                    maxRedirects = 4,
+                    onCallCreated = { call ->
+                        activeCall.set(call)
+                        if (job != null && !job.isActive) runCatching { call.cancel() }
+                    }
+                ).use { resp ->
+                    if (resp.isSuccessful) {
+                        SecurityGuards.readBoundedBytes(resp.body, SecurityGuards.MAX_COVER_IMAGE_BYTES)
+                            .takeIf { it.size > 512 && SecurityGuards.isSafeImagePayload(it) }
+                    } else null
+                }
+            }.getOrNull()
+        } finally {
+            cancelHandle?.dispose()
+            activeCall.set(null)
+        }
         if (bytes != null) return@withContext bytes
     }
     null
 }
 
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun resolveActualMediaStorePath(
+    resolver: ContentResolver,
+    uri: Uri,
+    fallbackRelativePath: String,
+    fallbackDisplayName: String
+): String {
+    var actualDisplayName = fallbackDisplayName
+    var actualRelativePath = fallbackRelativePath
+    runCatching {
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+        resolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let {
+                        actualDisplayName = it
+                    }
+                }
+                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                if (relIdx >= 0) {
+                    cursor.getString(relIdx)?.takeIf { it.isNotBlank() }?.let {
+                        actualRelativePath = it
+                    }
+                }
+            }
+        }
+    }
+    val cleanRel = actualRelativePath.trim().trim('/')
+    val cleanName = actualDisplayName.trim().trimStart('/')
+    return if (cleanRel.isNotEmpty()) {
+        "/storage/emulated/0/$cleanRel/$cleanName"
+    } else {
+        "/storage/emulated/0/$cleanName"
+    }
+}
+
+private fun copyFileCheckedDeletingPartialOnFailure(sourceFile: File, targetFile: File) {
+    var outputOpened = false
+    try {
+        sourceFile.inputStream().use { input ->
+            FileOutputStream(targetFile, false).use { output ->
+                outputOpened = true
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (read > 0) {
+                        output.write(buffer, 0, read)
+                    }
+                }
+                output.flush()
+            }
+        }
+        val expectedLen = sourceFile.length()
+        val copiedOk = targetFile.exists() && targetFile.length() > 0L &&
+            (expectedLen <= 0L || targetFile.length() == expectedLen)
+        if (!copiedOk) {
+            if (outputOpened) {
+                runCatching { targetFile.delete() }
+            }
+            throw IOException("导出文件写入不完整")
+        }
+    } catch (t: Throwable) {
+        if (outputOpened) {
+            runCatching { targetFile.delete() }
+        }
+        throw t
+    }
+}
+
 /**
  * 将临时文件导出到用户自定义的保存路径：
- * 1. 优先尝试直接通过 `java.io.File` 写入目标自定义目录并通知系统 `MediaScannerConnection` 扫描入库；
- * 2. 若在 Android 10+ 未授予全盘文件访问且直接写入受 Scoped Storage 限制，则自动映射 `RELATIVE_PATH` 通过 `MediaStore` 写入对应目录。
+ * 1. 优先尝试直接通过 `java.io.File` 写入目标自定义目录并通知系统 `MediaScannerConnection` 扫描入库（遇 ENOSPC/IO 异常自动删除半截残留文件）；
+ * 2. 若在 Android 10+ 未授予全盘文件访问且直接写入受 Scoped Storage 限制，则自动映射 `RELATIVE_PATH` 通过 `MediaStore` 写入对应目录并回查系统真实文件名（准确反映重命名 `(1)`）。
  */
 internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
     context: Context,
@@ -185,13 +322,13 @@ internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
     val targetFile = SecurityGuards.resolveSafeChildFile(targetDir, fileName)
     val safeLeafFileName = targetFile.name
 
-    // 1. 尝试直接文件系统写入
+    // 1. 尝试直接文件系统写入（拷贝中途发生 ENOSPC / IO 异常自动删除残留半截文件）
     val directSuccess = runCatching {
         if (!targetDir.exists()) {
             targetDir.mkdirs()
         }
-        sourceFile.copyTo(targetFile, overwrite = true)
-        targetFile.exists() && targetFile.length() > 0L
+        copyFileCheckedDeletingPartialOnFailure(sourceFile, targetFile)
+        true
     }.getOrDefault(false)
 
     if (directSuccess) {
@@ -206,7 +343,7 @@ internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
         return targetFile.absolutePath
     }
 
-    // 2. Android 10+ (API 29+) MediaStore 兜底写入（将自定义路径映射为公共目录相对路径）
+    // 2. Android 10+ (API 29+) MediaStore 兜底写入（将自定义路径映射为公共目录相对路径，落盘后回查真实 DISPLAY_NAME / RELATIVE_PATH）
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val relativePath = resolveMediaStoreRelativePath(safeTargetDirPath, isAudio = isAudio)
         val musicRoot = Environment.DIRECTORY_MUSIC ?: "Music"
@@ -229,6 +366,7 @@ internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
                     sourceFile.inputStream().use { input ->
                         input.copyTo(out)
                     }
+                    out.flush()
                 } ?: error("无法打开 MediaStore 输出流")
                 resolver.update(
                     uri,
@@ -236,30 +374,36 @@ internal fun MusicDownloadManager.exportFileToTargetDirectoryImpl(
                     null,
                     null
                 )
-                return "/storage/emulated/0/$relativePath/$safeLeafFileName".replace("//", "/")
+                return resolveActualMediaStorePath(
+                    resolver = resolver,
+                    uri = uri,
+                    fallbackRelativePath = relativePath,
+                    fallbackDisplayName = safeLeafFileName
+                )
             } catch (e: Exception) {
-                resolver.delete(uri, null, null)
+                runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
         }
     }
 
-    // 3. 最终兜底：应用专属外部 Music 目录（免任何权限 100% 可写）
+    // 3. 最终兜底：应用专属外部 Music 目录（免任何权限 100% 可写，遇 ENOSPC/IO 同样清理残留半截文件）
     val musicRoot = Environment.DIRECTORY_MUSIC ?: "Music"
     val appExternalDir = File(context.getExternalFilesDir(musicRoot), "BreezeMusic").apply { mkdirs() }
     val fallbackFile = SecurityGuards.resolveSafeChildFile(appExternalDir, safeLeafFileName)
-    sourceFile.copyTo(fallbackFile, overwrite = true)
+    copyFileCheckedDeletingPartialOnFailure(sourceFile, fallbackFile)
     return fallbackFile.absolutePath
 }
 
 /**
- * 独立保存 `.lrc` 歌词文件到用户自定义的歌词保存路径
+ * 独立保存 `.lrc` 歌词文件到用户自定义的歌词保存路径（临时文件名拼接唯一 taskId 消除并发冲突）
  */
 internal fun MusicDownloadManager.saveStandaloneLrcFileImpl(
     context: Context,
     lyricDirPath: String,
     safeBaseName: String,
-    lrcText: String
+    lrcText: String,
+    taskId: String = ""
 ): String {
     if (lrcText.isBlank()) return ""
     val sanitizedBase = safeBaseName
@@ -271,7 +415,11 @@ internal fun MusicDownloadManager.saveStandaloneLrcFileImpl(
         .ifBlank { "BreezeMusic_${System.currentTimeMillis()}" }
     val lrcFileName = "$sanitizedBase.lrc"
     val tempDir = File(context.cacheDir, "music_downloads_staging").apply { mkdirs() }
-    val tempLrc = SecurityGuards.resolveSafeChildFile(tempDir, "tmp_$lrcFileName")
+    val uniqueTaskToken = SecurityGuards.sanitizeStagingToken(
+        taskId.ifBlank { "${System.nanoTime()}_${Thread.currentThread().id}" },
+        fallback = "lrc"
+    )
+    val tempLrc = SecurityGuards.resolveSafeChildFile(tempDir, "tmp_${uniqueTaskToken}_$lrcFileName")
     return try {
         tempLrc.writeText(lrcText, Charsets.UTF_8)
         exportFileToTargetDirectory(

@@ -9,8 +9,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,7 +71,8 @@ internal fun ComplexSearchResultView(
     onAlbumClick: (String) -> Unit,
     onPlaylistClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
-    onSelectTab: (SearchTab) -> Unit
+    onSelectTab: (SearchTab) -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val isDark = LocalIsDarkTheme.current
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
@@ -87,6 +91,7 @@ internal fun ComplexSearchResultView(
             horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(0.52f)
                     .fillMaxHeight(),
@@ -159,6 +164,7 @@ internal fun ComplexSearchResultView(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 12.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -948,7 +954,7 @@ private fun PlaylistGalleryBlock(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(items = playlists, key = { "cpl_${it.id}" }, contentType = { "complex_playlist_card" }) { pl ->
+            itemsIndexed(items = playlists, key = { idx, pl -> "cpl_${pl.id}_$idx" }, contentType = { _, _ -> "complex_playlist_card" }) { _, pl ->
                 Column(
                     modifier = Modifier
                         .width(134.dp)

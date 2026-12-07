@@ -94,10 +94,14 @@ class MusicApiRepository(
         val rechecked = device().dfid.trim()
         return if (rechecked.isNotEmpty() && rechecked != "-") rechecked else "-"
     }
+    internal data class CacheEntry<T>(
+        val value: T,
+        val savedAtMs: Long
+    )
+
     internal val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val inFlightPlayback = ConcurrentHashMap<String, Deferred<PlaybackResult>>()
-    internal val playbackResultCache = ConcurrentHashMap<String, PlaybackResult>()
-    internal val playbackResultCacheTimestamp = ConcurrentHashMap<String, Long>()
+    internal val playbackResultCache = ConcurrentHashMap<String, CacheEntry<PlaybackResult>>()
     internal val playbackCacheTtlMs = 20 * 60 * 1000L
     internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(2500)
 
@@ -109,7 +113,9 @@ class MusicApiRepository(
     internal val seenFmChannelHashes = ConcurrentHashMap<String, com.concept.music.util.BoundedLruSet<String>>()
     internal val personalFmPoolCursor = AtomicInteger(0)
     internal val seenPersonalFmHashes = com.concept.music.util.BoundedLruSet<String>(600)
-    internal val userTasteSeedsCache = java.util.concurrent.CopyOnWriteArrayList<Song>()
+    private val userTasteSeedsLock = Any()
+    @Volatile
+    internal var userTasteSeedsCache: List<Song> = emptyList()
     internal val rankLatestVolMap = ConcurrentHashMap<String, Int>()
     internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
@@ -350,11 +356,11 @@ class MusicApiRepository(
         if (songs.isEmpty()) return
         val valid = songs.filter { it.hash.isNotBlank() && it.title != "未知歌曲" }
         if (valid.isEmpty()) return
-        val merged = (valid + userTasteSeedsCache)
-            .distinctBy { it.hash.ifBlank { it.id }.lowercase() }
-            .take(160)
-        userTasteSeedsCache.clear()
-        userTasteSeedsCache.addAll(merged)
+        synchronized(userTasteSeedsLock) {
+            userTasteSeedsCache = (valid + userTasteSeedsCache)
+                .distinctBy { it.hash.ifBlank { it.id }.lowercase() }
+                .take(160)
+        }
     }
 
     internal fun diversifyArtistOrder(songs: List<Song>): List<Song> {
@@ -391,8 +397,7 @@ class MusicApiRepository(
     internal val locallyUnfollowedArtistIds = ConcurrentHashMap.newKeySet<String>()
 
     internal fun putPlaybackCacheForTest(key: String, result: PlaybackResult) {
-        playbackResultCache[key] = result
-        playbackResultCacheTimestamp[key] = System.currentTimeMillis()
+        playbackResultCache[key] = CacheEntry(result, System.currentTimeMillis())
     }
 
     fun onAccountChanged() {
@@ -402,10 +407,17 @@ class MusicApiRepository(
         artistSingerToUserMap.clear()
         artistUserToSingerMap.clear()
         locallyUnfollowedArtistIds.clear()
-        userTasteSeedsCache.clear()
+        synchronized(userTasteSeedsLock) {
+            userTasteSeedsCache = emptyList()
+        }
         seenPersonalFmHashes.clear()
         collectedPlaylistMetaCache.clear()
         commentResolvedResourceCache.clear()
+        synchronized(songCommentCountLock) {
+            songCommentCountCache.clear()
+            latestCommentSongKey = null
+        }
+        KugouCsccReporter.onAccountChanged()
         LocalBlacklistFilter.clear()
     }
 
@@ -478,12 +490,10 @@ class MusicApiRepository(
     fun clearPlaybackCache(hash: String? = null) {
         if (hash.isNullOrBlank()) {
             playbackResultCache.clear()
-            playbackResultCacheTimestamp.clear()
         } else {
             val needle = hash.lowercase()
             playbackResultCache.keys.filter { it.startsWith(needle) || it.contains("_${needle}_") }.forEach {
                 playbackResultCache.remove(it)
-                playbackResultCacheTimestamp.remove(it)
             }
         }
     }
@@ -519,7 +529,6 @@ class MusicApiRepository(
             }
             if (matched) {
                 iter.remove()
-                playbackResultCacheTimestamp.remove(key)
             }
         }
     }
@@ -530,18 +539,16 @@ class MusicApiRepository(
             legacyKey != null && playbackResultCache.containsKey(legacyKey) -> legacyKey
             else -> return null
         }
-        val cached = playbackResultCache[keyToUse] ?: return null
-        if (cached.isFreePart) {
-            playbackResultCache.remove(keyToUse)
-            playbackResultCacheTimestamp.remove(keyToUse)
+        val entry = playbackResultCache[keyToUse] ?: return null
+        if (entry.value.isFreePart) {
+            playbackResultCache.remove(keyToUse, entry)
             return null
         }
-        val ts = playbackResultCacheTimestamp[keyToUse] ?: return cached
-        if (System.currentTimeMillis() - ts <= playbackCacheTtlMs) {
-            return cached
+        val ageMs = System.currentTimeMillis() - entry.savedAtMs
+        if (ageMs in 0L..playbackCacheTtlMs) {
+            return entry.value
         }
-        playbackResultCache.remove(keyToUse)
-        playbackResultCacheTimestamp.remove(keyToUse)
+        playbackResultCache.remove(keyToUse, entry)
         return null
     }
 
@@ -549,28 +556,25 @@ class MusicApiRepository(
         if (result.isFreePart) return
         val now = System.currentTimeMillis()
         if (playbackResultCache.size > 512) {
-            playbackResultCacheTimestamp.entries
-                .filter { now - it.value > playbackCacheTtlMs }
-                .forEach { (k, _) ->
-                    playbackResultCache.remove(k)
-                    playbackResultCacheTimestamp.remove(k)
+            playbackResultCache.entries
+                .filter { (_, entry) -> now - entry.savedAtMs > playbackCacheTtlMs }
+                .forEach { (k, entry) ->
+                    playbackResultCache.remove(k, entry)
                 }
             if (playbackResultCache.size > 512) {
-                playbackResultCacheTimestamp.entries
-                    .sortedBy { it.value }
+                playbackResultCache.entries
+                    .sortedBy { it.value.savedAtMs }
                     .take(128)
-                    .forEach { (k, _) ->
-                        playbackResultCache.remove(k)
-                        playbackResultCacheTimestamp.remove(k)
+                    .forEach { (k, entry) ->
+                        playbackResultCache.remove(k, entry)
                     }
             }
         }
-        playbackResultCache[cacheKey] = result
-        playbackResultCacheTimestamp[cacheKey] = now
+        val entry = CacheEntry(result, now)
+        playbackResultCache[cacheKey] = entry
         aliasKeys.forEach { alias ->
             if (alias.isNotBlank()) {
-                playbackResultCache[alias] = result
-                playbackResultCacheTimestamp[alias] = now
+                playbackResultCache[alias] = entry
             }
         }
     }
@@ -621,7 +625,7 @@ class MusicApiRepository(
                 async {
                     val q = if (preferredQuality in song.effectiveQualities) preferredQuality else song.highestQuality
                     if (peekCachedPlayback(song, q, useAccompaniment = false) == null) {
-                        runCatching { resolvePlayback(song, q, useAccompaniment = false) }
+                        suspendRunCatching { resolvePlayback(song, q, useAccompaniment = false) }
                     }
                 }
             }.forEach { it.await() }
@@ -646,25 +650,44 @@ class MusicApiRepository(
         "19"     // 复古 / City Pop / 世界音乐
     )
 
-    /**
-     * 引擎一召回：官方私人 FM 流（/v2/personal_recommend），不再伪造 is_overplay=1 / playtime=180
-     */
+    private val songCommentCountLock = Any()
     @Volatile
-    var lastServerRawDsec: Long = 0L
-        internal set
-
-    /**
-     * 标准版《酷狗音乐》(com.kugou.android) 在本地 UserGradeInfoHelper / ACache (_acache_key_user_grade_info_new)
-     * 中通过 Math.max(localInfo.localMillis, serverInfo.d_sec * 1000L) 保留了未合并入云端 d_sec 的本地累计 diff_sec。
-     * 由于云端 /v4/get_grade_info 与 /v2/get_grade_info 已忽略客户端提交的 diff_sec，仅由服务端播放流统计递增 d_sec，
-     * 标准版个人资料页展示的听歌时长恒为 (d_sec + local_diff_sec) / 60（如云端 d_sec=13247329 秒=220788 分钟，
-     * 本地 diff_sec=16391 秒=273分11秒，合计 13263720 秒=221062 分钟=3684 小时 22 分）。
-     * 此处对齐标准版 UserGradeInfoHelper 的 diff_sec 补偿基准，使展示时长与《酷狗音乐》随播放同步增长且分秒一致。
-     */
-    @Volatile
-    var lastSongCommentCount: Int = 0
-        internal set
+    private var latestCommentSongKey: String? = null
     internal val songCommentCountCache = com.concept.music.util.BoundedLruCache<String, Int>(600)
+
+    internal fun songCommentCountKey(song: Song): String =
+        "${song.id.trim()}_${song.hash.trim()}".lowercase(java.util.Locale.ROOT)
+
+    fun getSongCommentCount(song: Song): Int = synchronized(songCommentCountLock) {
+        songCommentCountCache[songCommentCountKey(song)] ?: 0
+    }
+
+    internal fun markActiveCommentSong(songKey: String) {
+        if (songKey.isBlank()) return
+        synchronized(songCommentCountLock) {
+            latestCommentSongKey = songKey
+        }
+    }
+
+    internal fun recordSongCommentCount(songKey: String, count: Int, resetIfZero: Boolean = false): Int {
+        if (songKey.isBlank()) return 0
+        val sanitized = count.coerceAtLeast(0)
+        return synchronized(songCommentCountLock) {
+            val next = if (resetIfZero && sanitized == 0) {
+                0
+            } else {
+                maxOf(songCommentCountCache[songKey] ?: 0, sanitized)
+            }
+            songCommentCountCache[songKey] = next
+            next
+        }
+    }
+
+    val lastSongCommentCount: Int
+        get() {
+            val key = latestCommentSongKey ?: return 0
+            return synchronized(songCommentCountLock) { songCommentCountCache[key] ?: 0 }
+        }
     internal val commentSpecialChildIdCache = com.concept.music.util.BoundedLruCache<String, String>(800)
     internal val commentMixSongIdCache = com.concept.music.util.BoundedLruCache<String, Long>(600)
 

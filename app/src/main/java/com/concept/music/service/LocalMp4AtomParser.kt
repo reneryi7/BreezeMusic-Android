@@ -8,6 +8,8 @@ import kotlin.math.min
 // 4. M4A / MP4 / ALAC / AAC (ISO BMFF Atom 解析器)
 // =========================================================================
 
+private const val MAX_ATOM_ITERATIONS = 4096
+
 internal class Mp4Collector {
     var title: String = ""
     var artist: String = ""
@@ -45,6 +47,7 @@ internal fun LocalAudioMetadataParser.parseMp4Stream(
         } else if (size == 0L) {
             break
         }
+        if (size < headerSize) break
         val payloadSize = size - headerSize
         if (payloadSize < 0L) break
 
@@ -53,6 +56,7 @@ internal fun LocalAudioMetadataParser.parseMp4Stream(
             walkMp4Atoms(moovBytes, 0, moovBytes.size, collector, depth = 0)
             break // moov 包含全部轨道参数与元数据，解析完立即停止，跳过庞大 mdat
         } else {
+            if (fileSizeBytes > 0L && payloadSize > fileSizeBytes) break
             skipFully(stream, payloadSize)
         }
     }
@@ -84,20 +88,23 @@ internal fun LocalAudioMetadataParser.walkMp4Atoms(
     out: Mp4Collector,
     depth: Int
 ) {
-    if (depth > 12) return
+    if (depth > 12 || start < 0 || end > buf.size || start >= end) return
     var pos = start
-    while (pos + 8 <= end) {
+    var iterations = 0
+    while (end - pos >= 8 && iterations++ < MAX_ATOM_ITERATIONS) {
         var size = readUInt32BE(buf, pos)
         val type = String(buf, pos + 4, 4, Charsets.ISO_8859_1)
         var headerLen = 8
-        if (size == 1L && pos + 16 <= end) {
+        if (size == 1L) {
+            if (end - pos < 16) break
             size = readInt64BE(buf, pos + 8)
             headerLen = 16
         } else if (size == 0L) {
             size = (end - pos).toLong()
         }
-        if (size < headerLen.toLong()) break
-        val atomEnd = min(end, pos + size.toInt())
+        if (size < headerLen.toLong() || size > (end - pos).toLong()) break
+        val atomEnd = (pos.toLong() + size).toInt()
+        if (atomEnd <= pos || atomEnd > end) break
         val contentStart = pos + headerLen
 
         when (type) {
@@ -106,7 +113,7 @@ internal fun LocalAudioMetadataParser.walkMp4Atoms(
             }
             "meta" -> {
                 // MP4 meta box has 4-byte fullbox version/flags before child atoms
-                if (contentStart + 4 <= atomEnd) {
+                if (atomEnd - contentStart >= 4) {
                     walkMp4Atoms(buf, contentStart + 4, atomEnd, out, depth + 1)
                 }
             }
@@ -125,38 +132,43 @@ internal fun LocalAudioMetadataParser.walkMp4Atoms(
 }
 
 internal fun LocalAudioMetadataParser.parseMp4Mvhd(buf: ByteArray, start: Int, end: Int, out: Mp4Collector) {
-    if (start + 20 > end) return
+    if (start < 0 || end > buf.size || end - start < 20) return
     val version = buf[start].toInt() and 0xFF
-    val (timescale, duration) = if (version == 1 && start + 32 <= end) {
+    val (timescale, duration) = if (version == 1 && end - start >= 32) {
         val ts = readUInt32BE(buf, start + 20)
         val dur = readInt64BE(buf, start + 24)
         ts to dur
-    } else if (start + 20 <= end) {
+    } else if (end - start >= 20) {
         val ts = readUInt32BE(buf, start + 12)
         val dur = readUInt32BE(buf, start + 16)
         ts to dur
     } else 0L to 0L
     if (timescale > 0L && duration > 0L) {
-        out.durationMs = (duration * 1000L) / timescale
+        out.durationMs = if (duration <= Long.MAX_VALUE / 1000L) {
+            (duration * 1000L) / timescale
+        } else {
+            (duration / timescale) * 1000L
+        }
     }
 }
 
 internal fun LocalAudioMetadataParser.parseMp4Stsd(buf: ByteArray, start: Int, end: Int, out: Mp4Collector) {
-    if (start + 16 > end) return
+    if (start < 0 || end > buf.size || end - start < 16) return
     // 4B version/flags + 4B entryCount
     var pos = start + 8
     val entryCount = readUInt32BE(buf, start + 4).coerceAtMost(8L).toInt()
     for (i in 0 until entryCount) {
-        if (pos + 8 > end) break
-        val entrySize = readUInt32BE(buf, pos).toInt()
+        if (end - pos < 8) break
+        val entrySize = readUInt32BE(buf, pos)
+        if (entrySize < 8L || entrySize > (end - pos).toLong()) break
+        val entryEnd = (pos.toLong() + entrySize).toInt()
+        if (entryEnd <= pos || entryEnd > end) break
         val codec = String(buf, pos + 4, 4, Charsets.ISO_8859_1)
-        val entryEnd = min(end, pos + entrySize)
-        if (entrySize < 8) break
         when (codec) {
             "alac" -> {
                 out.format = "ALAC"
-                // AudioSampleEntry: offset 24..27 = sampleSize (16b) at +26? Actually offset 18 = sampleSize(16b), offset 24 = sampleRate(16.16)
-                if (pos + 36 <= entryEnd) {
+                // AudioSampleEntry: offset 18 = sampleSize(16b) at entry pos+26, offset 24 = sampleRate(16.16) at pos+32
+                if (entryEnd - pos >= 36) {
                     val headerSampleSize = readUInt16BE(buf, pos + 26)
                     val headerSr = readUInt16BE(buf, pos + 32)
                     if (headerSr > 0) out.sampleRateHz = headerSr
@@ -164,32 +176,35 @@ internal fun LocalAudioMetadataParser.parseMp4Stsd(buf: ByteArray, start: Int, e
                 }
                 // Parse nested "alac" magic cookie atom inside sample entry (offset +36)
                 var subPos = pos + 36
-                while (subPos + 8 <= entryEnd) {
-                    val subSize = readUInt32BE(buf, subPos).toInt()
+                var subIter = 0
+                while (entryEnd - subPos >= 8 && subIter++ < MAX_ATOM_ITERATIONS) {
+                    val subSize = readUInt32BE(buf, subPos)
+                    if (subSize < 8L || subSize > (entryEnd - subPos).toLong()) break
+                    val subEnd = (subPos.toLong() + subSize).toInt()
+                    if (subEnd <= subPos || subEnd > entryEnd) break
                     val subType = String(buf, subPos + 4, 4, Charsets.ISO_8859_1)
-                    if (subSize < 8) break
-                    if (subType == "alac" && subPos + 36 <= entryEnd) {
+                    if (subType == "alac" && subEnd - subPos >= 36) {
                         // 4B size + 4B 'alac' + 4B version/flags + 24B ALACSpecificConfig:
                         // config[5] = bitDepth, config[20..23] = sampleRate (32-bit BE)
                         val cfgStart = subPos + 12
                         val cfgBitDepth = buf[cfgStart + 5].toInt() and 0xFF
-                        val cfgSampleRate = readUInt32BE(buf, cfgStart + 20).toInt()
+                        val cfgSampleRateLong = readUInt32BE(buf, cfgStart + 20)
                         if (cfgBitDepth in 8..32) out.bitDepth = cfgBitDepth
-                        if (cfgSampleRate in 8_000..768_000) out.sampleRateHz = cfgSampleRate
+                        if (cfgSampleRateLong in 8_000L..768_000L) out.sampleRateHz = cfgSampleRateLong.toInt()
                     }
-                    subPos += subSize
+                    subPos = subEnd
                 }
             }
             "mp4a" -> {
                 if (out.format != "ALAC") out.format = "AAC"
-                if (pos + 36 <= entryEnd) {
+                if (entryEnd - pos >= 36) {
                     val headerSr = readUInt16BE(buf, pos + 32)
                     if (headerSr > 0 && out.sampleRateHz == 0) out.sampleRateHz = headerSr
                 }
             }
             "fLaC" -> {
                 out.format = "FLAC"
-                if (pos + 36 <= entryEnd) {
+                if (entryEnd - pos >= 36) {
                     val headerSr = readUInt16BE(buf, pos + 32)
                     if (headerSr > 0 && out.sampleRateHz == 0) out.sampleRateHz = headerSr
                 }
@@ -200,11 +215,14 @@ internal fun LocalAudioMetadataParser.parseMp4Stsd(buf: ByteArray, start: Int, e
 }
 
 internal fun LocalAudioMetadataParser.parseMp4Ilst(buf: ByteArray, start: Int, end: Int, out: Mp4Collector) {
+    if (start < 0 || end > buf.size || start >= end) return
     var pos = start
-    while (pos + 8 <= end) {
-        val itemSize = readUInt32BE(buf, pos).toInt()
-        if (itemSize < 8) break
-        val itemEnd = min(end, pos + itemSize)
+    var iterations = 0
+    while (end - pos >= 8 && iterations++ < MAX_ATOM_ITERATIONS) {
+        val itemSize = readUInt32BE(buf, pos)
+        if (itemSize < 8L || itemSize > (end - pos).toLong()) break
+        val itemEnd = (pos.toLong() + itemSize).toInt()
+        if (itemEnd <= pos || itemEnd > end) break
         val b0 = buf[pos + 4].toInt() and 0xFF
         val type3 = String(buf, pos + 5, 3, Charsets.ISO_8859_1)
         val fullType = String(buf, pos + 4, 4, Charsets.ISO_8859_1)
@@ -227,13 +245,16 @@ internal fun LocalAudioMetadataParser.parseMp4Ilst(buf: ByteArray, start: Int, e
 }
 
 internal fun LocalAudioMetadataParser.findMp4ChildDataAtom(buf: ByteArray, start: Int, end: Int): ByteArray? {
+    if (start < 0 || end > buf.size || start >= end) return null
     var pos = start
-    while (pos + 8 <= end) {
-        val size = readUInt32BE(buf, pos).toInt()
+    var iterations = 0
+    while (end - pos >= 8 && iterations++ < MAX_ATOM_ITERATIONS) {
+        val size = readUInt32BE(buf, pos)
+        if (size < 8L || size > (end - pos).toLong()) break
+        val childEnd = (pos.toLong() + size).toInt()
+        if (childEnd <= pos || childEnd > end) break
         val type = String(buf, pos + 4, 4, Charsets.ISO_8859_1)
-        if (size < 8) break
-        val childEnd = min(end, pos + size)
-        if (type == "data" && pos + 16 <= childEnd) {
+        if (type == "data" && childEnd - pos >= 16) {
             return buf.copyOfRange(pos + 16, childEnd)
         }
         pos = childEnd
@@ -280,11 +301,16 @@ internal fun LocalAudioMetadataParser.skipFully(stream: InputStream, bytesToSkip
 }
 
 internal fun LocalAudioMetadataParser.matchAscii(buf: ByteArray, offset: Int, text: String): Boolean {
-    if (offset < 0 || offset + text.length > buf.size) return false
+    if (offset < 0 || text.length > buf.size - offset) return false
     for (i in text.indices) {
         if (buf[offset + i].toInt().toChar() != text[i]) return false
     }
     return true
+}
+
+internal fun LocalAudioMetadataParser.isValidSynchsafe32(buf: ByteArray, offset: Int): Boolean {
+    if (offset < 0 || buf.size - offset < 4) return false
+    return ((buf[offset].toInt() or buf[offset + 1].toInt() or buf[offset + 2].toInt() or buf[offset + 3].toInt()) and 0x80) == 0
 }
 
 internal fun LocalAudioMetadataParser.decodeSynchsafe32(buf: ByteArray, offset: Int): Int {

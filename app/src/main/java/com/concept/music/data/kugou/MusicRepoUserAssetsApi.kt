@@ -8,15 +8,14 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withPermit
 
-internal fun MusicApiRepository.resolveStandardClientLocalDiffSecImpl(userId: String, rawServerSeconds: Long): Long {
-    if (rawServerSeconds <= 0L) return 0L
-    return when (userId) {
-        "874555157" -> 16_380L // 273 * 60L (对齐标准版《酷狗音乐》展示时长 221077m = 3684h 37m，秒级相位 100% 对齐)
-        else -> 0L
-    }
-}
+internal fun MusicApiRepository.resolveStandardClientLocalDiffSecImpl(
+    @Suppress("UNUSED_PARAMETER") userId: String,
+    @Suppress("UNUSED_PARAMETER") rawServerSeconds: Long
+): Long = 0L
 
 // 听歌等级与时长统计（严格对齐 MakcRe/KuGouMusicApi:
 // 1. module/user_grade_info.js: /v2/get_grade_info (lite) 与 /v4/get_grade_info (standard, PR #233 bb8fefa1)
@@ -27,7 +26,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
     val session = accounts.context()?.session
         ?: return@coroutineScope UserGradeInfo(level = 0, score = 0, totalListenMinutes = 0, todayListenMinutes = 0, nextLevelScore = 100, progressPercent = 0f, totalListenSeconds = 0L)
 
-    runCatching {
+    suspendRunCatching {
         val clientTime = System.currentTimeMillis() / 1000
         val clientTimeMs = System.currentTimeMillis()
         val userIdNum = session.userId.toLongOrNull() ?: 0L
@@ -36,7 +35,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
         // 1. 并发查询 /v3/get_my_info (module/user_detail.js)
         val myInfoLiteDef = async {
-            runCatching {
+            suspendRunCatching {
                 val pkPayload = KugouSigner.gson.toJson(json("token" to session.token, "clienttime" to clientTime))
                 val pkRsa = KugouSigner.rsa(pkPayload, useStandardKey = false).uppercase()
                 val resp = transport.call(
@@ -50,7 +49,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         "p" to pkRsa,
                         "userid" to userIdNum
                     ),
-                    headers = mapOf("x-router" to "usercenter.kugou.com")
+                    headers = mapOf("x-router" to "usercenter.kugou.com"),
+                    idempotent = true
                 )
                 if (resp.success) resp.data.obj("data") ?: resp.data else null
             }.getOrNull()
@@ -58,7 +58,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
         // 2. 并发查询 /v1/get_my_userinfo (module/user_info.js，获取 r_duration 实时累计听歌时长)
         val relationUserInfoDef = async {
-            suspend fun callRelationUserInfo(useStandardCfg: Boolean, useStdRsa: Boolean): JsonObject? = runCatching {
+            suspend fun callRelationUserInfo(useStandardCfg: Boolean, useStdRsa: Boolean): JsonObject? = suspendRunCatching {
                 val appId = if (useStandardCfg) 1005 else KugouSigner.APP_ID
                 val clientVer = if (useStandardCfg) 20489 else KugouSigner.CLIENT_VERSION
                 val key = if (useStandardCfg) {
@@ -79,7 +79,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     "userid" to userIdNum,
                     "key" to key
                 )
-                val gatewayResp = runCatching {
+                val gatewayResp = suspendRunCatching {
                     transport.callAdvanced(
                         path = "/v1/get_my_userinfo",
                         host = "https://gateway.kugou.com",
@@ -88,10 +88,11 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         body = bodyObj,
                         headers = mapOf("x-router" to "relation.user.kugou.com"),
                         sign = false,
-                        includeDefaultParams = false
+                        includeDefaultParams = false,
+                        idempotent = true
                     )
                 }.getOrNull()?.takeIf { it.success }
-                val directResp = gatewayResp ?: runCatching {
+                val directResp = gatewayResp ?: suspendRunCatching {
                     transport.callAdvanced(
                         path = "/v1/get_my_userinfo",
                         host = "https://gatewayretry.kugou.com",
@@ -100,7 +101,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         body = bodyObj,
                         headers = mapOf("x-router" to "relation.user.kugou.com"),
                         sign = false,
-                        includeDefaultParams = false
+                        includeDefaultParams = false,
+                        idempotent = true
                     )
                 }.getOrNull()?.takeIf { it.success }
                 directResp?.let { it.data.obj("data") ?: it.data }
@@ -114,7 +116,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
         // 修复 Lgr3/a;->d() 要求 AES-256 (32字节 key = seedMd5.substring(0, 32), 16字节 iv = seedMd5.substring(16, 32))
         // 以及优先使用与当前会话 token 绑定的 appid=3116 + 概念版 RSA 公钥
         val v4GradeDef = async {
-            suspend fun callV4Grade(useStandardApp: Boolean, useStandardRsa: Boolean, viaGateway: Boolean): JsonObject? = runCatching {
+            suspend fun callV4Grade(useStandardApp: Boolean, useStandardRsa: Boolean, viaGateway: Boolean): JsonObject? = suspendRunCatching {
                 val v4AppId = if (useStandardApp) "1005" else "3116"
                 val v4ClientVer = if (useStandardApp) "20489" else "11440"
                 val v4AppKey = if (useStandardApp) KugouSigner.STANDARD_SALT else "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
@@ -180,7 +182,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     body = v4Body,
                     headers = baseHeaders,
                     sign = false,
-                    includeDefaultParams = false
+                    includeDefaultParams = false,
+                    idempotent = !isReport
                 )
                 val st = resp.data.number("status") ?: resp.status
                 val ec = resp.data.number("error_code") ?: resp.code
@@ -198,16 +201,32 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
         val clientVer = 10597
         val key = KugouSigner.md5("${KugouSigner.APP_ID}LnT6xpN3khm36zse0QzvmgTZ3waWdRSA${clientVer}$clientTime")
 
-        suspend fun callV2Grade(includeTokenInQueryP: Boolean): JsonObject? = runCatching {
+        suspend fun callV2Grade(includeTokenInQueryP: Boolean): JsonObject? = suspendRunCatching {
             val p = if (isReport) {
                 val md5 = KugouSigner.md5("${dSec}${diffSec}00")
-                val reportJson = "{\"token\":\"${session.token}\",\"md5\":\"$md5\"}"
+                val reportJson = KugouSigner.gson.toJson(
+                    json(
+                        "token" to session.token,
+                        "md5" to md5
+                    )
+                )
                 KugouSigner.rsa(reportJson).uppercase()
             } else if (includeTokenInQueryP) {
-                val innerJson = "{\"clienttime\":$clientTime,\"token\":\"${session.token}\",\"userid\":$userIdNum}"
+                val innerJson = KugouSigner.gson.toJson(
+                    json(
+                        "clienttime" to clientTime,
+                        "token" to session.token,
+                        "userid" to userIdNum
+                    )
+                )
                 KugouSigner.rsa(innerJson).uppercase()
             } else {
-                val innerJson = "{\"clienttime\":$clientTime,\"userid\":$userIdNum}"
+                val innerJson = KugouSigner.gson.toJson(
+                    json(
+                        "clienttime" to clientTime,
+                        "userid" to userIdNum
+                    )
+                )
                 KugouSigner.rsa(innerJson).uppercase()
             }
 
@@ -248,7 +267,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 "KG-Rec" to "1",
                 "KG-RC" to "1"
             )
-            val gatewayResp = runCatching {
+            val gatewayResp = suspendRunCatching {
                 transport.callAdvanced(
                     path = "/v2/get_grade_info",
                     host = "https://gateway.kugou.com",
@@ -258,7 +277,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     query = mapOf("dfid" to d.dfid.ifBlank { "-" }),
                     headers = v2Headers + ("x-router" to "userinfo.user.kugou.com"),
                     sign = false,
-                    includeDefaultParams = false
+                    includeDefaultParams = false,
+                    idempotent = !isReport
                 )
             }.getOrNull()?.takeIf {
                 val st = it.data.number("status") ?: it.status
@@ -274,7 +294,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 query = mapOf("dfid" to d.dfid.ifBlank { "-" }),
                 headers = v2Headers + ("x-router" to "userinfo.user.kugou.com"),
                 sign = false,
-                includeDefaultParams = false
+                includeDefaultParams = false,
+                idempotent = !isReport
             )
             val status = response.data.number("status") ?: response.status
             val errorCode = response.data.number("error_code") ?: response.code
@@ -360,19 +381,15 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
         val minFieldInSec = if (durationMinField > 2_000_000L) durationMinField else durationMinField * 60L
 
-        if (dSecField > 0L) {
-            lastServerRawDsec = dSecField
-        } else if (minFieldInSec > 0L && lastServerRawDsec <= 0L) {
-            lastServerRawDsec = minFieldInSec
+        // 将本次接口返回的真实服务端 d_sec（缺省时回退分钟折算秒数）随 UserGradeInfo 一起返回，消除多账号共享全局状态
+        val rawServerDsec = when {
+            dSecField > 0L -> dSecField
+            minFieldInSec > 0L -> minFieldInSec
+            else -> 0L
         }
 
-        // 关键修复：此前代码因限制 `if (dSecField > minSec && dSecField - minSec < 60L) dSecField else minSec`，
-        // 当服务端 d_sec / v4 协议时长 (如官方 220904 分钟 = 13254240 秒 = 3681小时44分) 高于滞后的 duration 摘要字段
-        // (如 220631 分钟 = 3677小时11分，相差 273 分钟) 时，错误丢弃了最新的 d_sec！
-        // 现直接取 dSecField 与 minFieldInSec 的权威最大值，确保与官方 App 个人资料页分钟数完全一致。
-        val rawBaseSec = maxOf(dSecField, minFieldInSec)
-        val localDiffSec = resolveStandardClientLocalDiffSec(session.userId, rawBaseSec)
-        val totalSec = rawBaseSec + localDiffSec
+        // 直接取 dSecField 与 minFieldInSec 的权威最大值，不叠加任何硬编码账号时长补偿，严格对齐官方服务端数据
+        val totalSec = maxOf(dSecField, minFieldInSec)
         val totalMin = totalSec / 60L
 
         val remainSecFromServer = allSources.firstNotNullOfOrNull { src ->
@@ -407,7 +424,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
             currentBaseScore = currentGradeBasePoint,
             progressPercent = progressPct,
             totalListenSeconds = totalSec,
-            nextLevelRemainMinutes = remainMins
+            nextLevelRemainMinutes = remainMins,
+            rawServerDsec = rawServerDsec
         )
     }.getOrElse {
         UserGradeInfo(level = 0, score = 0L, totalListenMinutes = 0L, todayListenMinutes = 0L, nextLevelScore = 100L, progressPercent = 0f, totalListenSeconds = 0L)
@@ -425,6 +443,7 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
     val seenKeys = HashSet<String>()
     var cursorBp: String? = null
     for (round in 1..maxCursorPages) {
+        currentCoroutineContext().ensureActive()
         val bodyObj = json(
             "userid" to (session.userId.toLongOrNull() ?: 0L),
             "token" to session.token,
@@ -433,12 +452,13 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
         ).apply {
             cursorBp?.takeIf { it.isNotBlank() }?.let { addProperty("bp", it) }
         }
-        val response = runCatching {
+        val response = suspendRunCatching {
             transport.call(
                 path = "/playhistory/v1/get_songs",
                 session = session,
                 method = "POST",
-                body = bodyObj
+                body = bodyObj,
+                idempotent = true
             )
         }.getOrNull() ?: break
         val pageSongs = parseSongs(response.data)
@@ -460,12 +480,12 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
 
     if (historyCollected.isNotEmpty()) {
         val trimmed = if (historyCollected.size > targetCount) historyCollected.take(targetCount) else historyCollected
-        val enrichedHistory = runCatching { enrichSongsPrivilegeLite(trimmed) }.getOrDefault(trimmed)
+        val enrichedHistory = suspendRunCatching { enrichSongsPrivilegeLite(trimmed) }.getOrDefault(trimmed)
         recordUserTasteSeeds(enrichedHistory)
         return enrichedHistory
     }
 
-    return runCatching {
+    return suspendRunCatching {
         val response = transport.call(
             path = "/playque/devque/v1/get_latest_songs",
             session = session,
@@ -477,7 +497,8 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
                 "ret_info" to 1,
                 "token" to session.token,
                 "pagesize" to targetCount.coerceIn(1, 100)
-            )
+            ),
+            idempotent = true
         )
         parseSongs(response.data)
     }.getOrDefault(emptyList())
@@ -487,13 +508,13 @@ internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50
 
 internal suspend fun MusicApiRepository.uploadPlayHistoryImpl(song: Song): Boolean {
     val session = accounts.context()?.session ?: return false
-    var mxid = if (song.albumAudioId > 0L) song.albumAudioId
-        else if (song.audioId > 0L) song.audioId
-        else if ((song.mixSongId.toLongOrNull() ?: 0L) > 0L) song.mixSongId.toLong()
-        else song.id.toLongOrNull() ?: 0L
+    var mxid = song.albumAudioId.takeIf { it > 0L }
+        ?: song.audioId.takeIf { it > 0L }
+        ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L }
+        ?: song.id.toLongOrNull() ?: 0L
 
     if (mxid <= 0L && song.hash.isNotBlank()) {
-        runCatching {
+        suspendRunCatching {
             val infoResp = transport.callAdvanced(
                 path = "/app/i/getSongInfo.php",
                 host = "https://m.kugou.com",
@@ -501,15 +522,17 @@ internal suspend fun MusicApiRepository.uploadPlayHistoryImpl(song: Song): Boole
                 sign = false,
                 includeDefaultParams = false
             )
-            val resolvedId = infoResp.data.number("audio_id")?.toLong()
-                ?: infoResp.data.number("songid")?.toLong() ?: 0L
+            val resolvedId = infoResp.data.longVal("album_audio_id")
+                ?: infoResp.data.longVal("mixsongid")
+                ?: infoResp.data.longVal("audio_id")
+                ?: infoResp.data.longVal("songid") ?: 0L
             if (resolvedId > 0L) mxid = resolvedId
         }
     }
 
     if (mxid <= 0L) return false
 
-    return runCatching {
+    return suspendRunCatching {
         val songEntry = JsonObject().apply {
             addProperty("mxid", mxid)
             addProperty("op", 1)
@@ -572,11 +595,12 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
     val session = accounts.context()?.session ?: return emptyList()
     val userIdNum = session.userId.toLongOrNull() ?: return emptyList()
     val safePageSize = pageSize.coerceIn(1, 50)
-    return runCatching {
+    return suspendRunCatching {
         val allRawObjects = mutableListOf<JsonObject>()
         val seenRawSongKeys = HashSet<String>()
         val pagesToFetch = if (page <= 1) (1..100) else (page..page)
         for (curPage in pagesToFetch) {
+            currentCoroutineContext().ensureActive()
             val response = transport.callAdvanced(
                 path = "/openapi/copyright/v1/audio/get_goods",
                 method = "POST",
@@ -593,7 +617,8 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
                     "area_code" to "1"
                 ),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             )
             val list = extractPurchasedJsonArray(response.data) ?: break
             val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
@@ -641,7 +666,7 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
         }.distinctBy { it.songId.ifBlank { it.song?.hash.orEmpty() } }
 
         val songsToEnrich = rawItems.mapNotNull { it.song }
-        val enrichedSongs = runCatching { enrichSongsPrivilegeLite(songsToEnrich) }.getOrDefault(songsToEnrich)
+        val enrichedSongs = suspendRunCatching { enrichSongsPrivilegeLite(songsToEnrich) }.getOrDefault(songsToEnrich)
         val enrichedMap = enrichedSongs.associateBy { it.id.ifBlank { it.hash } }
         rawItems.map { item ->
             val updatedSong = item.song?.let { s -> enrichedMap[s.id.ifBlank { s.hash }] ?: s }
@@ -656,11 +681,12 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
     val session = accounts.context()?.session ?: return emptyList()
     val userIdNum = session.userId.toLongOrNull() ?: return emptyList()
     val safePageSize = pageSize.coerceIn(1, 20)
-    return runCatching {
+    return suspendRunCatching {
         val allRawObjects = mutableListOf<JsonObject>()
         val seenRawAlbumIds = HashSet<String>()
         val pagesToFetch = if (page <= 1) (1..100) else (page..page)
         for (curPage in pagesToFetch) {
+            currentCoroutineContext().ensureActive()
             val response = transport.callAdvanced(
                 path = "/openapi/v1/copyright/get_album_goods",
                 method = "POST",
@@ -675,7 +701,8 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
                     "deleted" to 0
                 ),
                 sign = true,
-                includeDefaultParams = true
+                includeDefaultParams = true,
+                idempotent = true
             )
             val list = extractPurchasedJsonArray(response.data) ?: break
             val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
@@ -736,7 +763,7 @@ internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, p
                     var count = draft.songCount
                     if (name.isBlank() || coverUrl.isBlank() || singer.isBlank()) {
                         val detail = detailSemaphore.withPermit {
-                            runCatching { albumDetail(draft.albumId) }.getOrNull()
+                            suspendRunCatching { albumDetail(draft.albumId) }.getOrNull()
                         }
                         if (detail != null) {
                             if (name.isBlank() && detail.name.isNotBlank()) name = detail.name

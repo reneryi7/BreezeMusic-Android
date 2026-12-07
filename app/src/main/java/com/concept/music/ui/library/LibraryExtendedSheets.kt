@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -60,16 +61,20 @@ fun PlaylistOrderSortSheet(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var workingList by remember(playlists) { mutableStateOf(playlists) }
+    var workingList by remember { mutableStateOf(playlists) }
     var saving by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     val hasChanges = remember(workingList, playlists) {
         workingList.map { it.id } != playlists.map { it.id }
     }
+    val latestSaving by rememberUpdatedState(saving)
+    val latestWorkingList by rememberUpdatedState(workingList)
 
     fun moveItem(fromIdx: Int, toIdx: Int) {
-        if (fromIdx == toIdx || fromIdx !in workingList.indices || toIdx !in workingList.indices) return
-        val next = workingList.toMutableList()
+        if (latestSaving) return
+        val current = latestWorkingList
+        if (fromIdx == toIdx || fromIdx !in current.indices || toIdx !in current.indices) return
+        val next = current.toMutableList()
         val moved = next.removeAt(fromIdx)
         next.add(toIdx, moved)
         workingList = next
@@ -80,23 +85,45 @@ fun PlaylistOrderSortSheet(
             listState = listState,
             scope = scope,
             defaultRowHeightPx = with(density) { 64.dp.toPx() },
-            itemCountProvider = { workingList.size },
-            onCommitMove = { from, to -> moveItem(from, to) }
+            itemCountProvider = { latestWorkingList.size },
+            onCommitMove = { from, to -> moveItem(from, to) },
+            onTargetIndexChanged = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
         )
+    }
+
+    // 仅在无未保存改动且非拖拽/非保存中时同步外部 playlists 刷新，防止后台刷新清空用户未保存排序
+    LaunchedEffect(playlists, hasChanges, saving, reorderState.isDragging) {
+        if (!hasChanges && !saving && !reorderState.isDragging && workingList != playlists) {
+            workingList = playlists
+        }
+    }
+    LaunchedEffect(saving) {
+        if (saving) {
+            reorderState.cancelDrag()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { reorderState.cancelDrag() }
+    }
+
+    var sheetDismissRunner by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val routeSafeDismiss: ((() -> Unit) -> Unit) = { doDismiss ->
+        when {
+            saving -> Unit
+            hasChanges -> showDiscardDialog = true
+            else -> doDismiss()
+        }
     }
 
     ConceptAdaptiveBottomSheetContainer(
         onDismiss = onDismiss,
         onDismissStart = onDismissStart,
-        zIndex = 92f
+        zIndex = 92f,
+        dismissable = !saving && !hasChanges,
+        onInterceptDismiss = routeSafeDismiss
     ) { _ ->
-        val safeDismiss = {
-            if (hasChanges && !saving) {
-                showDiscardDialog = true
-            } else {
-                requestDismiss()
-            }
-        }
+        SideEffect { sheetDismissRunner = requestDismiss }
+        val safeDismiss = { routeSafeDismiss(requestDismiss) }
 
         Row(
             modifier = Modifier
@@ -113,6 +140,7 @@ fun PlaylistOrderSortSheet(
                 Button(
                     enabled = !saving && workingList.size >= 2 && hasChanges,
                     onClick = {
+                        reorderState.cancelDrag()
                         saving = true
                         onSaveOrder(workingList) { ok ->
                             saving = false
@@ -153,6 +181,12 @@ fun PlaylistOrderSortSheet(
                 val itemKey = "sort_pl_${pl.listId}_${pl.id}"
                 val isDragged = reorderState.dragStartIndex == idx
                 val isActiveReorder = reorderState.isDragging
+                val displayOrderIdx = reorderState.displayOrderIndexFor(idx)
+                val pinnableContainer = LocalPinnableContainer.current
+                DisposableEffect(isDragged, pinnableContainer) {
+                    val handle = if (isDragged) pinnableContainer?.pin() else null
+                    onDispose { handle?.release() }
+                }
                 val targetShiftPx = reorderState.targetNeighborShiftPxForIndex(idx)
                 val neighborOffsetAnim = remember(itemKey) { Animatable(0f) }
                 LaunchedEffect(isActiveReorder, targetShiftPx) {
@@ -198,12 +232,12 @@ fun PlaylistOrderSortSheet(
                             clip = false
                         }
                         .semantics {
-                            contentDescription = "${pl.title}，第 ${idx + 1} 位，共 ${workingList.size} 项"
+                            contentDescription = "${pl.title}，第 ${displayOrderIdx + 1} 位，共 ${workingList.size} 项"
                             customActions = buildList {
-                                if (idx > 0) {
+                                if (!saving && idx > 0) {
                                     add(CustomAccessibilityAction("上移一位") { moveItem(idx, idx - 1); true })
                                 }
-                                if (idx < workingList.lastIndex) {
+                                if (!saving && idx < workingList.lastIndex) {
                                     add(CustomAccessibilityAction("下移一位") { moveItem(idx, idx + 1); true })
                                 }
                             }
@@ -216,7 +250,7 @@ fun PlaylistOrderSortSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${idx + 1}",
+                            text = "${displayOrderIdx + 1}",
                             color = ConceptPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -255,18 +289,23 @@ fun PlaylistOrderSortSheet(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(42.dp)
-                                .pointerInput(pl.id, workingList.size) {
+                                .pointerInput(pl.id, saving) {
+                                    if (saving) return@pointerInput
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            val liveIdx = workingList.indexOfFirst { it.id == pl.id }
-                                            if (liveIdx >= 0) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                reorderState.startDrag(liveIdx)
+                                            if (!latestSaving) {
+                                                val liveIdx = latestWorkingList.indexOfFirst { it.id == pl.id }
+                                                if (liveIdx >= 0) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    reorderState.startDrag(liveIdx)
+                                                }
                                             }
                                         },
                                         onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            reorderState.onDragDelta(dragAmount.y)
+                                            if (!latestSaving) {
+                                                change.consume()
+                                                reorderState.onDragDelta(dragAmount.y)
+                                            }
                                         },
                                         onDragEnd = { reorderState.finishDrag() },
                                         onDragCancel = { reorderState.finishDrag() }
@@ -294,7 +333,8 @@ fun PlaylistOrderSortSheet(
             confirmButton = {
                 TextButton(onClick = {
                     showDiscardDialog = false
-                    onDismiss()
+                    reorderState.cancelDrag()
+                    (sheetDismissRunner ?: onDismiss).invoke()
                 }) {
                     Text("放弃修改", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                 }

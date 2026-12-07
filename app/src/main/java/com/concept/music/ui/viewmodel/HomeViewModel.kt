@@ -21,6 +21,7 @@ import com.concept.music.data.vip.VipManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,6 +83,9 @@ class HomeViewModel : ViewModel() {
     private var fmPreferenceSyncJob: Job? = null
     private var fmRefillJob: Job? = null
     private var fmTailSkipJob: Job? = null
+    private var newSongJob: Job? = null
+    private val fmDislikeJobs = ConcurrentHashMap<String, Job>()
+    private val accountGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val fmRefillLock = Any()
     private var fmRefillSeq: Long = 0L
     private var activeFmRefillToken: Long = 0L
@@ -174,11 +178,18 @@ class HomeViewModel : ViewModel() {
             accountState.collect { state ->
                 if (state.auth != AuthState.RESTORING) {
                     if (state.currentId != loadedUser || !hasInitialLoaded) {
+                        val isAccountChanged = loadedUser != "__UNINITIALIZED__" && state.currentId != loadedUser
                         loadedUser = state.currentId
                         hasInitialLoaded = true
+                        accountGeneration.incrementAndGet()
+                        request?.cancel()
+                        silentPreloadJob?.cancel()
+                        dailyHistoryListJob?.cancel()
                         dailyHistoryJob?.cancel()
                         fmPoolJob?.cancel()
                         fmPreferenceSyncJob?.cancel()
+                        fmDislikeJobs.values.forEach { it.cancel() }
+                        fmDislikeJobs.clear()
                         val orphanedFinishedCallbacks = synchronized(fmRefillLock) {
                             activeFmRefillToken = 0L
                             pendingFmRefillAppendedCallbacks.clear()
@@ -192,6 +203,14 @@ class HomeViewModel : ViewModel() {
                             }
                         }
                         LocalBlacklistFilter.clear()
+                        if (isAccountChanged) {
+                            _songs.value = emptyList()
+                            _personalFmSongs.value = emptyList()
+                            _personalFmIndex.value = 0
+                            _dailyRefreshing.value = false
+                            _personalFmRefreshing.value = false
+                            loadedDailyHistoryDay = null
+                        }
                         _selectedDailyHistory.value = null
                         _dailyHistoryEntries.value = emptyList()
                         _dailyHistorySongs.value = emptyList()
@@ -206,7 +225,10 @@ class HomeViewModel : ViewModel() {
                         if (state.auth == AuthState.READY) {
                             syncPersonalFmPreferenceAndBlacklistSilently(state.currentId)
                         }
-                        refresh(isBackgroundRevalidate = hasAnyContentLoaded(), allowWhileRestoring = false)
+                        refresh(
+                            isBackgroundRevalidate = !isAccountChanged && hasAnyContentLoaded(),
+                            allowWhileRestoring = false
+                        )
                     } else if (state.auth == AuthState.READY && !hasSyncedPrefsOnBoot) {
                         hasSyncedPrefsOnBoot = true
                         syncPersonalFmPreferenceAndBlacklistSilently(state.currentId)
@@ -292,12 +314,20 @@ class HomeViewModel : ViewModel() {
 
     private fun hydrateFromLocalCache(userId: String?) {
         val cache = VipManager.discoverCache
-        val cachedDaily = cache.getDailyRecommend(userId).ifEmpty { cache.getDailyRecommend(null) }
+        val cachedDaily = if (userId != null) {
+            cache.getDailyRecommend(userId)
+        } else {
+            cache.getDailyRecommend(null)
+        }
         if (cachedDaily.isNotEmpty()) {
             _songs.value = cachedDaily
         }
 
-        val cachedFm = cache.getPersonalFm(userId).ifEmpty { cache.getPersonalFm(null) }
+        val cachedFm = if (userId != null) {
+            cache.getPersonalFm(userId)
+        } else {
+            cache.getPersonalFm(null)
+        }
         if (cachedFm.isNotEmpty()) {
             val pref = VipManager.recommendationPrefs.currentPreference(userId)
             val quickFilteredFm = cachedFm.filterNot { s ->
@@ -402,27 +432,32 @@ class HomeViewModel : ViewModel() {
                     }
                 }
                 val isCarFlavor = com.concept.music.BuildConfig.IS_CAR_FLAVOR
-                val newSongJob = if (!isCarFlavor) {
+                val refreshNewSongJob = if (!isCarFlavor) {
                     launch {
                         delay(if (isBackgroundRevalidate) 1_600L else 360L)
                         val period = _selectedNewSongPeriod.value
                         if (_currentNewSongs.value.isEmpty()) {
                             _newSongsLoading.value = true
                         }
-                        val list = runCatching { VipManager.music.newSongExpress(periodKey = period) }.getOrDefault(emptyList())
-                        if (accountState.value.currentId == currentUserId && list.isNotEmpty()) {
-                            newSongCache[period] = list
-                            if (_currentNewSongs.value != list) {
-                                _currentNewSongs.value = list
+                        try {
+                            val list = suspendRunCatching { VipManager.music.newSongExpress(periodKey = period) }.getOrDefault(emptyList())
+                            if (accountState.value.currentId == currentUserId && list.isNotEmpty()) {
+                                newSongCache[period] = list
+                                VipManager.discoverCache.saveNewSongs(period, list)
+                                if (_selectedNewSongPeriod.value == period && _currentNewSongs.value != list) {
+                                    _currentNewSongs.value = list
+                                }
                             }
-                            VipManager.discoverCache.saveNewSongs(period, list)
+                        } finally {
+                            if (_selectedNewSongPeriod.value == period && newSongJob?.isActive != true) {
+                                _newSongsLoading.value = false
+                            }
                         }
-                        _newSongsLoading.value = false
                     }
                 } else null
                 val rankJob = launch {
                     if (isCarFlavor) delay(1_600L) else delay(if (isBackgroundRevalidate) 2_100L else 580L)
-                    val rankList = runCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
+                    val rankList = suspendRunCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && rankList.isNotEmpty()) {
                         if (_ranks.value.map { it.rankId } != rankList.map { it.rankId }) {
                             _ranks.value = rankList
@@ -432,7 +467,7 @@ class HomeViewModel : ViewModel() {
                 }
                 val radioJob = launch {
                     if (isCarFlavor) delay(1_200L) else delay(if (isBackgroundRevalidate) 2_600L else 800L)
-                    val radios = runCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
+                    val radios = suspendRunCatching { VipManager.music.fmChannels() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && radios.isNotEmpty()) {
                         if (_fmChannels.value != radios) {
                             _fmChannels.value = radios
@@ -442,12 +477,14 @@ class HomeViewModel : ViewModel() {
                 }
                 dailyJob.join()
                 fmJob.join()
-                newSongJob?.join()
+                refreshNewSongJob?.join()
                 rankJob.join()
                 radioJob.join()
                 if (!isCarFlavor) {
                     scheduleStaggeredSilentPreload(currentUserId)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (accountState.value.currentId == currentUserId && !hasAnyContentLoaded()) {
                     _error.value = e.message ?: "发现页内容加载失败"
@@ -455,7 +492,7 @@ class HomeViewModel : ViewModel() {
             } finally {
                 _loading.value = false
                 if (onFinished != null) {
-                    withContext(Dispatchers.Main) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                         onFinished.invoke()
                     }
                 }
@@ -466,20 +503,26 @@ class HomeViewModel : ViewModel() {
     fun refreshDailyRecommend(onLoaded: (List<Song>) -> Unit = {}) {
         if (_dailyRefreshing.value) return
         val currentUserId = accountState.value.currentId
+        val gen = accountGeneration.get()
         viewModelScope.launch(Dispatchers.IO) {
             _dailyRefreshing.value = true
-            val daily = runCatching { VipManager.music.dailyRecommend() }.getOrDefault(emptyList())
-            if (daily.isNotEmpty()) {
-                VipManager.discoverCache.saveDailyRecommend(currentUserId, daily)
-                val todayCompact = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).let { d ->
-                    String.format(java.util.Locale.US, "%04d%02d%02d", d.year, d.monthValue, d.dayOfMonth)
+            try {
+                val daily = suspendRunCatching { VipManager.music.dailyRecommend() }.getOrDefault(emptyList())
+                if (daily.isNotEmpty() && accountState.value.currentId == currentUserId && accountGeneration.get() == gen) {
+                    VipManager.discoverCache.saveDailyRecommend(currentUserId, daily)
+                    val todayCompact = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).let { d ->
+                        String.format(java.util.Locale.US, "%04d%02d%02d", d.year, d.monthValue, d.dayOfMonth)
+                    }
+                    VipManager.discoverCache.saveDailyRecommendHistorySnapshot(currentUserId, todayCompact, daily)
+                    _songs.value = daily
                 }
-                VipManager.discoverCache.saveDailyRecommendHistorySnapshot(currentUserId, todayCompact, daily)
-                _songs.value = daily
+            } finally {
+                _dailyRefreshing.value = false
             }
-            _dailyRefreshing.value = false
-            withContext(Dispatchers.Main) {
-                onLoaded(_songs.value)
+            if (accountState.value.currentId == currentUserId && accountGeneration.get() == gen) {
+                withContext(Dispatchers.Main) {
+                    onLoaded(_songs.value)
+                }
             }
         }
     }
@@ -715,26 +758,38 @@ class HomeViewModel : ViewModel() {
 
     fun selectNewSongPeriod(periodKey: String, forceRefresh: Boolean = false) {
         _selectedNewSongPeriod.value = periodKey
+        newSongJob?.cancel()
         val cached = newSongCache[periodKey] ?: VipManager.discoverCache.getNewSongs(periodKey).also {
             if (it.isNotEmpty()) newSongCache[periodKey] = it
         }
         if (!cached.isNullOrEmpty()) {
             _currentNewSongs.value = cached
-            if (!forceRefresh) return
+            if (!forceRefresh) {
+                _newSongsLoading.value = false
+                return
+            }
+        } else {
+            _currentNewSongs.value = emptyList()
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        newSongJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
             if (_currentNewSongs.value.isEmpty() || forceRefresh) {
                 _newSongsLoading.value = true
             }
-            val list = runCatching { VipManager.music.newSongExpress(periodKey = periodKey) }.getOrDefault(emptyList())
-            if (list.isNotEmpty()) {
-                newSongCache[periodKey] = list
-                VipManager.discoverCache.saveNewSongs(periodKey, list)
-                if (_selectedNewSongPeriod.value == periodKey) {
-                    _currentNewSongs.value = list
+            try {
+                val list = suspendRunCatching { VipManager.music.newSongExpress(periodKey = periodKey) }.getOrDefault(emptyList())
+                if (list.isNotEmpty()) {
+                    newSongCache[periodKey] = list
+                    VipManager.discoverCache.saveNewSongs(periodKey, list)
+                    if (_selectedNewSongPeriod.value == periodKey) {
+                        _currentNewSongs.value = list
+                    }
+                }
+            } finally {
+                if (newSongJob === selfJob || _selectedNewSongPeriod.value == periodKey) {
+                    _newSongsLoading.value = false
                 }
             }
-            _newSongsLoading.value = false
         }
     }
 
@@ -924,6 +979,12 @@ class HomeViewModel : ViewModel() {
         }
     }
 
+    private fun dislikeSongJobKey(song: Song): String =
+        "song:" + song.hash.ifBlank { song.mixSongId.ifBlank { song.id } }.trim().lowercase()
+
+    private fun dislikeArtistJobKey(artistKey: String): String =
+        "artist:" + artistKey.trim().lowercase()
+
     /**
      * 猜你喜欢负反馈 — 「不听这首歌」：
      * 1. 立即同步剔除本地队列并毫秒级切歌；
@@ -936,6 +997,7 @@ class HomeViewModel : ViewModel() {
         onFeedbackMessage: (String) -> Unit = {}
     ): PersonalFmDislikeUndoToken {
         val uid = accountState.value.currentId
+        val gen = accountGeneration.get()
         val isLoggedIn = accountState.value.auth == AuthState.READY
         val prevList = _personalFmSongs.value
         val prevIndex = _personalFmIndex.value
@@ -956,59 +1018,71 @@ class HomeViewModel : ViewModel() {
             if (isLoggedIn) "已减少《${song.title}》及同类推荐" else "已跳过《${song.title}》并减少本机推送"
         )
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val poolId = _fmSongPoolId.value
-            val pref = VipManager.recommendationPrefs.currentPreference(uid)
-            val meta = VipManager.songTagCache.resolveFast(song)
-            val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
-                meta.languageCode.isNotBlank() &&
-                pref.weightForCode(meta.languageCode) in 1..49
-            VipManager.tasteProfile.recordExplicitDislike(
-                userId = uid,
-                song = song,
-                meta = meta,
-                isArtistDislike = false,
-                isReducedLanguageProbe = isReducedProbe
-            )
-
-            val feedbackSongs = suspendRunCatching {
-                VipManager.music.sendPersonalFmFeedback(
-                    action = "garbage",
-                    song = song,
-                    songPoolId = poolId
-                )
-            }.getOrDefault(emptyList())
-
-            VipManager.recommendationPrefs.addBlockedSong(
-                userId = uid,
-                song = song,
-                musicRepo = VipManager.music,
-                isLoggedIn = isLoggedIn,
-                moduleId = 474
-            )
-
-            if (accountState.value.currentId == uid && _personalFmSongs.value.size < 4) {
-                val replenished = fetchPersonalizedFmBatch(
+        val jobKey = dislikeSongJobKey(song)
+        fmDislikeJobs.remove(jobKey)?.cancel()
+        val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
+            try {
+                val poolId = _fmSongPoolId.value
+                val pref = VipManager.recommendationPrefs.currentPreference(uid)
+                val meta = VipManager.songTagCache.resolveFast(song)
+                val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
+                    meta.languageCode.isNotBlank() &&
+                    pref.weightForCode(meta.languageCode) in 1..49
+                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
+                VipManager.tasteProfile.recordExplicitDislike(
                     userId = uid,
-                    modeCode = poolId,
-                    size = 20
-                ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
-                if (replenished.isNotEmpty() && accountState.value.currentId == uid) {
-                    val cur = _personalFmSongs.value
-                    val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
-                    val merged = cur + replenished.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
-                    _personalFmSongs.value = merged
-                    VipManager.discoverCache.savePersonalFm(uid, merged)
-                    if (cur.isEmpty()) {
-                        val first = merged.first()
-                        _personalFmIndex.value = 0
-                        withContext(Dispatchers.Main) {
-                            onNextPlay(first, merged)
+                    song = song,
+                    meta = meta,
+                    isArtistDislike = false,
+                    isReducedLanguageProbe = isReducedProbe
+                )
+
+                val feedbackSongs = suspendRunCatching {
+                    VipManager.music.sendPersonalFmFeedback(
+                        action = "garbage",
+                        song = song,
+                        songPoolId = poolId
+                    )
+                }.getOrDefault(emptyList())
+
+                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
+                VipManager.recommendationPrefs.addBlockedSong(
+                    userId = uid,
+                    song = song,
+                    musicRepo = VipManager.music,
+                    isLoggedIn = isLoggedIn,
+                    moduleId = 474
+                )
+
+                if (isActive && accountState.value.currentId == uid && accountGeneration.get() == gen && _personalFmSongs.value.size < 4) {
+                    val replenished = fetchPersonalizedFmBatch(
+                        userId = uid,
+                        modeCode = poolId,
+                        size = 20
+                    ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
+                    if (replenished.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
+                        val cur = _personalFmSongs.value
+                        val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
+                        val merged = cur + replenished.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
+                        _personalFmSongs.value = merged
+                        VipManager.discoverCache.savePersonalFm(uid, merged)
+                        if (cur.isEmpty()) {
+                            val first = merged.first()
+                            _personalFmIndex.value = 0
+                            withContext(Dispatchers.Main) {
+                                onNextPlay(first, merged)
+                            }
                         }
                     }
                 }
+            } finally {
+                if (selfJob != null) {
+                    fmDislikeJobs.remove(jobKey, selfJob)
+                }
             }
         }
+        fmDislikeJobs[jobKey] = dislikeJob
         return PersonalFmDislikeUndoToken(
             dislikedSong = song,
             isArtistDislike = false,
@@ -1029,6 +1103,7 @@ class HomeViewModel : ViewModel() {
         onFeedbackMessage: (String) -> Unit = {}
     ): PersonalFmDislikeUndoToken {
         val uid = accountState.value.currentId
+        val gen = accountGeneration.get()
         val isLoggedIn = accountState.value.auth == AuthState.READY
         val primaryArtist = song.artist.split("、", "/", ",", "&").firstOrNull()?.trim().orEmpty().ifBlank { song.artist.trim() }
         val artistKey = song.artistId.trim().takeIf { it.isNotBlank() && it != "0" } ?: primaryArtist
@@ -1050,61 +1125,73 @@ class HomeViewModel : ViewModel() {
             if (primaryArtist.isNotBlank()) "已减少推荐歌手「$primaryArtist」的作品" else "已减少该歌手推荐"
         )
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val poolId = _fmSongPoolId.value
-            val pref = VipManager.recommendationPrefs.currentPreference(uid)
-            val meta = VipManager.songTagCache.resolveFast(song)
-            val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
-                meta.languageCode.isNotBlank() &&
-                pref.weightForCode(meta.languageCode) in 1..49
-            VipManager.tasteProfile.recordExplicitDislike(
-                userId = uid,
-                song = song,
-                meta = meta,
-                isArtistDislike = true,
-                isReducedLanguageProbe = isReducedProbe
-            )
-
-            val feedbackSongs = suspendRunCatching {
-                VipManager.music.sendPersonalFmFeedback(
-                    action = "garbage",
-                    song = song,
-                    songPoolId = poolId
-                )
-            }.getOrDefault(emptyList())
-
-            VipManager.recommendationPrefs.addBlockedArtist(
-                userId = uid,
-                artistId = artistKey,
-                artistName = primaryArtist,
-                sampleSong = song,
-                musicRepo = VipManager.music,
-                isLoggedIn = isLoggedIn,
-                moduleId = 474
-            )
-
-            if (accountState.value.currentId == uid && _personalFmSongs.value.size < 5) {
-                val freshBatch = fetchPersonalizedFmBatch(
+        val jobKey = dislikeArtistJobKey(artistKey)
+        fmDislikeJobs.remove(jobKey)?.cancel()
+        val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
+            try {
+                val poolId = _fmSongPoolId.value
+                val pref = VipManager.recommendationPrefs.currentPreference(uid)
+                val meta = VipManager.songTagCache.resolveFast(song)
+                val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
+                    meta.languageCode.isNotBlank() &&
+                    pref.weightForCode(meta.languageCode) in 1..49
+                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
+                VipManager.tasteProfile.recordExplicitDislike(
                     userId = uid,
-                    modeCode = poolId,
-                    size = 20
-                ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
-                if (freshBatch.isNotEmpty() && accountState.value.currentId == uid) {
-                    val cur = _personalFmSongs.value
-                    val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
-                    val merged = cur + freshBatch.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
-                    _personalFmSongs.value = merged
-                    VipManager.discoverCache.savePersonalFm(uid, merged)
-                    if (cur.isEmpty()) {
-                        val first = merged.first()
-                        _personalFmIndex.value = 0
-                        withContext(Dispatchers.Main) {
-                            onNextPlay(first, merged)
+                    song = song,
+                    meta = meta,
+                    isArtistDislike = true,
+                    isReducedLanguageProbe = isReducedProbe
+                )
+
+                val feedbackSongs = suspendRunCatching {
+                    VipManager.music.sendPersonalFmFeedback(
+                        action = "garbage",
+                        song = song,
+                        songPoolId = poolId
+                    )
+                }.getOrDefault(emptyList())
+
+                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
+                VipManager.recommendationPrefs.addBlockedArtist(
+                    userId = uid,
+                    artistId = artistKey,
+                    artistName = primaryArtist,
+                    sampleSong = song,
+                    musicRepo = VipManager.music,
+                    isLoggedIn = isLoggedIn,
+                    moduleId = 474
+                )
+
+                if (isActive && accountState.value.currentId == uid && accountGeneration.get() == gen && _personalFmSongs.value.size < 5) {
+                    val freshBatch = fetchPersonalizedFmBatch(
+                        userId = uid,
+                        modeCode = poolId,
+                        size = 20
+                    ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
+                    if (freshBatch.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
+                        val cur = _personalFmSongs.value
+                        val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
+                        val merged = cur + freshBatch.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
+                        _personalFmSongs.value = merged
+                        VipManager.discoverCache.savePersonalFm(uid, merged)
+                        if (cur.isEmpty()) {
+                            val first = merged.first()
+                            _personalFmIndex.value = 0
+                            withContext(Dispatchers.Main) {
+                                onNextPlay(first, merged)
+                            }
                         }
                     }
                 }
+            } finally {
+                if (selfJob != null) {
+                    fmDislikeJobs.remove(jobKey, selfJob)
+                }
             }
         }
+        fmDislikeJobs[jobKey] = dislikeJob
         return PersonalFmDislikeUndoToken(
             dislikedSong = song,
             isArtistDislike = true,
@@ -1123,7 +1210,17 @@ class HomeViewModel : ViewModel() {
         onRestored: (Song, List<Song>) -> Unit = { _, _ -> }
     ) {
         val uid = accountState.value.currentId
+        val gen = accountGeneration.get()
         val song = token.dislikedSong
+        // 先取消并接管在途 dislike 协程，彻底杜绝撤销与在途写入并发造成的时序反转
+        val jobKey = if (token.isArtistDislike) {
+            dislikeArtistJobKey(token.targetArtistKey)
+        } else {
+            dislikeSongJobKey(song)
+        }
+        val pendingDislikeJob = fmDislikeJobs.remove(jobKey)
+        pendingDislikeJob?.cancel()
+
         val entryToRemove = if (token.isArtistDislike) {
             BlacklistEntry(
                 key = token.targetArtistKey,
@@ -1155,6 +1252,9 @@ class HomeViewModel : ViewModel() {
 
         val isLoggedIn = accountState.value.auth == AuthState.READY
         viewModelScope.launch(Dispatchers.IO) {
+            // 等待在途 dislike 协程彻底收束后再执行黑名单移除，保证严格偏序
+            pendingDislikeJob?.join()
+            if (accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
             VipManager.recommendationPrefs.removeBlacklistEntry(
                 userId = uid,
                 entry = entryToRemove,

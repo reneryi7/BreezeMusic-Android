@@ -62,6 +62,7 @@ class HeadsetMediaButtonController(
     var bypassMultiClickDelay: Boolean = false
 
     private var pendingClickCount: Int = 0
+    private var pendingClickGeneration: Long = 0L
     private var lastDownTimeMs: Long = -1L
     private var lastKeyCode: Int = -1
     private var lastHandledAtMs: Long = -1L
@@ -99,6 +100,19 @@ class HeadsetMediaButtonController(
         }
     }
 
+    @Synchronized
+    private fun handlePendingClickTimeout(expectedGeneration: Long) {
+        if (expectedGeneration != pendingClickGeneration) return
+        val count = pendingClickCount
+        pendingClickCount = 0
+        when (count) {
+            1 -> onTogglePlay()
+            2 -> triggerDoubleClickAction()
+            else -> if (count >= 3) triggerTripleClickAction()
+        }
+    }
+
+    @Synchronized
     fun handleKeyEvent(
         keyCode: Int,
         action: Int,
@@ -126,24 +140,28 @@ class HeadsetMediaButtonController(
 
         when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                pendingClickGeneration += 1L
                 cancelScheduled()
                 pendingClickCount = 0
                 (onExplicitPlay ?: onTogglePlay).invoke()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                pendingClickGeneration += 1L
                 cancelScheduled()
                 pendingClickCount = 0
                 (onExplicitPause ?: onTogglePlay).invoke()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                pendingClickGeneration += 1L
                 cancelScheduled()
                 pendingClickCount = 0
                 onSkipToNext()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                pendingClickGeneration += 1L
                 cancelScheduled()
                 pendingClickCount = 0
                 onSkipToPrevious()
@@ -153,6 +171,7 @@ class HeadsetMediaButtonController(
 
         if (isToggleOrHookKey(keyCode)) {
             if (!multiClickSkipEnabled || bypassMultiClickDelay) {
+                pendingClickGeneration += 1L
                 cancelScheduled()
                 pendingClickCount = 0
                 onTogglePlay()
@@ -162,6 +181,7 @@ class HeadsetMediaButtonController(
                 return true
             }
 
+            pendingClickGeneration += 1L
             cancelScheduled()
             pendingClickCount += 1
             if (pendingClickCount >= 3) {
@@ -170,14 +190,9 @@ class HeadsetMediaButtonController(
                 triggerTripleClickAction()
             } else {
                 val windowMs = multiClickTimeoutMs.coerceIn(180L, 800L)
+                val expectedGeneration = pendingClickGeneration
                 scheduleDelayed(windowMs) {
-                    val count = pendingClickCount
-                    pendingClickCount = 0
-                    when (count) {
-                        1 -> onTogglePlay()
-                        2 -> triggerDoubleClickAction()
-                        else -> if (count >= 3) triggerTripleClickAction()
-                    }
+                    handlePendingClickTimeout(expectedGeneration)
                 }
             }
             return true
@@ -185,7 +200,9 @@ class HeadsetMediaButtonController(
         return false
     }
 
+    @Synchronized
     fun reset() {
+        pendingClickGeneration += 1L
         cancelScheduled()
         pendingClickCount = 0
         lastDownTimeMs = -1L
