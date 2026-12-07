@@ -734,16 +734,17 @@ internal fun MusicPlayerViewModel.closeCommentsForTargetSongImpl() {
 }
 
 /**
- * 切歌时仅以单次轻量 GET (/mcomment/v1/cmt_count) 异步查询评论总数角标，
- * 避免后台预拉 30 条主评论与多路楼中楼回复（50~125 次 HTTP 请求）抢占切歌起播与歌词带宽；
- * 完整评论列表按需在用户真正点击打开评论页时加载。
+ * 切歌时使用独立 `commentCountJob` 经由 sum.comment.service.kugou.com 轻量查询评论总数角标：
+ * - 先同步命中内存缓存零延迟回显角标，再异步刷新云端精确总数；
+ * - 与完整评论列表 `commentsJob` 彻底解耦，避免打开/关闭评论页或切歌竞态意外取消角标刷新。
  */
 internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
     song: Song?,
-    delayMs: Long = 260L
+    delayMs: Long = 180L
 ) {
     val target = song ?: return
     if (target.isLocalSong) {
+        commentCountJob?.cancel()
         mutableState.update { cur ->
             if (cur.commentTargetSong == null && cur.currentSong?.id == target.id && cur.commentCount != 0) {
                 cur.copy(commentCount = 0)
@@ -753,8 +754,21 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
     }
     val targetId = target.id
     val targetHash = target.hash
-    commentsJob?.cancel()
-    commentsJob = viewModelScope.launch(Dispatchers.IO) {
+    val cachedCount = runCatching { VipManager.music.getSongCommentCount(target) }.getOrDefault(0)
+    if (cachedCount > 0) {
+        mutableState.update { cur ->
+            val curActive = cur.currentSong
+            if (cur.commentTargetSong == null &&
+                curActive != null &&
+                (curActive.id == targetId || (targetHash.isNotBlank() && curActive.hash == targetHash)) &&
+                cur.commentCount < cachedCount
+            ) {
+                cur.copy(commentCount = cachedCount)
+            } else cur
+        }
+    }
+    commentCountJob?.cancel()
+    commentCountJob = viewModelScope.launch(Dispatchers.IO) {
         if (delayMs > 0L) delay(delayMs)
         val activeBefore = mutableState.value
         if (activeBefore.commentTargetSong != null) return@launch

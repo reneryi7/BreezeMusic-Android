@@ -965,6 +965,13 @@ object PlaybackCoordinator {
             qualityApiValue = playbackResult.actualQuality.apiValue,
             isFreePart = playbackResult.isFreePart
         )
+        val isLikedNow = withContext(Dispatchers.IO) {
+            val likedList = runCatching {
+                VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" })
+            }.getOrDefault(emptyList())
+            likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
+        }
+
         val item = MediaItem.Builder()
             .setMediaId(targetSong.id)
             .setUri(playbackResult.url)
@@ -975,16 +982,10 @@ object PlaybackCoordinator {
                     .setArtist(targetSong.artist)
                     .setAlbumTitle(targetSong.album)
                     .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                    .setUserRating(androidx.media3.common.HeartRating(isLikedNow))
                     .build()
             )
             .build()
-
-        val isLikedNow = withContext(Dispatchers.IO) {
-            val likedList = runCatching {
-                VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" })
-            }.getOrDefault(emptyList())
-            likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
-        }
 
         if (!isActive || player !== PlaybackService.activePlayerOrNull()) return
 

@@ -33,39 +33,131 @@ internal suspend fun MusicApiRepository.resolveCommentMixSongIdImpl(song: Song):
 
 /**
  * 对齐 MakcRe/KuGouMusicApi module/comment_count.js:
- * 针对当前播放曲目实时查询精确评论总数，避免不同歌曲之间残留上一首歌的评论数
+ * 通过 sum.comment.service.kugou.com `/index.php?r=comments/getcommentsnum` 查询单曲精确评论总数，
+ * 并附带 childrenid 与轻量 cmtlist(pagesize=1) 兜底，避免播放页评论角标缺失或跨歌串值。
  */
+internal fun extractCommentCountFromSummaryJson(
+    body: JsonObject,
+    cleanHash: String,
+    mixSongId: Long
+): Int {
+    val candidates = mutableListOf<Int>()
+    fun collectFrom(obj: JsonObject?) {
+        if (obj == null) return
+        listOfNotNull(
+            obj.number("count"),
+            obj.number("total"),
+            obj.number("total_count"),
+            obj.number("all_count"),
+            obj.number("comments_count"),
+            cleanHash.takeIf { it.isNotBlank() }?.let { h ->
+                obj.number(h) ?: obj.number(h.uppercase(java.util.Locale.ROOT))
+            },
+            mixSongId.takeIf { it > 0L }?.let { obj.number(it.toString()) }
+        ).forEach { if (it > 0) candidates += it }
+        // 实测 sum.comment.service.kugou.com 返回顶层扁平 JSON：{"<hash>": 84} 或 {"<childrenid>": 84}
+        for ((k, v) in obj.entrySet()) {
+            val lower = k.lowercase(java.util.Locale.ROOT)
+            if (lower in setOf("status", "err_code", "error_code", "errcode", "code")) continue
+            if (v != null && v.isJsonPrimitive) {
+                val prim = v.asJsonPrimitive
+                val n = when {
+                    prim.isNumber -> runCatching { prim.asInt }.getOrNull()
+                    prim.isString -> prim.asString.trim().toIntOrNull()
+                    else -> null
+                }
+                if (n != null && n > 0) candidates += n
+            }
+        }
+    }
+    collectFrom(body)
+    val nested = body.obj("data")
+    if (nested != null) {
+        collectFrom(nested)
+        collectFrom(nested.obj("list"))
+    }
+    collectFrom(body.obj("list"))
+    return candidates.maxOrNull() ?: 0
+}
 
 internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, resolvedMixId: Long = 0L): Int = coroutineScope {
     val cacheKey = songCommentCountKey(song)
-    val mixSongId = resolvedMixId.takeIf { it > 0L } ?: resolveCommentMixSongId(song)
-    val cleanHash = song.hash.trim().lowercase()
+    val cleanHash = song.hash.trim().lowercase(java.util.Locale.ROOT)
+    val session = accounts.context()?.session
 
-    val countFromApi = suspendRunCatching {
-        val response = transport.call(
-            path = "/mcomment/v1/cmt_count",
-            method = "GET",
-            query = buildMap {
-                put("code", "fc4be23b4e972707f36b8a828a93ba8a")
-                if (mixSongId > 0L) put("mixsongid", mixSongId.toString())
-                if (cleanHash.isNotBlank()) {
-                    put("extdata", cleanHash)
-                    put("hash", cleanHash)
-                }
-                put("childrenid", if (mixSongId > 0L) mixSongId.toString() else cleanHash)
-            }
-        )
-        val d = response.data.obj("data") ?: response.data
-        listOfNotNull(
-            d.number("count"),
-            d.number("total"),
-            d.number("all_count"),
-            cleanHash.takeIf { it.isNotBlank() }?.let { d.number(it) ?: d.obj("list")?.number(it) },
-            mixSongId.takeIf { it > 0L }?.let { d.number(it.toString()) ?: d.obj("list")?.number(it.toString()) },
-            response.data.number("count"),
-            response.data.number("total")
-        ).maxOrNull() ?: 0
-    }.getOrDefault(0)
+    suspend fun querySumEndpoint(extraParamKey: String, extraParamValue: String, knownMixId: Long): Int {
+        if (extraParamValue.isBlank()) return 0
+        return suspendRunCatching {
+            val response = transport.callAdvanced(
+                path = "/index.php",
+                method = "GET",
+                session = session,
+                query = linkedMapOf(
+                    "r" to "comments/getcommentsnum",
+                    "code" to COMMENT_CODE_SONG,
+                    extraParamKey to extraParamValue
+                ),
+                headers = mapOf("x-router" to "sum.comment.service.kugou.com"),
+                sign = false,
+                includeDefaultParams = false,
+                idempotent = true
+            )
+            extractCommentCountFromSummaryJson(response.body, cleanHash, knownMixId)
+        }.getOrDefault(0)
+    }
+
+    // 1. 优先按歌曲 hash 直连 sum.comment.service.kugou.com（单次轻量 GET，无需额外解析 mixSongId）
+    var countFromApi = if (cleanHash.isNotBlank()) {
+        querySumEndpoint("hash", cleanHash, resolvedMixId)
+    } else {
+        0
+    }
+
+    // 2. 若按 hash 未命中（如部分电台/专辑曲仅关联 childrenid）再补查 mixSongId
+    val mixSongId = if (countFromApi <= 0) {
+        resolvedMixId.takeIf { it > 0L } ?: resolveCommentMixSongId(song)
+    } else {
+        resolvedMixId
+    }
+    if (countFromApi <= 0 && mixSongId > 0L) {
+        countFromApi = querySumEndpoint("childrenid", mixSongId.toString(), mixSongId)
+    }
+
+    // 3. 兜底：若汇总接口临时异常且具备 mixSongId，轻量拉取 pagesize=1 的 cmtlist 仅取总数
+    if (countFromApi <= 0 && (mixSongId > 0L || cleanHash.isNotBlank())) {
+        countFromApi = suspendRunCatching {
+            val response = transport.call(
+                path = "/mcomment/v1/cmtlist",
+                method = "POST",
+                session = session,
+                query = mapOf(
+                    "ver" to "6",
+                    "mixsongid" to mixSongId.toString(),
+                    "need_show_image" to "0",
+                    "p" to "1",
+                    "pagesize" to "1",
+                    "show_classify" to "0",
+                    "show_hotword_list" to "0",
+                    "extdata" to cleanHash.ifBlank { "0" },
+                    "code" to COMMENT_CODE_SONG
+                ),
+                idempotent = true
+            )
+            val d = response.data
+            listOfNotNull(
+                response.body.number("count"),
+                response.body.number("total"),
+                response.body.number("total_count"),
+                response.body.number("all_count"),
+                d.number("count"),
+                d.number("total"),
+                d.number("total_count"),
+                d.number("all_count"),
+                d.number("comments_count"),
+                d.number("weight_count")
+            ).maxOrNull() ?: 0
+        }.getOrDefault(0)
+    }
 
     if (countFromApi > 0) {
         return@coroutineScope recordSongCommentCount(cacheKey, countFromApi)

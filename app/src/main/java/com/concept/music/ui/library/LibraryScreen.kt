@@ -175,6 +175,7 @@ fun LibraryScreen(
     val isGradeSyncing by viewModel.isGradeSyncing.collectAsState()
     val libraryLoading by viewModel.libraryLoading.collectAsState()
     val followedArtists by viewModel.followedArtists.collectAsState()
+    val followedArtistsLoading by viewModel.followedArtistsLoading.collectAsState()
     val purchasedSongs by viewModel.purchasedSongs.collectAsState()
     val purchasedAlbums by viewModel.purchasedAlbums.collectAsState()
     val cloudDiskSummary by viewModel.cloudDiskSummary.collectAsState()
@@ -243,6 +244,7 @@ fun LibraryScreen(
     LaunchedEffect(pullRefreshState.isRefreshing) {
         if (pullRefreshState.isRefreshing) {
             viewModel.refreshMusicLibrary()
+            viewModel.refreshFollowedArtists(force = true)
             viewModel.refreshAccount()
             kotlinx.coroutines.delay(600L)
             if (!libraryLoading) {
@@ -274,10 +276,16 @@ fun LibraryScreen(
     val isLoggedIn = account.auth == AuthState.READY
     val elevatedColor = conceptElevatedSurfaceColor()
 
+    LaunchedEffect(isLoggedIn, account.currentId) {
+        if (isLoggedIn && followedArtists.isEmpty() && !followedArtistsLoading) {
+            viewModel.refreshFollowedArtists()
+        }
+    }
+
     val switchAssetTab: (Int) -> Unit = { idx ->
         val clamped = idx.coerceIn(0, 3)
         viewModel.setSelectedAssetTab(clamped)
-        if (clamped == 2 && isLoggedIn && followedArtists.isEmpty()) {
+        if (clamped == 2 && isLoggedIn && followedArtists.isEmpty() && !followedArtistsLoading) {
             viewModel.refreshFollowedArtists()
         } else if (clamped == 3 && isLoggedIn && purchasedSongs.isEmpty() && purchasedAlbums.isEmpty()) {
             viewModel.refreshPurchasedAssets()
@@ -783,27 +791,42 @@ fun LibraryScreen(
                                     .padding(vertical = 40.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = if (isLoggedIn) "暂未获取到已关注的歌手" else "请先登录同步关注的歌手",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (isLoggedIn && followedArtistsLoading) {
+                                    CircularProgressIndicator(
+                                        color = ConceptMintAccent,
+                                        strokeWidth = 2.4.dp,
+                                        modifier = Modifier.size(22.dp)
                                     )
-                                )
-                                if (isLoggedIn) {
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    var followSyncSpin by remember { mutableIntStateOf(0) }
-                                    TextButton(onClick = {
-                                        followSyncSpin += 1
-                                        viewModel.refreshFollowedArtists()
-                                    }) {
-                                        ConceptFluidRefreshIcon(
-                                            tint = ConceptMintAccent,
-                                            isRefreshing = libraryLoading,
-                                            spinTrigger = followSyncSpin,
-                                            modifier = Modifier.size(15.dp)
+                                    Text(
+                                        text = "正在同步关注的歌手...",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("重新同步", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (isLoggedIn) "暂未获取到已关注的歌手" else "请先登录同步关注的歌手",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                    if (isLoggedIn) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        var followSyncSpin by remember { mutableIntStateOf(0) }
+                                        TextButton(onClick = {
+                                            followSyncSpin += 1
+                                            viewModel.refreshFollowedArtists(force = true)
+                                        }) {
+                                            ConceptFluidRefreshIcon(
+                                                tint = ConceptMintAccent,
+                                                isRefreshing = followedArtistsLoading || libraryLoading,
+                                                spinTrigger = followSyncSpin,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("重新同步", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
+                                        }
                                     }
                                 }
                             }

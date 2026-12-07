@@ -148,7 +148,7 @@ fun QueueBottomSheet(
     onSongClick: (Song) -> Unit,
     onRemoveSong: (Song) -> Unit,
     onClear: () -> Unit,
-    onReorderQueueByMood: (String) -> String = { "" },
+    @Suppress("UNUSED_PARAMETER") onReorderQueueByMood: (String) -> String = { "" },
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> }
 ) {
 
@@ -158,7 +158,6 @@ fun QueueBottomSheet(
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    var activeMoodMode by remember { mutableStateOf("") }
     var showRecentDeckPage by remember { mutableStateOf(false) }
 
     var dragWorkingQueue by remember { mutableStateOf<List<Song>?>(null) }
@@ -563,7 +562,7 @@ fun QueueBottomSheet(
                         }
                     }
 
-                    // 右上角按钮簇：最近按钮 -> 播放顺序模式小按钮（清空左边）-> 清空按钮 -> 关闭按钮（横屏）
+                    // 右上角按钮簇：最近按钮 -> 清空按钮 -> 关闭按钮（横屏）
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -575,20 +574,6 @@ fun QueueBottomSheet(
                             onClick = {
                                 cancelQueueDrag()
                                 showRecentDeckPage = !showRecentDeckPage
-                            }
-                        )
-
-                        QueueUnifiedPlayModeSmallButton(
-                            playMode = playMode,
-                            accentColor = accentColor,
-                            onClick = {
-                                onCyclePlayMode()
-                                val nextLabel = when (playMode) {
-                                    PlayMode.REPEAT_ALL -> "单曲循环"
-                                    PlayMode.REPEAT_ONE -> "随机播放"
-                                    PlayMode.SHUFFLE -> "列表循环"
-                                }
-                                Toast.makeText(context, "已切换为：$nextLabel", Toast.LENGTH_SHORT).show()
                             }
                         )
 
@@ -678,16 +663,34 @@ fun QueueBottomSheet(
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // 副歌速刷 + AI 漫游智能工具条（无描边，色阶容器分离）
+                            // 精简双段式队列工具条：[播放顺序模式] + [副歌速刷] + (长队列一键定位当前曲目)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                QueueUnifiedPlayModeSmallButton(
+                                    playMode = playMode,
+                                    accentColor = accentColor,
+                                    fullLabel = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onCyclePlayMode()
+                                        val nextLabel = when (playMode) {
+                                            PlayMode.REPEAT_ALL -> "单曲循环"
+                                            PlayMode.REPEAT_ONE -> "随机播放"
+                                            PlayMode.SHUFFLE -> "列表循环"
+                                        }
+                                        Toast.makeText(context, "已切换为：$nextLabel", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (climaxModeEnabled) goldRoles.primaryContainer else cardBg,
                                     modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
                                         .softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                             onToggleClimaxMode()
                                             Toast.makeText(
@@ -699,7 +702,10 @@ fun QueueBottomSheet(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 10.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Whatshot,
@@ -707,68 +713,48 @@ fun QueueBottomSheet(
                                             tint = if (climaxModeEnabled) goldRoles.onPrimaryContainer else roles.primary,
                                             modifier = Modifier.size(15.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
                                         Text(
                                             text = if (climaxModeEnabled) "副歌速刷·开" else "副歌速刷",
                                             color = if (climaxModeEnabled) goldRoles.onPrimaryContainer else textPrimary,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1
                                         )
                                     }
                                 }
 
-                                if (activeQueue.size > 2) {
+                                if (effectivePlayingIndex in activeQueue.indices && activeQueue.size > 5) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = cardBg,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = roles.primary,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            listOf(
-                                                "sleep" to "睡前渐缓",
-                                                "commute" to "通勤渐燃",
-                                                "harmonic" to "声学漫游"
-                                            ).forEach { (modeKey, label) ->
-                                                val isSelected = activeMoodMode == modeKey
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (isSelected) roles.primary else roles.secondaryContainer,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .softCardClickable(shape = RoundedCornerShape(8.dp)) {
-                                                            activeMoodMode = modeKey
-                                                            val msg = onReorderQueueByMood(modeKey)
-                                                            if (msg.isNotBlank()) {
-                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.padding(vertical = 4.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = label,
-                                                            color = if (isSelected) roles.onPrimary else roles.onSecondaryContainer,
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 1
-                                                        )
-                                                    }
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                                coroutineScope.launch {
+                                                    val target = (effectivePlayingIndex - 2).coerceAtLeast(0)
+                                                    listState.animateScrollToItem(target)
                                                 }
                                             }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 11.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MyLocation,
+                                                contentDescription = "定位当前播放",
+                                                tint = roles.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "定位",
+                                                color = textPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
                                 }
@@ -1145,30 +1131,44 @@ private fun QueueRecentStackIconButton(
 }
 
 /**
- * 与封面播放页完全统一的矢量播放顺序模式小按钮（置于右上角，清空按钮左边）
+ * 与封面播放页完全统一的矢量播放顺序模式按钮
  */
 @Composable
 private fun QueueUnifiedPlayModeSmallButton(
     playMode: PlayMode,
     accentColor: Color,
+    fullLabel: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val roles = rememberCoverColorRoles(accentColor)
-    val label = when (playMode) {
-        PlayMode.REPEAT_ALL -> "列表"
-        PlayMode.REPEAT_ONE -> "单曲"
-        PlayMode.SHUFFLE -> "随机"
+    val label = if (fullLabel) {
+        when (playMode) {
+            PlayMode.REPEAT_ALL -> "列表循环"
+            PlayMode.REPEAT_ONE -> "单曲循环"
+            PlayMode.SHUFFLE -> "随机播放"
+        }
+    } else {
+        when (playMode) {
+            PlayMode.REPEAT_ALL -> "列表"
+            PlayMode.REPEAT_ONE -> "单曲"
+            PlayMode.SHUFFLE -> "随机"
+        }
     }
+    val shape = RoundedCornerShape(if (fullLabel) 12.dp else 10.dp)
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = shape,
         color = roles.secondaryContainer,
-        modifier = Modifier
-            .height(32.dp)
-            .softCardClickable(shape = RoundedCornerShape(10.dp), onClick = onClick)
+        modifier = modifier
+            .height(if (fullLabel) 36.dp else 32.dp)
+            .softCardClickable(shape = shape, onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 9.dp)
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .then(if (fullLabel) Modifier.fillMaxSize() else Modifier)
+                .padding(horizontal = if (fullLabel) 10.dp else 9.dp)
         ) {
             Canvas(modifier = Modifier.size(16.dp)) {
                 val stroke = 1.65.dp.toPx()

@@ -85,7 +85,9 @@ class LibraryViewModel(
     fun setSelectedAssetTab(tab: Int) {
         val coerced = tab.coerceIn(0, 3)
         _selectedAssetTab.value = coerced
-        if (coerced == 3 && _purchasedAlbums.value.isEmpty() && _purchasedSongs.value.isEmpty()) {
+        if (coerced == 2 && _followedArtists.value.isEmpty() && !_followedArtistsLoading.value) {
+            refreshFollowedArtists()
+        } else if (coerced == 3 && _purchasedAlbums.value.isEmpty() && _purchasedSongs.value.isEmpty()) {
             refreshPurchasedAssets()
         }
     }
@@ -106,6 +108,9 @@ class LibraryViewModel(
 
     internal val _followedArtists = MutableStateFlow<List<FollowedArtist>>(emptyList())
     val followedArtists = _followedArtists.asStateFlow()
+
+    internal val _followedArtistsLoading = MutableStateFlow(false)
+    val followedArtistsLoading = _followedArtistsLoading.asStateFlow()
 
     // 个人音乐云盘（本地秒开 + 无上限流式全量同步 + 后台静默补封面）
     internal val _cloudDiskSummary = MutableStateFlow(CloudDiskSummary())
@@ -193,6 +198,7 @@ class LibraryViewModel(
     internal var musicLibraryJob: Job? = null
     internal var librarySilentPreloadJob: Job? = null
     internal var rankArtistEnrichJob: Job? = null
+    internal var followedArtistsJob: Job? = null
     internal var purchasedAssetsJob: Job? = null
     internal var cloudDiskJob: Job? = null
     internal var cloudDiskPreloadJob: Job? = null
@@ -318,10 +324,12 @@ class LibraryViewModel(
                             _cloudUploadTasks.value = emptyList()
                             loginDevicesJob?.cancel()
                             rankArtistEnrichJob?.cancel()
+                            followedArtistsJob?.cancel()
                             LocalBlacklistFilter.clear()
                             _likedSongs.value = emptyList()
                             _librarySongs.value = emptyList()
                             _followedArtists.value = emptyList()
+                            _followedArtistsLoading.value = false
                             _purchasedSongs.value = emptyList()
                             _purchasedAlbums.value = emptyList()
                             _userGrade.value = UserGradeInfo()
@@ -393,6 +401,10 @@ class LibraryViewModel(
         val cachedLiked = cache.getLikedSongs(userId)
         if (_likedSongs.value.isEmpty() && cachedLiked.isNotEmpty()) {
             _likedSongs.value = cachedLiked
+        }
+        val cachedFollowed = cache.getFollowedArtists(userId)
+        if (_followedArtists.value.isEmpty() && cachedFollowed.isNotEmpty()) {
+            _followedArtists.value = cachedFollowed
         }
         val cachedPurchasedAlbums = cache.getPurchasedAlbums(userId)
         if (_purchasedAlbums.value.isEmpty() && cachedPurchasedAlbums.isNotEmpty()) {
@@ -844,15 +856,30 @@ class LibraryViewModel(
         }
     }
 
-    // 刷新关注歌手列表
-    fun refreshFollowedArtists() {
+    // 刷新关注歌手列表（去重防抖 + 本地 SWR 持久化 + 网络异常不覆盖已有缓存）
+    fun refreshFollowedArtists(force: Boolean = false) {
         val userId = accountState.value.currentId ?: return
         val gen = accountGeneration.get()
         if (accountState.value.auth != AuthState.READY) return
-        viewModelScope.launch {
-            val artists = suspendRunCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
-            if (isSameAccountContext(userId, gen)) {
-                _followedArtists.value = artists
+        if (!force && followedArtistsJob?.isActive == true) return
+        if (force) {
+            followedArtistsJob?.cancel()
+        }
+        followedArtistsJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
+            _followedArtistsLoading.value = true
+            try {
+                suspendRunCatching { VipManager.music.followedArtists() }
+                    .onSuccess { artists ->
+                        if (isSameAccountContext(userId, gen)) {
+                            _followedArtists.value = artists
+                            VipManager.discoverCache.saveFollowedArtists(userId, artists, allowEmpty = true)
+                        }
+                    }
+            } finally {
+                if (followedArtistsJob === selfJob) {
+                    _followedArtistsLoading.value = false
+                }
             }
         }
     }
@@ -900,6 +927,7 @@ class LibraryViewModel(
                 }.getOrDefault(false)
                 if (!isSameAccountContext(uid, gen)) return@launch
                 if (ok) {
+                    VipManager.discoverCache.saveFollowedArtists(uid, _followedArtists.value, allowEmpty = true)
                     onResult(true, false, "已取消关注 ${artist.name}")
                 } else {
                     _followedArtists.value = prevList
@@ -916,6 +944,7 @@ class LibraryViewModel(
                 val ok = suspendRunCatching { VipManager.music.followArtist(artistId) }.getOrDefault(false)
                 if (!isSameAccountContext(uid, gen)) return@launch
                 if (ok) {
+                    VipManager.discoverCache.saveFollowedArtists(uid, _followedArtists.value, allowEmpty = true)
                     onResult(true, true, "已关注歌手 ${artist.name}")
                 } else {
                     _followedArtists.value = prevList
@@ -1049,12 +1078,7 @@ class LibraryViewModel(
                         if (userId != null && accountState.value.auth == AuthState.READY) {
                             launch { ListeningGradeManager.syncGrade(forceRefresh = false) }
                             refreshPurchasedAssets()
-                            launch {
-                                val artists = suspendRunCatching { VipManager.music.followedArtists() }.getOrDefault(emptyList())
-                                if (isSameAccountContext(userId, gen)) {
-                                    _followedArtists.value = artists
-                                }
-                            }
+                            refreshFollowedArtists()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -1297,6 +1321,7 @@ class LibraryViewModel(
                     }
                 }
                 if (isSameAccountContext(userId, gen)) {
+                    refreshFollowedArtists()
                     scheduleStaggeredLibrarySilentPreload(userId, lists, gen)
                 }
             } catch (e: CancellationException) {

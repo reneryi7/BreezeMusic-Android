@@ -6,6 +6,7 @@ import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.CloudDiskSummary
 import com.concept.music.data.model.FmChannel
+import com.concept.music.data.model.FollowedArtist
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.PurchasedAlbumItem
 import com.concept.music.data.model.PurchasedSongItem
@@ -294,6 +295,7 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryFmChannelList = ConcurrentHashMap<String, List<FmChannel>>()
     private val memoryFmRotationState = ConcurrentHashMap<String, Pair<Int, List<String>>>()
     private val memoryPlaylistList = ConcurrentHashMap<String, List<Playlist>>()
+    private val memoryFollowedArtistList = ConcurrentHashMap<String, List<FollowedArtist>>()
     private val memoryPurchasedAlbumList = ConcurrentHashMap<String, List<PurchasedAlbumItem>>()
     private val memoryPurchasedSongList = ConcurrentHashMap<String, List<PurchasedSongItem>>()
     private val memoryCloudDiskSummary = ConcurrentHashMap<String, CloudDiskSummary>()
@@ -304,6 +306,7 @@ class DiscoverLocalCache(context: Context? = null) {
     private val rankListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<RankItem>>() {}.type }
     private val fmChannelListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<FmChannel>>() {}.type }
     private val playlistListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Playlist>>() {}.type }
+    private val followedArtistListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<FollowedArtist>>() {}.type }
     private val purchasedAlbumListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedAlbumItem>>() {}.type }
     private val purchasedSongListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedSongItem>>() {}.type }
 
@@ -613,6 +616,25 @@ class DiscoverLocalCache(context: Context? = null) {
     fun saveLikedSongs(userId: String?, songs: List<Song>, allowEmpty: Boolean = true) =
         saveSongList("liked_songs_${userId ?: "guest"}", songs, allowEmpty = allowEmpty, useDedicatedFile = true)
 
+    fun getFollowedArtists(userId: String?): List<FollowedArtist> {
+        val key = "followed_artists_${userId ?: "guest"}"
+        memoryFollowedArtistList[key]?.let { return it }
+        return runCatching {
+            val list: List<FollowedArtist> = readDedicatedJson(key, followedArtistListType) ?: emptyList()
+            if (list.isNotEmpty()) {
+                memoryFollowedArtistList[key] = list
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveFollowedArtists(userId: String?, artists: List<FollowedArtist>, allowEmpty: Boolean = true) {
+        if (artists.isEmpty() && !allowEmpty) return
+        val key = "followed_artists_${userId ?: "guest"}"
+        memoryFollowedArtistList[key] = artists
+        writeDedicatedJsonAsync(key, artists)
+    }
+
     fun getPurchasedAlbums(userId: String?): List<PurchasedAlbumItem> {
         val key = "purchased_albums_${userId ?: "guest"}"
         memoryPurchasedAlbumList[key]?.let { return it }
@@ -653,6 +675,7 @@ class DiscoverLocalCache(context: Context? = null) {
         memoryFmChannelList.clear()
         memoryFmRotationState.clear()
         memoryPlaylistList.clear()
+        memoryFollowedArtistList.clear()
         memoryPurchasedAlbumList.clear()
         memoryPurchasedSongList.clear()
         memoryCloudDiskSummary.clear()

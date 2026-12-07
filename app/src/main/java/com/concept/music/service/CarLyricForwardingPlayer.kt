@@ -45,6 +45,7 @@ internal class CarLyricForwardingListener(
     private val delegate: Player.Listener,
     private val isCarBluetoothLyricActive: () -> Boolean,
     private val resolveEffectiveMetadata: () -> MediaMetadata,
+    private val resolveMediaItem: (MediaItem?) -> MediaItem? = { it },
     private val transformAvailableCommands: (Player.Commands) -> Player.Commands = ::mergeCarNavigationCommands
 ) : Player.Listener {
 
@@ -57,7 +58,7 @@ internal class CarLyricForwardingListener(
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        delegate.onMediaItemTransition(mediaItem, reason)
+        delegate.onMediaItemTransition(resolveMediaItem(mediaItem), reason)
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -238,12 +239,26 @@ internal class CarLyricForwardingPlayer(
     private var lastPushElapsedMs: Long = 0L
     private var wasCarBluetoothLyricActive: Boolean = false
 
+    private fun enrichMediaItemWithHeartRating(item: MediaItem?): MediaItem? {
+        if (item == null) return null
+        val rating = HeartRating(isFavoriteProvider())
+        if (item.mediaMetadata.userRating == rating) return item
+        return item.buildUpon()
+            .setMediaMetadata(
+                item.mediaMetadata.buildUpon()
+                    .setUserRating(rating)
+                    .build()
+            )
+            .build()
+    }
+
     private fun wrapListener(listener: Player.Listener): Player.Listener {
         return CarLyricForwardingListener(
             forwardingPlayer = this,
             delegate = listener,
             isCarBluetoothLyricActive = isCarBluetoothLyricActiveProvider,
             resolveEffectiveMetadata = { getMediaMetadata() },
+            resolveMediaItem = ::enrichMediaItemWithHeartRating,
             transformAvailableCommands = ::mergeCarNavigationCommands
         )
     }
@@ -309,6 +324,22 @@ internal class CarLyricForwardingPlayer(
     override fun seekToNextMediaItem() {
         if (!onSkipNext()) {
             super.seekToNextMediaItem()
+        }
+    }
+
+    override fun getCurrentMediaItem(): MediaItem? {
+        return enrichMediaItemWithHeartRating(super.getCurrentMediaItem())
+    }
+
+    override fun getMediaItemAt(index: Int): MediaItem {
+        val raw = super.getMediaItemAt(index)
+        return if (index == currentMediaItemIndex) {
+            enrichMediaItemWithHeartRating(raw) ?: raw
+        } else {
+            if (raw.mediaMetadata.userRating != null) raw
+            else raw.buildUpon()
+                .setMediaMetadata(raw.mediaMetadata.buildUpon().setUserRating(HeartRating(false)).build())
+                .build()
         }
     }
 

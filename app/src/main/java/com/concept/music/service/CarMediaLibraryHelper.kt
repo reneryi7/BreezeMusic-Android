@@ -50,15 +50,20 @@ data class CarAvrcpMetadataSnapshot(
  */
 object CarAvrcpLyricFormatter {
 
-    // 精准剥离歌曲前奏常见的词曲编混制作人员流水账行（仅针对歌曲前 55 秒内的制作鸣谢行生效，绝不误伤正常唱词）
+    // 精准剥离歌曲前奏常见的词曲编混制作人员流水账行与版权声明行（仅针对歌曲前 55 秒内生效，绝不误伤正常唱词）
     private val CREDIT_PREFIX_REGEX = Regex(
         pattern = "^\\s*(?:" +
-            "作词|作曲|编曲|词|曲|词曲|填词|谱曲|原词|原曲|改编|混音|母带|录音|制作人|制作|监制|出品人|出品|统筹|企划|宣传|发行|推广|" +
-            "和声编写|和声|和音|吉他|木吉他|电吉他|贝斯|鼓|爵士鼓|打击乐|钢琴|键盘|合成器|弦乐编写|弦乐|小提琴|大提琴|笛子|古筝|二胡|唢呐|萨克斯|" +
+            "作词|作曲|编曲|词|曲|词曲|填词|谱曲|原词|原曲|改编|混音|母带|录音|制作人|制作|监制|出品人|出品|统筹|企划|音乐企划|宣传|发行|推广|" +
+            "演唱|主唱|歌手|原唱|翻唱|人声|声乐|和声编写|和声|和音|吉他|木吉他|电吉他|贝斯|鼓|爵士鼓|打击乐|钢琴|键盘|合成器|弦乐编写|弦乐|小提琴|大提琴|笛子|古筝|二胡|唢呐|萨克斯|" +
             "人声编辑|音频编辑|配唱制作人|录音师|混音师|母带工程师|录音室|混音室|版权|鸣谢|联合出品|特别鸣谢|" +
-            "op|sp|lyrics?\\s*by|composed\\s*by|arranged\\s*by|produced\\s*by|mixed\\s*by|mastered\\s*by|recorded\\s*by|vocal\\s*directed\\s*by" +
+            "op|sp|op/sp|lyrics?\\s*by|composed\\s*by|arranged\\s*by|produced\\s*by|mixed\\s*by|mastered\\s*by|recorded\\s*by|vocal(?:\\s*directed)?\\s*by|performed\\s*by|singer|artist" +
             ")\\s*[:：/丨|\\-—]\\s*.+$",
         option = RegexOption.IGNORE_CASE
+    )
+
+    // 酷狗前奏版权免责声明行（如“【未经著作权人许可不得翻唱翻录或使用】”）
+    private val COPYRIGHT_NOTICE_LINE_REGEX = Regex(
+        pattern = "^\\s*[【\\[（(]?\\s*未经(?:著作权人|版权方|授权)?许可.*$"
     )
 
     // 酷狗纯音乐占位提示行（锁屏通知卡片遇到此类纯音乐占位行时平滑回显原歌名与原歌手）
@@ -80,7 +85,7 @@ object CarAvrcpLyricFormatter {
         if (raw.isEmpty()) return true
         // 超过 55 秒后的正常唱词不再按鸣谢头过滤，防止歌词中恰巧出现“词：”等台词
         if (line.startTimeMs > 55_000L) return false
-        if (CREDIT_PREFIX_REGEX.matches(raw)) return true
+        if (CREDIT_PREFIX_REGEX.matches(raw) || COPYRIGHT_NOTICE_LINE_REGEX.matches(raw)) return true
 
         // 过滤第一行常见的「歌名 - 歌手」或「歌手 - 歌名」标题复读行
         if (line.startTimeMs <= 12_000L && songTitle.isNotBlank()) {
@@ -905,6 +910,7 @@ object CarMediaLibraryHelper {
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .setArtworkUri(resolvedSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                    .setUserRating(androidx.media3.common.HeartRating(resolvedSong.isFavorite))
                     .build()
             )
             .build()

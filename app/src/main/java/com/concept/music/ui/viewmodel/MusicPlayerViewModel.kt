@@ -92,14 +92,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return basePos
         }
         val player = activePlayer
+        val now = safeElapsedRealtime()
+        val isPendingSeekSettling = pendingSeekPositionMs >= 0L &&
+            (now - pendingSeekElapsedMs) in 0L..1_800L
         val isWaitingForAudio = mutableState.value.loading ||
             isPendingStartupAutoPlay ||
             resolveJob?.isActive == true ||
+            isPendingSeekSettling ||
             (player != null && player.mediaItemCount > 0 && player.playbackState == Player.STATE_BUFFERING)
         if (isWaitingForAudio) {
             return basePos
         }
-        val now = safeElapsedRealtime()
         if (now <= snap.sampleElapsedRealtimeMs) return basePos
         val elapsed = (now - snap.sampleElapsedRealtimeMs).coerceIn(0L, 600L)
         val interpolated = basePos + (elapsed * snap.playbackSpeed).toLong()
@@ -127,6 +130,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var resolveJob: Job? = null
     internal var lyricJob: Job? = null
     internal var commentsJob: Job? = null
+    internal var commentCountJob: Job? = null
     internal var progressJob: Job? = null
     internal var prefetchJob: Job? = null
     internal var carPrecacheJob: Job? = null
@@ -385,6 +389,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             syncPlayer()
         }
 
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            ) {
+                syncPlayer()
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 lastErrorRetrySongId = ""
@@ -606,6 +622,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 carPrecacheJob?.cancel()
                 lyricJob?.cancel()
                 commentsJob?.cancel()
+                commentCountJob?.cancel()
                 queueReorderCommitJob?.cancel()
                 startupAutoPlayJob?.cancel()
                 startupDeferredTasksJob?.cancel()
@@ -1113,6 +1130,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         prefetchJob?.cancel()
         carPrecacheJob?.cancel()
         commentsJob?.cancel()
+        commentCountJob?.cancel()
         queueReorderCommitJob?.cancel()
         personalFmTailRefillJob?.cancel()
         personalFmTailRefillJob = null
@@ -1328,6 +1346,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 .setArtist(rSong.artist)
                                 .setAlbumTitle(rSong.album)
                                 .setArtworkUri(rSong.coverUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+                                .setUserRating(androidx.media3.common.HeartRating(rSong.isFavorite || PlaybackCoordinator.currentSongFavoriteSnapshot))
                                 .build()
                         ).build()
                     ListenStatsCoordinator.registerSongs(list)
@@ -1736,9 +1755,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun seekTo(positionMs: Long) {
         val maxDur = mutableState.value.durationMs
         val clamped = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
-        pendingSeekPositionMs = clamped
-        pendingSeekElapsedMs = safeElapsedRealtime()
         val player = activePlayer
+        val hasLoadedItem = player != null && player.mediaItemCount > 0
+        if (hasLoadedItem) {
+            pendingSeekPositionMs = clamped
+            pendingSeekElapsedMs = safeElapsedRealtime()
+        } else {
+            pendingSeekPositionMs = -1L
+        }
         val st = mutableState.value
         val inSleepFade = (!st.sleepStopAfterCurrentSong && st.sleepTimerRemainingSec in 1L..5L) ||
             (st.sleepPendingStopAtTrackEnd && st.sleepTimerRemainingSec <= 0L && st.durationMs > 5_000L && (st.durationMs - clamped) in 1L..5_000L)
@@ -1752,7 +1776,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isPlaying = st.isPlaying
         )
         mutableState.update { it.copy(currentPositionMs = clamped) }
-        if (player != null && player.mediaItemCount > 0) {
+        if (hasLoadedItem && player != null) {
             if (!player.isPlaying || isPausingWithFade) {
                 lastAccumulateTickMs = 0L
                 lastRecordTimestamp = 0L
@@ -2081,6 +2105,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isPendingStartupAutoPlay = false
                 hasTriggeredStartupAutoPlay = true
                 commentsJob?.cancel()
+                commentCountJob?.cancel()
                 mutableState.update { cur ->
                     val existingIdx = cur.playlistQueue.indexOfFirst { it.id == alignedSong.id }
                     val alignedQueue = if (existingIdx >= 0) cur.playlistQueue else listOf(alignedSong) + cur.playlistQueue
@@ -2159,8 +2184,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             player.currentPosition.coerceAtLeast(0)
         }
         val nowElapsed = safeElapsedRealtime()
-        val pos = if (!isResolving && !isWaitingStartup && pendingSeekPositionMs >= 0L && nowElapsed - pendingSeekElapsedMs in 0L..550L) {
-            if (kotlin.math.abs(rawPlayerPos - pendingSeekPositionMs) <= 800L && player.playbackState == Player.STATE_READY) {
+        val pendingSeekAgeMs = nowElapsed - pendingSeekElapsedMs
+        val maxPendingSeekHoldMs = if (player.playbackState == Player.STATE_BUFFERING) 2_000L else 650L
+        val pos = if (!isResolving && !isWaitingStartup && pendingSeekPositionMs >= 0L && pendingSeekAgeMs in 0L..maxPendingSeekHoldMs) {
+            if (kotlin.math.abs(rawPlayerPos - pendingSeekPositionMs) <= 600L && player.playbackState == Player.STATE_READY) {
                 val settled = rawPlayerPos
                 pendingSeekPositionMs = -1L
                 settled
@@ -2168,7 +2195,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 pendingSeekPositionMs
             }
         } else {
-            if (nowElapsed - pendingSeekElapsedMs > 550L) pendingSeekPositionMs = -1L
+            if (pendingSeekPositionMs >= 0L && pendingSeekAgeMs > maxPendingSeekHoldMs) pendingSeekPositionMs = -1L
             rawPlayerPos
         }
         val dur = if (isResolving || isWaitingStartup || !hasMedia) (song?.durationMs ?: 0L) else (player.duration.takeIf { it > 0 } ?: song?.durationMs ?: 0L)
@@ -2426,6 +2453,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resolveJob?.cancel()
         lyricJob?.cancel()
         commentsJob?.cancel()
+        commentCountJob?.cancel()
         progressJob?.cancel()
         prefetchJob?.cancel()
         carPrecacheJob?.cancel()

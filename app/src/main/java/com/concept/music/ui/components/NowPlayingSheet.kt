@@ -1251,12 +1251,10 @@ fun NowPlayingSheet(
             sleepTimerRemainingSec = sleepTimerRemainingSec,
             sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
             sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
-            keepScreenOn = lyricKeepScreenOn,
             accentColor = activeAccentColor,
             onSelectCoverStyle = onSelectCoverStyle,
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
-            onSetKeepScreenOn = onSetLyricKeepScreenOn,
             onToggleClimaxMode = onToggleClimaxMode,
             onToggleAccompanyMode = onToggleAccompanyMode,
             onOpenSpeedPitch = {

@@ -3024,9 +3024,9 @@ class UiAlignmentRegressionTest {
         val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应统一使用 shouldKeepNowPlayingScreenOn 控制全播放页常亮", npCode.contains("shouldKeepNowPlayingScreenOn("))
         val moreSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("PlayerMoreControlSheet 应新增『播放页屏幕常亮』直观开关", moreSheetCode.contains("播放页屏幕常亮") && moreSheetCode.contains("onSetKeepScreenOn"))
+        assertFalse("PlayerMoreControlSheet 应移除重复的『播放页屏幕常亮』开关并统一归口至歌词设置", moreSheetCode.contains("播放页屏幕常亮"))
         val lyricSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("LyricSettingsSheet 应将开关更名为『播放页屏幕常亮』", lyricSheetCode.contains("播放页屏幕常亮"))
+        assertTrue("LyricSettingsSheet 应保留统一的『播放页屏幕常亮』开关", lyricSheetCode.contains("播放页屏幕常亮"))
         assertFalse("LyricSettingsSheet 不应再残留旧名称『歌词屏幕常亮』", lyricSheetCode.contains("歌词屏幕常亮"))
     }
 
@@ -3240,5 +3240,100 @@ class UiAlignmentRegressionTest {
         )
         assertFalse("推荐偏好设置页严禁使用 .border(", recPrefCode.contains(".border("))
         assertFalse("推荐偏好设置页严禁使用 BorderStroke", recPrefCode.contains("BorderStroke"))
+    }
+
+    @Test
+    fun testLyricSeekAccuracyCommentBadgeQueueHeaderFollowedArtistsAndNotificationPolish() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
+        }
+
+        // 1. 歌词页精确点击跳转：ExoPlayer 使用 SeekParameters.EXACT + MP3 索引定位，ViewModel 监听 Seek 跳变并冻结外推防回弹
+        val playbackCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        assertTrue("PlaybackService 必须使用 SeekParameters.EXACT 消除 FLAC 10 秒关键帧跳转偏移", playbackCode.contains(".setSeekParameters(SeekParameters.EXACT)"))
+        assertFalse("PlaybackService 不应再使用 SeekParameters.CLOSEST_SYNC 造成歌词点选偏移数秒", playbackCode.contains("SeekParameters.CLOSEST_SYNC"))
+        assertTrue("PlaybackService 应启用 MP3 索引/CBR 精确定位标志", playbackCode.contains("FLAG_ENABLE_INDEX_SEEKING"))
+
+        val playerVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "MusicPlayerViewModel 应在 onPositionDiscontinuity 中即时同步 Seek 落点并在 pendingSeek 期间冻结进度外推",
+            playerVmCode.contains("override fun onPositionDiscontinuity(") &&
+                playerVmCode.contains("isPendingSeekSettling") &&
+                playerVmCode.contains("internal var commentCountJob: Job? = null")
+        )
+
+        // 2. 播放页评论数角标：解析 sum.comment.service.kugou.com 顶层 {"<hash>": 84} 响应，不再调用失效的 /mcomment/v1/cmt_count
+        val flatJson = com.google.gson.JsonParser.parseString("""{"cb7ee97f4cc11c4ea7a1fa4b516a5d97":84}""").asJsonObject
+        assertEquals(
+            84,
+            com.concept.music.data.kugou.extractCommentCountFromSummaryJson(
+                flatJson,
+                cleanHash = "cb7ee97f4cc11c4ea7a1fa4b516a5d97",
+                mixSongId = 0L
+            )
+        )
+        val upperHashJson = com.google.gson.JsonParser.parseString("""{"CB7EE97F4CC11C4EA7A1FA4B516A5D97":"1234"}""").asJsonObject
+        assertEquals(
+            1234,
+            com.concept.music.data.kugou.extractCommentCountFromSummaryJson(
+                upperHashJson,
+                cleanHash = "cb7ee97f4cc11c4ea7a1fa4b516a5d97",
+                mixSongId = 0L
+            )
+        )
+        val commentsApiCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepoCommentsApi.kt").readText(Charsets.UTF_8)
+        assertTrue("评论总数查询应对接 sum.comment.service.kugou.com 与 comments/getcommentsnum", commentsApiCode.contains("sum.comment.service.kugou.com") && commentsApiCode.contains("comments/getcommentsnum"))
+        assertFalse("评论总数查询不应再请求失效路径 /mcomment/v1/cmt_count", commentsApiCode.contains("/mcomment/v1/cmt_count"))
+
+        // 3. 播放队列顶部清理：删除「睡前渐缓 / 通勤渐燃 / 声学漫游」，优化为播放模式 + 副歌速刷 + 定位工具条
+        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readText(Charsets.UTF_8)
+        assertFalse("PlayQueueBottomSheet 应移除『睡前渐缓』", queueSheetCode.contains("睡前渐缓"))
+        assertFalse("PlayQueueBottomSheet 应移除『通勤渐燃』", queueSheetCode.contains("通勤渐燃"))
+        assertFalse("PlayQueueBottomSheet 应移除『声学漫游』", queueSheetCode.contains("声学漫游"))
+        assertTrue("PlayQueueBottomSheet 应保留副歌速刷并展示清晰完整播放模式与定位按钮", queueSheetCode.contains("副歌速刷") && queueSheetCode.contains("列表循环") && queueSheetCode.contains("定位"))
+
+        // 4. 我的页关注歌手本地缓存 + 冷启动水合 + 自动刷新与加载态
+        val cache = com.concept.music.data.repository.DiscoverLocalCache(null)
+        val sampleFollowed = listOf(
+            com.concept.music.data.model.FollowedArtist(id = "a1", name = "声娱文化", avatarUrl = "", songCount = 23440)
+        )
+        cache.saveFollowedArtists("uid_1", sampleFollowed)
+        assertEquals(1, cache.getFollowedArtists("uid_1").size)
+        assertEquals("声娱文化", cache.getFollowedArtists("uid_1").first().name)
+        cache.clearAll()
+        assertTrue("clearAll 应清空关注歌手内存缓存", cache.getFollowedArtists("uid_1").isEmpty())
+
+        val libVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "LibraryViewModel 应在冷启动水合与主库加载中同步关注歌手并提供 followedArtistsLoading",
+            libVmCode.contains("cache.getFollowedArtists(userId)") &&
+                libVmCode.contains("saveFollowedArtists(") &&
+                libVmCode.contains("val followedArtistsLoading")
+        )
+
+        // 5. 通知栏与锁屏/流体云优化：HeartRating 写入 MediaItem，Android 8~12 关闭刺眼自动着色，亮屏二次补推歌词
+        val forwardingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/CarLyricForwardingPlayer.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "CarLyricForwardingPlayer 必须在 getCurrentMediaItem 与 onMediaItemTransition 透传 HeartRating 以便系统会话上报 RATING_HEART",
+            forwardingCode.contains("override fun getCurrentMediaItem()") &&
+                forwardingCode.contains("enrichMediaItemWithHeartRating(")
+        )
+        assertTrue("Android 11 (API 30) 应关闭低版本自动着色防止封面主色把卡片染成浑浊色块", com.concept.music.service.PlaybackService.shouldDisableLegacyMediaColorization(30))
+        assertTrue("Android 12L (API 32) 应关闭低版本自动着色", com.concept.music.service.PlaybackService.shouldDisableLegacyMediaColorization(32))
+        assertFalse("Android 13+ (API 33+) 交由系统原生现代化媒体卡片样式渲染", com.concept.music.service.PlaybackService.shouldDisableLegacyMediaColorization(33))
+        assertTrue(
+            "PlaybackService 应监听 ACTION_USER_PRESENT 并提供亮屏 350ms 二次歌词补推防锁屏卡片挂载竞态",
+            playbackCode.contains("ACTION_USER_PRESENT") &&
+                playbackCode.contains("screenWakeLyricConfirmRunnable") &&
+                playbackCode.contains("override fun addNotificationActions(")
+        )
+        assertTrue(
+            "通知卡片实时歌词应过滤前奏「演唱：xxx」与版权免责声明行",
+            com.concept.music.service.CarAvrcpLyricFormatter.isCreditMetadataLine(
+                com.concept.music.data.model.LyricLine(startTimeMs = 4_000L, durationMs = 2_000L, text = "演唱：江美琪")
+            ) && com.concept.music.service.CarAvrcpLyricFormatter.isCreditMetadataLine(
+                com.concept.music.data.model.LyricLine(startTimeMs = 12_000L, durationMs = 2_000L, text = "【未经著作权人许可不得翻唱翻录或使用】")
+            )
+        )
     }
 }

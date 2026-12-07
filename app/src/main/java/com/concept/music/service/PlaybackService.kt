@@ -240,6 +240,15 @@ class PlaybackService : MediaLibraryService() {
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "breeze_media_playback_channel"
         const val MEDIA_NOTIFICATION_ID = 1001
         private const val FGS_BOOTSTRAP_IDLE_TIMEOUT_MS = 4_000L
+        internal const val LEGACY_MEDIA_NOTIFICATION_ACCENT_COLOR: Int = 0xFF38BDF8.toInt()
+
+        /**
+         * Android 8~12 (API 26~32) 的 `MediaStyle` 默认自动开启 `colorized = true`，在 `color == 0` 时
+         * 系统会对专辑封面做无滤波主色提取（容易把卡片整体染成刺眼/发灰浑浊色块）。
+         * 显式关闭低版本自动着色并应用清爽品牌强调色，令通知栏与锁屏卡片自适应系统深浅色质感，接近现代 ColorOS 16 视觉体验。
+         */
+        internal fun shouldDisableLegacyMediaColorization(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+            sdkInt <= Build.VERSION_CODES.S_V2
 
         internal fun activePlayerOrNull(): Player? = activeServiceInstance?.player
 
@@ -1126,7 +1135,12 @@ class PlaybackService : MediaLibraryService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setMp3ExtractorFlags(
+                androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING or
+                    androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING
+            )
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, extractorsFactory)
             .setDataSourceFactory(AudioCacheManager.getDataSourceFactory(this))
 
         val shouldUseWakeLock = isStandaloneCar ||
@@ -1138,7 +1152,9 @@ class PlaybackService : MediaLibraryService() {
                 !isStandaloneCar && pauseOnHeadsetDisconnect && AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
             )
             .setLoadControl(loadControl)
-            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            // 使用精确帧定位 SeekParameters.EXACT：避免无损 FLAC（10 秒 SEEKTABLE 关键帧间隔）与 VBR 音频
+            // 在歌词点选跳转或拖动进度条时被强制吸附到前后数秒的同步点，造成停顿后大幅前跳/回跳
+            .setSeekParameters(SeekParameters.EXACT)
             .apply {
                 setWakeMode(if (shouldUseWakeLock) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
             }
@@ -1490,6 +1506,22 @@ class PlaybackService : MediaLibraryService() {
                     return reorderLegacyNotificationMediaButtons(baseButtons, customLayout)
                 }
 
+                override fun addNotificationActions(
+                    mediaSession: MediaSession,
+                    mediaButtons: com.google.common.collect.ImmutableList<CommandButton>,
+                    builder: NotificationCompat.Builder,
+                    actionFactory: androidx.media3.session.MediaNotification.ActionFactory
+                ): IntArray {
+                    val compactIndices = super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
+                    builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    if (shouldDisableLegacyMediaColorization()) {
+                        builder.setColorized(false)
+                        builder.setColor(LEGACY_MEDIA_NOTIFICATION_ACCENT_COLOR)
+                        builder.setSubText(null)
+                    }
+                    return compactIndices
+                }
+
                 override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? {
                     return metadata.displayTitle?.takeIf { it.isNotBlank() }
                         ?: metadata.title?.takeIf { it.isNotBlank() }
@@ -1829,11 +1861,14 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var screenStateReceiverRegistered = false
+    private var screenWakeLyricConfirmRunnable: Runnable? = null
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
+                    screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
+                    screenWakeLyricConfirmRunnable = null
                     SystemLyricBridge.onScreenInteractiveStateChanged(false)
                     // 手机熄屏锁屏后立即停止后台桌面歌词与小组件精确换行调度，消除熄屏待机耗电
                     stopBackgroundDesktopLyricProgressTicker()
@@ -1852,8 +1887,30 @@ class PlaybackService : MediaLibraryService() {
                     }
                     com.concept.music.widget.BreezeWidgetManager.onScreenInteractiveResumed(applicationContext)
                     refreshWidgetLyricTicker()
-                    // 点亮锁屏瞬间立即恢复调度并强制补推当前歌词行（暂停态则同步原歌名与歌手）
-                    refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = (player?.isPlaying == true))
+                    // 点亮锁屏瞬间立即恢复调度并强制补推当前歌词行，同时在 350ms 后二次校验，
+                    // 避免 ColorOS 16 等锁屏媒体卡片晚于 ACTION_SCREEN_ON 挂载而停留在熄屏静态歌名
+                    val playingNow = player?.isPlaying == true
+                    refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = playingNow)
+                    screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
+                    if (playingNow) {
+                        val confirmTask = Runnable {
+                            screenWakeLyricConfirmRunnable = null
+                            if (isScreenInteractive && player?.isPlaying == true) {
+                                refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
+                            }
+                        }
+                        screenWakeLyricConfirmRunnable = confirmTask
+                        mainHandler?.postDelayed(confirmTask, 350L)
+                    } else {
+                        screenWakeLyricConfirmRunnable = null
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    isScreenInteractive = true
+                    SystemLyricBridge.onScreenInteractiveStateChanged(true)
+                    if (player?.isPlaying == true) {
+                        refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
+                    }
                 }
             }
         }
@@ -1870,6 +1927,7 @@ class PlaybackService : MediaLibraryService() {
             val filter = android.content.IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
             }
             androidx.core.content.ContextCompat.registerReceiver(
                 this,
@@ -2296,6 +2354,8 @@ class PlaybackService : MediaLibraryService() {
         bgRecoveryAttemptCount = 0
         bgConsecutiveErrorSkips = 0
         stopCarAvrcpLyricTicker()
+        screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
+        screenWakeLyricConfirmRunnable = null
         stopBackgroundDesktopLyricProgressTicker()
         stopWidgetLyricTicker()
         stopListenStatsTick()

@@ -1898,6 +1898,7 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                                     .setArtist(nextSong.artist)
                                     .setAlbumTitle(nextSong.album)
                                     .setArtworkUri(nextSong.coverUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+                                    .setUserRating(androidx.media3.common.HeartRating(nextSong.isFavorite))
                                     .build()
                             ).build()
 
