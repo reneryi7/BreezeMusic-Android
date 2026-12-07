@@ -29,6 +29,7 @@ interface SessionStore {
     fun activeId(): String?
     fun setActive(id: String?)
     fun session(id: String): KugouSession?
+    fun peekCachedSession(id: String): KugouSession? = null
     fun hasSessionRecord(id: String): Boolean = session(id) != null
     fun saveSession(session: KugouSession)
     fun removeSession(id: String)
@@ -272,18 +273,29 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         }
     }
 
+    private fun sessionPresenceFlagKey(id: String): String = "has_session_v1_$id"
+
+    private fun markSessionPresenceFlag(id: String, present: Boolean) {
+        if (id.isBlank()) return
+        metadata.edit().putBoolean(sessionPresenceFlagKey(id), present).apply()
+    }
+
     private fun clearOnlyV2EncryptedRecords() {
         val editor = secrets.edit()
+        var metadataEditor: android.content.SharedPreferences.Editor? = null
         var removedAny = false
         for ((key, rawVal) in secrets.all) {
             if (rawVal is String && rawVal.startsWith("v2:")) {
                 editor.remove(key)
                 sessionCache.remove(key)
+                val metaEdit = metadataEditor ?: metadata.edit().also { metadataEditor = it }
+                metaEdit.putBoolean(sessionPresenceFlagKey(key), false)
                 removedAny = true
             }
         }
         if (removedAny) {
             editor.apply()
+            metadataEditor?.apply()
         }
     }
 
@@ -387,18 +399,21 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         if (!metadata.contains("guid")) {
             val guid = generateFlavorScopedGuid(hwMeta.flavor)
             val dev = generateFlavorScopedDev(hwMeta.flavor)
+            val mid = KugouSigner.mid(guid)
             metadata.edit()
                 .putString("guid", guid)
                 .putString("dev", dev)
                 .putString("dfid", "-")
                 .putString("device.flavor", hwMeta.flavor)
+                .putString("device.mid_guid", guid)
+                .putString("device.mid_value", mid)
                 .putBoolean("device.dfid_registered", false)
                 .putBoolean("legacy_session_migrated", true)
                 .apply()
             dfidRegistered = false
             cachedDevice = DeviceIdentity(
                 guid = guid,
-                mid = KugouSigner.mid(guid),
+                mid = mid,
                 dev = dev,
                 dfid = "-",
                 brand = hwMeta.brand,
@@ -408,7 +423,8 @@ class EncryptedSessionStore(context: Context) : SessionStore {
                 flavor = hwMeta.flavor
             )
         } else {
-            // 严格保留老用户已持久化的 guid / mid / dev，确保覆盖升级后不改变设备指纹、不掉登录态
+            // 严格保留老用户已持久化的 guid / mid / dev，确保覆盖升级后不改变设备指纹、不掉登录态；
+            // 同时缓存 guid->mid 与已校验 dfid 签名，彻底免除每次冷启动主线程 5 次 MD5 + BigInteger 计算。
             val persistedGuid = metadata.getString("guid", null).orEmpty()
             val guid = persistedGuid.ifBlank {
                 generateFlavorScopedGuid(hwMeta.flavor).also { metadata.edit().putString("guid", it).apply() }
@@ -417,13 +433,36 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             val dev = persistedDev.ifBlank {
                 generateFlavorScopedDev(hwMeta.flavor).also { metadata.edit().putString("dev", it).apply() }
             }
-            val mid = KugouSigner.mid(guid)
+            val cachedMidGuid = metadata.getString("device.mid_guid", null)
+            val cachedMidVal = metadata.getString("device.mid_value", null)
+            val mid = if (cachedMidGuid == guid && !cachedMidVal.isNullOrBlank()) {
+                cachedMidVal
+            } else {
+                KugouSigner.mid(guid).also { computed ->
+                    metadata.edit()
+                        .putString("device.mid_guid", guid)
+                        .putString("device.mid_value", computed)
+                        .apply()
+                }
+            }
             val existingDfid = metadata.getString("dfid", "-")?.trim().orEmpty()
-            val resolvedDfid = if (!dfidRegistered || isLegacySynthesizedDfid(guid, dev, mid, existingDfid)) {
-                metadata.edit().putString("dfid", "-").putBoolean("device.dfid_registered", false).apply()
+            val dfidSig = "$guid|$dev|$existingDfid"
+            val alreadyVerifiedDfid = dfidRegistered &&
+                existingDfid.isNotBlank() &&
+                existingDfid != "-" &&
+                metadata.getString("device.verified_dfid_sig", null) == dfidSig
+            val resolvedDfid = if (alreadyVerifiedDfid) {
+                existingDfid
+            } else if (!dfidRegistered || isLegacySynthesizedDfid(guid, dev, mid, existingDfid)) {
+                metadata.edit()
+                    .putString("dfid", "-")
+                    .putBoolean("device.dfid_registered", false)
+                    .remove("device.verified_dfid_sig")
+                    .apply()
                 dfidRegistered = false
                 "-"
             } else {
+                metadata.edit().putString("device.verified_dfid_sig", dfidSig).apply()
                 existingDfid
             }
             cachedDevice = DeviceIdentity(
@@ -461,9 +500,7 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             return emptyList()
         }
         val loaded = runCatching {
-            gson.fromJson<List<SavedAccount?>>(rawJson, object : TypeToken<List<SavedAccount?>>() {}.type)
-                ?.filterNotNull()
-                ?.filter { it.userId.isNotBlank() }
+            FastModelTypeAdapters.parseSavedAccountsJson(rawJson)
         }.getOrNull().orEmpty()
         cachedAccounts = loaded
         return loaded
@@ -492,9 +529,17 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         metadata.edit().putString("active", id).apply()
     }
 
+    override fun peekCachedSession(id: String): KugouSession? = sessionCache[id]
+
     override fun hasSessionRecord(id: String): Boolean {
         if (sessionCache.containsKey(id)) return true
-        return parseEncryptedSessionRecord(secrets.getString(id, null)) != null
+        val flagKey = sessionPresenceFlagKey(id)
+        if (metadata.contains(flagKey)) {
+            return metadata.getBoolean(flagKey, false)
+        }
+        val exists = parseEncryptedSessionRecord(secrets.getString(id, null)) != null
+        metadata.edit().putBoolean(flagKey, exists).apply()
+        return exists
     }
 
     private fun decryptRecord(id: String, record: ParsedEncryptedSessionRecord, secretKey: SecretKey): KugouSession? {
@@ -509,9 +554,15 @@ class EncryptedSessionStore(context: Context) : SessionStore {
     @Synchronized
     override fun session(id: String): KugouSession? {
         sessionCache[id]?.let { return it }
-        val encoded = secrets.getString(id, null) ?: return null
+        val encoded = secrets.getString(id, null) ?: run {
+            if (metadata.getBoolean(sessionPresenceFlagKey(id), false)) {
+                markSessionPresenceFlag(id, false)
+            }
+            return null
+        }
         val parsed = parseEncryptedSessionRecord(encoded) ?: run {
             secrets.edit().remove(id).apply()
+            markSessionPresenceFlag(id, false)
             return null
         }
         return if (parsed.version == 2) {
@@ -520,9 +571,13 @@ class EncryptedSessionStore(context: Context) : SessionStore {
                 val restored = decryptRecord(id, parsed, secretKey)
                 if (restored != null) {
                     sessionCache[id] = restored
+                    if (!metadata.getBoolean(sessionPresenceFlagKey(id), false)) {
+                        markSessionPresenceFlag(id, true)
+                    }
                 } else {
                     secrets.edit().remove(id).apply()
                     sessionCache.remove(id)
+                    markSessionPresenceFlag(id, false)
                 }
                 restored
             } catch (t: Throwable) {
@@ -531,12 +586,14 @@ class EncryptedSessionStore(context: Context) : SessionStore {
                         // 主密钥永久失效：重建 V2 主密钥并清理关联 V2 密文
                         secrets.edit().remove(id).apply()
                         sessionCache.remove(id)
+                        markSessionPresenceFlag(id, false)
                         getOrCreateSecretKeyV2(forceRecreate = true)
                     }
                     isEncryptedRecordPermanentlyCorrupt(t) -> {
                         // 仅当确认为单条密文认证标签/格式永久损坏时清理该单条记录，绝不波及其他账号
                         secrets.edit().remove(id).apply()
                         sessionCache.remove(id)
+                        markSessionPresenceFlag(id, false)
                     }
                     else -> {
                         // 瞬时 KeyStore/TEE/Binder 故障：返回 null 但严格保留磁盘密文等待下次恢复
@@ -556,12 +613,14 @@ class EncryptedSessionStore(context: Context) : SessionStore {
                 } else {
                     secrets.edit().remove(id).apply()
                     sessionCache.remove(id)
+                    markSessionPresenceFlag(id, false)
                 }
                 restored
             } catch (t: Throwable) {
                 if (isEncryptedRecordPermanentlyCorrupt(t)) {
                     secrets.edit().remove(id).apply()
                     sessionCache.remove(id)
+                    markSessionPresenceFlag(id, false)
                 }
                 // V1 瞬时异常时保留磁盘密文，避免锁屏/TEE 忙误毁老用户登录态
                 null
@@ -599,6 +658,7 @@ class EncryptedSessionStore(context: Context) : SessionStore {
             if (written) {
                 // 仅在加密落盘成功后更新内存缓存，彻底消除内存与磁盘状态分裂
                 sessionCache[session.userId] = session
+                markSessionPresenceFlag(session.userId, true)
             }
         }
     }
@@ -607,6 +667,7 @@ class EncryptedSessionStore(context: Context) : SessionStore {
     override fun removeSession(id: String) {
         sessionCache.remove(id)
         secrets.edit().remove(id).apply()
+        markSessionPresenceFlag(id, false)
     }
 
     override fun device(): DeviceIdentity {
@@ -647,13 +708,26 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         synchronized(deviceLock) {
             val clean = dfid.trim()
             if (clean.isNotBlank() && clean != "-") {
-                cachedDevice = device().copy(dfid = clean)
+                val cur = device()
+                cachedDevice = cur.copy(dfid = clean)
                 dfidRegistered = true
-                metadata.edit().putString("dfid", clean).putBoolean("device.dfid_registered", true).apply()
+                val editor = metadata.edit()
+                    .putString("dfid", clean)
+                    .putBoolean("device.dfid_registered", true)
+                if (!isLegacySynthesizedDfid(cur.guid, cur.dev, cur.mid, clean)) {
+                    editor.putString("device.verified_dfid_sig", "${cur.guid}|${cur.dev}|$clean")
+                } else {
+                    editor.remove("device.verified_dfid_sig")
+                }
+                editor.apply()
             } else {
                 cachedDevice = device().copy(dfid = "-")
                 dfidRegistered = false
-                metadata.edit().putString("dfid", "-").putBoolean("device.dfid_registered", false).apply()
+                metadata.edit()
+                    .putString("dfid", "-")
+                    .putBoolean("device.dfid_registered", false)
+                    .remove("device.verified_dfid_sig")
+                    .apply()
             }
         }
     }

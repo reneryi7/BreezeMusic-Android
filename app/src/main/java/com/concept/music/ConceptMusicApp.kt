@@ -89,20 +89,35 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         }
         ThemeManager.init(this)
         com.concept.music.service.AppPermissionManager.init(this)
-        runCatching { com.concept.music.util.SecurityGuards.registerNetworkChangeDnsInvalidation(this) }
         VipManager.initialize(this)
         val appCtx = applicationContext
-        // 将 SharedPreferences 加载、音效参数预热、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
-        // 彻底避免主线程首次访问 SharedPreferences 时触发 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
+        // 将 ConnectivityManager 网络回调注册、SharedPreferences 加载、音效参数预热、核心域名 DNS 预解析、
+        // 舞台背景 GPU 位图烘焙、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
+        // 彻底避免主线程 Binder IPC 与 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            launch { runCatching { com.concept.music.util.SecurityGuards.registerNetworkChangeDnsInvalidation(appCtx) } }
+            launch { runCatching { com.concept.music.ui.theme.prewarmConceptStageBackground(appCtx) } }
             // 第一优先级并行预热音效配置，确保自动续播窗口落地时 DSP 参数 100% 就绪零热切换杂音
             launch { runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) } }
+            // 并行预热核心网关/封面 CDN DNS 与 OkHttp TLS 基础设施，消除首屏首连与切歌起播时的串行 netd DNS 阻塞
+            if (com.concept.music.service.AppPermissionManager.isPermissionEnabled(
+                    com.concept.music.service.AppPermissionType.NETWORK_ACCESS
+                )
+            ) {
+                launch { runCatching { NetworkClientProvider.baseClient } }
+                NetworkClientProvider.CORE_PREWARM_HOSTS.forEach { host ->
+                    launch { NetworkClientProvider.prewarmCoreHostDns(host) }
+                }
+            }
             val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", MODE_PRIVATE)
             val autoPlayOnStartup = playerPrefs.getBoolean("auto_play_on_startup", BuildConfig.IS_CAR_FLAVOR)
             // 将 SimpleCache 建库/索引扫描独立并发执行，彻底解除对 prewarmStartupResumeTrack 的 60~180ms 串行阻塞！
             launch { runCatching { com.concept.music.service.AudioCacheManager.getCache(appCtx) } }
-            // 统一在后台 IO 预热 Coil ImageLoader（不受 autoPlayOnStartup 开关限制），消除首帧主线程构建 OkHttp+DiskCache 卡顿
-            launch { runCatching { imageLoader } }
+            // 统一在后台 IO 预热 Coil ImageLoader 并预先打开 DiskLruCache journal，
+            // 彻底消除首屏 12 张封面并发加载时全部阻塞在 DiskLruCache.initialize() 同步监视器上（实机 atrace 曾高达 297ms）
+            launch {
+                prewarmCoilDiskCacheJournal(imageLoader)
+            }
             // T=0ms 第一时间并发发起冷启动续播曲目预解析与迷你条封面预热，使网络解析与 Activity 首帧/Service 绑定 100% 重叠
             launch { runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs, autoPlayOnStartup = autoPlayOnStartup) } }
             if (!autoPlayOnStartup) {
@@ -122,6 +137,13 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         }
     }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    private fun prewarmCoilDiskCacheJournal(loader: ImageLoader) {
+        runCatching {
+            loader.diskCache?.openSnapshot("__breeze_journal_warmup__")?.close()
+        }
+    }
+
     private suspend fun prewarmStartupResumeTrack(
         appCtx: android.content.Context,
         prefs: android.content.SharedPreferences,
@@ -133,11 +155,10 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         ) return
         val uid = VipManager.accounts.state.value.currentId
         val userScopeKey = uid ?: "guest"
-        val gson = com.concept.music.data.kugou.KugouSigner.gson
         val fastSongJson = prefs.getString("saved_current_song_json_$userScopeKey", null)
         val song: com.concept.music.data.model.Song = if (!fastSongJson.isNullOrBlank()) {
             runCatching {
-                gson.fromJson(fastSongJson, com.concept.music.data.model.Song::class.java)?.let {
+                com.concept.music.data.kugou.FastModelTypeAdapters.parseSongJson(fastSongJson)?.let {
                     com.concept.music.service.PlaybackCoordinator.sanitizePersistedStartupSong(it)
                 }
             }.getOrNull()
@@ -146,7 +167,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             if (queueJson.isNullOrBlank() || queueJson.trim() == "[]") null
             else runCatching {
                 val type = object : com.google.gson.reflect.TypeToken<List<com.concept.music.data.model.Song>>() {}.type
-                val list = gson.fromJson<List<com.concept.music.data.model.Song>>(queueJson, type).orEmpty()
+                val list = com.concept.music.data.kugou.KugouSigner.gson
+                    .fromJson<List<com.concept.music.data.model.Song>>(queueJson, type)
+                    .orEmpty()
                 val idx = prefs.getInt("saved_current_index_$userScopeKey", prefs.getInt("saved_current_index", 0))
                     .coerceIn(0, (list.size - 1).coerceAtLeast(0))
                 list.getOrNull(idx)?.let {
@@ -259,12 +282,12 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val imageDispatcher = Dispatcher().apply {
             maxRequests = when {
                 isCar -> 14
-                isLegacyTierDevice -> 14
+                isLegacyTierDevice -> 18
                 else -> 32
             }
             maxRequestsPerHost = when {
                 isCar -> 5
-                isLegacyTierDevice -> 6
+                isLegacyTierDevice -> 8
                 else -> 12
             }
         }
@@ -283,8 +306,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             .readTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addNetworkInterceptor { chain ->
-                val hopUrl = chain.request().url.toString()
-                if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(hopUrl)) {
+                if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaHttpUrl(chain.request().url)) {
                     throw java.io.IOException("已拦截指向非公网或不安全地址的图片重定向跳转")
                 }
                 chain.proceed(chain.request())
@@ -307,8 +329,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                     if (chain.call().isCanceled()) {
                         throw java.io.IOException("Canceled")
                     }
-                    val reqUrlStr = currentReq.url.toString()
-                    if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(reqUrlStr)) {
+                    if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaHttpUrl(currentReq.url)) {
                         throw java.io.IOException("已拦截指向非公网或不安全地址的图片请求")
                     }
                     val resp = try {
@@ -339,7 +360,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
                         }
                         val nextUrl = resp.request.url.resolve(loc)
                         resp.close()
-                        if (nextUrl == null || !com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(nextUrl.toString())) {
+                        if (nextUrl == null || !com.concept.music.util.SecurityGuards.isSafeExternalMediaHttpUrl(nextUrl)) {
                             throw java.io.IOException("已拦截指向非公网或不安全地址的图片重定向跳转")
                         }
                         currentReq = currentReq.newBuilder().url(nextUrl).build()

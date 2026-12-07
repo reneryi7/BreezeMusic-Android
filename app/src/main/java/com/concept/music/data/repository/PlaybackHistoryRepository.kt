@@ -180,7 +180,8 @@ open class PlaybackHistoryRepository(private val context: Context?) {
                     AtomicFilePersistence.backupCorruptFileIfNeeded(file)
                     emptyList()
                 } else {
-                    deduplicateAndMergeSongs(parsed.filterNotNull().map { it.sanitizeFromJson() })
+                    // KugouSigner.gson 已通过 FastModelTypeAdapters.songAdapter 在流式解析中内联完成 sanitize，免去二次全量深拷贝
+                    deduplicateAndMergeSongs(parsed.filterNotNull())
                         .take(MAX_HISTORY_ENTRIES)
                 }
             } catch (_: Throwable) {
@@ -192,7 +193,6 @@ open class PlaybackHistoryRepository(private val context: Context?) {
                 val raw = prefs?.getString(key, "[]") ?: "[]"
                 val parsed = KugouSigner.gson.fromJson<List<Song?>>(raw, object : TypeToken<List<Song?>>() {}.type)
                     ?.filterNotNull()
-                    ?.map { it.sanitizeFromJson() }
                     ?: emptyList()
                 deduplicateAndMergeSongs(parsed).take(MAX_HISTORY_ENTRIES)
             }.getOrDefault(emptyList())
@@ -240,6 +240,11 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     open fun saveAll(userId: String?, songs: List<Song>) {
         val key = "songs_${userId ?: "guest"}"
         val deduped = deduplicateAndMergeSongs(songs).take(MAX_HISTORY_ENTRIES)
+        val existing = memoryHistory[key]
+        if (existing != null && existing == deduped) {
+            val file = historyFileFor(key)
+            if (file == null || file.exists()) return
+        }
         memoryHistory[key] = deduped
         _historyVersion.value += 1
         persistHistoryAsync(key, deduped)
@@ -300,6 +305,9 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryPurchasedSongList = ConcurrentHashMap<String, List<PurchasedSongItem>>()
     private val memoryCloudDiskSummary = ConcurrentHashMap<String, CloudDiskSummary>()
     private val memoryDailyHistoryIndex = ConcurrentHashMap<String, List<String>>()
+    // 按缓存键粒度的单飞读锁：冷启动 VipManager 预热与 HomeViewModel 水合并发命中同一文件时仅反序列化 1 次
+    private val keyLoadLocks = ConcurrentHashMap<String, Any>()
+    private fun keyLockFor(key: String): Any = keyLoadLocks.computeIfAbsent(key) { Any() }
 
     private val songListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Song?>>() {}.type }
     private val stringListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<String>>() {}.type }
@@ -310,8 +318,8 @@ class DiscoverLocalCache(context: Context? = null) {
     private val purchasedAlbumListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedAlbumItem>>() {}.type }
     private val purchasedSongListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<PurchasedSongItem>>() {}.type }
 
-    private fun sanitizeCachedSong(rawSong: Song): Song {
-        val s = rawSong.sanitizeFromJson()
+    private fun sanitizeCachedSong(s: Song): Song {
+        // KugouSigner.gson 已通过 FastModelTypeAdapters.songAdapter 完成字段空值清洗；非 Hi-Res 歌曲零拷贝直通
         if (!s.isHiRes) return s
         val isVerifiedHiRes = s.hashHiRes.isNotBlank() &&
             !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
@@ -337,11 +345,16 @@ class DiscoverLocalCache(context: Context? = null) {
         return File(dir, "$safeName.json")
     }
 
+    private fun hasPersistedDedicatedFile(key: String): Boolean {
+        val f = playlistFileFor(key) ?: return true
+        return f.exists()
+    }
+
     private fun <T> readDedicatedJson(key: String, type: java.lang.reflect.Type): T? {
         val f = playlistFileFor(key)
         if (f != null && f.exists()) {
             val fromFile = runCatching {
-                f.bufferedReader(Charsets.UTF_8).use { reader ->
+                f.bufferedReader(Charsets.UTF_8, 16 * 1024).use { reader ->
                     KugouSigner.gson.fromJson<T>(reader, type)
                 }
             }.getOrNull()
@@ -357,7 +370,8 @@ class DiscoverLocalCache(context: Context? = null) {
                 val f = playlistFileFor(key)
                 if (f != null) {
                     f.parentFile?.mkdirs()
-                    AtomicFilePersistence.writeJsonAtomically(f) { writer ->
+                    // SWR 缓存位于 cacheDir 且可随时由云端重建：保留临时文件+flush+原子 rename，关闭 fsync 消除冷启动闪存阻塞
+                    AtomicFilePersistence.writeJsonAtomically(f, syncToDisk = false) { writer ->
                         KugouSigner.gson.toJson(payload, writer)
                     }
                     if (prefs?.contains(key) == true) {
@@ -373,17 +387,24 @@ class DiscoverLocalCache(context: Context? = null) {
 
     private fun getSongList(key: String, useDedicatedFile: Boolean = true): List<Song> {
         memorySongListMap[key]?.let { return it }
-        return runCatching {
-            val rawList: List<Song?> = if (useDedicatedFile && playlistCacheDir != null) {
-                readDedicatedJson<List<Song?>>(key, songListType) ?: return emptyList()
-            } else {
-                val raw = prefs?.getString(key, null) ?: return emptyList()
-                KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
-            }
-            val list = rawList.filterNotNull().map { sanitizeCachedSong(it) }
-            memorySongListMap[key] = list
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor(key)) {
+            memorySongListMap[key]?.let { return@synchronized it }
+            runCatching {
+                val rawList: List<Song?> = if (useDedicatedFile && playlistCacheDir != null) {
+                    readDedicatedJson<List<Song?>>(key, songListType) ?: return@synchronized emptyList()
+                } else {
+                    val raw = prefs?.getString(key, null) ?: return@synchronized emptyList()
+                    KugouSigner.gson.fromJson(raw, songListType) ?: emptyList()
+                }
+                val list = ArrayList<Song>(rawList.size)
+                for (i in 0 until rawList.size) {
+                    val item = rawList[i] ?: continue
+                    list.add(sanitizeCachedSong(item))
+                }
+                memorySongListMap[key] = list
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     private fun saveSongList(
@@ -395,6 +416,10 @@ class DiscoverLocalCache(context: Context? = null) {
     ) {
         if (songs.isEmpty() && !allowEmpty) return
         val persisted = if (maxPersistCount < songs.size) songs.take(maxPersistCount) else songs
+        val prev = memorySongListMap[key]
+        if (prev != null && prev == persisted && (!useDedicatedFile || hasPersistedDedicatedFile(key))) {
+            return
+        }
         memorySongListMap[key] = persisted
         if (useDedicatedFile && playlistCacheDir != null) {
             writeDedicatedJsonAsync(key, persisted)
@@ -470,24 +495,30 @@ class DiscoverLocalCache(context: Context? = null) {
         val uid = userId?.takeIf { it.isNotBlank() } ?: "guest"
         val key = "cloud_disk_summary_$uid"
         memoryCloudDiskSummary[key]?.let { return it }
-        return runCatching {
-            val f = playlistFileFor(key)
-            val raw = if (f != null && f.exists()) f.readText(Charsets.UTF_8) else return null
-            val parsed = KugouSigner.gson.fromJson(raw, CloudDiskSummary::class.java) ?: return null
-            memoryCloudDiskSummary[key] = parsed
-            parsed
-        }.getOrNull()
+        return synchronized(keyLockFor(key)) {
+            memoryCloudDiskSummary[key]?.let { return@synchronized it }
+            runCatching {
+                val f = playlistFileFor(key)
+                if (f == null || !f.exists()) return@synchronized null
+                val parsed = f.bufferedReader(Charsets.UTF_8, 16 * 1024).use { reader ->
+                    KugouSigner.gson.fromJson(reader, CloudDiskSummary::class.java)
+                } ?: return@synchronized null
+                memoryCloudDiskSummary[key] = parsed
+                parsed
+            }.getOrNull()
+        }
     }
 
     fun saveCloudDiskSummary(userId: String?, summary: CloudDiskSummary) {
         val uid = userId?.takeIf { it.isNotBlank() } ?: "guest"
         val key = "cloud_disk_summary_$uid"
+        if (memoryCloudDiskSummary[key] == summary && hasPersistedDedicatedFile(key)) return
         memoryCloudDiskSummary[key] = summary
         cacheIoScope.launch {
             runCatching {
                 val f = playlistFileFor(key) ?: return@launch
                 f.parentFile?.mkdirs()
-                AtomicFilePersistence.writeJsonAtomically(f) { writer ->
+                AtomicFilePersistence.writeJsonAtomically(f, syncToDisk = false) { writer ->
                     KugouSigner.gson.toJson(summary, writer)
                 }
             }
@@ -508,34 +539,42 @@ class DiscoverLocalCache(context: Context? = null) {
 
     fun getRanks(): List<RankItem> {
         memoryRankList["ranks_all"]?.takeIf { it.isNotEmpty() }?.let { return it }
-        return runCatching {
-            val list: List<RankItem> = readDedicatedJson("ranks_all", rankListType) ?: emptyList()
-            if (list.isNotEmpty()) {
-                memoryRankList["ranks_all"] = list
-            }
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor("ranks_all")) {
+            memoryRankList["ranks_all"]?.takeIf { it.isNotEmpty() }?.let { return@synchronized it }
+            runCatching {
+                val list: List<RankItem> = readDedicatedJson("ranks_all", rankListType) ?: emptyList()
+                if (list.isNotEmpty()) {
+                    memoryRankList["ranks_all"] = list
+                }
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun saveRanks(ranks: List<RankItem>) {
         if (ranks.isEmpty()) return
+        if (memoryRankList["ranks_all"] == ranks && hasPersistedDedicatedFile("ranks_all")) return
         memoryRankList["ranks_all"] = ranks
         writeDedicatedJsonAsync("ranks_all", ranks)
     }
 
     fun getFmChannels(): List<FmChannel> {
         memoryFmChannelList["fm_channels_all"]?.takeIf { it.isNotEmpty() }?.let { return it }
-        return runCatching {
-            val list: List<FmChannel> = readDedicatedJson("fm_channels_all", fmChannelListType) ?: emptyList()
-            if (list.isNotEmpty()) {
-                memoryFmChannelList["fm_channels_all"] = list
-            }
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor("fm_channels_all")) {
+            memoryFmChannelList["fm_channels_all"]?.takeIf { it.isNotEmpty() }?.let { return@synchronized it }
+            runCatching {
+                val list: List<FmChannel> = readDedicatedJson("fm_channels_all", fmChannelListType) ?: emptyList()
+                if (list.isNotEmpty()) {
+                    memoryFmChannelList["fm_channels_all"] = list
+                }
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun saveFmChannels(channels: List<FmChannel>) {
         if (channels.isEmpty()) return
+        if (memoryFmChannelList["fm_channels_all"] == channels && hasPersistedDedicatedFile("fm_channels_all")) return
         memoryFmChannelList["fm_channels_all"] = channels
         writeDedicatedJsonAsync("fm_channels_all", channels)
     }
@@ -595,18 +634,23 @@ class DiscoverLocalCache(context: Context? = null) {
 
     fun getUserPlaylists(userId: String?): List<Playlist> {
         val key = "user_playlists_${userId ?: "guest"}"
-        memoryPlaylistList[key]?.let { list -> return list.filterNot { it.isDefaultCollect } }
-        return runCatching {
-            val list: List<Playlist> = (readDedicatedJson<List<Playlist>>(key, playlistListType) ?: emptyList()).filterNot { it.isDefaultCollect }
-            memoryPlaylistList[key] = list
-            list
-        }.getOrDefault(emptyList())
+        memoryPlaylistList[key]?.let { list -> return list }
+        return synchronized(keyLockFor(key)) {
+            memoryPlaylistList[key]?.let { return@synchronized it }
+            runCatching {
+                val list: List<Playlist> = (readDedicatedJson<List<Playlist>>(key, playlistListType) ?: emptyList()).filterNot { it.isDefaultCollect }
+                memoryPlaylistList[key] = list
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun saveUserPlaylists(userId: String?, playlists: List<Playlist>, allowEmpty: Boolean = true) {
         if (playlists.isEmpty() && !allowEmpty) return
         val key = "user_playlists_${userId ?: "guest"}"
-        val cleaned = playlists.filterNot { it.isDefaultCollect }; memoryPlaylistList[key] = cleaned
+        val cleaned = playlists.filterNot { it.isDefaultCollect }
+        if (memoryPlaylistList[key] == cleaned && hasPersistedDedicatedFile(key)) return
+        memoryPlaylistList[key] = cleaned
         writeDedicatedJsonAsync(key, cleaned)
     }
 
@@ -619,18 +663,22 @@ class DiscoverLocalCache(context: Context? = null) {
     fun getFollowedArtists(userId: String?): List<FollowedArtist> {
         val key = "followed_artists_${userId ?: "guest"}"
         memoryFollowedArtistList[key]?.let { return it }
-        return runCatching {
-            val list: List<FollowedArtist> = readDedicatedJson(key, followedArtistListType) ?: emptyList()
-            if (list.isNotEmpty()) {
-                memoryFollowedArtistList[key] = list
-            }
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor(key)) {
+            memoryFollowedArtistList[key]?.let { return@synchronized it }
+            runCatching {
+                val list: List<FollowedArtist> = readDedicatedJson(key, followedArtistListType) ?: emptyList()
+                if (list.isNotEmpty()) {
+                    memoryFollowedArtistList[key] = list
+                }
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun saveFollowedArtists(userId: String?, artists: List<FollowedArtist>, allowEmpty: Boolean = true) {
         if (artists.isEmpty() && !allowEmpty) return
         val key = "followed_artists_${userId ?: "guest"}"
+        if (memoryFollowedArtistList[key] == artists && hasPersistedDedicatedFile(key)) return
         memoryFollowedArtistList[key] = artists
         writeDedicatedJsonAsync(key, artists)
     }
@@ -638,16 +686,20 @@ class DiscoverLocalCache(context: Context? = null) {
     fun getPurchasedAlbums(userId: String?): List<PurchasedAlbumItem> {
         val key = "purchased_albums_${userId ?: "guest"}"
         memoryPurchasedAlbumList[key]?.let { return it }
-        return runCatching {
-            val list: List<PurchasedAlbumItem> = readDedicatedJson(key, purchasedAlbumListType) ?: emptyList()
-            memoryPurchasedAlbumList[key] = list
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor(key)) {
+            memoryPurchasedAlbumList[key]?.let { return@synchronized it }
+            runCatching {
+                val list: List<PurchasedAlbumItem> = readDedicatedJson(key, purchasedAlbumListType) ?: emptyList()
+                memoryPurchasedAlbumList[key] = list
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun savePurchasedAlbums(userId: String?, albums: List<PurchasedAlbumItem>, allowEmpty: Boolean = false) {
         if (albums.isEmpty() && !allowEmpty) return
         val key = "purchased_albums_${userId ?: "guest"}"
+        if (memoryPurchasedAlbumList[key] == albums && hasPersistedDedicatedFile(key)) return
         memoryPurchasedAlbumList[key] = albums
         writeDedicatedJsonAsync(key, albums)
     }
@@ -655,16 +707,20 @@ class DiscoverLocalCache(context: Context? = null) {
     fun getPurchasedSongs(userId: String?): List<PurchasedSongItem> {
         val key = "purchased_songs_${userId ?: "guest"}"
         memoryPurchasedSongList[key]?.let { return it }
-        return runCatching {
-            val list: List<PurchasedSongItem> = readDedicatedJson(key, purchasedSongListType) ?: emptyList()
-            memoryPurchasedSongList[key] = list
-            list
-        }.getOrDefault(emptyList())
+        return synchronized(keyLockFor(key)) {
+            memoryPurchasedSongList[key]?.let { return@synchronized it }
+            runCatching {
+                val list: List<PurchasedSongItem> = readDedicatedJson(key, purchasedSongListType) ?: emptyList()
+                memoryPurchasedSongList[key] = list
+                list
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun savePurchasedSongs(userId: String?, songs: List<PurchasedSongItem>, allowEmpty: Boolean = false) {
         if (songs.isEmpty() && !allowEmpty) return
         val key = "purchased_songs_${userId ?: "guest"}"
+        if (memoryPurchasedSongList[key] == songs && hasPersistedDedicatedFile(key)) return
         memoryPurchasedSongList[key] = songs
         writeDedicatedJsonAsync(key, songs)
     }

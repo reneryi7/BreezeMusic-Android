@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -226,8 +227,10 @@ class LocalMusicRepository(private val context: Context?) {
         if (context == null) {
             indexLoaded.set(true)
         } else {
-            // 将本地曲库索引反序列化与 SharedPreferences 加载迁出 Application.onCreate 主线程，后台 IO 异步水合
+            // 错峰延后本地曲库索引后台预热，避免冷启动 0~950ms 与首页首帧/在线起播争抢闪存与堆分配；
+            // 所有外部查询均通过 ensureIndexLoaded() 按需即刻加载
             initScope.launch {
+                delay(2_000L)
                 ensureIndexLoaded()
             }
         }

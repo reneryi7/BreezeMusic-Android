@@ -17,6 +17,7 @@ import com.concept.music.data.repository.SearchHistoryRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Application-scoped dependencies. Account actions are owned by LibraryViewModel. */
@@ -141,27 +142,26 @@ object VipManager {
             val activeUid = suspendRunCatching { store.activeId() }.getOrNull()
             // 提前在后台线程预热播放器 SharedPreferences，消除 MusicPlayerViewModel 主线程首次读取阻塞
             launch { suspendRunCatching { appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE) } }
-            // 最高优先级独立并发预热 KeyStore 加密会话，避免后续网络/前台同步排队等待或阻塞
+            // 最高优先级独立并发预热 KeyStore 加密会话并原子注入 AccountRepository.activeSnapshot，零阻塞主线程
             if (activeUid != null) {
-                launch { suspendRunCatching { store.session(activeUid) } }
+                launch { suspendRunCatching { accounts.prewarmSession(activeUid) } }
             }
             // 在进程启动初期（系统图标动画尚未结束前）第一时间并发发起单飞 dfid 风控注册
             if (!store.isDfidRegistered() || store.device().dfid == "-") {
                 launch { suspendRunCatching { auth.registerDevice(forceRefresh = false) } }
             }
-            // 仅预热发现页首屏立即可见的轻量核心数据与推荐偏好，避免冷启动瞬间并发轰炸磁盘
+            // 并行预热发现页首屏立即可见的 5 个轻量 SWR 缓存与推荐偏好（与 HomeViewModel 单飞共享锁，绝不重复反序列化）
+            launch { suspendRunCatching { recommendationPrefs.activateUser(activeUid, isLoggedIn = !activeUid.isNullOrBlank()) } }
+            launch { suspendRunCatching { discoverCache.getDailyRecommend(activeUid) } }
+            launch { suspendRunCatching { discoverCache.getPersonalFm(activeUid) } }
+            launch { suspendRunCatching { discoverCache.getNewSongs("CHINESE") } }
+            launch { suspendRunCatching { discoverCache.getRanks() } }
+            launch { suspendRunCatching { discoverCache.getFmChannels() } }
+            // 听歌等级偏好错峰延后后台初始化，彻底避开冷启动首帧窗口
             launch {
-                suspendRunCatching {
-                    recommendationPrefs.activateUser(activeUid, isLoggedIn = !activeUid.isNullOrBlank())
-                    discoverCache.getDailyRecommend(activeUid)
-                    discoverCache.getPersonalFm(activeUid)
-                    discoverCache.getNewSongs("CHINESE")
-                    discoverCache.getRanks()
-                    discoverCache.getFmChannels()
-                }
+                delay(650L)
+                suspendRunCatching { ListeningGradeManager.initialize(appCtx) }
             }
-            // 听歌等级偏好错峰后台初始化，不与首屏缓存争抢闪存 I/O
-            launch { suspendRunCatching { ListeningGradeManager.initialize(appCtx) } }
         }
     }
 

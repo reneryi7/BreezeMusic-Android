@@ -125,7 +125,7 @@ open class RecommendationPreferenceRepository(
             try {
                 val parsed = f.bufferedReader(Charsets.UTF_8).use { reader ->
                     KugouSigner.gson.fromJson(reader, PersistedPreferenceRecord::class.java)
-                }?.sanitizeFromJson()
+                }
                 if (parsed == null) {
                     AtomicFilePersistence.backupCorruptFileIfNeeded(f)
                     PersistedPreferenceRecord()

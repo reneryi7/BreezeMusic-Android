@@ -7,6 +7,7 @@ import android.view.View
 import android.view.Window
 import okhttp3.Call
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.ResponseBody
@@ -57,6 +58,9 @@ object SecurityGuards {
 
     fun isSafeExternalMediaUrl(rawUrl: String, allowLoopbackForTest: Boolean = false): Boolean =
         NetworkSecurityGuards.isSafeExternalMediaUrl(rawUrl, allowLoopbackForTest)
+
+    fun isSafeExternalMediaHttpUrl(url: HttpUrl, allowLoopbackForTest: Boolean = false): Boolean =
+        NetworkSecurityGuards.isSafeExternalMediaHttpUrl(url, allowLoopbackForTest)
 
     @Throws(IOException::class)
     fun executeSafeExternalMediaGet(

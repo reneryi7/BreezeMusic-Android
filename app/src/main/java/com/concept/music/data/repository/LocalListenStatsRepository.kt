@@ -295,36 +295,23 @@ open class LocalListenStatsRepository(
         val file = storeFileFor(key)
         val loaded = if (file != null && file.exists()) {
             try {
-                val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                // KugouSigner.gson 已通过 FastModelTypeAdapters.localListenStatsStoreAdapter 在单遍流式读取中完成全部清洗，
+                // 彻底消除旧版 4 遍全量 tracks/songs/events 深拷贝风暴
+                val parsed = file.bufferedReader(Charsets.UTF_8, 16 * 1024).use { reader ->
                     KugouSigner.gson.fromJson(reader, LocalListenStatsStore::class.java)
-                }?.sanitizeFromJson()
+                }
                 if (parsed == null) {
                     AtomicFilePersistence.backupCorruptFileIfNeeded(file)
                     LocalListenStatsStore()
                 } else {
-                    val safeTracks = LinkedHashMap<String, LocalListenTrackRecord>()
-                    parsed.tracks.forEach { (k, rec) ->
-                        if (k.isNotBlank()) {
-                            safeTracks[k] = rec.copy(
-                                songKey = rec.songKey.ifBlank { k },
-                                song = rec.song.sanitizeFromJson()
-                            )
-                        }
+                    if (parsed.events.any { it.songKey.isBlank() || it.timestampMs <= 0L }) {
+                        parsed.events.removeAll { it.songKey.isBlank() || it.timestampMs <= 0L }
                     }
-                    val safeEvents = parsed.events
-                        .filter { it.songKey.isNotBlank() && it.timestampMs > 0L }
-                        .toMutableList()
-                    val baseStore = LocalListenStatsStore(
-                        version = parsed.version.coerceAtLeast(1),
-                        deviceId = parsed.deviceId.ifBlank { "local_android" },
-                        tracks = safeTracks,
-                        events = safeEvents
-                    )
-                    if (baseStore.version < CURRENT_SCHEMA_VERSION) {
+                    if (parsed.version < CURRENT_SCHEMA_VERSION) {
                         needsPersistAfterMigration = true
-                        migrateV1ToV2(baseStore)
+                        migrateV1ToV2(parsed)
                     } else {
-                        baseStore
+                        parsed
                     }
                 }
             } catch (_: Throwable) {

@@ -763,12 +763,14 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedPosMs = prefs.getLong("saved_position_ms_$userScopeKey", prefs.getLong("saved_position_ms", 0L)).coerceAtLeast(0L)
 
     fun sanitizePersistedSong(rawSong: Song): Song =
-        PlaybackCoordinator.sanitizePersistedStartupSong(rawSong)
+        PlaybackCoordinator.sanitizePersistedStartupSong(rawSong, alreadySanitized = true)
 
     var fastAppliedSongId: String? = null
-    if (savedAutoPlay && hasFastSongJson) {
+    if (savedAutoPlay && hasFastSongJson && fastSongJson != null) {
+        // 使用零反射流式直读解析单曲快照，免去主线程初始化 GsonBuilder 反射引擎开销
         val fastSong = runCatching {
-            gson.fromJson(fastSongJson, Song::class.java)?.let { sanitizePersistedSong(it) }
+            com.concept.music.data.kugou.FastModelTypeAdapters.parseSongJson(fastSongJson)
+                ?.let { sanitizePersistedSong(it) }
         }.getOrNull()
         if (fastSong != null && fastSong.id.isNotBlank()) {
             fastAppliedSongId = fastSong.id
@@ -808,6 +810,37 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         }
     }
 
+    suspend fun loadAndMergeRecentQueuesDeferred(targetUser: String?) {
+        // 延后读取 ~1MB 的 5 组历史队列 JSON（若用户提前打开队列抽屉/播放页，经由 recentQueuesWakeSignal 立即 0ms 唤醒）
+        kotlinx.coroutines.withTimeoutOrNull(2_400L) { recentQueuesWakeSignal.await() }
+        if (currentUser != targetUser) return
+        val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, targetUser)
+        val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
+        val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
+            runCatching {
+                val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
+                gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        if (currentUser != targetUser) return
+        val curSnapshot = mutableState.value
+        val cleanedRecent = restoredRecentQueues.take(5).map { rq ->
+            val needsSongSanitize = rq.songs.any { it.isHiRes && !it.isCloudSong && !it.isLocalSong }
+            if (!needsSongSanitize) rq else rq.copy(songs = rq.songs.map { sanitizePersistedSong(it) })
+        }
+        val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
+            queue = curSnapshot.playlistQueue,
+            currentIndex = curSnapshot.currentIndex,
+            currentActiveId = savedActiveQueueId,
+            existingRecent = cleanedRecent,
+            isPersonalFm = curSnapshot.isPersonalFmQueue,
+            sourceKey = curSnapshot.activeQueueSourceKey
+        )
+        mutableState.update { cur ->
+            cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
+        }
+    }
+
     viewModelScope.launch(Dispatchers.IO) {
         if (!hasFastSongJson && !PlaybackCoordinator.hasPersistedQueueOrRecent(appCtx, prefs, restoreTargetUser)) {
             return@launch
@@ -821,7 +854,11 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             }.getOrDefault(emptyList())
         } else emptyList()
 
-        val sanitizedQueue = restoredQueue.map { sanitizePersistedSong(it) }
+        val sanitizedQueue = if (restoredQueue.any { it.isHiRes && !it.isCloudSong && !it.isLocalSong }) {
+            restoredQueue.map { sanitizePersistedSong(it) }
+        } else {
+            restoredQueue
+        }
         val savedIndex = rawSavedIndex.coerceIn(0, (sanitizedQueue.size - 1).coerceAtLeast(0))
         val restoredSong = sanitizedQueue.getOrNull(savedIndex)
 
@@ -848,38 +885,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                     PlaybackCoordinator.syncQueueSnapshot(mergedQueue, matchedIdx, mutableState.value.playMode.name)
                 }
             }
-            // 延后 1.2s 再从独立文件读取并反序列化 5 组历史队列，将冷启动 CPU 与内存带宽全部让位给音频起播
-            delay(1_200L)
-            if (currentUser != restoreTargetUser) return@launch
-            val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
-            val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
-            val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
-                runCatching {
-                    val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
-                    gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
-                }.getOrDefault(emptyList())
-            } else emptyList()
-            val curSnapshot = mutableState.value
-            val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
-                queue = curSnapshot.playlistQueue,
-                currentIndex = curSnapshot.currentIndex,
-                currentActiveId = savedActiveQueueId,
-                existingRecent = restoredRecentQueues.take(5).map { rq ->
-                    val safeSourceKey = (rq.sourceKey as String?).orEmpty()
-                    rq.copy(
-                        id = (rq.id as String?) ?: "",
-                        title = (rq.title as String?) ?: "",
-                        songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty(),
-                        isPersonalFm = rq.isPersonalFm || safeSourceKey == "personal_fm",
-                        sourceKey = safeSourceKey.ifBlank { if (rq.isPersonalFm) "personal_fm" else "" }
-                    )
-                },
-                isPersonalFm = curSnapshot.isPersonalFmQueue,
-                sourceKey = curSnapshot.activeQueueSourceKey
-            )
-            mutableState.update { cur ->
-                cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
-            }
+            loadAndMergeRecentQueuesDeferred(restoreTargetUser)
             return@launch
         }
 
@@ -932,67 +938,11 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             withContext(Dispatchers.Main) {
                 scheduleStartupAutoPlayIfEligible()
             }
-            delay(1_200L)
-            if (currentUser != restoreTargetUser) return@launch
-            val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
-            val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
-            val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
-                runCatching {
-                    val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
-                    gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
-                }.getOrDefault(emptyList())
-            } else emptyList()
-            val curSnapshot = mutableState.value
-            val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
-                queue = curSnapshot.playlistQueue,
-                currentIndex = curSnapshot.currentIndex,
-                currentActiveId = savedActiveQueueId,
-                existingRecent = restoredRecentQueues.take(5).map { rq ->
-                    val safeSourceKey = (rq.sourceKey as String?).orEmpty()
-                    rq.copy(
-                        id = (rq.id as String?) ?: "",
-                        title = (rq.title as String?) ?: "",
-                        songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty(),
-                        isPersonalFm = rq.isPersonalFm || safeSourceKey == "personal_fm",
-                        sourceKey = safeSourceKey.ifBlank { if (rq.isPersonalFm) "personal_fm" else "" }
-                    )
-                },
-                isPersonalFm = curSnapshot.isPersonalFmQueue,
-                sourceKey = curSnapshot.activeQueueSourceKey
-            )
-            mutableState.update { cur ->
-                cur.copy(recentQueues = syncedRecent, activeQueueId = activeQueueId)
-            }
+            loadAndMergeRecentQueuesDeferred(restoreTargetUser)
             return@launch
         }
 
-        val recentQueuesJson = PlaybackCoordinator.readPersistedRecentQueuesJson(appCtx, prefs, restoreTargetUser)
-        val hasRecentJson = !recentQueuesJson.isNullOrBlank() && recentQueuesJson.trimStart().startsWith("[") && recentQueuesJson.trim() != "[]"
-        val restoredRecentQueues: List<SavedPlayQueue> = if (hasRecentJson) {
-            runCatching {
-                val type = object : TypeToken<List<SavedPlayQueue>>() {}.type
-                gson.fromJson<List<SavedPlayQueue>>(recentQueuesJson, type) ?: emptyList()
-            }.getOrDefault(emptyList())
-        } else emptyList()
-
-        val (syncedRecent, activeQueueId) = syncActiveQueueInRecent(
-            queue = sanitizedQueue,
-            currentIndex = savedIndex,
-            currentActiveId = savedActiveQueueId,
-            existingRecent = restoredRecentQueues.take(5).map { rq ->
-                val safeSourceKey = (rq.sourceKey as String?).orEmpty()
-                rq.copy(
-                    id = (rq.id as String?) ?: "",
-                    title = (rq.title as String?) ?: "",
-                    songs = (rq.songs as List<Song?>?)?.filterNotNull()?.map { sanitizePersistedSong(it) }.orEmpty(),
-                    isPersonalFm = rq.isPersonalFm || safeSourceKey == "personal_fm",
-                    sourceKey = safeSourceKey.ifBlank { if (rq.isPersonalFm) "personal_fm" else "" }
-                )
-            },
-            isPersonalFm = savedIsPersonalFm,
-            sourceKey = savedQueueSourceKey
-        )
-
+        // 非自动播放模式：先立刻将当前曲目与当前播放队列发布至迷你条（0 阻塞等待 1MB 历史队列），再延后合并 5 组历史队列
         if (currentUser != restoreTargetUser || mutableState.value.currentSong != null || mutableState.value.playlistQueue.isNotEmpty()) {
             return@launch
         }
@@ -1013,8 +963,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                 },
                 playlistQueue = sanitizedQueue,
                 currentIndex = savedIndex,
-                recentQueues = syncedRecent,
-                activeQueueId = activeQueueId,
+                activeQueueId = savedActiveQueueId,
                 activeQueueSourceKey = savedQueueSourceKey,
                 isPersonalFmQueue = savedIsPersonalFm,
                 currentSong = restoredSong,
@@ -1054,6 +1003,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
                 }
             }
         }
+        loadAndMergeRecentQueuesDeferred(restoreTargetUser)
     }
 }
 

@@ -8,12 +8,17 @@ Lcom/concept/music/MainActivity;
 HSPLcom/concept/music/MainActivity;->**(**)**
 Lcom/concept/music/MainActivityKt;
 HSPLcom/concept/music/MainActivityKt;->**(**)**
+HSPLcom/concept/music/ui/AppRootEntry**;->**(**)**
+HSPLcom/concept/music/ui/navigation/MainContent**;->**(**)**
 
 # --- Navigation, Home, Library, Secondary Screens & Car Cockpit ---
 HSPLcom/concept/music/ui/navigation/MainAppScaffold**;->**(**)**
 HSPLcom/concept/music/ui/navigation/MainGlobalOverlaysHost**;->**(**)**
 HSPLcom/concept/music/ui/navigation/BottomNavBar**;->**(**)**
 HSPLcom/concept/music/ui/navigation/**;->**(**)**
+HSPLcom/concept/music/ui/home/HomeScreen**;->**(**)**
+HSPLcom/concept/music/ui/home/PersonalFmStageCard**;->**(**)**
+HSPLcom/concept/music/ui/home/HomeSectionCards**;->**(**)**
 HSPLcom/concept/music/ui/home/**;->**(**)**
 HSPLcom/concept/music/ui/library/LibraryScreen**;->**(**)**
 HSPLcom/concept/music/ui/library/PlaylistDetail**;->**(**)**
@@ -24,6 +29,7 @@ HSPLcom/concept/music/ui/settings/SettingsScreen**;->**(**)**
 HSPLcom/concept/music/ui/car/**;->**(**)**
 
 # --- Core Theme, Motion & Interactive Modifiers ---
+HSPLcom/concept/music/ui/theme/ThemeKt**;->**(**)**
 HSPLcom/concept/music/ui/theme/**;->**(**)**
 
 # --- High-Frequency List Items, MiniPlayer, NowPlaying, Ambient Background & Lyrics ---
@@ -46,14 +52,21 @@ HSPLcom/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt**;->**(**)**
 HSPLcom/concept/music/ui/viewmodel/MusicPlayerCommentsAndSettingsExt**;->**(**)**
 HSPLcom/concept/music/ui/viewmodel/SearchViewModel**;->**(**)**
 HSPLcom/concept/music/data/vip/**;->**(**)**
+HSPLcom/concept/music/data/kugou/FastModelTypeAdapters**;->**(**)**
+HSPLcom/concept/music/data/kugou/KugouSigner**;->**(**)**
+HSPLcom/concept/music/data/kugou/EncryptedSessionStore**;->**(**)**
+HSPLcom/concept/music/data/kugou/AccountRepository**;->**(**)**
 HSPLcom/concept/music/data/kugou/**;->**(**)**
 HSPLcom/concept/music/data/recommendation/**;->**(**)**
 HSPLcom/concept/music/data/model/Song**;->**(**)**
 HSPLcom/concept/music/data/model/Lyric**;->**(**)**
 HSPLcom/concept/music/data/model/Playlist**;->**(**)**
+HSPLcom/concept/music/data/model/RankItem**;->**(**)**
+HSPLcom/concept/music/data/model/FmChannel**;->**(**)**
 HSPLcom/concept/music/data/repository/DiscoverLocalCache**;->**(**)**
 HSPLcom/concept/music/data/repository/PlaybackHistoryRepository**;->**(**)**
 HSPLcom/concept/music/data/repository/LocalListenStatsRepository**;->**(**)**
+HSPLcom/concept/music/util/AtomicFilePersistence**;->**(**)**
 HSPLcom/concept/music/util/NetworkSecurityGuards**;->**(**)**
 HSPLcom/concept/music/util/SecurityGuards**;->**(**)**
 HSPLcom/concept/music/service/PlaybackService**;->**(**)**
@@ -63,6 +76,16 @@ HSPLcom/concept/music/service/ConceptMasteringAudioProcessor**;->**(**)**
 HSPLcom/concept/music/service/BiquadStereoFilter**;->**(**)**
 HSPLcom/concept/music/service/PlaybackCoordinator**;->**(**)**
 HSPLcom/concept/music/service/AppPermissionManager**;->**(**)**
+
+# --- Jetpack Compose Cold-Start, Layout, Measure, Draw & Lazy Scroll Hot Paths ---
+# Compose 自身 AAR 已内置核心 baseline-prof.txt；此处仅补充实机 atrace 命中的热路径方法，避免膨胀 profile
+HSPLandroidx/compose/runtime/ComposerImpl**;->**(**)**
+HSPLandroidx/compose/runtime/CompositionImpl**;->**(**)**
+HSPLandroidx/compose/runtime/snapshots/SnapshotStateObserver**;->**(**)**
+HSPLandroidx/compose/ui/platform/AndroidComposeView**;->**(**)**
+HSPLandroidx/compose/ui/text/platform/AndroidParagraphIntrinsics**;->**(**)**
+HSPLandroidx/compose/material3/pulltorefresh/PullToRefresh**;->**(**)**
+HSPLandroidx/compose/foundation/lazy/**;->**(**)**
 
 # --- Key Runtime Frameworks (Coroutines / Gson / Okio / OkHttp / Coil / Media3) ---
 HSPLkotlinx/coroutines/DispatchedTask**;->**(**)**

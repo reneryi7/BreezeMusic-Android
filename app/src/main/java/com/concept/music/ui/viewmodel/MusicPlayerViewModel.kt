@@ -113,7 +113,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    internal val gson = com.concept.music.data.kugou.KugouSigner.gson
+    internal val gson get() = com.concept.music.data.kugou.KugouSigner.gson
+    internal val recentQueuesWakeSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    fun ensureRecentQueuesLoaded() {
+        if (!recentQueuesWakeSignal.isCompleted) {
+            recentQueuesWakeSignal.complete(Unit)
+        }
+    }
     internal val prefs by lazy {
         application.applicationContext.getSharedPreferences("concept_player_prefs", android.content.Context.MODE_PRIVATE)
     }
@@ -592,8 +599,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 applyTransientCarAudioFocusMode(mode)
             }
         }
-        // 车载会话初始化与蓝牙路由快照检查移出主线程冷启动路径，消除首帧 SharedPreferences/Binder 同步阻塞
+        // 车载会话初始化与蓝牙路由快照检查错峰移出首帧冷启动窗口，消除 Frame 1 期间 BluetoothAdapter.getState() 同步 Binder 争抢
         viewModelScope.launch(Dispatchers.IO) {
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                delay(600L)
+            }
             runCatching { com.concept.music.service.CarSessionManager.init(context) }
         }
         viewModelScope.launch {
@@ -783,8 +793,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        // 异步回补同步一次蓝牙音频路由状态，消除冷启动主线程 AudioManager Binder IPC 阻塞与竞态窗口
+        // 错峰异步回补同步一次蓝牙音频路由状态，彻底避开冷启动首帧与 PlaybackService 初始音频设备枚举的 Binder 并发争抢
         viewModelScope.launch(Dispatchers.IO) {
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                delay(600L)
+            }
             val initialBtConnected = runCatching {
                 PlaybackService.refreshBluetoothConnectionSnapshot(context)
             }.getOrDefault(false)

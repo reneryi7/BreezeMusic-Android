@@ -252,6 +252,8 @@ class PlaybackService : MediaLibraryService() {
 
         internal fun activePlayerOrNull(): Player? = activeServiceInstance?.player
 
+        private val mediaNotificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
+
         /**
          * 动态同步「息屏唤醒锁与 VIP 自动守护」开关至正在运行的 ExoPlayer WakeMode。
          */
@@ -1017,6 +1019,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun ensureMediaNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (mediaNotificationChannelEnsured.get()) return
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
             if (nm.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
@@ -1033,6 +1036,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 nm.createNotificationChannel(channel)
             }
+            mediaNotificationChannelEnsured.set(true)
         }
     }
 
@@ -1113,6 +1117,33 @@ class PlaybackService : MediaLibraryService() {
                     .setEnableAudioTrackPlaybackParams(false)
                     .build()
             }
+
+            // 纯音频播放器：裁剪视频、字幕与摄像头运动渲染器，彻底消除冷启动反射加载 FfmpegVideoRenderer 及
+            // 探测 VideoCapabilities (video/ffmpeg / video/mpeg2 / video/x-ms-wmv) 带来的建播延迟与内存占用
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) = Unit
+
+            override fun buildTextRenderers(
+                context: Context,
+                output: androidx.media3.exoplayer.text.TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) = Unit
+
+            override fun buildCameraMotionRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) = Unit
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
             .apply {

@@ -24,21 +24,31 @@ object AtomicFilePersistence {
 
     /**
      * 原子写入 UTF-8 JSON（或任意文本）到目标文件 [target]。
+     * @param syncToDisk true（默认）执行 `fd.sync()` 确保断电/强杀级持久化（用于听歌统计、歌单、偏好等关键用户数据）；
+     *                   false 保留临时文件写入 + flush + 原子重命名（杜绝半截写坏文件），但跳过闪存 fsync 屏障（适用于可重建 SWR/歌词/标签缓存）。
      */
     @Throws(IOException::class)
-    fun writeJsonAtomically(target: File, writerBlock: (Writer) -> Unit) {
-        writeFileAtomically(target) { fos ->
-            val writer = BufferedWriter(OutputStreamWriter(fos, StandardCharsets.UTF_8))
+    fun writeJsonAtomically(
+        target: File,
+        syncToDisk: Boolean = true,
+        writerBlock: (Writer) -> Unit
+    ) {
+        writeFileAtomically(target, syncToDisk = syncToDisk) { fos ->
+            val writer = BufferedWriter(OutputStreamWriter(fos, StandardCharsets.UTF_8), 16 * 1024)
             writerBlock(writer)
             writer.flush()
         }
     }
 
     /**
-     * 原子写入二进制流到目标文件 [target]，自动创建父目录、强制落盘同步并在失败时清理临时文件。
+     * 原子写入二进制流到目标文件 [target]，自动创建父目录、按需落盘同步并在失败时清理临时文件。
      */
     @Throws(IOException::class)
-    fun writeFileAtomically(target: File, writerBlock: (FileOutputStream) -> Unit) {
+    fun writeFileAtomically(
+        target: File,
+        syncToDisk: Boolean = true,
+        writerBlock: (FileOutputStream) -> Unit
+    ) {
         val parent = target.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
@@ -49,10 +59,12 @@ object AtomicFilePersistence {
             FileOutputStream(tmp).use { fos ->
                 writerBlock(fos)
                 fos.flush()
-                try {
-                    fos.fd.sync()
-                } catch (_: SyncFailedException) {
-                    // 部分虚拟文件系统不支持 fd.sync()，flush 后继续执行原子替换
+                if (syncToDisk) {
+                    try {
+                        fos.fd.sync()
+                    } catch (_: SyncFailedException) {
+                        // 部分虚拟文件系统不支持 fd.sync()，flush 后继续执行原子替换
+                    }
                 }
             }
             replaceFileAtomically(tmp, target)

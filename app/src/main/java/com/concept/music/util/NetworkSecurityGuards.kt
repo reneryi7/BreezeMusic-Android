@@ -396,18 +396,22 @@ internal object NetworkSecurityGuards {
         return TRUSTED_SHARE_ROOT_DOMAINS.any { root -> matchesDomainOrSubdomain(host, root) }
     }
 
+    fun isSafeExternalMediaHttpUrl(url: HttpUrl, allowLoopbackForTest: Boolean = false): Boolean {
+        if (url.scheme != "http" && url.scheme != "https") return false
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+        val host = url.host.trimEnd('.').lowercase(Locale.ROOT)
+        if (allowLoopbackForTest && (host == "127.0.0.1" || host == "localhost")) {
+            return true
+        }
+        return !isDisallowedNonPublicHost(host)
+    }
+
     fun isSafeExternalMediaUrl(rawUrl: String, allowLoopbackForTest: Boolean = false): Boolean {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty() || trimmed.length > 4096) return false
         if (trimmed.any { it.code < 0x20 }) return false
         val parsed = trimmed.toHttpUrlOrNull() ?: return false
-        if (parsed.scheme != "http" && parsed.scheme != "https") return false
-        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
-        val host = parsed.host.trimEnd('.').lowercase(Locale.ROOT)
-        if (allowLoopbackForTest && (host == "127.0.0.1" || host == "localhost")) {
-            return true
-        }
-        return !isDisallowedNonPublicHost(host)
+        return isSafeExternalMediaHttpUrl(parsed, allowLoopbackForTest = allowLoopbackForTest)
     }
 
     @Throws(IOException::class)

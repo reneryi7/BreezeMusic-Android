@@ -8,6 +8,7 @@ import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -188,9 +189,12 @@ class LocalPlaylistRepository(
         if (resolveStoreFile() == null) {
             diskLoaded = true
         } else {
-            // 将本地歌单 JSON 反序列化迁出 Application.onCreate 主线程，在后台 IO 异步预热；
-            // 所有读写入口统一调用 ensureLoadedLocked()，保证调用方随时安全读取绝不丢失数据
+            // 错峰延后本地歌单后台预热，避开冷启动 0~900ms 首屏与起播关键窗口；
+            // 所有读写入口统一调用 ensureLoadedLocked()，随时按需即刻水合绝不丢数据
             initScope.launch {
+                if (customStoreFile == null) {
+                    delay(2_000L)
+                }
                 synchronized(lock) {
                     ensureLoadedLocked(notifyVersionOnLoad = true)
                 }
@@ -219,22 +223,19 @@ class LocalPlaylistRepository(
         awaitPendingWriteForFile(file)
         if (!file.exists()) return
         try {
-            val parsed = file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val parsed = file.bufferedReader(Charsets.UTF_8, 16 * 1024).use { reader ->
                 gson.fromJson(reader, PersistedLocalPlaylistStore::class.java)
-            }?.sanitizeFromJson()
+            }
             if (parsed == null) {
                 AtomicFilePersistence.backupCorruptFileIfNeeded(file)
                 return
             }
             localPlaylists = parsed.localPlaylists
                 .filter { it.id.isNotBlank() && it.title.isNotBlank() }
-                .map { rec ->
-                    rec.copy(songs = rec.songs.map { it.sanitizeFromJson() })
-                }
                 .toMutableList()
             cloudPlaylistLocalTracks = linkedMapOf<String, List<Song>>().apply {
                 parsed.cloudPlaylistLocalTracks.forEach { (k, v) ->
-                    val cleaned = v.map { it.sanitizeFromJson() }.filter { it.isLocalSong }
+                    val cleaned = v.filter { it.isLocalSong }
                     if (k.isNotBlank() && cleaned.isNotEmpty()) {
                         put(k, cleaned)
                     }

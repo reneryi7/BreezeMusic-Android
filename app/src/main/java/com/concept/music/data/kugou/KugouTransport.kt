@@ -188,6 +188,17 @@ object NetworkClientProvider {
             .callTimeout(120, TimeUnit.SECONDS)
             .build()
     }
+
+    internal val CORE_PREWARM_HOSTS = listOf(
+        "gateway.kugou.com",
+        "mobilecdnbj.kugou.com",
+        "imge.kugou.com",
+        "singerimg.kugou.com"
+    )
+
+    fun prewarmCoreHostDns(host: String) {
+        runCatching { SecurityGuards.publicOnlyDns.lookup(host) }
+    }
 }
 
 interface KugouTransport {

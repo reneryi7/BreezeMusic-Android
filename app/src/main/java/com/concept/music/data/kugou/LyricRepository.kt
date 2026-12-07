@@ -72,8 +72,8 @@ class LyricRepository(
                     if (!dir.exists()) dir.mkdirs()
                     val target = safeDiskFileFor(cacheKey) ?: return@synchronized
                     // 通过 AtomicFilePersistence 使用唯一临时文件名（含线程 ID / 纳秒时间戳 / 序号）原子落盘，
-                    // 并与 clearCache/invalidateSongCache 串行互斥，杜绝并发写覆盖或清理后回填
-                    AtomicFilePersistence.writeJsonAtomically(target) { writer ->
+                    // 并与 clearCache/invalidateSongCache 串行互斥；歌词缓存位于 cacheDir 可重建，关闭 fsync 消除切歌磁盘阻塞
+                    AtomicFilePersistence.writeJsonAtomically(target, syncToDisk = false) { writer ->
                         KugouSigner.gson.toJson(data, writer)
                     }
                     val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }

@@ -162,6 +162,9 @@ fun LibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    LaunchedEffect(viewModel) {
+        viewModel.ensureLibraryHydrated()
+    }
     val coroutineScope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current

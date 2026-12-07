@@ -33,6 +33,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,8 +60,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -204,29 +210,49 @@ val LocalReducedMotionEnabled = androidx.compose.runtime.staticCompositionLocalO
 private val LocalSharedScreenActiveAndVisible = compositionLocalOf<Boolean?> { null }
 private val LocalSharedPowerSaveMode = compositionLocalOf<Boolean?> { null }
 
+private val themeSystemMonitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 @Composable
 fun rememberIsReducedMotionEnabled(): Boolean {
     val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext ?: context }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     fun queryReduced(): Boolean = runCatching {
         android.provider.Settings.Global.getFloat(
-            context.contentResolver,
+            appCtx.contentResolver,
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
             1f
         ) == 0f
     }.getOrDefault(false)
 
-    var reduced by androidx.compose.runtime.remember(context) {
-        androidx.compose.runtime.mutableStateOf(queryReduced())
+    // 首帧默认 false，避免在首帧组合阶段执行 Settings.Global ContentProvider 同步 Binder IPC；
+    // 立即在后台 IO 异步回填，并在每次 ON_RESUME 时异步刷新。
+    var reduced by androidx.compose.runtime.remember(appCtx) {
+        androidx.compose.runtime.mutableStateOf(false)
     }
-    DisposableEffect(lifecycle, context) {
+    LaunchedEffect(appCtx) {
+        val latest = withContext(Dispatchers.IO) { queryReduced() }
+        if (reduced != latest) reduced = latest
+    }
+    DisposableEffect(lifecycle, appCtx) {
+        val alive = java.util.concurrent.atomic.AtomicBoolean(true)
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                reduced = queryReduced()
+                themeSystemMonitorScope.launch {
+                    val latest = queryReduced()
+                    if (alive.get()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (alive.get() && reduced != latest) reduced = latest
+                        }
+                    }
+                }
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            alive.set(false)
+            lifecycle.removeObserver(observer)
+        }
     }
     return reduced
 }
@@ -313,17 +339,21 @@ fun rememberIsScreenActiveAndVisible(): Boolean {
 }
 
 @Composable
-private fun rememberIsScreenActiveAndVisibleStandalone(): Boolean {
+private fun rememberSharedPowerAndScreenState(): Pair<Boolean, Boolean> {
     val isLifecycleStarted = rememberIsLifecycleStarted()
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val view = androidx.compose.ui.platform.LocalView.current
+    val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext ?: context }
+    val view = LocalView.current
 
-    var isWindowVisible by androidx.compose.runtime.remember(view) {
+    var isWindowVisible by remember(view) {
         androidx.compose.runtime.mutableStateOf(view.windowVisibility == View.VISIBLE)
     }
-    var isScreenInteractive by androidx.compose.runtime.remember(context) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        androidx.compose.runtime.mutableStateOf(pm?.isInteractive != false)
+    // 首帧合理默认值：当前 Activity 正在组合首帧时屏幕必处于可交互亮屏状态，彻底消除首帧 4 次 PowerManager + 2 次 registerReceiver 同步 Binder IPC
+    var isScreenInteractive by remember(appCtx) {
+        androidx.compose.runtime.mutableStateOf(true)
+    }
+    var isPowerSave by remember(appCtx) {
+        androidx.compose.runtime.mutableStateOf(false)
     }
 
     DisposableEffect(view) {
@@ -351,33 +381,85 @@ private fun rememberIsScreenActiveAndVisibleStandalone(): Boolean {
         }
     }
 
-    DisposableEffect(context) {
-        val appCtx = context.applicationContext
-        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        isScreenInteractive = pm?.isInteractive != false
+    DisposableEffect(appCtx) {
+        val regLock = Any()
+        var disposed = false
+        var registered = false
+        var cachedPm: PowerManager? = null
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> isScreenInteractive = true
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        val pm = cachedPm ?: (appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.also { cachedPm = it }
+                        isPowerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+                    }
                 }
             }
         }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        runCatching {
-            ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val regJob = themeSystemMonitorScope.launch {
+            val pm = runCatching { appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager }.getOrNull()
+            cachedPm = pm
+            val interactiveNow = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+            val powerSaveNow = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+            val stillAlive = synchronized(regLock) { !disposed }
+            if (!stillAlive) return@launch
+            if (isScreenInteractive != interactiveNow || isPowerSave != powerSaveNow) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (synchronized(regLock) { !disposed }) {
+                        isScreenInteractive = interactiveNow
+                        isPowerSave = powerSaveNow
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            val ok = runCatching {
+                ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                val mustUnregisterImmediately = synchronized(regLock) {
+                    if (disposed) true else {
+                        registered = true
+                        false
+                    }
+                }
+                if (mustUnregisterImmediately) {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                }
+            }
         }
         onDispose {
-            runCatching { appCtx.unregisterReceiver(receiver) }
+            regJob.cancel()
+            val shouldUnregister = synchronized(regLock) {
+                disposed = true
+                if (registered) {
+                    registered = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldUnregister) {
+                themeSystemMonitorScope.launch {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                }
+            }
         }
     }
 
-    return isLifecycleStarted && isWindowVisible && isScreenInteractive
+    return (isLifecycleStarted && isWindowVisible && isScreenInteractive) to isPowerSave
 }
+
+@Composable
+private fun rememberIsScreenActiveAndVisibleStandalone(): Boolean =
+    rememberSharedPowerAndScreenState().first
 
 /**
  * 实时感知系统「省电模式 (Power Save Mode)」，供动态背景在省电模式下从常态原生满帧（120 FPS）自动降档至 24 FPS。
@@ -390,31 +472,8 @@ fun rememberIsPowerSaveMode(): Boolean {
 }
 
 @Composable
-private fun rememberIsPowerSaveModeStandalone(): Boolean {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var powerSave by androidx.compose.runtime.remember(context) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        androidx.compose.runtime.mutableStateOf(pm?.isPowerSaveMode == true)
-    }
-    DisposableEffect(context) {
-        val appCtx = context.applicationContext
-        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        powerSave = pm?.isPowerSaveMode == true
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, intent: Intent?) {
-                powerSave = pm?.isPowerSaveMode == true
-            }
-        }
-        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
-        runCatching {
-            ContextCompat.registerReceiver(appCtx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        }
-        onDispose {
-            runCatching { appCtx.unregisterReceiver(receiver) }
-        }
-    }
-    return powerSave
-}
+private fun rememberIsPowerSaveModeStandalone(): Boolean =
+    rememberSharedPowerAndScreenState().second
 
 /**
  * 便捷获取当前概念版主题是否处于深色状态
@@ -769,8 +828,7 @@ fun ConceptMusicTheme(
     }
 
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
-    val sharedScreenActive = rememberIsScreenActiveAndVisibleStandalone()
-    val sharedPowerSave = rememberIsPowerSaveModeStandalone()
+    val (sharedScreenActive, sharedPowerSave) = rememberSharedPowerAndScreenState()
     CompositionLocalProvider(
         LocalDensity provides adaptiveDensity,
         LocalConfiguration provides effectiveConfiguration
@@ -812,8 +870,8 @@ private fun getOrBakeConceptStageBg(
     if (conceptStageBgCache.size > 8) {
         conceptStageBgCache.clear()
     }
-    val bmpW = if (isLandscape) 256 else 128
-    val bmpH = if (isLandscape) 128 else 256
+    val bmpW = if (isLandscape) 128 else 64
+    val bmpH = if (isLandscape) 64 else 128
     val w = bmpW.toFloat()
     val h = bmpH.toFloat()
     val bitmap = android.graphics.Bitmap.createBitmap(bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888)
@@ -886,6 +944,23 @@ private fun getOrBakeConceptStageBg(
     val img = finalBitmap.asImageBitmap()
     conceptStageBgCache[key] = img
     return img
+}
+
+/**
+ * 在后台 IO 线程预烘焙当前主题的全局舞台渐变 Hardware Bitmap，使 Activity 首帧绘制 `ConceptStageBackground` 0ms 命中缓存。
+ */
+internal fun prewarmConceptStageBackground(context: Context) {
+    if (ThemeManager.dynamicColor.value && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+    val isDark = ThemeManager.isDarkTheme(context)
+    val baseBgArgb = (if (isDark) ConceptBackgroundDark else ConceptBackgroundLight).toArgb()
+    val isLandscape = runCatching {
+        context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }.getOrDefault(com.concept.music.BuildConfig.IS_CAR_FLAVOR)
+    getOrBakeConceptStageBg(
+        isDark = isDark,
+        baseBgArgb = baseBgArgb,
+        isLandscape = isLandscape
+    )
 }
 
 /**

@@ -229,6 +229,16 @@ class LibraryViewModel(
     internal var loadedLibraryAuth: AuthState? = null
     @Volatile
     internal var latestCloudPlaylists: List<Playlist> = emptyList()
+    private val libraryHydrationWakeSignal = CompletableDeferred<Unit>()
+
+    /**
+     * 立即唤醒离屏「我的页」本地缓存与听歌统计水合（在用户切入「我的」Tab 或展开播放页时 0ms 触发）。
+     */
+    fun ensureLibraryHydrated() {
+        if (!libraryHydrationWakeSignal.isCompleted) {
+            libraryHydrationWakeSignal.complete(Unit)
+        }
+    }
 
     internal fun isSameAccountContext(expectedUid: String?, expectedGeneration: Long): Boolean =
         accountGeneration.get() == expectedGeneration && accountState.value.currentId == expectedUid
@@ -290,6 +300,14 @@ class LibraryViewModel(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            // 手机竖屏冷启动默认落在「发现页」，将离屏「我的页」的歌单/喜欢/关注/已购/云盘/听歌统计/历史全套磁盘水合
+            // 错峰至 750ms 后（或用户切入我的页/播放页时通过 ensureLibraryHydrated() 即刻零延迟唤醒），彻底清空冷启动前 750ms 磁盘与 GC 竞争
+            val shouldDeferOffscreenHydration = VipManager.appContext != null &&
+                !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
+                !com.concept.music.BuildConfig.IS_CAR_FLAVOR
+            if (shouldDeferOffscreenHydration) {
+                withTimeoutOrNull(1_400L) { libraryHydrationWakeSignal.await() }
+            }
             val initUid = accountState.value.currentId
             hydrateLibraryFromLocalCache(initUid)
             refreshLocalListenRanksInternal(initUid, enrichAvatars = false)
@@ -360,9 +378,14 @@ class LibraryViewModel(
                             refreshLocalStatsAndHistoryInternal(targetUid)
                         }
                         val hasCached = _playlists.value.isNotEmpty() || _likedSongs.value.isNotEmpty()
-                        // 无论是否有本地缓存，冷启动阶段均错峰让出前段网络与 CPU 给发现页首屏与自动续播，
-                        // 彻底杜绝清缓存重启后 0ms 抢跑造成 gateway.kugou.com 拥堵与 GC 尖峰
-                        delay(if (hasCached) 1_900L else 850L)
+                        // 无论是否有本地缓存，冷启动阶段均错峰让出前段网络与 CPU 给发现页首屏与自动续播；
+                        // 若用户已主动切入我的页且本地缓存为空，则缩短至 100ms 疾速起拉。
+                        val libraryRefreshDelayMs = when {
+                            hasCached -> 1_150L
+                            libraryHydrationWakeSignal.isCompleted -> 100L
+                            else -> 600L
+                        }
+                        delay(libraryRefreshDelayMs)
                         if (!isActive || !viewModelScope.isActive || !isSameAccountContext(targetUid, targetGen)) return@collect
                         loadMusicLibrary()
                         if (!isActive || !viewModelScope.isActive || !isSameAccountContext(targetUid, targetGen)) return@collect

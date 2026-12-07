@@ -275,11 +275,15 @@ object AppPermissionManager {
         prefs = p
         lastHandledClipboardSignature = p.getInt(KEY_LAST_HANDLED_CLIPBOARD_SIG, 0)
 
-        val legacyMotionEnabled = if (runCatching { p.contains(AppPermissionType.MOTION_ORIENTATION.key) }.getOrDefault(false)) {
+        val hasMotionPrefKey = runCatching { p.contains(AppPermissionType.MOTION_ORIENTATION.key) }.getOrDefault(false)
+        val legacyMotionEnabled = if (hasMotionPrefKey) {
             true
         } else {
             val playerPrefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
-            playerPrefs.getBoolean("motion_orientation_sensor_enabled", true)
+            val migrated = playerPrefs.getBoolean("motion_orientation_sensor_enabled", true)
+            // 一次性落盘迁移结果，确保后续每次冷启动 Application.onCreate 零次主线程阻塞读取 concept_player_prefs
+            p.edit().putBoolean(AppPermissionType.MOTION_ORIENTATION.key, migrated).apply()
+            migrated
         }
 
         val loaded = AppPermissionState(

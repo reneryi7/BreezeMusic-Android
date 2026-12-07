@@ -1,6 +1,7 @@
 package com.concept.music.data.recommendation
 
 import android.content.Context
+import com.concept.music.data.kugou.FastModelTypeAdapters
 import com.concept.music.data.kugou.KugouSigner
 import com.concept.music.data.kugou.MusicApiRepository
 import com.concept.music.data.kugou.batchFetchSongLanguageAndTags
@@ -10,7 +11,8 @@ import com.concept.music.data.kugou.isLiveVersionSong
 import com.concept.music.data.kugou.suspendRunCatching
 import com.concept.music.data.model.Song
 import com.concept.music.util.AtomicFilePersistence
-import com.google.gson.reflect.TypeToken
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -194,21 +196,42 @@ class SongTagMetadataCache(
                     else -> return
                 }
                 try {
-                    val type = object : TypeToken<Map<String?, SongTagMeta?>>() {}.type
-                    val parsed: Map<String?, SongTagMeta?>? = source.bufferedReader(Charsets.UTF_8).use { reader ->
-                        KugouSigner.gson.fromJson(reader, type)
-                    }
-                    if (parsed == null) {
-                        AtomicFilePersistence.backupCorruptFileIfNeeded(source)
-                    } else if (parsed.isNotEmpty()) {
-                        synchronized(lruMap) {
-                            parsed.entries.take(MAX_CACHE_ENTRIES).forEach { (k, v) ->
-                                if (!k.isNullOrBlank() && v != null) lruMap[k] = v
+                    var parsedEntries = 0
+                    var validRoot = false
+                    source.bufferedReader(Charsets.UTF_8, 32 * 1024).use { buffered ->
+                        val jr = JsonReader(buffered)
+                        when (jr.peek()) {
+                            JsonToken.BEGIN_OBJECT -> {
+                                validRoot = true
+                                jr.beginObject()
+                                synchronized(lruMap) {
+                                    while (jr.hasNext()) {
+                                        val k = jr.nextName()
+                                        if (parsedEntries >= MAX_CACHE_ENTRIES) {
+                                            jr.skipValue()
+                                            continue
+                                        }
+                                        val v = FastModelTypeAdapters.songTagMetaAdapter.read(jr)
+                                        if (k.isNotBlank() && v != null) {
+                                            lruMap[k] = v
+                                            parsedEntries++
+                                        }
+                                    }
+                                }
+                                jr.endObject()
+                            }
+                            JsonToken.NULL -> {
+                                jr.nextNull()
+                            }
+                            else -> {
+                                jr.skipValue()
                             }
                         }
-                        if (source == legacy && !primary.exists()) {
-                            persistAsync(immediate = false)
-                        }
+                    }
+                    if (!validRoot) {
+                        AtomicFilePersistence.backupCorruptFileIfNeeded(source)
+                    } else if (parsedEntries > 0 && source == legacy && !primary.exists()) {
+                        persistAsync(immediate = false)
                     }
                     Unit
                 } catch (_: Throwable) {
@@ -233,7 +256,7 @@ class SongTagMetadataCache(
                 val snapshot: Map<String, SongTagMeta> = synchronized(lruMap) { LinkedHashMap(lruMap) }
                 if (clearGeneration.get() != scheduledGen) return@launch
                 suspendRunCatching {
-                    AtomicFilePersistence.writeJsonAtomically(f) { writer ->
+                    AtomicFilePersistence.writeJsonAtomically(f, syncToDisk = false) { writer ->
                         KugouSigner.gson.toJson(snapshot, writer)
                     }
                     legacyCacheFile?.let { old -> if (old.exists()) runCatching { old.delete() } }
@@ -253,8 +276,19 @@ class SongTagMetadataCache(
         return if (aid.isNotBlank() && aid != "0") "alb:$aid" else null
     }
 
-    fun peek(song: Song): SongTagMeta? {
-        ensureLoaded()
+    fun prewarmDiskCacheAsync() {
+        if (loadedFromDisk || cacheFile == null) return
+        ioScope.launch {
+            suspendRunCatching { ensureLoaded() }
+        }
+    }
+
+    fun peek(song: Song, loadDiskIfNeeded: Boolean = true): SongTagMeta? {
+        if (loadDiskIfNeeded) {
+            ensureLoaded()
+        } else if (!loadedFromDisk) {
+            return null
+        }
         synchronized(lruMap) {
             for (key in trackCacheKeys(song)) {
                 lruMap[key]?.let { return it }
@@ -294,10 +328,11 @@ class SongTagMetadataCache(
     }
 
     /**
-     * 快速本地解析（不发起网络请求）：优先命中缓存，否则返回基于规则和字符集的保守元数据
+     * 快速本地解析（不发起网络请求）：优先命中缓存，否则返回基于规则和字符集的保守元数据。
+     * 冷启动首屏热路径可传 `loadDiskIfNeeded = false`，避免在首帧水合阶段同步阻塞解析 700KB+ 磁盘标签索引。
      */
-    fun resolveFast(song: Song): SongTagMeta {
-        peek(song)?.let { cached ->
+    fun resolveFast(song: Song, loadDiskIfNeeded: Boolean = true): SongTagMeta {
+        peek(song, loadDiskIfNeeded = loadDiskIfNeeded)?.let { cached ->
             val localFlags = detectContentFlags(song, cached.rawLanguage)
             return if (localFlags.all { it in cached.contentFlags }) cached
             else cached.copy(contentFlags = cached.contentFlags + localFlags)

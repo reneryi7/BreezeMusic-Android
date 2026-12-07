@@ -712,8 +712,8 @@ internal fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
     val fmSongsForPrewarm by homeViewModel.personalFmSongs.collectAsState()
     val newSongsForPrewarm by homeViewModel.currentNewSongs.collectAsState()
     LaunchedEffect(dailySongsForPrewarm.firstOrNull()?.coverUrl, fmSongsForPrewarm.firstOrNull()?.coverUrl, newSongsForPrewarm.size) {
-        // 错峰让出冷启动前 750ms 首屏布局与主音频起播通道，并控制预热批量与节奏避免老机解码风暴
-        kotlinx.coroutines.delay(750L)
+        // 错峰让出首帧绘制关键窗口（200ms），尽快完成 Hero 封面预热并控制节奏避免解码风暴
+        kotlinx.coroutines.delay(200L)
         withContext(Dispatchers.IO) {
             val heroUrls = buildList {
                 dailySongsForPrewarm.firstOrNull()?.coverUrl?.takeIf { it.isNotBlank() }?.let(::add)
@@ -842,6 +842,10 @@ private fun IsolatedNowPlayingHost(
     onVerticalDragActiveChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    LaunchedEffect(musicPlayerViewModel, libraryViewModel) {
+        musicPlayerViewModel.ensureRecentQueuesLoaded()
+        libraryViewModel.ensureLibraryHydrated()
+    }
     val playerUiState by musicPlayerViewModel.uiState.collectAsState()
     val currentSong = playerUiState.currentSong ?: return
     val likedSongs by libraryViewModel.likedSongs.collectAsState()
@@ -1086,6 +1090,9 @@ private fun GlobalQueueSheetHost(
     musicPlayerViewModel: MusicPlayerViewModel,
     onDismiss: () -> Unit
 ) {
+    LaunchedEffect(musicPlayerViewModel) {
+        musicPlayerViewModel.ensureRecentQueuesLoaded()
+    }
     // 精准切片队列相关字段，彻底隔绝歌词换行与进度刷新对播放队列抽屉的无效重组
     val queueSliceFlow = remember(musicPlayerViewModel) {
         musicPlayerViewModel.uiState

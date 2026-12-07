@@ -61,7 +61,9 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         store.setActive(id)
         val accountsList = store.accounts()
         val saved = accountsList.find { it.userId == id }
-        val loadedSession = id?.let { store.session(it) }
+        // 仅读取内存已解密缓存，严禁在 Application.onCreate 主线程同步阻塞执行 AndroidKeyStore TEE 解密与 kugou_secrets_v2 磁盘加载；
+        // 真实会话由后台 IO 预热 (prewarmSession) 或首次 context() 按需惰性解密并原位原子写入 activeSnapshot。
+        val cachedSession = id?.let { store.peekCachedSession(it) }
         // 冷启动/切换账号检测到本地加密会话存在且未标记失效时，直接信任本地 token 进入 READY，
         // 绝不再进入 RESTORING 无条件触发 /v5/login_by_token(plat=1) 顶掉官方 App。
         val nextAuth = when {
@@ -71,7 +73,7 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
         }
         activeSnapshot = AccountSnapshot(
             currentId = id,
-            session = loadedSession,
+            session = cachedSession,
             generation = nextGen
         )
         mutable.value = AccountState(
@@ -80,6 +82,23 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
             profile = saved?.let { AccountProfile(it.userId, it.nickname, it.avatarUrl) },
             auth = nextAuth
         )
+    }
+
+    /**
+     * 在后台 IO 线程异步预热当前激活账号的解密会话并原子写入 [activeSnapshot]，
+     * 消除冷启动首次业务请求时的 KeyStore TEE 串行等待，且全程不阻塞主线程与锁内 I/O。
+     */
+    fun prewarmSession(id: String?) {
+        if (id.isNullOrBlank()) return
+        val snap = activeSnapshot
+        if (snap.currentId != id || snap.session?.userId == id) return
+        val loaded = store.session(id) ?: return
+        synchronized(snapshotLock) {
+            val cur = activeSnapshot
+            if (cur.generation == snap.generation && cur.currentId == id && cur.session == null) {
+                activeSnapshot = cur.copy(session = loaded)
+            }
+        }
     }
     fun accept(result: LoginResult.Success) {
         synchronized(snapshotLock) {

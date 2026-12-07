@@ -128,8 +128,8 @@ object PlaybackCoordinator {
      * 统一的持久化曲目恢复清洗规则（供 Application 并发预热、ViewModel 恢复与后台协调器共用）：
      * 确保伪 Hi-Res 降级后的有效音质列表与 Hash 在全链路 100% 一致，杜绝预热与正式起播 Cache Key 错位双发请求。
      */
-    fun sanitizePersistedStartupSong(rawSong: Song): Song {
-        val s = rawSong.sanitizeFromJson()
+    fun sanitizePersistedStartupSong(rawSong: Song, alreadySanitized: Boolean = false): Song {
+        val s = if (alreadySanitized) rawSong else rawSong.sanitizeFromJson()
         if (!s.isHiRes || s.isCloudSong || s.isLocalSong) return s
         val realHiRes = s.hashHiRes.isNotBlank() &&
             !s.hashHiRes.equals(s.hash320, ignoreCase = true) &&
