@@ -396,12 +396,27 @@ fun NowPlayingSheet(
     val latestEnterLandscape by rememberUpdatedState(enterLandscape)
     val latestExitLandscape by rememberUpdatedState(exitLandscape)
 
-    DisposableEffect(context, shouldListenOrientationSensor) {
+    // 将系统自动旋转开关读取、ContentObserver 与硬件重力方向传感器注册错峰延后 380ms（并在 IO 线程首查 Settings.System），
+    // 彻底消除点击悬浮条展开播放页首帧的 3 次主线程同步 Binder IPC 卡顿。
+    var orientationSensorArmed by remember { mutableStateOf(false) }
+    val systemAutoRotateRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    LaunchedEffect(context, shouldListenOrientationSensor) {
         if (!shouldListenOrientationSensor) {
+            orientationSensorArmed = false
+            return@LaunchedEffect
+        }
+        val appCtx = context.applicationContext ?: context
+        delay(380L)
+        val initialAutoRotate = withContext(Dispatchers.IO) { isSystemAutoRotateEnabled(appCtx) }
+        systemAutoRotateRef.set(initialAutoRotate)
+        orientationSensorArmed = true
+    }
+
+    DisposableEffect(context, shouldListenOrientationSensor, orientationSensorArmed) {
+        if (!shouldListenOrientationSensor || !orientationSensorArmed) {
             return@DisposableEffect onDispose {}
         }
         val appCtx = context.applicationContext ?: context
-        val systemAutoRotateRef = java.util.concurrent.atomic.AtomicBoolean(isSystemAutoRotateEnabled(appCtx))
         val rotationObserver = object : android.database.ContentObserver(
             android.os.Handler(android.os.Looper.getMainLooper())
         ) {
@@ -533,16 +548,20 @@ fun NowPlayingSheet(
         }
     }
 
-    // 横屏模式下隐藏手机顶部状态栏与底部导航栏，实现纯粹全屏幕沉浸显示
+    // 横屏模式下隐藏手机顶部状态栏与底部导航栏；竖屏正常展开播放页时跳过无意义的 controller.show() WMS 同步 IPC
+    var didHideBarsForLandscape by remember { mutableStateOf(false) }
     DisposableEffect(effectiveLandscape, activity) {
         val window = activity?.window
         if (window != null) {
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (effectiveLandscape) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
-            } else {
+                didHideBarsForLandscape = true
+            } else if (didHideBarsForLandscape) {
+                val controller = WindowCompat.getInsetsController(window, view)
                 controller.show(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+                didHideBarsForLandscape = false
             }
         }
         onDispose {}

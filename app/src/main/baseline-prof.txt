@@ -25,7 +25,8 @@ HSPLcom/concept/music/ui/library/PlaylistDetail**;->**(**)**
 HSPLcom/concept/music/ui/search/Search**;->**(**)**
 HSPLcom/concept/music/ui/discover/**;->**(**)**
 HSPLcom/concept/music/ui/comments/**;->**(**)**
-HSPLcom/concept/music/ui/settings/SettingsScreen**;->**(**)**
+HSPLcom/concept/music/ui/settings/**;->**(**)**
+HSPLcom/concept/music/ui/lyric/**;->**(**)**
 HSPLcom/concept/music/ui/car/**;->**(**)**
 
 # --- Core Theme, Motion & Interactive Modifiers ---

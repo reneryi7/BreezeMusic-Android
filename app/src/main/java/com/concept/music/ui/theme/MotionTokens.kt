@@ -55,7 +55,7 @@ object ConceptMotion {
     // 像素域位移动画的亚像素收敛阈值
     const val PIXEL_VISIBILITY_THRESHOLD = 0.5f
 
-    // 独立页面与二级子页切换弹簧：临界阻尼零过冲，入场节奏利落约 -10%（260f）、退场加快约 -5.8%（265f），进退高度对称且尾帧依然丝滑
+    // 独立页面与二级子页切换弹簧：临界阻尼零过冲，入场 260f / 退场 265f（120Hz 满帧下提供 ~80 帧丝滑长尾减速，进退高度对称）
     const val SPATIAL_PAGE_DAMPING = Spring.DampingRatioNoBouncy
     const val SPATIAL_PAGE_STIFFNESS = 260f
     const val SPATIAL_PAGE_EXIT_STIFFNESS = 265f
@@ -66,16 +66,16 @@ object ConceptMotion {
     const val SUBPAGE_ENTER_DURATION_MS = 405
     const val SUBPAGE_EXIT_DURATION_MS = 400
 
-    // 底部抽屉面板升降弹簧：入场 -9.1%（278f）、退场 -5.9%（280f），进出场物理手感高度一致
+    // 底部抽屉面板升降弹簧：入场 278f / 退场 280f，进出场物理手感高度一致
     const val SPATIAL_SHEET_DAMPING = Spring.DampingRatioNoBouncy
     const val SPATIAL_SHEET_STIFFNESS = 278f
     const val SPATIAL_SHEET_EXIT_STIFFNESS = 280f
 
-    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：临界阻尼零过冲，时长 -9.8% 更轻快跟手（0px 边缝暴露）
+    // 底部导航栏「发现 ↔ 我的」同平面左右滑动弹簧：临界阻尼零过冲（258f，120Hz 下 ~82 帧丝滑长尾落位、0px 边缝暴露）
     const val COPLANAR_TAB_DAMPING = Spring.DampingRatioNoBouncy
     const val COPLANAR_TAB_STIFFNESS = 258f
 
-    // 分类标题下方内容同平面切换弹簧：临界阻尼零过冲，时长 -9.8% 干脆柔顺
+    // 分类标题下方内容同平面切换弹簧：临界阻尼零过冲（252f，舒展干脆柔顺）
     const val CATEGORY_CONTENT_DAMPING = Spring.DampingRatioNoBouncy
     const val CATEGORY_CONTENT_STIFFNESS = 252f
 

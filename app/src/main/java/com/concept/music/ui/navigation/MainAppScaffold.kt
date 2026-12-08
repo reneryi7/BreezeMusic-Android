@@ -1217,29 +1217,28 @@ internal fun MainAppScaffold(
     var isImmersiveOverlaySettled by remember { mutableStateOf(false) }
     LaunchedEffect(hasFullScreenImmersiveOverlay) {
         if (hasFullScreenImmersiveOverlay) {
-            kotlinx.coroutines.delay(520L)
+            kotlinx.coroutines.delay(500L)
             isImmersiveOverlaySettled = true
         } else {
             isImmersiveOverlaySettled = false
         }
     }
     // 全屏播放页/评论页/蝰蛇音效页进场落位且非手势下拉态时，直接裁剪底层被 100% 不透明遮挡的 NavHost 绘制，
-    // 消除双应用重叠光栅化，将全屏播放页 Adreno 616 GPU 填充开销直降 50%；下拉手势或退场首帧立即恢复绘制零黑闪
+    // 消除双应用重叠光栅化；转场途中改用零字体重光栅的纯垂直微视差位移 + 零 FBO 柔暗景深遮罩（彻底移除导致 Skia 逐帧重烤中文字体的整页缩放）
     val hideObscuredNavStage = hasFullScreenImmersiveOverlay && isImmersiveOverlaySettled && !isNowPlayingDragging
-    // API <= 30 老设备打开全屏播放器时跳过底层全屏页面缩放，省去一帧 1080×2340 全屏字体重光栅与像素缩放开销
-    val allowNavStageRecedeScale = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val allowNavStageRecedeDepth = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
-    val navStageRecedeScaleState = animateFloatAsState(
-        targetValue = if (hasFullScreenImmersiveOverlay && !reducedMotion && allowNavStageRecedeScale) 0.968f else 1f,
+    val navStageRecedeProgressState = animateFloatAsState(
+        targetValue = if (hasFullScreenImmersiveOverlay && !reducedMotion && allowNavStageRecedeDepth) 1f else 0f,
         animationSpec = ConceptMotion.spatialPageSpring(
             visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
         ),
         visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD,
-        label = "navStageRecedeScale"
+        label = "navStageRecedeDepth"
     )
 
     val isRecedingNow by remember {
-        derivedStateOf { allowNavStageRecedeScale && (hasFullScreenImmersiveOverlay || navStageRecedeScaleState.value < 0.9995f) }
+        derivedStateOf { allowNavStageRecedeDepth && (hasFullScreenImmersiveOverlay || navStageRecedeProgressState.value > 0.002f) }
     }
 
     val mainBackdropState = rememberConceptBackdropState()
@@ -1264,11 +1263,17 @@ internal fun MainAppScaffold(
                         Modifier
                             .then(
                                 if (isRecedingNow) {
-                                    Modifier.graphicsLayer {
-                                        val s = navStageRecedeScaleState.value
-                                        scaleX = s
-                                        scaleY = s
-                                    }
+                                    Modifier
+                                        .graphicsLayer {
+                                            translationY = -12.dp.toPx() * navStageRecedeProgressState.value
+                                        }
+                                        .drawWithContent {
+                                            drawContent()
+                                            val dimA = 0.20f * navStageRecedeProgressState.value.coerceIn(0f, 1f)
+                                            if (dimA > 0.004f) {
+                                                drawRect(color = Color.Black.copy(alpha = dimA))
+                                            }
+                                        }
                                 } else {
                                     Modifier
                                 }
@@ -1818,9 +1823,10 @@ internal fun MainAppScaffold(
             }
         }
 
-        // 「发现 / 我的」主导航栏：进出场对称临界阻尼物理弹簧，消除退场 tween 与入场弹簧的节奏割裂
+        // 「发现 / 我的」主导航栏：进出场对称临界阻尼物理弹簧，手机端贴底栏纯垂直滑入滑出零离屏 FBO，退场期冻结毛玻璃采帧复用纹理
+        val isBottomNavVisibleNow = showBottomNavBar && !isMainSubSheetOpen
         AnimatedVisibility(
-            visible = showBottomNavBar && !isMainSubSheetOpen,
+            visible = isBottomNavVisibleNow,
             modifier = Modifier.align(if (adaptiveInfo.isLargeScreenDevice) Alignment.CenterStart else Alignment.BottomCenter),
             enter = if (reducedMotion) {
                 fadeIn(tween(100))
@@ -1833,7 +1839,7 @@ internal fun MainAppScaffold(
                 slideInVertically(
                     initialOffsetY = { it },
                     animationSpec = ConceptMotion.spatialSheetOffsetSpring()
-                ) + fadeIn(animationSpec = tween(durationMillis = 250, easing = ConceptMotion.EmphasizedDecelerate))
+                )
             },
             exit = if (reducedMotion) {
                 fadeOut(tween(90))
@@ -1846,7 +1852,7 @@ internal fun MainAppScaffold(
                 slideOutVertically(
                     targetOffsetY = { it },
                     animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
-                ) + fadeOut(animationSpec = tween(durationMillis = 230, easing = ConceptMotion.EmphasizedDecelerate))
+                )
             }
         ) {
             CompositionLocalProvider(
@@ -1854,6 +1860,7 @@ internal fun MainAppScaffold(
             ) {
             BottomNavBar(
                 currentRoute = currentRoute,
+                freezeBackdrop = !isBottomNavVisibleNow,
                 onNavigate = { route ->
                     val targetTab = mainTabIndex(route)
                     if (targetTab >= 0) {
@@ -1941,6 +1948,7 @@ internal fun MainAppScaffold(
                         IsolatedMiniPlayerBarHost(
                             viewModel = musicPlayerViewModel,
                             isVisibleOnScreen = isMiniBarVisibleOnScreen,
+                            freezeBackdrop = !isMiniBarVisibleOnScreen,
                             onBarClick = { showNowPlaying = true },
                             onQueueClick = { showGlobalQueueSheet = true }
                         )

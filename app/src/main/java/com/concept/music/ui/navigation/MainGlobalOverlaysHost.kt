@@ -751,6 +751,7 @@ internal fun IsolatedWidgetFavoriteSyncHost(
 internal fun IsolatedMiniPlayerBarHost(
     viewModel: MusicPlayerViewModel,
     isVisibleOnScreen: Boolean = true,
+    freezeBackdrop: Boolean = false,
     onBarClick: () -> Unit,
     onQueueClick: () -> Unit
 ) {
@@ -786,6 +787,7 @@ internal fun IsolatedMiniPlayerBarHost(
         durationMs = slice.durationMs,
         isVisibleOnScreen = isVisibleOnScreen,
         positionProvider = positionProvider,
+        freezeBackdrop = freezeBackdrop,
         onTogglePlay = { viewModel.togglePlayPause() },
         onNextClick = { viewModel.skipToNext() },
         onPreviousClick = { viewModel.skipToPrevious() },

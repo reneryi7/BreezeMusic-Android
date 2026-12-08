@@ -50,16 +50,6 @@ class MainActivity : ComponentActivity() {
         internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
         internal val openAudioRecognizeRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<IncomingVoiceSearchEvent?>(null)
-        private val setRequestedFrameRateMethod: java.lang.reflect.Method? by lazy {
-            if (android.os.Build.VERSION.SDK_INT >= 35) {
-                runCatching {
-                    android.view.View::class.java.getMethod(
-                        "setRequestedFrameRate",
-                        Float::class.javaPrimitiveType
-                    )
-                }.getOrNull()
-            } else null
-        }
     }
 
     private fun handleIncomingAudioRecognizeIntent(intent: android.content.Intent?) {
@@ -166,7 +156,14 @@ class MainActivity : ComponentActivity() {
     private var hasInteractionBoostForRefresh: Boolean = false
     private var isPowerSaveModeCached: Boolean = false
     private var lastAppliedHighRefreshVote: Boolean? = null
+    private var lastAppliedComposeViewVoteRate: Float = Float.NEGATIVE_INFINITY
+    private var cachedBestModeId: Int = 0
+    private var cachedBestRefreshRateHz: Float = 0f
+    private var cachedSupportsHighRefresh: Boolean = false
     private var powerSaveReceiverRegistered: Boolean = false
+    private val deferredWindowBoostRunnable = Runnable {
+        applyDynamicRefreshRateVote()
+    }
     private val idleRefreshReleaseRunnable = Runnable {
         hasInteractionBoostForRefresh = false
         applyDynamicRefreshRateVote()
@@ -175,6 +172,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             refreshPowerSaveModeCache()
             applyDynamicRefreshRateVote()
+            syncComposeViewFrameRateVote(isForeground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
         }
     }
 
@@ -183,6 +181,28 @@ class MainActivity : ComponentActivity() {
             val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
             pm?.isPowerSaveMode ?: false
         }.getOrDefault(false)
+    }
+
+    private fun refreshDisplayModeCache() {
+        runCatching {
+            val currentDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val modes = currentDisplay.supportedModes
+            val currentMode = currentDisplay.mode
+            val bestMode = modes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: modes.maxByOrNull { it.refreshRate }
+                ?: return
+            cachedBestModeId = bestMode.modeId
+            cachedBestRefreshRateHz = bestMode.refreshRate
+            cachedSupportsHighRefresh = !(modes.size <= 1 && bestMode.refreshRate <= 65f)
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.updatePeakRefreshRateHz(bestMode.refreshRate)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -229,6 +249,7 @@ class MainActivity : ComponentActivity() {
             runCatching { requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         }
         refreshPowerSaveModeCache()
+        refreshDisplayModeCache()
         boostHighRefreshForInteraction(com.concept.music.ui.theme.DisplayRefreshRateVoting.INTERACTION_HOLD_MS)
         if (isAppDark) {
             enableEdgeToEdge(
@@ -263,6 +284,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshDisplayModeCache()
         com.concept.music.widget.BreezeWidgetManager.onAppThemeChanged(this)
         if (BuildConfig.IS_CAR_FLAVOR) {
             val isDarkNow = com.concept.music.ui.theme.ThemeManager.isDarkTheme(this)
@@ -312,7 +334,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPowerSaveModeCache()
+        refreshDisplayModeCache()
         boostHighRefreshForInteraction(com.concept.music.ui.theme.DisplayRefreshRateVoting.INTERACTION_HOLD_MS)
+        syncComposeViewFrameRateVote(isForeground = true)
         if (BuildConfig.IS_CAR_FLAVOR) {
             com.concept.music.ui.theme.CarPerformanceManager.refreshHardwareAndThermal(this)
         } else {
@@ -325,7 +349,9 @@ class MainActivity : ComponentActivity() {
         isPointerDownForRefresh = false
         hasInteractionBoostForRefresh = false
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
+        refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
         applyDynamicRefreshRateVote(forceRelease = true)
+        syncComposeViewFrameRateVote(isForeground = false)
     }
 
     override fun onStop() {
@@ -340,6 +366,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
+        refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
         super.onDestroy()
     }
 
@@ -347,12 +374,16 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             refreshPowerSaveModeCache()
+            refreshDisplayModeCache()
             boostHighRefreshForInteraction(com.concept.music.ui.theme.DisplayRefreshRateVoting.INTERACTION_HOLD_MS)
+            syncComposeViewFrameRateVote(isForeground = true)
         } else {
             isPointerDownForRefresh = false
             hasInteractionBoostForRefresh = false
             refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
+            refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
             applyDynamicRefreshRateVote(forceRelease = true)
+            syncComposeViewFrameRateVote(isForeground = false)
         }
     }
 
@@ -362,10 +393,18 @@ class MainActivity : ComponentActivity() {
                 android.view.MotionEvent.ACTION_DOWN,
                 android.view.MotionEvent.ACTION_POINTER_DOWN,
                 android.view.MotionEvent.ACTION_MOVE -> {
+                    com.concept.music.ui.theme.DisplayRefreshRateVoting.markActiveInteractionWindow()
                     if (!isPointerDownForRefresh) {
                         isPointerDownForRefresh = true
+                        hasInteractionBoostForRefresh = true
                         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
-                        applyDynamicRefreshRateVote()
+                        // 禁止在 ACTION_DOWN 同步调用 window.attributes = params（会触发 DecorView.requestLayout + WMS relayoutAsync）；
+                        // 改为零布局开销的 AndroidComposeView 异步帧率投票，并在下帧无阻塞补齐窗口级投票。
+                        syncComposeViewFrameRateVote(isForeground = true)
+                        if (lastAppliedHighRefreshVote != true && !isPowerSaveModeCached) {
+                            refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
+                            refreshRateHandler.post(deferredWindowBoostRunnable)
+                        }
                     }
                 }
                 android.view.MotionEvent.ACTION_UP,
@@ -400,18 +439,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun boostHighRefreshForInteraction(holdMs: Long) {
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.markActiveInteractionWindow(holdMs)
         hasInteractionBoostForRefresh = true
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
-        applyDynamicRefreshRateVote()
-        refreshRateHandler.postDelayed(idleRefreshReleaseRunnable, holdMs)
+        if (lastAppliedHighRefreshVote != true) {
+            applyDynamicRefreshRateVote()
+        }
+        val windowHoldMs = maxOf(
+            holdMs,
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.WINDOW_IDLE_RELEASE_MS
+        )
+        refreshRateHandler.postDelayed(idleRefreshReleaseRunnable, windowHoldMs)
     }
 
     /**
-     * P2-2 动态刷新率投票（协同 LTPO 可变刷新率与 Android 15+ ARR）：
-     * - 触摸/滚动/滑行/转场（1.8s 保持窗口）及连续动效期（全屏播放页播放中/车机高帧动效）：保持最高刷新率（120Hz/144Hz）；
-     * - 完全静止、暂停播放或系统省电模式：释放高刷投票（`preferredRefreshRate = 0f` / API 35+ `setRequestedFrameRate(0f)`），
-     *   允许硬件 LTPO 与 Android 15+ ARR 自动平滑降频至 1/10/24/30/60Hz；
-     * - API 31+ 不再硬锁 `preferredDisplayModeId`，避免模式切换引起的瞬时闪烁或伽马跳变。
+     * 动态刷新率投票（协同 LTPO 可变刷新率与 Android 15/16 dVRR）：
+     * - 窗口级 `preferredRefreshRate`：前台活跃期（12s 窗口）稳定维持最高刷新率，杜绝 1.8s 短定时器引发的
+     *   首滑 60Hz 爬坡掉帧与 `ACTION_DOWN` 同步 `DecorView.requestLayout()` 阻塞；
+     * - 静止超时（12s）、退后台、失焦或系统省电模式：释放窗口级高刷投票（`preferredRefreshRate = 0f`），
+     *   放行硬件 LTPO 自动降频省电；
+     * - API 35+ (Android 15/16)：显式 `120f` 票绑定到真实重绘的 `AndroidComposeView`（而非不传递子树的 `DecorView`），
+     *   绘制期零 `requestLayout()` 稳锁 120Hz、静止 100ms/750ms 后由 `ViewRootImpl` 自动清除放行 LTPO。
      */
     private fun applyDynamicRefreshRateVote(forceRelease: Boolean = false) {
         val wantHigh = !forceRelease && com.concept.music.ui.theme.DisplayRefreshRateVoting.shouldVoteHighRefreshRate(
@@ -422,27 +470,17 @@ class MainActivity : ComponentActivity() {
         )
         if (lastAppliedHighRefreshVote == wantHigh) return
         runCatching {
-            val currentDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                display
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            } ?: return
-            val modes = currentDisplay.supportedModes
-            val currentMode = currentDisplay.mode
-            val bestMode = modes
-                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-                ?: modes.maxByOrNull { it.refreshRate }
-                ?: return
-            if (modes.size <= 1 && bestMode.refreshRate <= 65f) {
+            if (cachedBestRefreshRateHz < 60f) {
+                refreshDisplayModeCache()
+            }
+            if (!cachedSupportsHighRefresh || cachedBestRefreshRateHz < 60f) {
                 lastAppliedHighRefreshVote = false
                 return
             }
             val (targetModeId, targetRate) = com.concept.music.ui.theme.DisplayRefreshRateVoting.resolveWindowRefreshParams(
                 wantHighRefresh = wantHigh,
-                bestModeId = bestMode.modeId,
-                bestRefreshRate = bestMode.refreshRate,
+                bestModeId = cachedBestModeId,
+                bestRefreshRate = cachedBestRefreshRateHz,
                 sdkInt = android.os.Build.VERSION.SDK_INT
             )
             val params = window.attributes
@@ -451,16 +489,31 @@ class MainActivity : ComponentActivity() {
                 params.preferredRefreshRate = targetRate
                 window.attributes = params
             }
-            applyHighFrameRateVoteIfSupported(if (wantHigh) bestMode.refreshRate else 0f)
             lastAppliedHighRefreshVote = wantHigh
         }
     }
 
-    private fun applyHighFrameRateVoteIfSupported(targetRefreshRate: Float) {
-        val method = setRequestedFrameRateMethod ?: return
-        runCatching {
-            method.invoke(window.decorView, targetRefreshRate)
+    /**
+     * 通过 [com.concept.music.ui.theme.DisplayRefreshRateVoting.applyViewRequestedFrameRate] 在 Android 15+ (API 35+)
+     * 向真实承载绘制的 `AndroidComposeView` 调用 `View.setRequestedFrameRate(float)` 投出显式满帧票（释放时传 `Float.NaN`）。
+     */
+    private fun syncComposeViewFrameRateVote(isForeground: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        if (cachedBestRefreshRateHz < 60f) {
+            refreshDisplayModeCache()
         }
+        val targetRate = com.concept.music.ui.theme.DisplayRefreshRateVoting.resolveViewRequestedFrameRate(
+            enableHighRefresh = isForeground && cachedSupportsHighRefresh && !isPowerSaveModeCached,
+            bestRefreshRate = cachedBestRefreshRateHz
+        )
+        val sameAsLast = (targetRate.isNaN() && lastAppliedComposeViewVoteRate.isNaN()) ||
+            targetRate == lastAppliedComposeViewVoteRate
+        if (sameAsLast) return
+        val contentRoot = runCatching {
+            findViewById<android.view.ViewGroup>(android.R.id.content)?.getChildAt(0)
+        }.getOrNull() ?: return
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.applyViewRequestedFrameRate(contentRoot, targetRate)
+        lastAppliedComposeViewVoteRate = targetRate
     }
 }
 

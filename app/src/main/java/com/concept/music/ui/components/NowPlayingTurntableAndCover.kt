@@ -122,6 +122,13 @@ private var bakedVinylDiscTexture: ImageBitmap? = null
  *   3 道曲间静音平滑环带、内圈光滑死蜡区、压纸标深凹台阶及极微弱确定性表面微纹）；
  * - 各向异性“蝴蝶结”光学反光、外缘菲涅尔高光与中心金属主轴高光全部留在 L2 静止光照层，绝不随盘转动！
  */
+/**
+ * 后台线程预热 768×768 旋转黑胶盘面纹理，消除首次点开全屏播放页时主线程同步绘制 140+ 沟槽圆环的掉帧毛刺。
+ */
+internal fun prewarmMasterVinylDiscTexture() {
+    getOrBakeVinylDiscTexture()
+}
+
 private fun getOrBakeVinylDiscTexture(): ImageBitmap {
     bakedVinylDiscTexture?.let { return it }
     synchronized(bakedVinylDiscLock) {

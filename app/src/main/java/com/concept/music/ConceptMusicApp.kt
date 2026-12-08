@@ -169,6 +169,14 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             // 非首声次级服务与磁盘配置错峰初始化，将冷启动头 650ms 100% 让给首页首帧绘制、本地缓存水合与起播音频链路
             launch {
                 delay(650L)
+                if (!BuildConfig.IS_CAR_FLAVOR) {
+                    launch(Dispatchers.Default) {
+                        runCatching { com.concept.music.ui.components.prewarmMasterVinylDiscTexture() }
+                    }
+                    launch(Dispatchers.IO) {
+                        runCatching { com.concept.music.ui.components.resolveAppVersionInfo(appCtx) }
+                    }
+                }
                 if (BuildConfig.IS_CAR_FLAVOR) {
                     ensureDeferredServicesInitialized(appCtx, includeVipGuardian = false)
                     delay(8_000L)

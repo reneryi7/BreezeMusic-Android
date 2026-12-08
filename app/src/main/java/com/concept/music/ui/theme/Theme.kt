@@ -829,6 +829,34 @@ fun ConceptMusicTheme(
 
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
     val (sharedScreenActive, sharedPowerSave) = rememberSharedPowerAndScreenState()
+    if (!view.isInEditMode && Build.VERSION.SDK_INT >= 35) {
+        // 将 Android 15/16 显式帧率票直接绑定至当前绘制中的 AndroidComposeView (LocalView.current)：
+        // 动效/滚动绘制期直接绕过 FrameRateCategoryRate {normal=60, high=90} 封顶并零 requestLayout() 稳锁满帧 120Hz，
+        // 界面静止无重绘后 100ms/750ms 由系统 ViewRootImpl 自动清除并放行 LTPO 省电。
+        LaunchedEffect(view, sharedScreenActive, sharedPowerSave) {
+            var peakHz = DisplayRefreshRateVoting.currentPeakRefreshRateHz()
+            if (peakHz < 60f) {
+                peakHz = runCatching {
+                    val d = view.display ?: context.findActivity()?.display
+                    val cur = d?.mode
+                    val modes = d?.supportedModes.orEmpty()
+                    modes.filter {
+                        cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight)
+                    }.maxOfOrNull { it.refreshRate }
+                        ?: modes.maxOfOrNull { it.refreshRate }
+                        ?: 0f
+                }.getOrDefault(0f)
+                if (peakHz >= 60f) {
+                    DisplayRefreshRateVoting.updatePeakRefreshRateHz(peakHz)
+                }
+            }
+            val targetRate = DisplayRefreshRateVoting.resolveViewRequestedFrameRate(
+                enableHighRefresh = sharedScreenActive && !sharedPowerSave,
+                bestRefreshRate = peakHz
+            )
+            DisplayRefreshRateVoting.applyViewRequestedFrameRate(view, targetRate)
+        }
+    }
     val hostLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     CompositionLocalProvider(
         androidx.lifecycle.compose.LocalLifecycleOwner provides hostLifecycleOwner,

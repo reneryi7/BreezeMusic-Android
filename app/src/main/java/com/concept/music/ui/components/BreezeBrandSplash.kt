@@ -58,11 +58,16 @@ data class AppVersionInfo(
         get() = "$displayVersion 正式版 · Build $versionCode"
 }
 
+@Volatile
+private var cachedPackageAppVersionInfo: AppVersionInfo? = null
+
 /**
- * 从当前运行环境的 PackageManager 动态获取真实版本号与构建号，确保修改 gradle versionName 或打包后关于页实时准确反映
+ * 从当前运行环境的 PackageManager 动态获取真实版本号与构建号并进程级缓存，
+ * 确保修改 gradle versionName 或打包后关于页实时准确反映且进入设置页零主线程 Binder IPC 阻塞。
  */
 fun resolveAppVersionInfo(context: Context?): AppVersionInfo {
     if (context != null) {
+        cachedPackageAppVersionInfo?.let { return it }
         runCatching {
             val pm = context.packageManager
             val pkgInfo = pm.getPackageInfo(context.packageName, 0)
@@ -78,7 +83,7 @@ fun resolveAppVersionInfo(context: Context?): AppVersionInfo {
             return AppVersionInfo(
                 rawVersionName = vName,
                 versionCode = vCode.coerceAtLeast(1L)
-            )
+            ).also { cachedPackageAppVersionInfo = it }
         }
     }
     return AppVersionInfo(

@@ -40,11 +40,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -54,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -65,8 +69,170 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+private data class BakedSoftShadowKey(
+    val widthPx: Int,
+    val heightPx: Int,
+    val radiusPx: Int,
+    val isDark: Boolean,
+    val alphaMultKey: Int,
+    val densityKey: Int
+)
+
+private class BakedSoftShadow(
+    val image: ImageBitmap,
+    val padX: Int,
+    val padTop: Int,
+    val dstW: Int,
+    val dstH: Int
+)
+
+private val bakedSoftShadowLock = Any()
+private val bakedSoftShadowCache = object : LinkedHashMap<BakedSoftShadowKey, BakedSoftShadow>(24, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<BakedSoftShadowKey, BakedSoftShadow>?): Boolean {
+        return size > 16
+    }
+}
+
+/**
+ * 0.5× 离屏单次预烘焙双层柔影（带 `ClipOp.Difference` 卡片主体镂空）：
+ * - 彻底消灭 Skia OpenGL 在 120Hz 缩放/位移动画下对动态 `BlurMaskFilter` 缓存失效导致的
+ *   每帧 Scratch RenderTarget 暴涨（实机曾高达 152 MB / 374 entries）；
+ * - 20dp 高斯模糊在 0.5× 分辨率下仍满足 >15× 奈奎斯特过采样，双线性放大后像素级保真且运行时仅单次 GPU 贴图绘制。
+ */
+private fun getOrBakeSoftRoundRectShadow(
+    widthPx: Float,
+    heightPx: Float,
+    radiusPx: Float,
+    isDark: Boolean,
+    ambientAlphaMultiplier: Float,
+    density: Float,
+    ambientBlurPx: Float,
+    ambientOffsetY: Float,
+    ambientSpreadPx: Float,
+    ambientBaseColorArgb: Int,
+    ambientBaseAlpha: Float,
+    contactBlurPx: Float,
+    contactOffsetY: Float,
+    contactBaseColorArgb: Int,
+    contactBaseAlpha: Float
+): BakedSoftShadow? {
+    val qW = ((widthPx * 0.5f).roundToInt() * 2).coerceAtLeast(2)
+    val qH = ((heightPx * 0.5f).roundToInt() * 2).coerceAtLeast(2)
+    val qR = radiusPx.roundToInt().coerceAtLeast(0)
+    val key = BakedSoftShadowKey(
+        widthPx = qW,
+        heightPx = qH,
+        radiusPx = qR,
+        isDark = isDark,
+        alphaMultKey = (ambientAlphaMultiplier * 100f).roundToInt(),
+        densityKey = (density * 100f).roundToInt()
+    )
+    synchronized(bakedSoftShadowLock) {
+        bakedSoftShadowCache[key]?.let { return it }
+    }
+
+    val padX = ceil(ambientBlurPx * 1.45f + abs(ambientSpreadPx) + 2f).toInt().coerceAtLeast(8)
+    val padTop = ceil(
+        maxOf(ambientBlurPx * 1.45f - ambientOffsetY, contactBlurPx * 1.55f - contactOffsetY, 4f) + 2f
+    ).toInt()
+    val padBottom = ceil(
+        maxOf(ambientBlurPx * 1.45f + ambientOffsetY + abs(ambientSpreadPx), contactBlurPx * 1.55f + contactOffsetY) + 2f
+    ).toInt()
+
+    val totalW = widthPx + padX * 2f
+    val totalH = heightPx + padTop + padBottom
+    val maxLogicalDim = maxOf(totalW, totalH)
+    if (maxLogicalDim <= 2f) return null
+    val bakeScale = minOf(0.5f, 1024f / maxLogicalDim).coerceAtLeast(0.15f)
+    val bmpW = ceil(totalW * bakeScale).toInt().coerceIn(2, 1024)
+    val bmpH = ceil(totalH * bakeScale).toInt().coerceIn(2, 1024)
+
+    val baked = runCatching {
+        val bitmap = android.graphics.Bitmap.createBitmap(bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888)
+        val imgBmp = bitmap.asImageBitmap()
+        val composeCanvas = ComposeCanvas(imgBmp)
+        val ox = padX * bakeScale
+        val oy = padTop * bakeScale
+        val bw = widthPx * bakeScale
+        val bh = heightPx * bakeScale
+        val br = radiusPx * bakeScale
+
+        val cutoutPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(
+                        left = ox - 0.5f,
+                        top = oy - 0.5f,
+                        right = ox + bw + 0.5f,
+                        bottom = oy + bh + 0.5f
+                    ),
+                    cornerRadius = CornerRadius(br + 0.5f, br + 0.5f)
+                )
+            )
+        }
+
+        composeCanvas.save()
+        composeCanvas.clipPath(cutoutPath, ClipOp.Difference)
+        val nc = composeCanvas.nativeCanvas
+
+        val ambAlphaInt = (ambientBaseAlpha * 255f).roundToInt().coerceIn(0, 255)
+        if (ambAlphaInt > 0) {
+            val ambPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = ambientBaseColorArgb
+                alpha = ambAlphaInt
+                maskFilter = BlurMaskFilter((ambientBlurPx * bakeScale).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+            }
+            val ambSpread = ambientSpreadPx * bakeScale
+            val ambOffY = ambientOffsetY * bakeScale
+            nc.drawRoundRect(
+                ox - ambSpread,
+                oy + ambOffY - ambSpread,
+                ox + bw + ambSpread,
+                oy + bh + ambOffY + ambSpread,
+                br,
+                br,
+                ambPaint
+            )
+        }
+
+        val conAlphaInt = (contactBaseAlpha * 255f).roundToInt().coerceIn(0, 255)
+        if (conAlphaInt > 0) {
+            val conPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = contactBaseColorArgb
+                alpha = conAlphaInt
+                maskFilter = BlurMaskFilter((contactBlurPx * bakeScale).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+            }
+            val conOffY = contactOffsetY * bakeScale
+            nc.drawRoundRect(
+                ox,
+                oy + conOffY,
+                ox + bw,
+                oy + bh + conOffY,
+                br,
+                br,
+                conPaint
+            )
+        }
+        composeCanvas.restore()
+
+        BakedSoftShadow(
+            image = imgBmp,
+            padX = padX,
+            padTop = padTop,
+            dstW = (bmpW / bakeScale).roundToInt().coerceAtLeast(1),
+            dstH = (bmpH / bakeScale).roundToInt().coerceAtLeast(1)
+        )
+    }.getOrNull() ?: return null
+
+    synchronized(bakedSoftShadowLock) {
+        bakedSoftShadowCache[key] = baked
+    }
+    return baked
+}
 
 /**
  * 双层空气感柔和扩散软影（方案 3A，兼容 Compose BOM 2024.06 / API 26–34）：
@@ -89,20 +255,12 @@ fun Modifier.conceptSoftPopupShadow(
         radiusPx >= minDim * 0.49f
     val isCompactCircle = isCircle && minDim <= 56.dp.toPx()
 
-    // Android 12+ (API 31+) 使用 BlurMaskFilter；API <= 30 老设备跳过 CPU BlurMaskFilter + ClipOp.Difference 软光栅：
-    // - 圆形元素改用单次缓存 GPU Brush.radialGradient，彻底消除三层硬边阶梯环与纵向重心下偏；
-    // - 圆角矩形元素改用对称四层圆角扩散柔影（外扩半径与 cornerRadius 同步增量，卡片本身不透明无需挖空）。
-    val useHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val cardPath = if (useHardwareBlur) {
-        Path().apply {
-            addRoundRect(
-                RoundRect(
-                    rect = Rect(Offset.Zero, size),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx)
-                )
-            )
-        }
-    } else null
+    // 零 Scratch RenderTarget 高帧阴影路由：
+    // 1. 圆形元素（全 API 26–36）：直接采用单次缓存 GPU Brush.radialGradient，0 BlurMaskFilter / 0 离屏 RT；
+    // 2. 圆角矩形元素（API 31+）：首次 drawWithCache 按 0.5× 预烘焙双层 BlurMaskFilter + ClipOp.Difference 镂空柔影
+    //    进 LRU 纹理缓存，120Hz 缩放/位移期间仅单次 GPU drawImage 贴图，彻底根治 Skia 动态 BlurMaskFilter 显存暴涨；
+    // 3. 圆角矩形元素（API <= 30）：对称四层硬件圆角扩散柔影。
+    val useBakedRoundRectBlur = !isCircle && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     val contactBlurPx = (
         when {
@@ -151,7 +309,7 @@ fun Modifier.conceptSoftPopupShadow(
     val fallbackOffsetY2 = (if (isDark) 2.5.dp else 2.dp).toPx()
     val fallbackOffsetY3 = 1.5.dp.toPx()
 
-    val circleShadowCenter = if (!useHardwareBlur && isCircle) {
+    val circleShadowCenter = if (isCircle) {
         val circleOffsetY = (
             if (isCompactCircle) {
                 if (isDark) 1.5.dp else 1.dp
@@ -163,7 +321,7 @@ fun Modifier.conceptSoftPopupShadow(
     } else {
         Offset.Zero
     }
-    val circleShadowOuterRadius = if (!useHardwareBlur && isCircle) {
+    val circleShadowOuterRadius = if (isCircle) {
         val baseRadius = minDim * 0.5f
         val expandPx = (
             if (isCompactCircle) {
@@ -176,7 +334,7 @@ fun Modifier.conceptSoftPopupShadow(
     } else {
         0f
     }
-    val circleShadowBrush = if (!useHardwareBlur && isCircle && circleShadowOuterRadius > 0f) {
+    val circleShadowBrush = if (isCircle && circleShadowOuterRadius > 0f) {
         val baseRadius = minDim * 0.5f
         val edgeStop = (baseRadius / circleShadowOuterRadius).coerceIn(0.1f, 0.9f)
         val tail = 1f - edgeStop
@@ -197,18 +355,27 @@ fun Modifier.conceptSoftPopupShadow(
         null
     }
 
-    val contactPaint = if (useHardwareBlur) {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = contactBaseColor.toArgb()
-            maskFilter = BlurMaskFilter(contactBlurPx, BlurMaskFilter.Blur.NORMAL)
-        }
-    } else null
-    val ambientPaint = if (useHardwareBlur) {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = ambientBaseColor.toArgb()
-            maskFilter = BlurMaskFilter(ambientBlurPx, BlurMaskFilter.Blur.NORMAL)
-        }
-    } else null
+    val bakedRoundRectShadow = if (useBakedRoundRectBlur && size.width > 2f && size.height > 2f) {
+        getOrBakeSoftRoundRectShadow(
+            widthPx = size.width,
+            heightPx = size.height,
+            radiusPx = radiusPx,
+            isDark = isDark,
+            ambientAlphaMultiplier = ambientAlphaMultiplier,
+            density = density,
+            ambientBlurPx = ambientBlurPx,
+            ambientOffsetY = ambientOffsetY,
+            ambientSpreadPx = ambientSpreadPx,
+            ambientBaseColorArgb = ambientBaseColor.toArgb(),
+            ambientBaseAlpha = ambientBaseAlpha,
+            contactBlurPx = contactBlurPx,
+            contactOffsetY = contactOffsetY,
+            contactBaseColorArgb = contactBaseColor.toArgb(),
+            contactBaseAlpha = contactBaseAlpha
+        )
+    } else {
+        null
+    }
 
     val topGlowBrush = if (isDark) {
         Brush.verticalGradient(
@@ -226,43 +393,16 @@ fun Modifier.conceptSoftPopupShadow(
         if (rawP <= 0.01f) return@onDrawBehind
         val shadowFactor = rawP.pow(1.35f)
 
-        if (useHardwareBlur && cardPath != null && contactPaint != null && ambientPaint != null) {
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                canvas.clipPath(cardPath, ClipOp.Difference)
-                val nc = canvas.nativeCanvas
-                // Layer 2: 环境漫射柔影
-                val ambAlphaInt = (ambientBaseAlpha * shadowFactor * 255f).roundToInt().coerceIn(0, 255)
-                if (ambAlphaInt > 0) {
-                    ambientPaint.alpha = ambAlphaInt
-                    nc.drawRoundRect(
-                        -ambientSpreadPx,
-                        ambientOffsetY - ambientSpreadPx,
-                        size.width + ambientSpreadPx,
-                        size.height + ambientOffsetY + ambientSpreadPx,
-                        radiusPx,
-                        radiusPx,
-                        ambientPaint
-                    )
-                }
-                // Layer 1: 接触微影
-                val conAlphaInt = (contactBaseAlpha * shadowFactor * 255f).roundToInt().coerceIn(0, 255)
-                if (conAlphaInt > 0) {
-                    contactPaint.alpha = conAlphaInt
-                    nc.drawRoundRect(
-                        0f,
-                        contactOffsetY,
-                        size.width,
-                        size.height + contactOffsetY,
-                        radiusPx,
-                        radiusPx,
-                        contactPaint
-                    )
-                }
-                canvas.restore()
-            }
+        if (bakedRoundRectShadow != null) {
+            drawImage(
+                image = bakedRoundRectShadow.image,
+                dstOffset = IntOffset(-bakedRoundRectShadow.padX, -bakedRoundRectShadow.padTop),
+                dstSize = IntSize(bakedRoundRectShadow.dstW, bakedRoundRectShadow.dstH),
+                alpha = shadowFactor,
+                filterQuality = FilterQuality.Medium
+            )
         } else if (circleShadowBrush != null) {
-            // API <= 30 圆形元素：单次 GPU 径向渐变柔影（零 BlurMaskFilter、零硬环、几何严格居中）
+            // 全版本圆形元素：单次 GPU 径向渐变柔影（零 BlurMaskFilter、零 Scratch RenderTarget、几何严格居中）
             drawCircle(
                 brush = circleShadowBrush,
                 radius = circleShadowOuterRadius,
@@ -270,7 +410,7 @@ fun Modifier.conceptSoftPopupShadow(
                 alpha = shadowFactor
             )
         } else {
-            // API <= 30 圆角矩形元素：对称四层硬件圆角扩散柔影（无 ClipOp.Difference / 无 BlurMaskFilter）
+            // 兜底及 API <= 30 圆角矩形元素：对称四层硬件圆角扩散柔影（无 ClipOp.Difference / 无 BlurMaskFilter）
             drawRoundRect(
                 color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.16f * shadowFactor).coerceIn(0f, 1f)),
                 topLeft = Offset(-fallbackPad1Px, fallbackOffsetY1 - fallbackPad1Px),

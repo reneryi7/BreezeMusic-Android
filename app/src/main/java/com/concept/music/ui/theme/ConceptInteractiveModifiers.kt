@@ -80,7 +80,7 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.DrawModifierNode
@@ -640,7 +640,7 @@ class CategoryL2SwipeController(
     internal var containerTopInRootPx: Float = 0f
     internal var boundaryBottomInRootPx: Float = 0f
 
-    fun markL1BoundaryBottom(): Modifier = Modifier.onGloballyPositioned { coords ->
+    fun markL1BoundaryBottom(): Modifier = Modifier.onPlaced { coords ->
         boundaryBottomInRootPx = coords.positionInRoot().y + coords.size.height
     }
 
@@ -682,7 +682,7 @@ fun Modifier.categoryL2SwipeHost(
     val scope = rememberCoroutineScope()
 
     this
-        .onGloballyPositioned { coords ->
+        .onPlaced { coords ->
             controller.containerTopInRootPx = coords.positionInRoot().y
         }
         .pointerInput(controller, effectiveThresholdPx, maxFeedbackPx) {
@@ -912,7 +912,7 @@ fun ConceptSlidingCategoryTabs(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                 verticalAlignment = Alignment.Bottom,
-                modifier = Modifier.onGloballyPositioned { coords ->
+                modifier = Modifier.onPlaced { coords ->
                     if (coords.size.width != rowWidthPx) {
                         rowWidthPx = coords.size.width
                         layoutVersion++
@@ -948,7 +948,7 @@ fun ConceptSlidingCategoryTabs(
                     Box(
                         contentAlignment = Alignment.BottomCenter,
                         modifier = Modifier
-                            .onGloballyPositioned { coords ->
+                            .onPlaced { coords ->
                                 val center = coords.positionInParent().x + coords.size.width / 2f
                                 if (abs(tabCentersPx[index] - center) > 0.5f) {
                                     tabCentersPx[index] = center

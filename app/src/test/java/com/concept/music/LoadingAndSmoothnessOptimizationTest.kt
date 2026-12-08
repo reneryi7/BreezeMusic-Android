@@ -189,5 +189,73 @@ class LoadingAndSmoothnessOptimizationTest {
             coverCode.contains("computeRoundedCoverSymmetryStopTargetRad") &&
                 coverCode.contains("ROUNDED_COVER_INITIAL_REST_PHASE_RAD")
         )
+        assertTrue(
+            "主黑胶纹理应暴露后台预热入口并在 ConceptMusicApp 错峰预热",
+            coverCode.contains("internal fun prewarmMasterVinylDiscTexture()") &&
+                appCode.contains("prewarmMasterVinylDiscTexture()")
+        )
+    }
+
+    @Test
+    fun `Android15+帧率投票与零ScratchRT毛玻璃及阴影渲染契约校验`() {
+        val root = resolveProjectRoot()
+
+        // 1. DisplayRefreshRateVoting: Android 15+ 显式物理帧率票与非法 0f 防护 + 活跃交互窗口
+        assertEquals(
+            120f,
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.resolveViewRequestedFrameRate(
+                enableHighRefresh = true,
+                bestRefreshRate = 120f
+            ),
+            0.001f
+        )
+        assertTrue(
+            "释放帧率票时必须返回 Float.NaN (REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)，严禁传 0f",
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.resolveViewRequestedFrameRate(
+                enableHighRefresh = false,
+                bestRefreshRate = 120f
+            ).isNaN()
+        )
+        assertTrue(
+            "窗口级静止降频窗口应 >= 10s 避免 1.8s 短定时器引发首滑 60Hz 爬坡掉帧",
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.WINDOW_IDLE_RELEASE_MS >= 10_000L
+        )
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.resetForTest()
+        assertFalse(com.concept.music.ui.theme.DisplayRefreshRateVoting.isInActiveInteractionWindow())
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.markActiveInteractionWindow(1_200L)
+        assertTrue(com.concept.music.ui.theme.DisplayRefreshRateVoting.isInActiveInteractionWindow())
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.resetForTest()
+
+        // 2. ColorOsFrostedGlass: 零 pow() OKLab 着色器、GPU 合成层缓存、0 消费端旁路、onPlaced 替代 onGloballyPositioned
+        val glassCode = File(root, "app/src/main/java/com/concept/music/ui/theme/ColorOsFrostedGlass.kt").readText(Charsets.UTF_8)
+        val shaderBlock = glassCode.substringAfter("private const val SHADER_SRC = \"\"\"").substringBefore("\"\"\"")
+        assertTrue("应成功定位 AGSL SHADER_SRC 着色器源码块", shaderBlock.contains("approxCubeRoot3"))
+        assertFalse("OKLab AGSL 着色器严禁保留每像素 9 次高开销 pow() 调用", shaderBlock.contains("pow("))
+        assertTrue("毛玻璃模糊层应开启 setUseCompositingLayer(true, null) 复用 GPU 纹理", glassCode.contains("setUseCompositingLayer(true, null)"))
+        assertTrue("毛玻璃应使用 onPlaced 替代每帧树遍历的 onGloballyPositioned", glassCode.contains(".onPlaced {") && !glassCode.contains(".onGloballyPositioned"))
+        assertTrue("毛玻璃应支持退场期 freezeBackdrop 冻结采帧、奇帧零重录旁路与共享底带去重", glassCode.contains("freezeBackdrop: Boolean = false") && glassCode.contains("canSkipCapture") && glassCode.contains("obtainStripNodeApi31"))
+
+        val nowPlayingCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("全屏播放页应将重力传感器与自动旋转 IPC 错峰延后避免首帧卡顿", nowPlayingCode.contains("orientationSensorArmed"))
+
+        val splashCode = File(root, "app/src/main/java/com/concept/music/ui/components/BreezeBrandSplash.kt").readText(Charsets.UTF_8)
+        assertTrue("应用版本信息应进程级缓存避免进入设置页触发主线程 PackageManager IPC", splashCode.contains("cachedPackageAppVersionInfo"))
+
+        // 3. ConceptAnchoredPopup: 0.5x 预烘焙圆角软影 LRU 缓存 + 全版本圆形径向渐变（彻底消灭 BlurMaskFilter Scratch RT 暴涨）
+        val popupCode = File(root, "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt").readText(Charsets.UTF_8)
+        assertTrue("圆角软影应通过 getOrBakeSoftRoundRectShadow 预烘焙并缓存", popupCode.contains("getOrBakeSoftRoundRectShadow("))
+        assertTrue("全版本圆形软影应走 GPU Brush.radialGradient", popupCode.contains("val circleShadowBrush = if (isCircle"))
+
+        // 4. Theme / MainActivity: Android 15+ 帧率投票必须直接绑定到 AndroidComposeView（非 DecorView）
+        val themeCode = File(root, "app/src/main/java/com/concept/music/ui/theme/Theme.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "ConceptMusicTheme 应将帧率投票绑定至 LocalView.current (AndroidComposeView)",
+            themeCode.contains("DisplayRefreshRateVoting.applyViewRequestedFrameRate(view, targetRate)")
+        )
+        val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
+        assertFalse(
+            "MainActivity 不再对不传递子树的 DecorView 调用旧反射 setRequestedFrameRate(0f)",
+            mainActivityCode.contains("window.decorView, targetRefreshRate")
+        )
     }
 }

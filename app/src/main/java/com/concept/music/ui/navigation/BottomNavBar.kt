@@ -60,7 +60,8 @@ import kotlin.math.sin
 fun BottomNavBar(
     currentRoute: String,
     onNavigate: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    freezeBackdrop: Boolean = false
 ) {
     val isDark = LocalIsDarkTheme.current
     val backdropState = com.concept.music.ui.theme.LocalConceptBackdropState.current
@@ -113,7 +114,8 @@ fun BottomNavBar(
                                 backdropState = backdropState,
                                 shape = capsuleShape,
                                 isDark = isDark,
-                                variant = FrostedGlassVariant.FLOATING_CAPSULE
+                                variant = FrostedGlassVariant.FLOATING_CAPSULE,
+                                freezeBackdrop = freezeBackdrop
                             )
                             .padding(vertical = 8.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.TopCenter
@@ -148,7 +150,8 @@ fun BottomNavBar(
                         shape = androidx.compose.ui.graphics.RectangleShape,
                         isDark = isDark,
                         variant = FrostedGlassVariant.DOCKED_BOTTOM_BAR,
-                        showRimBorder = false
+                        showRimBorder = false,
+                        freezeBackdrop = freezeBackdrop
                     )
                     .navigationBarsPadding()
             ) {

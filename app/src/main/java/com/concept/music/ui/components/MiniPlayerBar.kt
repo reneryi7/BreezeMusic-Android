@@ -77,7 +77,8 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
     isVisibleOnScreen: Boolean = true,
     isLoading: Boolean = false,
-    positionProvider: () -> Long = { currentPositionMs }
+    positionProvider: () -> Long = { currentPositionMs },
+    freezeBackdrop: Boolean = false
 ) {
     if (currentSong == null) return
 
@@ -133,7 +134,9 @@ fun MiniPlayerBar(
                 if (deltaDeg > 0f) {
                     rotationAnim.snapTo((rotationAnim.value + deltaDeg) % 360f)
                 }
-                kotlinx.coroutines.delay(throttleSleepMs)
+                if (!com.concept.music.ui.theme.DisplayRefreshRateVoting.isInActiveInteractionWindow()) {
+                    kotlinx.coroutines.delay(throttleSleepMs)
+                }
             }
         } else if (wasMiniVinylPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
@@ -274,7 +277,8 @@ fun MiniPlayerBar(
                         backdropState = backdropState,
                         shape = capsuleShape,
                         isDark = isDark,
-                        variant = FrostedGlassVariant.FLOATING_CAPSULE
+                        variant = FrostedGlassVariant.FLOATING_CAPSULE,
+                        freezeBackdrop = freezeBackdrop
                     )
                     .padding(start = 9.dp, end = 11.dp),
                 verticalAlignment = Alignment.CenterVertically

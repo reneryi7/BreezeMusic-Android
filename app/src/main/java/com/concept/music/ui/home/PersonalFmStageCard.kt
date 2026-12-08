@@ -197,7 +197,9 @@ private fun FmSleeveVinylStage(
                 }
                 lastNanos = frameNanos
             }
-            delay(throttleSleepMs)
+            if (!com.concept.music.ui.theme.DisplayRefreshRateVoting.isInActiveInteractionWindow()) {
+                delay(throttleSleepMs)
+            }
         }
     }
 
