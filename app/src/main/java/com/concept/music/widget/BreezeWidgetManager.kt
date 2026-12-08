@@ -177,6 +177,7 @@ object BreezeWidgetManager {
             lightweightFallbackWidgetIds.remove(id)
         }
         BreezeWidgetConfigureActivity.clearConfiguredWidgetIds(context, appWidgetIds)
+        BreezeWidgetPrefs.clearWidgetConfigs(context, appWidgetIds)
         invalidateWidgetIdsCache()
     }
 
@@ -481,6 +482,7 @@ object BreezeWidgetManager {
         prevLyric: String? = null,
         currentLyric: String? = null,
         nextLyric: String? = null,
+        lyricTranslation: String? = null,
         isPlaying: Boolean? = null,
         isFavorite: Boolean? = null,
         playMode: PlayMode? = null
@@ -499,6 +501,7 @@ object BreezeWidgetManager {
                 prevLyric = prevLyric ?: current.prevLyric,
                 currentLyric = currentLyric ?: current.currentLyric,
                 nextLyric = nextLyric ?: current.nextLyric,
+                lyricTranslation = lyricTranslation ?: current.lyricTranslation,
                 isPlaying = isPlaying ?: current.isPlaying,
                 isFavorite = isFavorite ?: current.isFavorite,
                 playMode = playMode ?: current.playMode
@@ -512,8 +515,10 @@ object BreezeWidgetManager {
         val textChanged = next.title != prev.title || next.artist != prev.artist
         val lyricsChanged = next.prevLyric != prev.prevLyric ||
             next.currentLyric != prev.currentLyric ||
-            next.nextLyric != prev.nextLyric
-        val onlyLyricsChanged = !textChanged && !playChanged && !favChanged && !modeChanged && lyricsChanged
+            next.nextLyric != prev.nextLyric ||
+            next.lyricTranslation != prev.lyricTranslation
+        val lyricPresenceChanged = (prev.currentLyric.isBlank() != next.currentLyric.isBlank()) && next.hasActiveSong
+        val onlyLyricsChanged = !textChanged && !playChanged && !favChanged && !modeChanged && lyricsChanged && !lyricPresenceChanged
         val onlyControlsChanged = !textChanged && !lyricsChanged && (playChanged || favChanged || modeChanged)
 
         if (!hasWidgets) return
@@ -546,7 +551,8 @@ object BreezeWidgetManager {
         prevLyric: String,
         currentLyric: String,
         nextLyric: String,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        lyricTranslation: String = ""
     ) {
         updatePartialState(
             context = context,
@@ -555,6 +561,7 @@ object BreezeWidgetManager {
             prevLyric = prevLyric,
             currentLyric = currentLyric,
             nextLyric = nextLyric,
+            lyricTranslation = lyricTranslation,
             isPlaying = isPlaying
         )
     }
@@ -575,30 +582,25 @@ object BreezeWidgetManager {
         scope.launch {
             val allOk = runCatching {
                 BreezeWidgetPrefs.init(appCtx)
-                val config = BreezeWidgetPrefs.config.value
                 val isAppDark = ThemeManager.isDarkTheme(appCtx)
                 val isSystemDark = isSystemNightMode(appCtx)
-                val needStacked = playChanged && config.style == BreezeWidgetStyle.WATERCOLOR_STACK
-                val (cachedArt, fullyReady) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStackedNextCovers = needStacked)
-                if (playChanged && !fullyReady && snap.coverUrl.isNotBlank()) {
-                    // 封面尚未进入内存缓存时回退标准合并刷新，保证舞台封面与微光完整
-                    return@runCatching false
-                }
-                val palette = resolveBreezeWidgetPalette(
-                    config = config,
-                    isAppDark = isAppDark,
-                    coverSeedColor = cachedArt.extractedPalette?.dominantAccent,
-                    coverSecondaryColor = cachedArt.extractedPalette?.secondaryAccent,
-                    coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent,
-                    isSystemDark = isSystemDark
-                )
+                val (cachedArt, _) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStackedNextCovers = false)
                 val manager = AppWidgetManager.getInstance(appCtx)
                 cachedIds.targetsByProvider.forEach { (sizeClass, _, ids) ->
                     ids.forEach { id ->
+                        val widgetConfig = BreezeWidgetPrefs.configForWidget(appCtx, id)
+                        val palette = resolveBreezeWidgetPalette(
+                            config = widgetConfig,
+                            isAppDark = isAppDark,
+                            coverSeedColor = cachedArt.extractedPalette?.dominantAccent,
+                            coverSecondaryColor = cachedArt.extractedPalette?.secondaryAccent,
+                            coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent,
+                            isSystemDark = isSystemDark
+                        )
                         val deltaViews = BreezeWidgetRemoteViewsBuilder.buildPartialControlsUpdate(
                             context = appCtx,
                             sizeClass = sizeClass,
-                            config = config,
+                            config = widgetConfig,
                             snapshot = snap,
                             palette = palette,
                             artwork = if (playChanged) cachedArt else null,
@@ -663,17 +665,33 @@ object BreezeWidgetManager {
                             } else {
                                 0
                             }
-                            val deltaViews = BreezeWidgetRemoteViewsBuilder.buildPartialLyricUpdate(
-                                context = appCtx,
-                                sizeClass = sizeClass,
-                                config = config,
-                                snapshot = snap,
-                                palette = palette,
-                                widgetOptions = options,
-                                targetStageSlotIndex = nextSlot
-                            )
-                            if (deltaViews != null) {
-                                manager.partiallyUpdateAppWidget(id, deltaViews)
+                            val widgetConfig = BreezeWidgetPrefs.configForWidget(appCtx, id)
+                            if (widgetConfig.showLyric) {
+                                val widgetPalette = if (widgetConfig == config) {
+                                    palette
+                                } else {
+                                    resolveBreezeWidgetPalette(
+                                        config = widgetConfig,
+                                        isAppDark = isAppDark,
+                                        coverSeedColor = cachedArt.extractedPalette?.dominantAccent,
+                                        coverSecondaryColor = cachedArt.extractedPalette?.secondaryAccent,
+                                        coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent,
+                                        isSystemDark = isSystemDark
+                                    )
+                                }
+                                val deltaViews = BreezeWidgetRemoteViewsBuilder.buildPartialLyricUpdate(
+                                    context = appCtx,
+                                    sizeClass = sizeClass,
+                                    config = widgetConfig,
+                                    snapshot = snap,
+                                    palette = widgetPalette,
+                                    widgetOptions = options,
+                                    targetStageSlotIndex = nextSlot,
+                                    omitBackgroundBitmap = id in lightweightFallbackWidgetIds
+                                )
+                                if (deltaViews != null) {
+                                    manager.partiallyUpdateAppWidget(id, deltaViews)
+                                }
                             }
                         }
                     }
@@ -747,7 +765,7 @@ object BreezeWidgetManager {
                 val isSystemDark = isSystemNightMode(appCtx)
                 val (cachedArt, _) = BreezeWidgetArtPipeline.peekCachedArtwork(
                     snap,
-                    needStackedNextCovers = config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+                    needStackedNextCovers = config.style == BreezeWidgetStyle.WATERCOLOR_GALLERY
                 )
                 BreezeWidgetPreviewPublisher.publishIfEligible(
                     context = appCtx,
@@ -986,7 +1004,10 @@ object BreezeWidgetManager {
             val config = BreezeWidgetPrefs.config.value
             val snap = cachedSnapshot.get()
             val isAppDark = ThemeManager.isDarkTheme(appCtx)
-            val needStacked = config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+            val needStacked = config.style == BreezeWidgetStyle.WATERCOLOR_GALLERY ||
+                targets.any { (_, _, ids) ->
+                    ids.any { id -> BreezeWidgetPrefs.configForWidget(appCtx, id).style == BreezeWidgetStyle.WATERCOLOR_GALLERY }
+                }
             val manager = AppWidgetManager.getInstance(appCtx)
 
             val (cachedArt, fullyReady) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStacked)
@@ -1067,15 +1088,28 @@ object BreezeWidgetManager {
         targets.forEach { (sizeClass, cls, ids) ->
             ids.forEach { id ->
                 val options = obtainWidgetOptions(manager, id)
+                val widgetConfig = BreezeWidgetPrefs.configForWidget(appCtx, id)
+                val widgetPalette = if (widgetConfig == config) {
+                    palette
+                } else {
+                    resolveBreezeWidgetPalette(
+                        config = widgetConfig,
+                        isAppDark = isAppDark,
+                        coverSeedColor = artwork.extractedPalette?.dominantAccent,
+                        coverSecondaryColor = artwork.extractedPalette?.secondaryAccent,
+                        coverTertiaryColor = artwork.extractedPalette?.tertiaryAccent,
+                        isSystemDark = isSystemDark
+                    )
+                }
                 pushSingleWidgetWithFallback(
                     appCtx = appCtx,
                     manager = manager,
                     sizeClass = sizeClass,
                     providerClass = cls,
                     appWidgetId = id,
-                    config = config,
+                    config = widgetConfig,
                     snap = snap,
-                    palette = palette,
+                    palette = widgetPalette,
                     artwork = artwork,
                     options = options
                 )
@@ -1147,10 +1181,10 @@ object BreezeWidgetManager {
         runCatching {
             ensureSnapshotLoaded(appCtx)
             BreezeWidgetPrefs.init(appCtx)
-            val config = BreezeWidgetPrefs.config.value
+            val config = BreezeWidgetPrefs.configForWidget(appCtx, appWidgetId)
             val snap = cachedSnapshot.get()
             val isAppDark = ThemeManager.isDarkTheme(appCtx)
-            val needStacked = config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+            val needStacked = config.style == BreezeWidgetStyle.WATERCOLOR_GALLERY
             val manager = AppWidgetManager.getInstance(appCtx)
             val resolvedOptions = options ?: runCatching { manager.getAppWidgetOptions(appWidgetId) }.getOrNull()
 

@@ -1229,53 +1229,19 @@ private fun LandscapeActiveKaraokeWords(
     activeSecondaryColor: Color,
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start
 ) {
-    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    val sampledPosMsState = remember(line) { mutableLongStateOf(lyricPositionProvider()) }
-    LaunchedEffect(line, isPlaying, isScreenVisible, isRenderActive) {
-        sampledPosMsState.longValue = lyricPositionProvider()
-        if (isPlaying && isScreenVisible && isRenderActive) {
-            while (isActive) {
-                withFrameMillis {
-                    sampledPosMsState.longValue = lyricPositionProvider()
-                }
-            }
-        }
-    }
-    val activeSlot by remember(line) {
-        derivedStateOf { resolveActiveKaraokeWordSlot(line.words, sampledPosMsState.longValue) }
-    }
-
     val dimColor = remember { Color.White.copy(alpha = 0.40f) }
-    val headlineSmall = MaterialTheme.typography.headlineSmall
-    val baseStyle = remember(headlineSmall, lyricFontSize) {
-        headlineSmall.copy(
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = lyricFontSize.sp,
-            lineHeight = (lyricFontSize + 8f).sp,
-            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
-        )
-    }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
-    FlowRow(
+    com.concept.music.ui.lyric.UnifiedKaraokeLineCanvas(
+        words = line.words,
+        initialPositionMs = lyricPositionProvider(),
+        isPlaying = isPlaying,
+        isRenderActive = isRenderActive,
+        lyricPositionProvider = lyricPositionProvider,
+        fontSizeSp = lyricFontSize,
+        lineHeightSp = lyricFontSize + 8f,
         horizontalArrangement = horizontalArrangement,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        line.words.forEachIndexed { index, word ->
-            DrawPhaseKaraokeWordCell(
-                text = word.text,
-                wordStartMs = word.startTimeMs,
-                wordDurationMs = word.durationMs,
-                wordState = resolveKaraokeWordState(index, activeSlot),
-                positionState = sampledPosMsState,
-                textMeasurer = textMeasurer,
-                baseStyle = baseStyle,
-                activePrimaryColor = activePrimaryColor,
-                activeSecondaryColor = activeSecondaryColor,
-                dimColor = dimColor,
-                liftPx = 3.0f,
-                scaleBoost = 0.035f
-            )
-        }
-    }
+        activePrimaryColor = activePrimaryColor,
+        activeSecondaryColor = activeSecondaryColor,
+        dimColor = dimColor,
+        spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP
+    )
 }

@@ -117,6 +117,9 @@ class MusicApiRepository(
     @Volatile
     internal var userTasteSeedsCache: List<Song> = emptyList()
     internal val rankLatestVolMap = ConcurrentHashMap<String, Int>()
+    internal val rankApiTypeMap = ConcurrentHashMap<Int, Int>()
+    internal val rankSongTrendCache = com.concept.music.util.BoundedLruCache<String, Map<String, com.concept.music.data.model.RankSongTrend>>(64)
+    internal val songRankingSummaryCache = com.concept.music.util.BoundedLruCache<Long, com.concept.music.data.model.SongRankingSummary>(400)
     internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumCompanyCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
@@ -798,18 +801,63 @@ class MusicApiRepository(
     suspend fun artistSongs(artistId: String, sort: String = "hot", page: Int = 1, pageSize: Int = 100): List<Song> = artistSongsImpl(artistId, sort, page, pageSize)
     suspend fun artistAlbums(artistId: String, page: Int = 1, pageSize: Int = 50, sort: String = "new"): List<AlbumItem> = artistAlbumsImpl(artistId, page, pageSize, sort)
     suspend fun rankList(): List<RankItem> = rankListImpl()
+    suspend fun rankRecommendedList(): List<RankItem> = rankRecommendedListImpl()
+    suspend fun rankVolumes(
+        rankId: Int,
+        apiRankType: Int = resolveRankApiType(rankId)
+    ): List<com.concept.music.data.model.RankVolumeYearGroup> = rankVolumesImpl(rankId, apiRankType)
+    fun cachedRankSongTrends(rankId: Int, volId: Int = 0): Map<String, com.concept.music.data.model.RankSongTrend> =
+        rankSongTrendCache["${rankId}_${volId.coerceAtLeast(0)}"] ?: emptyMap()
     suspend fun rankSongs(
     rankId: Int,
     page: Int = 1,
     pageSize: Int = 100,
-    enrichPrivilege: Boolean = true
-): List<Song> = rankSongsImpl(rankId, page, pageSize, enrichPrivilege)
+    enrichPrivilege: Boolean = true,
+    volId: Int? = null,
+    apiRankType: Int? = null
+): List<Song> = rankSongsImpl(rankId, page, pageSize, enrichPrivilege, volId, apiRankType)
     suspend fun rankSongsAll(
     rankId: Int,
     maxSongs: Int = 500,
     pageSize: Int = 100,
+    volId: Int? = null,
+    apiRankType: Int? = null,
     onProgress: ((List<Song>) -> Unit)? = null
-): List<Song> = rankSongsAllImpl(rankId, maxSongs, pageSize, onProgress)
+): List<Song> = rankSongsAllImpl(rankId, maxSongs, pageSize, volId, apiRankType, onProgress)
+    suspend fun singerRankList(type: Int = 0, sexType: Int = 0, hotSize: Int = 100): List<ArtistItem> =
+        singerRankListImpl(type, sexType, hotSize)
+    suspend fun topNewAlbums(page: Int = 1, pageSize: Int = 30): List<AlbumItem> =
+        topNewAlbumsImpl(page, pageSize)
+    suspend fun albumShopSections(): List<com.concept.music.data.model.AlbumShopSection> =
+        albumShopSectionsImpl()
+    suspend fun playlistTags(): List<com.concept.music.data.model.PlaylistTagItem> =
+        playlistTagsImpl()
+    suspend fun topSpecialPlaylists(categoryId: Int = 0, sort: Int = 1, page: Int = 1, pageSize: Int = 30): List<PlaylistItem> =
+        topSpecialPlaylistsImpl(categoryId, sort, page, pageSize)
+    suspend fun themePlaylists(): List<com.concept.music.data.model.ThemePlaylistItem> =
+        themePlaylistsImpl()
+    suspend fun themePlaylistSongs(themeId: String): List<Song> =
+        themePlaylistSongsImpl(themeId)
+    suspend fun soundEffectPlaylists(page: Int = 1, pageSize: Int = 30): List<PlaylistItem> =
+        soundEffectPlaylistsImpl(page, pageSize)
+    suspend fun songRankingSummary(song: Song): com.concept.music.data.model.SongRankingSummary? {
+        val aaId = song.albumAudioId.takeIf { it > 0L }
+            ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L }
+            ?: return null
+        return songRankingSummaryImpl(aaId)
+    }
+    suspend fun sceneRankCategories(): List<com.concept.music.data.model.SceneCategoryItem> =
+        sceneRankCategoriesImpl()
+    suspend fun sceneRankPlaylists(sceneId: String, sort: String = "hot", page: Int = 1, pageSize: Int = 24): List<PlaylistItem> =
+        sceneRankPlaylistsImpl(sceneId, sort, page, pageSize)
+    suspend fun ipZoneList(): List<com.concept.music.data.model.IpZoneItem> =
+        ipZoneListImpl()
+    suspend fun ipZonePlaylists(ipId: Int, page: Int = 1, pageSize: Int = 24): List<PlaylistItem> =
+        ipZonePlaylistsImpl(ipId, page, pageSize)
+    suspend fun longAudioRankSections(): List<com.concept.music.data.model.LongAudioRankSection> =
+        longAudioRankSectionsImpl()
+    suspend fun sheetMusicRankList(instrument: Int = 1, level: Int = 0, page: Int = 1, pageSize: Int = 30): List<com.concept.music.data.model.SheetRankItem> =
+        sheetMusicRankListImpl(instrument, level, page, pageSize)
     suspend fun newSongExpress(
     periodKey: String = "CHINESE",
     size: Int = 200,

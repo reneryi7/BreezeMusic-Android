@@ -10,6 +10,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/widget_label_capsule_4x1"
-        android:scaleType="fitCenter"
+        android:scaleType="centerCrop"
         android:src="@drawable/preview_widget_4x1" />
 </FrameLayout>

@@ -11,6 +11,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@string/widget_label_card_4x2"
-        android:scaleType="fitCenter"
+        android:scaleType="centerCrop"
         android:src="@drawable/preview_widget_4x2" />
 </FrameLayout>

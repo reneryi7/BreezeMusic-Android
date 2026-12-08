@@ -33,8 +33,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.FrostedGlassVariant
+import com.concept.music.ui.theme.LocalConceptBackdropState
+import com.concept.music.ui.theme.colorOsFrostedGlass
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalIsDarkTheme
@@ -59,6 +63,7 @@ fun BottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val backdropState = com.concept.music.ui.theme.LocalConceptBackdropState.current
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val isFloatingCapsule = adaptiveInfo.isLargeScreenDevice
 
@@ -71,31 +76,8 @@ fun BottomNavBar(
     )
 
     if (isFloatingCapsule) {
-        // 平板竖屏或分屏窗口：将「发现 / 我的」悬浮胶囊导航栏放置于屏幕左侧垂直居中（仅保留发现与我的，无多余按钮）
+        // 平板竖屏或分屏窗口：将「发现 / 我的」悬浮胶囊导航栏放置于屏幕左侧垂直居中（与 MiniPlayerBar 同源 ColorOS 磨砂玻璃）
         val capsuleShape = RoundedCornerShape(32.dp)
-        val capsuleBgColor = if (isDark) Color(0xFF141E30) else Color(0xFFF7FAFF)
-        val capsuleBrush = if (isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xF2162236),
-                    Color(0xF2131C2D),
-                    Color(0xF2172338)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFAFFFFFF),
-                    Color(0xF8F4F9FF),
-                    Color(0xFAFFFFFF)
-                )
-            )
-        }
-        val capsuleBorderColor = if (isDark) {
-            Color.White.copy(alpha = 0.09f)
-        } else {
-            ConceptPrimary.copy(alpha = 0.14f)
-        }
 
         Box(
             modifier = modifier
@@ -105,52 +87,85 @@ fun BottomNavBar(
                 .padding(start = 12.dp, top = 16.dp, bottom = 16.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            Surface(
-                shape = capsuleShape,
-                color = capsuleBgColor,
-                shadowElevation = if (isDark) 14.dp else 7.dp,
+            Box(
                 modifier = Modifier
                     .width(64.dp)
                     .height(152.dp)
-                    .border(width = 0.8.dp, color = capsuleBorderColor, shape = capsuleShape)
-            ) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(capsuleBrush)
-                        .padding(vertical = 8.dp, horizontal = 6.dp),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    VerticalFloatingNavInteractiveContent(
-                        maxHeight = maxHeight,
-                        selectedIndex = selectedIndex,
-                        slideProgressState = slideProgressState,
-                        isDark = isDark,
-                        pillBaseHeight = 62.dp,
-                        onNavigate = onNavigate
+                    .then(
+                        if (android.os.Build.VERSION.SDK_INT <= 30) Modifier
+                        else Modifier.conceptSoftPopupShadow(
+                            cornerRadius = 32.dp,
+                            isDark = isDark,
+                            ambientAlphaMultiplier = if (isDark) 0.96f else 0.72f
+                        )
                     )
+            ) {
+                Surface(
+                    shape = capsuleShape,
+                    color = Color.Transparent,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .colorOsFrostedGlass(
+                                backdropState = backdropState,
+                                shape = capsuleShape,
+                                isDark = isDark,
+                                variant = FrostedGlassVariant.FLOATING_CAPSULE
+                            )
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        VerticalFloatingNavInteractiveContent(
+                            maxHeight = maxHeight,
+                            selectedIndex = selectedIndex,
+                            slideProgressState = slideProgressState,
+                            isDark = isDark,
+                            pillBaseHeight = 62.dp,
+                            onNavigate = onNavigate
+                        )
+                    }
                 }
             }
         }
     } else {
-        val barBg = if (isDark) Color(0xF50B111E) else Color(0xF7F2F7FF)
-        val topBorderColor = if (isDark) Color.White.copy(alpha = 0.07f) else ConceptPrimary.copy(alpha = 0.10f)
+        val outerTopLineColor = if (isDark) Color.Transparent else Color(0xFF0F1D33).copy(alpha = 0.07f)
+        val innerTopBorderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.90f)
 
         Surface(
             modifier = modifier.fillMaxWidth(),
-            color = barBg,
-            tonalElevation = if (isDark) 2.dp else 4.dp
+            color = Color.Transparent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .colorOsFrostedGlass(
+                        backdropState = backdropState,
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        isDark = isDark,
+                        variant = FrostedGlassVariant.DOCKED_BOTTOM_BAR,
+                        showRimBorder = false
+                    )
                     .navigationBarsPadding()
             ) {
+                // 双线光学玻璃顶切面：日间极细冷灰锚定线 + 亮白折光高光线，白底不糊边、彩底显晶莹
+                if (!isDark) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.5.dp)
+                            .background(outerTopLineColor)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(0.8.dp)
-                        .background(topBorderColor)
+                        .height(0.85.dp)
+                        .background(innerTopBorderColor)
                 )
 
                 BoxWithConstraints(
@@ -195,10 +210,11 @@ private fun VerticalFloatingNavInteractiveContent(
                 )
             )
         } else {
+            // 日间亮白微蓝玉质内胶囊：避免半透蓝叠暖色透底封面发浑
             Brush.verticalGradient(
                 listOf(
-                    ConceptPrimary.copy(alpha = 0.16f),
-                    ConceptCyanAccent.copy(alpha = 0.12f)
+                    Color.White.copy(alpha = 0.82f),
+                    Color(0xFFEEF5FF).copy(alpha = 0.68f)
                 )
             )
         }
@@ -206,7 +222,7 @@ private fun VerticalFloatingNavInteractiveContent(
     val pillBorderColor = if (isDark) {
         ConceptPrimary.copy(alpha = 0.35f)
     } else {
-        ConceptPrimary.copy(alpha = 0.24f)
+        Color.White.copy(alpha = 0.92f)
     }
 
     // 延迟至 Canvas 绘制阶段读取 slideProgressState.value，120Hz 滑块移动全程 0 次重组
@@ -253,7 +269,11 @@ private fun VerticalFloatingNavInteractiveContent(
                 targetValue = if (isSelected) {
                     ConceptPrimary
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                    if (isDark) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                    } else {
+                        Color(0xFF24364E).copy(alpha = 0.82f)
+                    }
                 },
                 animationSpec = tween(220),
                 label = "verticalNavTextColor_$index"
@@ -329,10 +349,11 @@ private fun BottomNavInteractiveContent(
                 )
             )
         } else {
+            // 日间亮白微蓝玉质内胶囊：在彩色磨砂透底上保持洁净高级感
             Brush.horizontalGradient(
                 listOf(
-                    ConceptPrimary.copy(alpha = 0.16f),
-                    ConceptCyanAccent.copy(alpha = 0.12f)
+                    Color.White.copy(alpha = 0.82f),
+                    Color(0xFFEEF5FF).copy(alpha = 0.68f)
                 )
             )
         }
@@ -340,7 +361,7 @@ private fun BottomNavInteractiveContent(
     val pillBorderColor = if (isDark) {
         ConceptPrimary.copy(alpha = 0.35f)
     } else {
-        ConceptPrimary.copy(alpha = 0.24f)
+        Color.White.copy(alpha = 0.92f)
     }
 
     // 底层左右滑动流体胶囊指示器（延迟至 Canvas 绘制阶段读取 slideProgressState.value，彻底消除 120Hz 重组与 Layout 重排抖动）
@@ -388,7 +409,11 @@ private fun BottomNavInteractiveContent(
                 targetValue = if (isSelected) {
                     ConceptPrimary
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                    if (isDark) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                    } else {
+                        Color(0xFF24364E).copy(alpha = 0.82f)
+                    }
                 },
                 animationSpec = tween(220),
                 label = "navTextColor_$index"
@@ -459,7 +484,7 @@ private fun DiscoverDualStateIcon(
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF647896)
+    val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF2B405B)
     val activePrimary = ConceptPrimary
     val activeSecondary = ConceptCyanAccent
 
@@ -560,7 +585,7 @@ private fun LibraryDualStateIcon(
     isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF647896)
+    val inactiveColor = if (isDark) Color(0xFF8A9BB5) else Color(0xFF2B405B)
     val activePrimary = ConceptPrimary
     val activeSecondary = ConceptCyanAccent
 

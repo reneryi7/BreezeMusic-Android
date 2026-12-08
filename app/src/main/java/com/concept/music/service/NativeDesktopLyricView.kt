@@ -8,18 +8,25 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import com.concept.music.data.model.LyricLine
+import com.concept.music.ui.components.evaluateInterludeDotState
+import com.concept.music.ui.lyric.LyricMotionEngine
+import com.concept.music.ui.lyric.LyricMotionSpec
 import com.concept.music.ui.viewmodel.PlayMode
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -90,8 +97,9 @@ internal class NativeDesktopLyricView(
         style = Paint.Style.STROKE
         strokeWidth = 0.7f * d
     }
-    private val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        isFakeBoldText = true
     }
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -129,13 +137,59 @@ internal class NativeDesktopLyricView(
     private var cachedRimStartColor = 0
     private var cachedGlassRimShader: LinearGradient? = null
 
-    private val karaokeMatrix = Matrix()
-    private var cachedKaraokeStartColor = 0
-    private var cachedKaraokeEndColor = 0
-    private var cachedKaraokeUnplayedColor = 0
-    private var cachedKaraokeUnitShader: LinearGradient? = null
+    private val karaokeGradientPool = com.concept.music.ui.lyric.KaraokeGradientPool()
+    private val desktopGlowTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        isFakeBoldText = true
+        textAlign = Paint.Align.LEFT
+    }
 
-    // 预缓存 6 颗色球 LinearGradient，消除展开设置面板时 60fps 每帧新建 6 个 Shader 对象
+    // 播放页同款 420ms 句间平滑过渡、420ms 主题切色插值、指数时间追赶与 4.65 rad/s 间奏呼吸态
+    private var lastSongIdForMotion: String? = null
+    private var smoothedLivePosMs: Long = -1L
+    private var lastDrawNanos: Long = 0L
+
+    private var activeTransitionKey: String = ""
+    private var activeTransitionLineIdx: Int = -1
+    private var activeTransitionPlan: DesktopLyricLayoutPlan? = null
+    private var prevTransitionPlan: DesktopLyricLayoutPlan? = null
+    private var prevTransitionLineIdx: Int = -1
+    private var lineTransitionStartMs: Long = 0L
+    private var lineTransitionIsPromote: Boolean = false
+    private var lineTransitionDirection: Int = 1 // +1 向上滑入（顺序下行），-1 向下滑入（回拖）
+
+    private var colorAnimInitialized: Boolean = false
+    private var colorAnimFromStart: Int = 0
+    private var colorAnimFromEnd: Int = 0
+    private var colorAnimTargetStart: Int = 0
+    private var colorAnimTargetEnd: Int = 0
+    private var colorAnimStartMs: Long = 0L
+
+    private var interludeBreathPhaseRad: Double = 0.0
+    private var interludeBreathAmp: Float = 0f
+    private var cachedDotPrimary: Int = 0
+    private var cachedDotSecondary: Int = 0
+    private var cachedDotInactive: Int = 0
+    private var cachedDotBodies: Array<LinearGradient>? = null
+    private var cachedDotHalos: Array<RadialGradient>? = null
+    private val dotBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dotShaderMatrix = Matrix()
+
+    private var cachedReducedMotionCheckMs: Long = 0L
+    private var cachedReducedMotion: Boolean = false
+
+    private fun isReducedMotionEnabled(nowMs: Long): Boolean {
+        if (nowMs - cachedReducedMotionCheckMs > 1_500L) {
+            cachedReducedMotionCheckMs = nowMs
+            cachedReducedMotion = runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            }.getOrDefault(false)
+        }
+        return cachedReducedMotion
+    }
+
+    // 预缓存 6 颗色球 LinearGradient，消除展开设置面板时每帧新建 6 个 Shader 对象
     private var cachedSwatchStartLeft = -1f
     private var cachedSwatchStep = -1f
     private var cachedSwatchRowCy = -1f
@@ -143,25 +197,43 @@ internal class NativeDesktopLyricView(
     private var cachedSwatchCoverHex = 0L
     private var cachedSwatchShaders: Array<LinearGradient?>? = null
 
-    private fun obtainKaraokeUnitShader(startColor: Int, endColor: Int, unplayedColor: Int): LinearGradient {
-        val existing = cachedKaraokeUnitShader
-        if (existing != null &&
-            cachedKaraokeStartColor == startColor &&
-            cachedKaraokeEndColor == endColor &&
-            cachedKaraokeUnplayedColor == unplayedColor
+    private fun scaleArgbAlpha(color: Int, factor: Float): Int {
+        val baseA = (color ushr 24) and 0xFF
+        val outA = (baseA * factor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        return (outA shl 24) or (color and 0x00FFFFFF)
+    }
+
+    private fun ensureInterludeDotShaders(primary: Int, secondary: Int, inactive: Int) {
+        if (cachedDotBodies != null &&
+            cachedDotPrimary == primary &&
+            cachedDotSecondary == secondary &&
+            cachedDotInactive == inactive
         ) {
-            return existing
+            return
         }
-        return LinearGradient(
-            0f, 0f, 1f, 0f,
-            intArrayOf(startColor, endColor, unplayedColor, unplayedColor),
-            floatArrayOf(0f, 0.34f, 0.66f, 1f),
-            Shader.TileMode.CLAMP
-        ).also {
-            cachedKaraokeStartColor = startColor
-            cachedKaraokeEndColor = endColor
-            cachedKaraokeUnplayedColor = unplayedColor
-            cachedKaraokeUnitShader = it
+        cachedDotPrimary = primary
+        cachedDotSecondary = secondary
+        cachedDotInactive = inactive
+        val stops = floatArrayOf(0.00f, 0.44f, 1.00f)
+        val buckets = 16
+        cachedDotBodies = Array(buckets + 1) { idx ->
+            val mix = (idx / buckets.toFloat()) * 0.78f
+            val crest = LyricMotionEngine.lerpArgb(primary, secondary, mix)
+            LinearGradient(0f, 0f, 1f, 0f, intArrayOf(primary, crest, inactive), stops, Shader.TileMode.CLAMP)
+        }
+        cachedDotHalos = Array(5) { idx ->
+            val mix = (idx / 4f) * 0.39f
+            val haloC = LyricMotionEngine.lerpArgb(primary, secondary, mix)
+            RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    LyricMotionEngine.withAlphaArgb(haloC, 0.50f),
+                    LyricMotionEngine.withAlphaArgb(primary, 0.20f),
+                    0
+                ),
+                floatArrayOf(0.00f, 0.48f, 1.00f),
+                Shader.TileMode.CLAMP
+            )
         }
     }
 
@@ -356,6 +428,13 @@ internal class NativeDesktopLyricView(
         showSettingsPanel = false
         hudRevealProgress = 0f
         settingsExpandProgress = 0f
+        prevTransitionPlan = null
+        activeTransitionPlan = null
+        activeTransitionKey = ""
+        smoothedLivePosMs = -1L
+        lastDrawNanos = 0L
+        interludeBreathAmp = 0f
+        colorAnimInitialized = false
         super.onDetachedFromWindow()
     }
 
@@ -370,7 +449,7 @@ internal class NativeDesktopLyricView(
         val w = MeasureSpec.getSize(widthMeasureSpec).takeIf { it > 0 } ?: defaultW
         val lyricZoneH = fixedThreeLineZoneHeightPx(st.desktopFontSize)
         val extraSettingsH = if (st.floatingCapsuleLocked) 0f else (settingsPanelFullHeightPx * settingsExpandProgress)
-        val totalH = (topHudHeightPx + lyricZoneH + extraSettingsH + 10f * d).roundToInt()
+        val totalH = (topHudHeightPx + lyricZoneH + extraSettingsH + 18f * d).roundToInt()
         setMeasuredDimension(w, totalH)
     }
 
@@ -379,11 +458,55 @@ internal class NativeDesktopLyricView(
         hitRegionCount = 0
         fontSliderTrackRect.setEmpty()
 
+        val nowMs = SystemClock.elapsedRealtime()
+        val nowNanos = System.nanoTime()
+        val dtSec = if (lastDrawNanos > 0L) {
+            ((nowNanos - lastDrawNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
+        } else 0.0083f
+        lastDrawNanos = nowNanos
+        val reducedMotion = isReducedMotionEnabled(nowMs)
+
         val st = SystemLyricBridge.state.value
         val scheme = st.desktopColorScheme
-        val startColor = st.effectivePlayedStartHex.toInt()
-        val endColor = st.effectivePlayedEndHex.toInt()
-        val unplayedColor = (scheme.unplayedHex.toInt() and 0x00FFFFFF) or (0xE8 shl 24)
+        val targetStartColor = st.effectivePlayedStartHex.toInt()
+        val targetEndColor = st.effectivePlayedEndHex.toInt()
+        if (!colorAnimInitialized || reducedMotion) {
+            colorAnimInitialized = true
+            colorAnimFromStart = targetStartColor
+            colorAnimFromEnd = targetEndColor
+            colorAnimTargetStart = targetStartColor
+            colorAnimTargetEnd = targetEndColor
+            colorAnimStartMs = 0L
+        } else if (colorAnimTargetStart != targetStartColor || colorAnimTargetEnd != targetEndColor) {
+            val prevT = if (colorAnimStartMs > 0L) {
+                LyricMotionEngine.cubicBezierSmoothScroll(
+                    (nowMs - colorAnimStartMs).toFloat() / LyricMotionEngine.COLOR_TRANSITION_DURATION_MS.toFloat()
+                )
+            } else 1f
+            colorAnimFromStart = LyricMotionEngine.lerpArgb(colorAnimFromStart, colorAnimTargetStart, prevT)
+            colorAnimFromEnd = LyricMotionEngine.lerpArgb(colorAnimFromEnd, colorAnimTargetEnd, prevT)
+            colorAnimTargetStart = targetStartColor
+            colorAnimTargetEnd = targetEndColor
+            colorAnimStartMs = nowMs
+        }
+        val colorRawT = if (colorAnimStartMs > 0L && !reducedMotion) {
+            ((nowMs - colorAnimStartMs).toFloat() / LyricMotionEngine.COLOR_TRANSITION_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        } else 1f
+        val isColorTransitioning = colorRawT < 0.999f
+        val colorEased = LyricMotionEngine.cubicBezierSmoothScroll(colorRawT)
+        val startColor = if (isColorTransitioning) {
+            LyricMotionEngine.lerpArgb(colorAnimFromStart, colorAnimTargetStart, colorEased)
+        } else targetStartColor
+        val endColor = if (isColorTransitioning) {
+            LyricMotionEngine.lerpArgb(colorAnimFromEnd, colorAnimTargetEnd, colorEased)
+        } else targetEndColor
+        if (!isColorTransitioning) {
+            colorAnimFromStart = targetStartColor
+            colorAnimFromEnd = targetEndColor
+            colorAnimStartMs = 0L
+        }
+        val unplayedAlphaInt = (LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA * 255f).roundToInt().coerceIn(0, 255)
+        val unplayedColor = (scheme.unplayedHex.toInt() and 0x00FFFFFF) or (unplayedAlphaInt shl 24)
         val strokeColor = scheme.strokeHex.toInt()
 
         val w = width.toFloat()
@@ -494,19 +617,37 @@ internal class NativeDesktopLyricView(
             )
         }
 
-        // 2. 实时插值播放进度（60/120fps 逐字流光 + 单字弹性上浮 + 前奏呼吸波点）
+        // 2. 零相位滞后高精度时间轴外推（直接对齐 SystemClock.elapsedRealtime()，仅抑制 <24ms 微小回退抖动，Seek/切歌即时对齐）
+        val isPlayingNow = SystemLyricBridge.isPlayingSnapshot
         val basePos = SystemLyricBridge.currentPositionMsSnapshot
-        val elapsed = if (SystemLyricBridge.isPlayingSnapshot && SystemLyricBridge.lastPositionSyncRealtimeMs > 0L) {
-            (android.os.SystemClock.elapsedRealtime() - SystemLyricBridge.lastPositionSyncRealtimeMs).coerceIn(0L, 260L)
+        val elapsed = if (isPlayingNow && SystemLyricBridge.lastPositionSyncRealtimeMs > 0L) {
+            (nowMs - SystemLyricBridge.lastPositionSyncRealtimeMs).coerceIn(0L, 1_000L)
         } else 0L
-        val livePosMs = basePos + (elapsed * SystemLyricBridge.playbackSpeedSnapshot).toLong()
+        val rawLivePosMs = basePos + (elapsed * SystemLyricBridge.playbackSpeedSnapshot).toLong()
+        val song = SystemLyricBridge.currentSongSnapshot
+        val songId = song?.id
+        val songChanged = songId != lastSongIdForMotion
+        if (songChanged || !isPlayingNow || smoothedLivePosMs < 0L) {
+            lastSongIdForMotion = songId
+            smoothedLivePosMs = rawLivePosMs
+        } else {
+            val delta = rawLivePosMs - smoothedLivePosMs
+            smoothedLivePosMs = if (delta in -24L..-1L) smoothedLivePosMs else rawLivePosMs
+        }
+        val livePosMs = smoothedLivePosMs.coerceAtLeast(0L)
 
         val lyricData = SystemLyricBridge.currentLyricSnapshot
         val lines = lyricData.lines
-        val safeIdx = SystemLyricBridge.currentLineIndexSnapshot.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        // 直接基于 livePosMs 自算当前句索引，彻底消除后台 ticker 120~200ms 切句滞后
+        val computedIdx = if (lines.isNotEmpty()) lyricData.getLineIndexAt(livePosMs) else -1
+        val hasStartedFirstLine = computedIdx >= 0
+        val safeIdx = if (hasStartedFirstLine) {
+            computedIdx.coerceIn(0, lines.lastIndex)
+        } else {
+            SystemLyricBridge.currentLineIndexSnapshot.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        }
         val currentLine = lines.getOrNull(safeIdx)
         val nextLine = lines.getOrNull(safeIdx + 1)
-        val song = SystemLyricBridge.currentSongSnapshot
         val fallbackTitle = if (currentLine == null) {
             if (song != null) "${song.title} - ${song.artist}" else "微风音乐 · 酷狗概念版"
         } else {
@@ -515,7 +656,9 @@ internal class NativeDesktopLyricView(
 
         val mainFontSizePx = st.desktopFontSize * sp
         val subFontSizePx = (st.desktopFontSize * 0.82f).coerceAtLeast(13f) * sp
-        val availableTextWidth = (w - sideMargin * 2f - 28f * d).coerceAtLeast(160f * d)
+        // 预留播放页同款 1.05x 激活行缩放边距，避免左右贴边裁切
+        val availableTextWidth = ((w - sideMargin * 2f - 28f * d) / LyricMotionEngine.ACTIVE_LINE_SCALE)
+            .coerceAtLeast(150f * d)
         val maxVisualUnits = (availableTextWidth / mainFontSizePx).coerceAtLeast(10f)
 
         val layoutPlan = obtainCachedLayoutPlan(
@@ -527,39 +670,212 @@ internal class NativeDesktopLyricView(
             singleRowSlotHeightPx = singleSlotH
         )
 
-        // 绘制三行恒定高度容器内的歌词行（短句两行插空垂直居中，长句自然三行）
-        for (row in layoutPlan.rows) {
-            val rowCenterY = lyricZoneTop + lyricZoneH * row.verticalCenterFraction
-            val fontPx = if (row.isSecondaryRow) subFontSizePx else mainFontSizePx
-            val baselineY = rowCenterY + fontPx * 0.34f
-            drawUnifiedAnimatedLyricRow(
-                canvas = canvas,
-                row = row,
-                posMs = if (row.isActiveKaraoke) livePosMs else -1L,
-                baselineY = baselineY,
-                fontSizePx = fontPx,
-                maxWidthPx = availableTextWidth,
-                startColor = startColor,
-                endColor = endColor,
-                unplayedColor = unplayedColor,
-                shadowColor = strokeColor
-            )
+        // 检测句间切换并启动 420ms 纯 onDraw 零布局过渡动画（与播放页 CubicBezier(0.22,0.90,0.28,1.0) 一致）
+        val primaryTextKey = currentLine?.text ?: fallbackTitle
+        val transitionKey = "${songId.orEmpty()}|$safeIdx|$primaryTextKey|${st.desktopShowTranslation}"
+        if (activeTransitionKey.isEmpty() || reducedMotion) {
+            activeTransitionKey = transitionKey
+            activeTransitionLineIdx = safeIdx
+            activeTransitionPlan = layoutPlan
+            prevTransitionPlan = null
+            lineTransitionStartMs = 0L
+        } else if (transitionKey != activeTransitionKey) {
+            val oldPlan = activeTransitionPlan
+            val oldIdx = activeTransitionLineIdx
+            prevTransitionPlan = oldPlan
+            prevTransitionLineIdx = oldIdx
+            activeTransitionKey = transitionKey
+            activeTransitionLineIdx = safeIdx
+            activeTransitionPlan = layoutPlan
+            lineTransitionStartMs = nowMs
+            val oldSecondary = oldPlan?.rows?.lastOrNull { it.isSecondaryRow }
+            val newPrimaryText = currentLine?.text?.trim().orEmpty()
+            lineTransitionIsPromote = !songChanged &&
+                oldPlan != null &&
+                !oldPlan.isThreeLineLayout &&
+                !layoutPlan.isThreeLineLayout &&
+                oldIdx + 1 == safeIdx &&
+                oldSecondary != null &&
+                !oldSecondary.isTranslation &&
+                newPrimaryText.isNotEmpty() &&
+                oldSecondary.text == newPrimaryText
+            lineTransitionDirection = when {
+                songChanged -> 1
+                safeIdx < oldIdx -> -1
+                else -> 1
+            }
+        } else {
+            activeTransitionPlan = layoutPlan
         }
 
-        // 前奏 / 长间奏三点流光呼吸波点指示（与 App 内歌词动效统一）
-        val interludeProgress = if (lyricData.hasInterludeCandidateAt(safeIdx)) {
-            lyricData.getInterludeProgressAt(livePosMs, safeIdx)
+        val lineTransRaw = if (lineTransitionStartMs > 0L && prevTransitionPlan != null && !reducedMotion) {
+            ((nowMs - lineTransitionStartMs).toFloat() / LyricMotionEngine.LINE_TRANSITION_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        } else 1f
+        val isLineTransitioning = lineTransRaw < 0.999f && prevTransitionPlan != null
+        val lineTransEased = LyricMotionEngine.cubicBezierSmoothScroll(lineTransRaw)
+        val transColorEased = if (lineTransitionStartMs > 0L && !reducedMotion) {
+            LyricMotionEngine.cubicBezierSmoothScroll(
+                ((nowMs - lineTransitionStartMs).toFloat() / LyricMotionEngine.TRANSLATION_COLOR_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+            )
+        } else 1f
+        if (!isLineTransitioning) {
+            prevTransitionPlan = null
+            lineTransitionStartMs = 0L
+        }
+
+        // 在歌词区做轻度垂直裁切余量（防止上滑淡出旧句撞入顶部控制栏，同时保留上下发光安全空间）
+        val drawClipTop = (lyricZoneTop - 16f * d).coerceAtLeast(0f)
+        val drawClipBottom = lyricZoneBottom + 16f * d
+        canvas.save()
+        canvas.clipRect(0f, drawClipTop, w, drawClipBottom)
+
+        val activeScaleBase = if (reducedMotion) 1f else LyricMotionEngine.ACTIVE_LINE_SCALE
+        val secondaryScaleBase = if (reducedMotion) 1f else LyricMotionEngine.SECONDARY_LINE_SCALE
+        val slideOffsetPx = lyricZoneH * 0.16f * lineTransitionDirection
+
+        // 绘制退场旧句
+        if (isLineTransitioning) {
+            val oldPlan = prevTransitionPlan!!
+            if (lineTransitionIsPromote) {
+                val oldPrimary = oldPlan.rows.firstOrNull { !it.isSecondaryRow }
+                if (oldPrimary != null) {
+                    val outAlpha = (1f - lineTransEased).coerceIn(0f, 1f)
+                    if (outAlpha > 0.01f) {
+                        val cy = lyricZoneTop + lyricZoneH * oldPrimary.verticalCenterFraction - lyricZoneH * 0.22f * lineTransEased
+                        val sc = activeScaleBase + (secondaryScaleBase - activeScaleBase) * lineTransEased
+                        drawUnifiedAnimatedLyricRow(
+                            canvas = canvas,
+                            row = oldPrimary,
+                            posMs = -1L,
+                            rowCenterY = cy,
+                            fontSizePx = mainFontSizePx,
+                            maxWidthPx = availableTextWidth,
+                            startColor = startColor,
+                            endColor = endColor,
+                            unplayedColor = unplayedColor,
+                            shadowColor = strokeColor,
+                            rowAlpha = outAlpha,
+                            rowScale = sc,
+                            reducedMotion = reducedMotion,
+                            translationColorMix = 1f
+                        )
+                    }
+                }
+            } else {
+                val outAlpha = (1f - lineTransEased).coerceIn(0f, 1f)
+                if (outAlpha > 0.01f) {
+                    for (oldRow in oldPlan.rows) {
+                        val cy = lyricZoneTop + lyricZoneH * oldRow.verticalCenterFraction - slideOffsetPx * lineTransEased
+                        val fontPx = if (oldRow.isSecondaryRow) subFontSizePx else mainFontSizePx
+                        val baseSc = if (oldRow.isSecondaryRow && !oldRow.isTranslation) secondaryScaleBase else activeScaleBase
+                        val sc = baseSc * (1f - 0.05f * lineTransEased)
+                        val rowBaseAlpha = if (oldRow.isSecondaryRow && !oldRow.isTranslation) LyricMotionEngine.SECONDARY_LINE_ALPHA else 1f
+                        drawUnifiedAnimatedLyricRow(
+                            canvas = canvas,
+                            row = oldRow,
+                            posMs = -1L,
+                            rowCenterY = cy,
+                            fontSizePx = fontPx,
+                            maxWidthPx = availableTextWidth,
+                            startColor = startColor,
+                            endColor = endColor,
+                            unplayedColor = unplayedColor,
+                            shadowColor = strokeColor,
+                            rowAlpha = outAlpha * rowBaseAlpha,
+                            rowScale = sc,
+                            reducedMotion = reducedMotion,
+                            translationColorMix = 1f
+                        )
+                    }
+                }
+            }
+        }
+
+        // 绘制当前三行恒定高度容器内的歌词行（短句两行插空垂直居中，长句自然三行）
+        for (row in layoutPlan.rows) {
+            val targetCy = lyricZoneTop + lyricZoneH * row.verticalCenterFraction
+            val fontPx = if (row.isSecondaryRow) subFontSizePx else mainFontSizePx
+            val cy: Float
+            val rowScale: Float
+            val rowAlpha: Float
+            if (isLineTransitioning && lineTransitionIsPromote) {
+                if (!row.isSecondaryRow) {
+                    // 原次行 (0.72f, 0.93x, 0.58a) 丝滑晋升为主行 (0.28f, 1.05x, 1.0a)
+                    val fromCy = lyricZoneTop + lyricZoneH * 0.72f
+                    cy = fromCy + (targetCy - fromCy) * lineTransEased
+                    rowScale = secondaryScaleBase + (activeScaleBase - secondaryScaleBase) * lineTransEased
+                    rowAlpha = LyricMotionEngine.SECONDARY_LINE_ALPHA +
+                        (1f - LyricMotionEngine.SECONDARY_LINE_ALPHA) * lineTransEased
+                } else {
+                    // 新次行从下方轻盈上移入场
+                    cy = targetCy + lyricZoneH * 0.16f * (1f - lineTransEased)
+                    rowScale = (secondaryScaleBase - 0.04f) + 0.04f * lineTransEased
+                    rowAlpha = LyricMotionEngine.SECONDARY_LINE_ALPHA * lineTransEased
+                }
+            } else if (isLineTransitioning) {
+                cy = targetCy + slideOffsetPx * (1f - lineTransEased)
+                val targetSc = if (row.isSecondaryRow && !row.isTranslation) secondaryScaleBase else if (row.isSecondaryRow) 1.0f else activeScaleBase
+                rowScale = targetSc * (0.95f + 0.05f * lineTransEased)
+                val targetA = if (row.isSecondaryRow && !row.isTranslation) LyricMotionEngine.SECONDARY_LINE_ALPHA else 1f
+                rowAlpha = targetA * lineTransEased
+            } else {
+                cy = targetCy
+                rowScale = when {
+                    !row.isSecondaryRow -> activeScaleBase
+                    row.isTranslation -> 1.0f
+                    else -> secondaryScaleBase
+                }
+                rowAlpha = if (row.isSecondaryRow && !row.isTranslation) LyricMotionEngine.SECONDARY_LINE_ALPHA else 1f
+            }
+
+            if (rowAlpha > 0.01f) {
+                drawUnifiedAnimatedLyricRow(
+                    canvas = canvas,
+                    row = row,
+                    posMs = if (row.isActiveKaraoke) livePosMs else -1L,
+                    rowCenterY = cy,
+                    fontSizePx = fontPx,
+                    maxWidthPx = availableTextWidth,
+                    startColor = startColor,
+                    endColor = endColor,
+                    unplayedColor = unplayedColor,
+                    shadowColor = strokeColor,
+                    rowAlpha = rowAlpha,
+                    rowScale = rowScale,
+                    reducedMotion = reducedMotion,
+                    translationColorMix = transColorEased
+                )
+            }
+        }
+        canvas.restore()
+
+        // 前奏 / 长间奏三点流光呼吸波点指示（与播放页 SeamlessInterludeDots 完全同源）
+        val interludeIdx = if (lines.isNotEmpty() && !hasStartedFirstLine) -1 else safeIdx
+        val interludeProgress = if (lyricData.hasInterludeCandidateAt(interludeIdx)) {
+            lyricData.getInterludeProgressAt(livePosMs, interludeIdx)
         } else {
             -1f
         }
         if (interludeProgress >= 0f) {
+            val targetAmp = if (isPlayingNow && !reducedMotion) 1f else 0f
+            val rate = if (targetAmp > interludeBreathAmp) 5.5f else 4.2f
+            val step = 1f - exp((-rate * dtSec).toDouble()).toFloat()
+            interludeBreathAmp = (interludeBreathAmp + (targetAmp - interludeBreathAmp) * step).coerceIn(0f, 1f)
+            if (interludeBreathAmp > 0.002f) {
+                interludeBreathPhaseRad += dtSec.toDouble() * 4.65 * interludeBreathAmp.toDouble()
+            }
             drawInterludeBreathingDots(
                 canvas = canvas,
                 centerX = w / 2f,
-                centerY = lyricZoneTop + 8f * d,
+                centerY = lyricZoneTop + 9f * d,
                 progress = interludeProgress,
-                accentColor = startColor
+                primaryColor = startColor,
+                secondaryColor = endColor,
+                inactiveColor = LyricMotionEngine.withAlphaArgb(scheme.unplayedHex.toInt(), 0.42f),
+                shadowColor = strokeColor
             )
+        } else {
+            interludeBreathAmp = 0f
         }
 
         // 3. 底部平滑向下延伸的设置面板（仅含「歌词颜色」与「歌词字号」两项）
@@ -585,18 +901,21 @@ internal class NativeDesktopLyricView(
             canvas.restore()
         }
 
-        // 仅在屏幕亮起、视图可见且当前处于真实逐字/行级扫光窗口或间奏呼吸期时对齐 VSYNC 刷新；
-        // 静态间隙（未开唱前 / 句间停顿无呼吸点 / 末句唱完）精确休眠或停帧，消除无意义 60fps 空绘
+        // 严格对齐 Choreographer VSync 满帧驱动（120Hz）：
+        // 活跃扫光窗、句间 420ms 过渡、切色 420ms 过渡与间奏呼吸阻尼期直接 postInvalidateOnAnimation()；
+        // 静态间隙精确 postDelayed 休眠，息屏/不可见立即 0 FPS。
         removeCallbacks(frameTickRunnable)
-        if (SystemLyricBridge.isPlayingSnapshot &&
-            isAttachedToWindow &&
+        val canAnimate = isAttachedToWindow &&
             isShown &&
             windowVisibility == VISIBLE &&
             SystemLyricBridge.isScreenInteractive(context)
-        ) {
-            if (interludeProgress >= 0f) {
+        if (canAnimate) {
+            val needsTransitionTick = isLineTransitioning || isColorTransitioning ||
+                (interludeProgress >= 0f && (isPlayingNow || interludeBreathAmp > 0.005f))
+            if (needsTransitionTick) {
                 postInvalidateOnAnimation()
-            } else {
+            } else if (isPlayingNow) {
+                val tailWindowMs = LyricMotionSpec.DESKTOP_OVERLAY.activeTailWindowMs
                 var needsActiveVsync = false
                 var earliestFutureStartMs = Long.MAX_VALUE
                 for (row in layoutPlan.rows) {
@@ -604,19 +923,26 @@ internal class NativeDesktopLyricView(
                     val rowStart: Long
                     val rowEnd: Long
                     if (row.words.isNotEmpty()) {
-                        rowStart = row.words.first().startTimeMs
-                        val lastW = row.words.last()
-                        rowEnd = lastW.startTimeMs + lastW.durationMs.coerceAtLeast(1L)
+                        var minS = Long.MAX_VALUE
+                        var maxE = Long.MIN_VALUE
+                        for (wItem in row.words) {
+                            val ws = wItem.startTimeMs
+                            val we = ws + wItem.durationMs.coerceAtLeast(1L)
+                            if (ws < minS) minS = ws
+                            if (we > maxE) maxE = we
+                        }
+                        rowStart = minS
+                        rowEnd = maxE
                     } else if (row.lineDurationMs > 0L) {
                         rowStart = row.lineStartTimeMs
                         rowEnd = row.lineStartTimeMs + row.lineDurationMs
                     } else {
                         continue
                     }
-                    if (livePosMs in (rowStart - 24L)..(rowEnd + 48L)) {
+                    if (livePosMs in (rowStart - 32L)..(rowEnd + tailWindowMs)) {
                         needsActiveVsync = true
                         break
-                    } else if (livePosMs < rowStart - 24L && rowStart < earliestFutureStartMs) {
+                    } else if (livePosMs < rowStart - 32L && rowStart < earliestFutureStartMs) {
                         earliestFutureStartMs = rowStart
                     }
                 }
@@ -624,18 +950,19 @@ internal class NativeDesktopLyricView(
                     postInvalidateOnAnimation()
                 } else {
                     val speed = SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
-                    if (earliestFutureStartMs in (livePosMs + 1L) until Long.MAX_VALUE) {
-                        val waitMs = (((earliestFutureStartMs - livePosMs - 16L) / speed).toLong()).coerceIn(16L, 1_500L)
+                    val nextLineStartMs = nextLine?.startTimeMs?.takeIf { it > livePosMs } ?: Long.MAX_VALUE
+                    val wakeTargetMs = minOf(earliestFutureStartMs, nextLineStartMs)
+                    if (wakeTargetMs in (livePosMs + 1L) until Long.MAX_VALUE) {
+                        val waitMs = (((wakeTargetMs - livePosMs - 20L) / speed).toLong()).coerceIn(16L, 1_000L)
                         postDelayed(frameTickRunnable, waitMs)
-                    } else if (lyricData.hasInterludeCandidateAt(safeIdx)) {
-                        // 等待进入句尾间奏呼吸点起点（避免 60fps 空转）
+                    } else if (lyricData.hasInterludeCandidateAt(interludeIdx)) {
                         val curLineEnd = currentLine?.let { l ->
                             if (l.words.isNotEmpty()) l.effectiveEndTimeMs
                             else if (lyricData.isKrc && l.durationMs > 0L) l.startTimeMs + l.durationMs
                             else -1L
                         } ?: -1L
                         if (curLineEnd > livePosMs) {
-                            val waitMs = (((curLineEnd - livePosMs) / speed).toLong()).coerceIn(24L, 1_500L)
+                            val waitMs = (((curLineEnd - livePosMs) / speed).toLong()).coerceIn(24L, 1_000L)
                             postDelayed(frameTickRunnable, waitMs)
                         }
                     }
@@ -690,145 +1017,337 @@ internal class NativeDesktopLyricView(
     }
 
     /**
-     * 绘制与 App 内动效统一的 KRC 逐字流光 + 唱诵单字正弦波弹性上浮行（预缓存行文本，消除 onDraw 每帧字符串拼接分配）
+     * 绘制与独立歌词页 100% 统一的 KRC 逐字流光 + 量化辉光 + 弹性波浪上抬行（行级独立缓存，零每帧重建与零离屏 FBO）
      */
     private fun drawUnifiedAnimatedLyricRow(
         canvas: Canvas,
         row: DesktopLyricRenderRow,
         posMs: Long,
-        baselineY: Float,
+        rowCenterY: Float,
         fontSizePx: Float,
         maxWidthPx: Float,
         startColor: Int,
         endColor: Int,
         unplayedColor: Int,
-        shadowColor: Int
+        shadowColor: Int,
+        rowAlpha: Float = 1f,
+        rowScale: Float = 1f,
+        reducedMotion: Boolean = false,
+        translationColorMix: Float = 1f
     ) {
+        val alphaClamped = rowAlpha.coerceIn(0f, 1f)
+        if (alphaClamped <= 0.005f) return
+
         mainTextPaint.textSize = fontSizePx
         mainTextPaint.shader = null
-        mainTextPaint.setShadowLayer(5.2f * d, 0f, 1.8f * d, shadowColor)
+        val fm = mainTextPaint.fontMetrics
+        val baselineY = rowCenterY - (fm.ascent + fm.descent) * 0.5f
 
-        // 若该行包含逐字时间戳且处于激活唱诵状态，逐词绘制流光渐变与弹性上浮跃动（词宽按字号缓存 + 单位 Shader 矩阵变换零分配）
-        if (row.isActiveKaraoke && row.words.isNotEmpty() && posMs >= 0L) {
-            var widths = row.cachedWordWidthsPx
-            if (widths == null || widths.size != row.words.size || abs(row.cachedMeasuredFontSizePx - fontSizePx) > 0.05f) {
-                val measured = FloatArray(row.words.size)
-                var sumW = 0f
-                for (i in row.words.indices) {
-                    val wPx = mainTextPaint.measureText(row.words[i].text)
-                    measured[i] = wPx
-                    sumW += wPx
-                }
-                row.cachedWordWidthsPx = measured
-                row.cachedTotalWordsWidthPx = sumW.coerceAtLeast(1f)
-                row.cachedMeasuredFontSizePx = fontSizePx
-                widths = measured
-            }
-            val totalW = row.cachedTotalWordsWidthPx.coerceAtLeast(1f)
-            if (totalW <= maxWidthPx * 1.04f) {
-                var cursorX = ((width - totalW) / 2f).coerceAtLeast(16f * d)
-                for (idx in row.words.indices) {
-                    val word = row.words[idx]
-                    val wordW = widths[idx]
-                    val wordProgress = when {
-                        word.durationMs > 0L -> ((posMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                        posMs >= word.startTimeMs -> 1f
-                        else -> 0f
+        val effStart = if (alphaClamped < 0.995f) scaleArgbAlpha(startColor, alphaClamped) else startColor
+        val effEnd = if (alphaClamped < 0.995f) scaleArgbAlpha(endColor, alphaClamped) else endColor
+        val effUnplayed = if (alphaClamped < 0.995f) scaleArgbAlpha(unplayedColor, alphaClamped) else unplayedColor
+        // 阴影 alpha 严格 < 255 (0xD8 = 85%)，确保 Android HWUI setShadowLayer 独立采用 shadowColor 透明度，
+        // 避免 Pass 0 低 paint.alpha 导致暗影消失，且未唱/发光/已唱完三态底影恒定零闪烁
+        val effShadow = scaleArgbAlpha((shadowColor and 0x00FFFFFF) or (0xD8 shl 24), alphaClamped)
+
+        val needsRowScale = abs(rowScale - 1f) > 0.001f
+        if (needsRowScale) {
+            canvas.save()
+            canvas.scale(rowScale, rowScale, width * 0.5f, rowCenterY)
+        }
+        try {
+            mainTextPaint.setShadowLayer(4.8f * d, 0f, 1.5f * d, effShadow)
+
+            val spec = LyricMotionSpec.DESKTOP_OVERLAY
+            val hwAccel = canvas.isHardwareAccelerated
+            // 若该行包含逐字时间戳且处于激活唱诵状态，使用共享 LyricMotionEngine 连续短语流光 + 量化辉光 + 克制重叠上抬
+            if (row.isActiveKaraoke && row.words.isNotEmpty() && posMs >= 0L) {
+                var widths = row.cachedWordWidthsPx
+                if (widths == null || widths.size != row.words.size || abs(row.cachedMeasuredFontSizePx - fontSizePx) > 0.05f) {
+                    val measured = FloatArray(row.words.size)
+                    var sumW = 0f
+                    for (i in row.words.indices) {
+                        val wPx = mainTextPaint.measureText(row.words[i].text)
+                        measured[i] = wPx
+                        sumW += wPx
                     }
-                    val isSinging = wordProgress in 0.01f..0.99f
-                    val wave = if (isSinging) sin(wordProgress * PI.toFloat()) else 0f
-                    val floatOffsetY = -2.4f * d * wave
+                    // 末词剥离尾随空格计算视觉居中总宽，避免英文短句整体轻微偏左
+                    val lastText = row.words.last().text
+                    val lastTrimmed = lastText.trimEnd()
+                    val trailingSpaceW = if (lastTrimmed.length < lastText.length) {
+                        val trimW = if (lastTrimmed.isEmpty()) 0f else mainTextPaint.measureText(lastTrimmed)
+                        (measured.last() - trimW).coerceAtLeast(0f)
+                    } else 0f
+                    row.cachedWordWidthsPx = measured
+                    row.cachedTotalWordsWidthPx = sumW.coerceAtLeast(1f)
+                    row.cachedVisualWordsWidthPx = (sumW - trailingSpaceW).coerceAtLeast(1f)
+                    row.cachedMeasuredFontSizePx = fontSizePx
+                    row.cachedGlyphFontSizePx = -1f
+                    widths = measured
+                }
+                val visualW = row.cachedVisualWordsWidthPx.coerceAtLeast(1f)
+                if (visualW <= maxWidthPx * 1.04f) {
+                    val baseX = ((width - visualW) / 2f).coerceAtLeast(16f * d)
+                    if (row.cachedGlyphWidthsPx == null ||
+                        row.cachedWordLeftsPx == null ||
+                        row.cachedGlyphWidthsPx!!.size != row.words.size ||
+                        abs(row.cachedGlyphFontSizePx - fontSizePx) > 0.05f ||
+                        abs(row.cachedLastBaseX - baseX) > 0.5f
+                    ) {
+                        val gWidths = FloatArray(row.words.size)
+                        val lefts = FloatArray(row.words.size)
+                        var cx = baseX
+                        for (i in row.words.indices) {
+                            lefts[i] = cx
+                            val t = row.words[i].text
+                            val trimmed = t.trimEnd()
+                            gWidths[i] = when {
+                                trimmed.length == t.length -> widths[i]
+                                trimmed.isEmpty() -> 0f
+                                else -> mainTextPaint.measureText(trimmed)
+                            }
+                            cx += widths[i]
+                        }
+                        row.cachedGlyphWidthsPx = gWidths
+                        row.cachedWordLeftsPx = lefts
+                        row.cachedGlyphFontSizePx = fontSizePx
+                        row.cachedLastBaseX = baseX
+                        row.cachedPhraseRuns = LyricMotionEngine.computePhraseRuns(
+                            words = row.words,
+                            wordLeftsPx = lefts,
+                            wordWidthsPx = widths,
+                            wordGlyphWidthsPx = gWidths,
+                            spec = spec
+                        )
+                    }
 
-                    when {
-                        wordProgress <= 0f -> {
-                            mainTextPaint.shader = null
-                            mainTextPaint.color = unplayedColor
-                            mainTextPaint.setShadowLayer(5.0f * d, 0f, 1.6f * d, shadowColor)
-                        }
-                        wordProgress >= 1f -> {
-                            mainTextPaint.shader = null
-                            mainTextPaint.color = startColor
-                            mainTextPaint.setShadowLayer(5.5f * d, 0f, 1.6f * d, shadowColor)
-                        }
-                        else -> {
-                            val safeWordW = wordW.coerceAtLeast(1f)
-                            val bandW = safeWordW
-                            val shaderOriginX = cursorX + safeWordW * wordProgress - bandW * 0.5f
-                            val unitShader = obtainKaraokeUnitShader(startColor, endColor, unplayedColor)
-                            karaokeMatrix.setScale(bandW, 1f)
-                            karaokeMatrix.postTranslate(shaderOriginX, 0f)
-                            unitShader.setLocalMatrix(karaokeMatrix)
-                            mainTextPaint.shader = unitShader
-                            if (word.durationMs >= 700L) {
-                                mainTextPaint.setShadowLayer(8f * d * wave + 4f * d, 0f, 1f * d, startColor)
+                    val lefts = row.cachedWordLeftsPx!!
+                    val gWidths = row.cachedGlyphWidthsPx!!
+                    val runs = row.cachedPhraseRuns
+                    val glowTint = LyricMotionEngine.lerpArgb(startColor, endColor, LyricMotionEngine.GLOW_TINT_MIX)
+                    val shortGlowR = spec.shortGlowRadiusDp * d
+                    val longGlowR = spec.longGlowRadiusDp * d
+                    desktopGlowTextPaint.textSize = fontSizePx
+                    desktopGlowTextPaint.typeface = mainTextPaint.typeface
+
+                    for (run in runs) {
+                        val sweep = LyricMotionEngine.evaluatePhraseSweep(
+                            run = run,
+                            words = row.words,
+                            wordLeftsPx = lefts,
+                            wordWidthsPx = widths,
+                            wordGlyphWidthsPx = gWidths,
+                            posMs = posMs,
+                            fontSizePx = fontSizePx,
+                            spec = spec
+                        )
+                        val sharedShader = if (sweep.phase == 0) {
+                            karaokeGradientPool.obtainConfiguredShader(
+                                startColor = effStart,
+                                endColor = effEnd,
+                                unplayedColor = effUnplayed,
+                                gradStartPx = sweep.gradStartPx,
+                                gradWidthPx = sweep.gradWidthPx,
+                                crestMix = sweep.crestMix,
+                                whiteBoost = sweep.whiteBoost
+                            )
+                        } else null
+
+                        for (idx in run.startWordIndex..run.endWordIndexInclusive) {
+                            val word = row.words[idx]
+                            if (word.text.isEmpty()) continue
+                            val wx = lefts[idx]
+                            val gw = gWidths[idx].takeIf { it > 0.5f } ?: widths[idx]
+                            val kinetic = LyricMotionEngine.evaluateWordKinetic(
+                                word = word,
+                                posMs = posMs,
+                                fontSizePx = fontSizePx,
+                                density = d,
+                                spec = spec,
+                                reducedMotion = reducedMotion
+                            )
+                            val needsTransform = abs(kinetic.liftOffsetYPx) > 0.05f || abs(kinetic.scale - 1f) > 0.0008f
+                            if (needsTransform) {
+                                canvas.save()
+                                val pivotX = wx + gw * 0.5f
+                                val pivotY = baselineY - fontSizePx * 0.34f
+                                canvas.translate(0f, kinetic.liftOffsetYPx)
+                                canvas.scale(kinetic.scale, kinetic.scale, pivotX, pivotY)
+                            }
+
+                            // Pass 0：常驻深色可读性暗影（与非发光词严格同半径同偏移，永不跳变）
+                            // Pass 1：量化 2 档半径纯净外发光（仅在逐字唱诵区间内平滑绽放与熄灭，唱完瞬间精确归 0；低底字 alpha 不染黄未唱字母）
+                            val effGlowAlpha = kinetic.glowAlpha * alphaClamped
+                            if (hwAccel && !reducedMotion && effGlowAlpha > 0.01f && !word.text.isBlank()) {
+                                desktopGlowTextPaint.shader = null
+                                desktopGlowTextPaint.color = scaleArgbAlpha(shadowColor, 0.04f * alphaClamped).let { c ->
+                                    if (((c ushr 24) and 0xFF) < 4) (0x04 shl 24) or (c and 0x00FFFFFF) else c
+                                }
+                                desktopGlowTextPaint.setShadowLayer(4.4f * d, 0f, 1.4f * d, effShadow)
+                                canvas.drawText(word.text, wx, baselineY, desktopGlowTextPaint)
+
+                                val glowR = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
+                                val gColor = LyricMotionEngine.withAlphaArgb(glowTint, effGlowAlpha)
+                                desktopGlowTextPaint.color = LyricMotionEngine.withAlphaArgb(
+                                    glowTint,
+                                    (effGlowAlpha * LyricMotionEngine.GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
+                                )
+                                desktopGlowTextPaint.setShadowLayer(glowR, 0f, 0f, gColor)
+                                canvas.drawText(word.text, wx, baselineY, desktopGlowTextPaint)
+                                mainTextPaint.clearShadowLayer()
                             } else {
-                                mainTextPaint.setShadowLayer(5.2f * d, 0f, 1.6f * d, shadowColor)
+                                mainTextPaint.setShadowLayer(4.4f * d, 0f, 1.4f * d, effShadow)
+                            }
+
+                            // Pass 2：行级共享外推 LinearGradient 锐利本体
+                            when (sweep.phase) {
+                                -1 -> {
+                                    mainTextPaint.shader = null
+                                    mainTextPaint.color = effUnplayed
+                                }
+                                1 -> {
+                                    mainTextPaint.shader = null
+                                    mainTextPaint.color = effStart
+                                }
+                                else -> {
+                                    mainTextPaint.shader = sharedShader
+                                    mainTextPaint.color = android.graphics.Color.WHITE
+                                }
+                            }
+                            canvas.drawText(word.text, wx, baselineY, mainTextPaint)
+
+                            if (needsTransform) {
+                                canvas.restore()
                             }
                         }
                     }
-                    canvas.drawText(word.text, cursorX, baselineY + floatOffsetY, mainTextPaint)
-                    cursorX += wordW
+                    mainTextPaint.shader = null
+                    return
                 }
-                mainTextPaint.shader = null
-                return
             }
-        }
 
-        // 整行平滑渐变扫光回退渲染（截断文本与行宽按字号/容器宽度缓存）
-        if (abs(row.cachedEllipsizedFontPx - fontSizePx) > 0.05f || abs(row.cachedEllipsizedMaxW - maxWidthPx) > 0.5f) {
-            val disp = ellipsizeToWidth(row.text, mainTextPaint, maxWidthPx)
-            row.cachedEllipsizedText = disp
-            row.cachedEllipsizedTextW = mainTextPaint.measureText(disp).coerceAtLeast(1f)
-            row.cachedEllipsizedFontPx = fontSizePx
-            row.cachedEllipsizedMaxW = maxWidthPx
-        }
-        val displayText = row.cachedEllipsizedText
-        val textW = row.cachedEllipsizedTextW.coerceAtLeast(1f)
-        val startX = ((width - textW) / 2f).coerceAtLeast(16f * d)
+            // 整行平滑外推渐变扫光 / 译文染色 / 下一句预读回退渲染
+            if (abs(row.cachedEllipsizedFontPx - fontSizePx) > 0.05f || abs(row.cachedEllipsizedMaxW - maxWidthPx) > 0.5f) {
+                val disp = ellipsizeToWidth(row.text, mainTextPaint, maxWidthPx)
+                row.cachedEllipsizedText = disp
+                row.cachedEllipsizedTextW = mainTextPaint.measureText(disp).coerceAtLeast(1f)
+                row.cachedEllipsizedFontPx = fontSizePx
+                row.cachedEllipsizedMaxW = maxWidthPx
+            }
+            val displayText = row.cachedEllipsizedText
+            val textW = row.cachedEllipsizedTextW.coerceAtLeast(1f)
+            val startX = ((width - textW) / 2f).coerceAtLeast(16f * d)
 
-        if (row.isActiveKaraoke && posMs >= 0L && row.lineDurationMs > 0L) {
-            val clampP = ((posMs - row.lineStartTimeMs).toFloat() / row.lineDurationMs.toFloat()).coerceIn(0f, 1f)
-            if (clampP <= 0.005f) {
-                mainTextPaint.color = unplayedColor
-            } else if (clampP >= 0.995f) {
-                mainTextPaint.color = startColor
+            if (row.isActiveKaraoke && posMs >= 0L && row.lineDurationMs > 0L) {
+                val clampP = ((posMs - row.lineStartTimeMs).toFloat() / row.lineDurationMs.toFloat()).coerceIn(0f, 1f)
+                if (clampP <= 0.001f) {
+                    mainTextPaint.color = effUnplayed
+                } else if (clampP >= 0.999f) {
+                    mainTextPaint.color = effStart
+                } else {
+                    val bandW = (fontSizePx * 1.15f).coerceIn(24f * d, textW.coerceAtLeast(24f * d))
+                    val shaderOriginX = (startX - bandW) + (textW + bandW) * clampP
+                    val crestEnv = sin(clampP * PI.toFloat()).coerceIn(0f, 1f)
+                    mainTextPaint.shader = karaokeGradientPool.obtainConfiguredShader(
+                        startColor = effStart,
+                        endColor = effEnd,
+                        unplayedColor = effUnplayed,
+                        gradStartPx = shaderOriginX,
+                        gradWidthPx = bandW,
+                        crestMix = spec.maxCrestSecondaryMix * crestEnv,
+                        whiteBoost = 0f
+                    )
+                    mainTextPaint.color = android.graphics.Color.WHITE
+                }
+            } else if (row.isTranslation) {
+                // 与播放页严格一致：激活行译文着主高亮色 @ 0.90f，260ms 平滑显色
+                val dimTrans = LyricMotionEngine.withAlphaArgb(unplayedColor, 0.72f)
+                val activeTrans = LyricMotionEngine.withAlphaArgb(startColor, LyricMotionEngine.TRANSLATION_LINE_ALPHA)
+                val blended = LyricMotionEngine.lerpArgb(dimTrans, activeTrans, translationColorMix)
+                mainTextPaint.color = scaleArgbAlpha(blended, alphaClamped)
             } else {
-                val bandW = (textW * 0.36f).coerceAtLeast(1f)
-                val shaderOriginX = startX + textW * clampP - bandW * 0.5f
-                val unitShader = obtainKaraokeUnitShader(startColor, endColor, unplayedColor)
-                karaokeMatrix.setScale(bandW, 1f)
-                karaokeMatrix.postTranslate(shaderOriginX, 0f)
-                unitShader.setLocalMatrix(karaokeMatrix)
-                mainTextPaint.shader = unitShader
+                mainTextPaint.color = if (row.isActiveKaraoke) {
+                    effStart
+                } else {
+                    // 下一句预读：行级 alpha 已乘以 SECONDARY_LINE_ALPHA (0.58f)，本体使用纯未唱 RGB 保留清透预读感
+                    scaleArgbAlpha((unplayedColor and 0x00FFFFFF) or (0xFF shl 24), alphaClamped)
+                }
             }
-        } else {
-            val secondaryAlpha = if (row.isSecondaryRow) 0xCC else 0xF2
-            mainTextPaint.color = if (row.isActiveKaraoke) {
-                startColor
-            } else {
-                (unplayedColor and 0x00FFFFFF) or (secondaryAlpha shl 24)
+
+            canvas.drawText(displayText, startX, baselineY, mainTextPaint)
+            mainTextPaint.shader = null
+        } finally {
+            if (needsRowScale) {
+                canvas.restore()
             }
         }
-
-        canvas.drawText(displayText, startX, baselineY, mainTextPaint)
-        mainTextPaint.shader = null
     }
 
+    /**
+     * 与播放页 `SeamlessInterludeDots` 逐像素同源的间奏三点呼吸流光指示器：
+     * - 共享 `evaluateInterludeDotState()` C1 连续模型 + 外推双色 `LinearGradient` + `RadialGradient` 柔光晕；
+     * - 4.65 rad/s 无界连续呼吸波 + 垂直轻盈悬浮位移 + 暂停指数阻尼。
+     */
     private fun drawInterludeBreathingDots(
         canvas: Canvas,
         centerX: Float,
         centerY: Float,
         progress: Float,
-        accentColor: Int
+        primaryColor: Int,
+        secondaryColor: Int,
+        inactiveColor: Int,
+        shadowColor: Int
     ) {
-        val spacing = 10f * d
+        ensureInterludeDotShaders(primaryColor, secondaryColor, inactiveColor)
+        val bodies = cachedDotBodies ?: return
+        val halos = cachedDotHalos ?: return
+        val baseD = 5.8f * d
+        val baseR = baseD * 0.5f
+        val spacing = 6.2f * d
+        val pitch = baseD + spacing
+        val startCx = centerX - pitch
+        val hwAccel = canvas.isHardwareAccelerated
+
         for (i in 0..2) {
-            val dotPhase = ((progress * 3f) - i * 0.35f).coerceIn(0f, 1f)
-            val pulse = sin(dotPhase * PI.toFloat()).coerceIn(0.25f, 1f)
-            val alpha = (pulse * 230).roundToInt().coerceIn(50, 240)
-            swatchPaint.color = (alpha shl 24) or (accentColor and 0x00FFFFFF)
-            val radius = (2.4f + 1.2f * pulse) * d
-            canvas.drawCircle(centerX + (i - 1) * spacing, centerY, radius, swatchPaint)
+            val st = evaluateInterludeDotState(
+                overallProgress = progress,
+                dotIndex = i,
+                breathPhaseRad = interludeBreathPhaseRad,
+                breathAmplitude = interludeBreathAmp
+            )
+            val cx = startCx + i * pitch
+            val cy = centerY + st.offsetYRadiusRatio * baseR
+            val r = baseR * st.scale
+            val diam = (r * 2f).coerceAtLeast(1f)
+
+            if (st.glowStrength > 0.02f) {
+                val haloIdx = ((st.crestSecondaryMix / 0.78f) * (halos.size - 1)).roundToInt().coerceIn(0, halos.lastIndex)
+                val haloR = r * (2.05f + 0.45f * st.glowStrength)
+                dotShaderMatrix.setScale(haloR, haloR)
+                dotShaderMatrix.postTranslate(cx, cy)
+                val haloShader = halos[haloIdx]
+                haloShader.setLocalMatrix(dotShaderMatrix)
+                dotHaloPaint.shader = haloShader
+                dotHaloPaint.alpha = (st.glowStrength * 225f).roundToInt().coerceIn(0, 255)
+                canvas.drawCircle(cx, cy, haloR, dotHaloPaint)
+            }
+
+            val bodyIdx = ((st.crestSecondaryMix / 0.78f) * (bodies.size - 1)).roundToInt().coerceIn(0, bodies.lastIndex)
+            val bodyShader = bodies[bodyIdx]
+            val xLeft = cx - r
+            val gStart = xLeft + st.gradStartRatio * diam
+            val gSpan = ((st.gradEndRatio - st.gradStartRatio) * diam).coerceAtLeast(1f)
+            dotShaderMatrix.setScale(gSpan, 1f)
+            dotShaderMatrix.postTranslate(gStart, 0f)
+            bodyShader.setLocalMatrix(dotShaderMatrix)
+            dotBodyPaint.shader = bodyShader
+            dotBodyPaint.alpha = 255
+            if (hwAccel) {
+                dotBodyPaint.setShadowLayer(2.2f * d, 0f, 0.9f * d, scaleArgbAlpha(shadowColor, 0.65f))
+            } else {
+                dotBodyPaint.clearShadowLayer()
+            }
+            canvas.drawCircle(cx, cy, r, dotBodyPaint)
         }
     }
 

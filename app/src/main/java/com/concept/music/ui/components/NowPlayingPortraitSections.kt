@@ -1112,42 +1112,7 @@ private fun IsolatedPreviewKaraokeFlowRow(
     maxWordWidthPx: Int = 0,
     onActiveWordIndexChanged: (Int) -> Unit
 ) {
-    val sampledPositionMsState = remember(line) { mutableLongStateOf(positionProvider()) }
-    LaunchedEffect(currentPositionMs, line) {
-        sampledPositionMsState.longValue = positionProvider()
-    }
-    LaunchedEffect(isPlaying, effectiveRenderActive, line, positionProvider) {
-        if (isPlaying && effectiveRenderActive) {
-            while (isActive) {
-                withFrameMillis {
-                    sampledPositionMsState.longValue = positionProvider()
-                }
-            }
-        } else {
-            sampledPositionMsState.longValue = positionProvider()
-        }
-    }
-    val activeSlot by remember(line) {
-        derivedStateOf { resolveActiveKaraokeWordSlot(line.words, sampledPositionMsState.longValue) }
-    }
-    if (isSuperLongLyric) {
-        val activeIdx = if (activeSlot >= 0) activeSlot else (-activeSlot - 2).coerceAtLeast(0)
-        SideEffect {
-            onActiveWordIndexChanged(activeIdx)
-        }
-    }
-
     val dimColor = remember { Color.White.copy(alpha = 0.44f) }
-    val headlineSmall = MaterialTheme.typography.headlineSmall
-    val baseStyle = remember(headlineSmall, mainFontSp, mainLineHeightSp) {
-        headlineSmall.copy(
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = mainFontSp,
-            lineHeight = mainLineHeightSp,
-            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
-        )
-    }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 48)
     val onWordTopY: ((Int, Float) -> Unit)? = remember(isSuperLongLyric, wordTopYMap) {
         if (isSuperLongLyric) {
             { idx, topY -> wordTopYMap[idx] = topY }
@@ -1155,36 +1120,21 @@ private fun IsolatedPreviewKaraokeFlowRow(
             null
         }
     }
-
-    FlowRow(
+    com.concept.music.ui.lyric.UnifiedKaraokeLineCanvas(
+        words = line.words,
+        initialPositionMs = currentPositionMs,
+        isPlaying = isPlaying,
+        isRenderActive = effectiveRenderActive,
+        lyricPositionProvider = positionProvider,
+        fontSizeSp = mainFontSp.value,
+        lineHeightSp = mainLineHeightSp.value,
         horizontalArrangement = Arrangement.Start,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        line.words.forEachIndexed { wordIndex, word ->
-            val posMod = if (onWordTopY != null) {
-                Modifier.onGloballyPositioned { coords ->
-                    onWordTopY(wordIndex, coords.positionInParent().y)
-                }
-            } else {
-                Modifier
-            }
-            DrawPhaseKaraokeWordCell(
-                text = word.text,
-                wordStartMs = word.startTimeMs,
-                wordDurationMs = word.durationMs,
-                wordState = resolveKaraokeWordState(wordIndex, activeSlot),
-                positionState = sampledPositionMsState,
-                textMeasurer = textMeasurer,
-                baseStyle = baseStyle,
-                activePrimaryColor = activePrimaryColor,
-                activeSecondaryColor = activeSecondaryColor,
-                dimColor = dimColor,
-                liftPx = 2.8f,
-                scaleBoost = 0.034f,
-                maxWidthPx = maxWordWidthPx,
-                modifier = posMod
-            )
-        }
-    }
+        activePrimaryColor = activePrimaryColor,
+        activeSecondaryColor = activeSecondaryColor,
+        dimColor = dimColor,
+        spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP,
+        isSuperLongLyric = isSuperLongLyric,
+        onWordTopY = onWordTopY,
+        onActiveWordIndexChanged = if (isSuperLongLyric) onActiveWordIndexChanged else null
+    )
 }

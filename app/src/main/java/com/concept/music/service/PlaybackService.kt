@@ -393,8 +393,50 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        /**
+         * Media3 1.4+ / AndroidX MediaConstants 兼容语义图标与槽位预留键：
+         * - `media3-session:1.3.1` `PlayerWrapper.createPlaybackStateCompat()` 仅透传 `SessionCommand.customExtras`
+         *   到平台 `PlaybackState.CustomAction.mExtras`（忽略 `CommandButton.extras`），故必须写入 `customExtras`。
+         * - 数值与 `androidx.media3.session.CommandButton.ICON_HEART_UNFILLED (0xe87d)` /
+         *   `ICON_HEART_FILLED (0xfe87d)` 严格一致。
+         */
+        internal const val EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT =
+            "androidx.media3.session.EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT"
+        internal const val MEDIA3_ICON_HEART_UNFILLED = 59517 // 0xe87d
+        internal const val MEDIA3_ICON_HEART_FILLED = 1042557 // 0xfe87d
+        internal const val SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_PREV =
+            "android.media.playback.ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_PREVIOUS"
+        internal const val SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_NEXT =
+            "android.media.playback.ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_NEXT"
+
+        internal fun buildFavoriteCommandExtras(isFavorite: Boolean): Bundle = Bundle().apply {
+            putInt(
+                EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT,
+                if (isFavorite) MEDIA3_ICON_HEART_FILLED else MEDIA3_ICON_HEART_UNFILLED
+            )
+        }
+
+        internal fun buildFavoriteSessionCommand(isFavorite: Boolean): SessionCommand =
+            SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, buildFavoriteCommandExtras(isFavorite))
+
+        internal fun buildDefaultSessionExtras(): Bundle = Bundle().apply {
+            putBoolean(SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_PREV, true)
+            putBoolean(SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_NEXT, true)
+        }
+
+        internal fun syncLegacySessionExtrasAndRatingType(session: MediaSession, extras: Bundle) {
+            runCatching {
+                val getCompat = MediaSession::class.java.getDeclaredMethod("getSessionCompat")
+                getCompat.isAccessible = true
+                val compat = getCompat.invoke(session) ?: return@runCatching
+                compat.javaClass.getMethod("setExtras", Bundle::class.java).invoke(compat, Bundle(extras))
+                compat.javaClass.getMethod("setRatingType", Int::class.javaPrimitiveType)
+                    .invoke(compat, android.media.Rating.RATING_HEART)
+            }
+        }
+
         val SESSION_COMMAND_TOGGLE_FAVORITE: SessionCommand
-            get() = SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, Bundle())
+            get() = buildFavoriteSessionCommand(false)
         val SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK: SessionCommand
             get() = SessionCommand(ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK, Bundle())
         val SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC: SessionCommand
@@ -405,7 +447,7 @@ class PlaybackService : MediaLibraryService() {
         /**
          * 构建统一适配全版本 Android (8~16) 媒体通知栏、锁屏卡片、控制中心媒体面板及各厂商“灵动岛”
          * （OPPO ColorOS 流体云、小米 HyperOS 超级岛、vivo OriginOS 原子岛、荣耀 MagicOS 灵动胶囊、三星 OneUI Now Bar 等）的自定义控制按钮布局：
-         * - 左下角（Slot 0）：收藏红心按钮（实时同步已收藏/未收藏图标状态）；
+         * - 左下角（Slot 0）：收藏红心按钮（实时同步已收藏/未收藏图标状态，并注入 Media3 兼容心形语义图标 extras）；
          * - 右下角（Slot 1）：桌面歌词与解锁合并按钮——未锁定态始终显示桌面歌词开关图标（开启/关闭），
          *   仅在桌面歌词已开启且处于锁定时切换为解锁按钮，杜绝未锁定却提前露出解锁图标的不合理交互；
          * - 车机独立包（IS_CAR_FLAVOR）已剥离跨应用悬浮窗桌面歌词，保持车机媒体通知纯净（收藏由标准 HeartRating 承载）。
@@ -421,9 +463,11 @@ class PlaybackService : MediaLibraryService() {
             if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)) {
                 return emptyList()
             }
+            val favoriteExtras = buildFavoriteCommandExtras(isFavorite)
             val favoriteBtn = CommandButton.Builder()
                 .setDisplayName(if (isFavorite) "取消收藏" else "收藏歌曲")
-                .setSessionCommand(SESSION_COMMAND_TOGGLE_FAVORITE)
+                .setSessionCommand(SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, favoriteExtras))
+                .setExtras(Bundle(favoriteExtras))
                 .setIconResId(if (isFavorite) R.drawable.ic_notif_favorite_on else R.drawable.ic_notif_favorite_off)
                 .setEnabled(true)
                 .build()
@@ -864,6 +908,13 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
+        }
+
+        /**
+         * 通知后台服务：锁屏/流体云实时歌词、魅族 Flyme 状态栏歌词或 SuperLyric 开关状态已变更，立即同步推送/清理。
+         */
+        fun notifyLiveLyricSettingChanged() {
+            notifyCarAvrcpLyricDataUpdated()
         }
 
         fun refreshWidgetLyricTickerIfActive() {
@@ -1319,6 +1370,7 @@ class PlaybackService : MediaLibraryService() {
         com.concept.music.data.vip.VipManager.initialize(applicationContext)
         val isStandaloneCar = com.concept.music.BuildConfig.IS_CAR_FLAVOR
         val appCtx = applicationContext
+        ExternalLyricEcosystemBridge.init(appCtx)
         ensureScreenStateReceiverRegistered()
         // 兜底幂等初始化：即使进程由无界面后台服务（开机续播/小组件切歌）冷启，也能确保音效参数与网络变化回调就绪
         serviceIoScope.launch {
@@ -1953,11 +2005,22 @@ class PlaybackService : MediaLibraryService() {
 
         val initialCustomButtons = buildNotificationCustomLayout()
         val coilBitmapLoader = CacheBitmapLoader(CoilMediaBitmapLoader(appCtx, serviceIoScope))
+        val defaultSessionExtras = buildDefaultSessionExtras()
         mediaSession = MediaLibrarySession.Builder(this, forwardingPlayer, sessionCallback)
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(coilBitmapLoader)
+            .setSessionExtras(defaultSessionExtras)
             .setCustomLayout(initialCustomButtons)
             .build()
+            .also { session ->
+                runCatching { addSession(session) }
+                // Media3 1.3.1 的 MediaSessionImpl.setSessionExtras() 尚未同步至平台 MediaSessionCompat.setExtras()
+                // （该桥接在 Media3 1.4+ 才补齐）；此处安全补发 sessionExtras 与初始 RATING_HEART，确保
+                // ALWAYS_RESERVE_SPACE_FOR_SKIP_TO_PREV/NEXT 与 ratingType=1 在首帧即送达 SystemUI。
+                syncLegacySessionExtrasAndRatingType(session, defaultSessionExtras)
+                // 初始化即下发一次有效 HeartRating，避免首曲过渡前平台 ratingType 暂留 RATING_NONE(0)
+                runCatching { forwardingPlayer.pushFavoriteMetadataUpdate() }
+            }
 
         // 后台 IO 非阻塞协调初始化音效、车载互联与桌面歌词，完成后回到主线程平滑衔接会话与通知栏状态
         serviceIoScope.launch {
@@ -2071,13 +2134,74 @@ class PlaybackService : MediaLibraryService() {
         } else {
             false
         }
-        return resolveLiveLyricMetadataMode(
+        val resolved = resolveLiveLyricMetadataMode(
             isStandaloneCarFlavor = isStandaloneCar,
             isPhoneCarFeatureSupported = isPhoneCarSupported,
             carState = car,
             hasNotificationMediaPermission = hasNotifPermission,
             isRoutedToCarBluetooth = routedToCarBt
         )
+        return if (resolved == LiveLyricMetadataMode.NOTIFICATION_CARD &&
+            !ExternalLyricEcosystemBridge.isNotificationLiveLyricEnabled
+        ) {
+            LiveLyricMetadataMode.NONE
+        } else {
+            resolved
+        }
+    }
+
+    private fun syncExternalLyricEcosystem(p: Player?) {
+        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
+        val appCtx = applicationContext
+        if (p == null) {
+            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
+            ExternalLyricEcosystemBridge.clearSuperLyric()
+            return
+        }
+        val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
+        val bridgeSong = SystemLyricBridge.currentSongSnapshot
+        val matchedSong = bridgeSong?.takeIf { activeMediaId.isBlank() || it.id == activeMediaId }
+        val lyricData = if (matchedSong != null) {
+            SystemLyricBridge.currentLyricSnapshot
+        } else {
+            com.concept.music.data.model.LyricData.Empty
+        }
+        val durationMs = p.duration.takeIf { it > 0L } ?: matchedSong?.durationMs ?: 0L
+        if (matchedSong != null && lyricData.lines.isNotEmpty()) {
+            ExternalLyricEcosystemBridge.publishSuperLyricTrack(appCtx, matchedSong, lyricData, durationMs)
+        } else if (activeMediaId.isBlank()) {
+            ExternalLyricEcosystemBridge.clearSuperLyric()
+        }
+        val isPlayingNow = p.isPlaying
+        if (!ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled ||
+            !isPlayingNow ||
+            !isScreenInteractive ||
+            matchedSong == null ||
+            lyricData.lines.isEmpty()
+        ) {
+            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
+            return
+        }
+        val adjustedPos = resolveNotificationAdjustedLyricPositionMs(p.currentPosition)
+        val snap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(
+            song = matchedSong,
+            lyricData = lyricData,
+            adjustedPositionMs = adjustedPos,
+            isPlaying = true,
+            fallbackTitle = matchedSong.title,
+            fallbackArtist = matchedSong.artist
+        )
+        val tickerLine = snap.notificationTitle.trim()
+        if (tickerLine.isNotEmpty() && tickerLine != matchedSong.title.trim()) {
+            ExternalLyricEcosystemBridge.publishFlymeTickerLyric(
+                context = appCtx,
+                lyricText = tickerLine,
+                songTitle = matchedSong.title,
+                isPlaying = true
+            )
+        } else {
+            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -2170,7 +2294,9 @@ class PlaybackService : MediaLibraryService() {
                     song = resolvedSong,
                     lyricData = lyricData,
                     adjustedPositionMs = adjustedPos,
-                    isPlaying = isPlayingNow && isScreenInteractive,
+                    // 播放中息屏仅停 ticker 省电，不再把歌词强改回歌名，避免亮屏首帧先显歌名再闪切歌词；
+                    // 暂停（isPlayingNow == false）时依然平滑回显原歌名与原歌手。
+                    isPlaying = isPlayingNow,
                     fallbackTitle = fallbackTitle,
                     fallbackArtist = fallbackArtist
                 )
@@ -2188,8 +2314,21 @@ class PlaybackService : MediaLibraryService() {
         override fun run() {
             val p = player ?: return
             val mode = resolveCurrentLiveLyricMode()
-            if (!shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)) return
-            val retryThrottleDelayMs = carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = false) ?: 0L
+            val flymeTickerNeeded = !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
+                ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled &&
+                p.isPlaying &&
+                isScreenInteractive
+            val liveTickerNeeded = shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)
+            if (!liveTickerNeeded && !flymeTickerNeeded) {
+                ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
+                return
+            }
+            val retryThrottleDelayMs = if (liveTickerNeeded) {
+                carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = false) ?: 0L
+            } else {
+                0L
+            }
+            syncExternalLyricEcosystem(p)
             val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
             val bridgeSong = SystemLyricBridge.currentSongSnapshot
             val lyricData = if (bridgeSong != null && (activeMediaId.isBlank() || bridgeSong.id == activeMediaId)) {
@@ -2197,7 +2336,8 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 com.concept.music.data.model.LyricData.Empty
             }
-            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, mode)
+            val posMode = if (mode == LiveLyricMetadataMode.NONE) LiveLyricMetadataMode.NOTIFICATION_CARD else mode
+            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, posMode)
             val boundaryDelayMs = CarAvrcpLyricFormatter.computeNextWakeupDelayMs(
                 lyricData = lyricData,
                 adjustedPositionMs = adjustedPos,
@@ -2231,7 +2371,13 @@ class PlaybackService : MediaLibraryService() {
         } else {
             carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = forceImmediatePush) ?: 0L
         }
-        if (p != null && shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)) {
+        syncExternalLyricEcosystem(p)
+        val flymeTickerNeeded = p != null &&
+            !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
+            ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled &&
+            p.isPlaying &&
+            isScreenInteractive
+        if (p != null && (shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive) || flymeTickerNeeded)) {
             val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
             val bridgeSong = SystemLyricBridge.currentSongSnapshot
             val lyricData = if (bridgeSong != null && (activeMediaId.isBlank() || bridgeSong.id == activeMediaId)) {
@@ -2239,7 +2385,8 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 com.concept.music.data.model.LyricData.Empty
             }
-            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, mode)
+            val posMode = if (mode == LiveLyricMetadataMode.NONE) LiveLyricMetadataMode.NOTIFICATION_CARD else mode
+            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, posMode)
             val boundaryDelayMs = CarAvrcpLyricFormatter.computeNextWakeupDelayMs(
                 lyricData = lyricData,
                 adjustedPositionMs = adjustedPos,
@@ -2262,55 +2409,86 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var screenStateReceiverRegistered = false
+    private var displayWakeListenerRegistered = false
+    private var lastDisplayWakeState: Int = android.view.Display.STATE_UNKNOWN
     private var screenWakeLyricConfirmRunnable: Runnable? = null
+    private var lastNotificationStructuralSig: String? = null
+    @Volatile
+    private var forceNextNotificationUpdate: Boolean = false
+
+    private fun handleScreenBecameInteractive() {
+        val wasInteractive = isScreenInteractive
+        isScreenInteractive = true
+        syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = true)
+        SystemLyricBridge.onScreenInteractiveStateChanged(true)
+        ServiceSleepTimerController.wakeUpForVisibleSync()
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            FocusPodManager.wakeUpForVisibleSync()
+        }
+        val playingNow = player?.isPlaying == true
+        if (playingNow && SystemLyricBridge.state.value.floatingCapsuleEnabled) {
+            startBackgroundDesktopLyricProgressTicker()
+        }
+        if (!wasInteractive) {
+            com.concept.music.widget.BreezeWidgetManager.onScreenInteractiveResumed(applicationContext)
+            refreshWidgetLyricTicker()
+        }
+        // 点亮锁屏瞬间仅在歌词内容实际变化时补推当前句（避免无条件 force=true 触发二次重绘与跑马灯复位）；
+        // 并在 350ms 后做轻量非强制校验，兜底锁屏媒体卡片晚于 Display.STATE_ON / ACTION_SCREEN_ON 挂载的场景。
+        refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
+        screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
+        if (playingNow) {
+            val confirmTask = Runnable {
+                screenWakeLyricConfirmRunnable = null
+                if (isScreenInteractive && player?.isPlaying == true) {
+                    refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
+                }
+            }
+            screenWakeLyricConfirmRunnable = confirmTask
+            mainHandler?.postDelayed(confirmTask, 350L)
+        } else {
+            screenWakeLyricConfirmRunnable = null
+        }
+    }
+
+    private val displayWakeListener = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager ?: return
+            val state = runCatching { dm.getDisplay(displayId)?.state }.getOrNull() ?: return
+            val prev = lastDisplayWakeState
+            lastDisplayWakeState = state
+            if (state == android.view.Display.STATE_ON && prev != android.view.Display.STATE_ON && !isScreenInteractive) {
+                handleScreenBecameInteractive()
+            }
+        }
+    }
+
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
+                    lastDisplayWakeState = android.view.Display.STATE_OFF
                     screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
                     screenWakeLyricConfirmRunnable = null
                     SystemLyricBridge.onScreenInteractiveStateChanged(false)
                     // 手机熄屏锁屏后立即停止后台桌面歌词与小组件精确换行调度，消除熄屏待机耗电
                     stopBackgroundDesktopLyricProgressTicker()
                     stopWidgetLyricTicker()
-                    // 若仅通知卡片歌词激活（非车载蓝牙激活），黑屏立即停止 ticker 零唤醒省电，并平滑回显原歌名与原歌手
+                    // 若仅通知卡片歌词激活（非车载蓝牙激活），黑屏立即停止 ticker 零唤醒省电；
+                    // 保留当前歌词行不强行写回歌名，避免再次亮屏时先显歌名再快速闪切。
                     if (resolveCurrentLiveLyricMode() != LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP) {
                         stopCarAvrcpLyricTicker()
-                        carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = true)
                     }
+                    ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
                     syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    isScreenInteractive = true
-                    syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = true)
-                    SystemLyricBridge.onScreenInteractiveStateChanged(true)
-                    ServiceSleepTimerController.wakeUpForVisibleSync()
-                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                        FocusPodManager.wakeUpForVisibleSync()
-                    }
-                    if (player?.isPlaying == true && SystemLyricBridge.state.value.floatingCapsuleEnabled) {
-                        startBackgroundDesktopLyricProgressTicker()
-                    }
-                    com.concept.music.widget.BreezeWidgetManager.onScreenInteractiveResumed(applicationContext)
-                    refreshWidgetLyricTicker()
-                    // 点亮锁屏瞬间立即恢复调度并强制补推当前歌词行，同时在 350ms 后二次校验，
-                    // 避免 ColorOS 16 等锁屏媒体卡片晚于 ACTION_SCREEN_ON 挂载而停留在熄屏静态歌名
-                    val playingNow = player?.isPlaying == true
-                    refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = playingNow)
-                    screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
-                    if (playingNow) {
-                        val confirmTask = Runnable {
-                            screenWakeLyricConfirmRunnable = null
-                            if (isScreenInteractive && player?.isPlaying == true) {
-                                refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
-                            }
-                        }
-                        screenWakeLyricConfirmRunnable = confirmTask
-                        mainHandler?.postDelayed(confirmTask, 350L)
-                    } else {
-                        screenWakeLyricConfirmRunnable = null
-                    }
+                    lastDisplayWakeState = android.view.Display.STATE_ON
+                    handleScreenBecameInteractive()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     isScreenInteractive = true
@@ -2344,6 +2522,17 @@ class PlaybackService : MediaLibraryService() {
             )
             screenStateReceiverRegistered = true
             SystemLyricBridge.setExternalScreenMonitorActive(applicationContext, true)
+        }
+        if (!displayWakeListenerRegistered) {
+            runCatching {
+                val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+                if (dm != null) {
+                    lastDisplayWakeState = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.state
+                        ?: android.view.Display.STATE_UNKNOWN
+                    dm.registerDisplayListener(displayWakeListener, mainHandler)
+                    displayWakeListenerRegistered = true
+                }
+            }
         }
     }
 
@@ -2494,8 +2683,13 @@ class PlaybackService : MediaLibraryService() {
         val lyricSt = SystemLyricBridge.state.value
         val notifPerm = AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
         val favSnap = PlaybackCoordinator.currentSongFavoriteSnapshot
-        val verifiedCount = session.connectedControllers.count { isVerifiedSystemOrSelfController(it) }
-        val sig = "$favSnap|${lyricSt.floatingCapsuleEnabled}|${lyricSt.floatingCapsuleLocked}|$notifPerm|$verifiedCount"
+        val verifiedIds = session.connectedControllers
+            .asSequence()
+            .filter { isVerifiedSystemOrSelfController(it) }
+            .map { "${it.packageName}:${it.uid}:${it.controllerVersion}" }
+            .sorted()
+            .joinToString(",")
+        val sig = "$favSnap|${lyricSt.floatingCapsuleEnabled}|${lyricSt.floatingCapsuleLocked}|$notifPerm|$verifiedIds"
         if (sig == lastAppliedCustomLayoutSig) {
             return
         }
@@ -2506,12 +2700,9 @@ class PlaybackService : MediaLibraryService() {
             lyricLocked = lyricSt.floatingCapsuleLocked
         )
         runCatching {
+            // Media3 setCustomLayout(buttons) 内部已向所有已连接控制器及 LegacyStub 广播，移除逐控制器重复下发避免双发 PlaybackStateCompat
             session.setCustomLayout(buttons)
-            for (controller in session.connectedControllers) {
-                if (isVerifiedSystemOrSelfController(controller)) {
-                    session.setCustomLayout(controller, buttons)
-                }
-            }
+            forceNextNotificationUpdate = true
             onUpdateNotification(session, player?.isPlaying == true)
         }
     }
@@ -2735,6 +2926,37 @@ class PlaybackService : MediaLibraryService() {
             p?.isPlaying == true ||
             (p?.playWhenReady == true &&
                 (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY))
+        // Android 13+ (API 33+) 流体云与锁屏媒体卡片直接消费 MediaSession.setMetadata。
+        // 纯歌词换行时若结构字段（曲目/播停/状态/收藏/桌面歌词/封面/权限）未变，跳过重复 notify(1001)，
+        // 避免 ColorOS 16 SystemUI 每句歌词触发 ~285ms 两次 add player 重绑定导致动画抽动与跑马灯复位。
+        val lyricSt = SystemLyricBridge.state.value
+        val curItem = p?.currentMediaItem
+        val structuralSig = buildString {
+            append(curItem?.mediaId.orEmpty()).append('|')
+            append(p?.isPlaying == true).append('|')
+            append(p?.playbackState ?: Player.STATE_IDLE).append('|')
+            append(keepForeground).append('|')
+            append(PlaybackCoordinator.currentSongFavoriteSnapshot).append('|')
+            append(lyricSt.floatingCapsuleEnabled).append('|')
+            append(lyricSt.floatingCapsuleLocked).append('|')
+            append(curItem?.mediaMetadata?.artworkUri?.toString().orEmpty())
+        }
+        val lastLyricTickMs = carForwardingPlayer?.lastLyricOnlyPushElapsedMs ?: 0L
+        val sinceLyricTickMs = if (lastLyricTickMs > 0L) (safeServiceElapsedRealtime() - lastLyricTickMs) else Long.MAX_VALUE
+        // 注意：Media3 在播放中 (isPlaying==true) 每次回调 onUpdateNotification 时 startInForegroundRequired 均为 true；
+        // 当服务已处于前台 (isForegroundNotificationActive==true) 且 structuralSig（含 keepForeground/播停/曲目/收藏/封面）未变，
+        // 仅因纯歌词 tick 触发时安全跳过重复 super.onUpdateNotification，彻底消除 ColorOS 16 每句 ~272ms 双次 OplusMediaDataLoaded！
+        val skipRedundantLyricNotify = Build.VERSION.SDK_INT >= 33 &&
+            isForegroundNotificationActive &&
+            keepForeground &&
+            !forceNextNotificationUpdate &&
+            structuralSig == lastNotificationStructuralSig &&
+            sinceLyricTickMs in 0L..900L
+        if (skipRedundantLyricNotify) {
+            return
+        }
+        forceNextNotificationUpdate = false
+        lastNotificationStructuralSig = structuralSig
         runCatching {
             super.onUpdateNotification(session, keepForeground)
             isForegroundNotificationActive = keepForeground
@@ -2778,6 +3000,8 @@ class PlaybackService : MediaLibraryService() {
         bgRecoveryAttemptCount = 0
         bgConsecutiveErrorSkips = 0
         stopCarAvrcpLyricTicker()
+        ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
+        ExternalLyricEcosystemBridge.clearSuperLyric()
         screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
         screenWakeLyricConfirmRunnable = null
         stopBackgroundDesktopLyricProgressTicker()
@@ -2787,11 +3011,20 @@ class PlaybackService : MediaLibraryService() {
             runCatching { AmbientSoundManager.onMusicPlayStateChanged(false) }
             ListenStatsCoordinator.onServiceDestroyed()
         }
+        if (displayWakeListenerRegistered) {
+            runCatching {
+                val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+                dm?.unregisterDisplayListener(displayWakeListener)
+            }
+            displayWakeListenerRegistered = false
+        }
         if (screenStateReceiverRegistered) {
             runCatching { unregisterReceiver(screenStateReceiver) }
             screenStateReceiverRegistered = false
             SystemLyricBridge.setExternalScreenMonitorActive(applicationContext, false)
         }
+        lastNotificationStructuralSig = null
+        forceNextNotificationUpdate = false
         lastAppliedCustomLayoutSig = null
         offloadEnterDebounceRunnable?.let { mainHandler?.removeCallbacks(it) }
         offloadEnterDebounceRunnable = null

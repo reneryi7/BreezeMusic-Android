@@ -65,14 +65,19 @@ import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.SongDownloadDialog
 import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import com.concept.music.ui.theme.ConceptBackdropState
 import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.FrostedGlassVariant
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.VipGold
+import com.concept.music.ui.theme.colorOsFrostedGlass
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptCyanAccentColor
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
@@ -289,6 +294,7 @@ internal fun CloudDiskTabContent(
         displayedItems.filter { it.kvId in selectedKvIds }
     }
 
+    val cloudTabBackdropState = rememberConceptBackdropState()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -300,7 +306,11 @@ internal fun CloudDiskTabContent(
             state = listState,
             modifier = Modifier
                 .widthIn(max = 880.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .conceptBackdropSource(
+                    state = cloudTabBackdropState,
+                    enabled = selectionMode
+                ),
             contentPadding = PaddingValues(
                 start = horizontalPad,
                 end = horizontalPad,
@@ -550,6 +560,7 @@ internal fun CloudDiskTabContent(
             deleting = deleting,
             downloadEnabled = downloadEnabled,
             cyanAccent = cyanAccent,
+            backdropState = cloudTabBackdropState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -1368,6 +1379,7 @@ internal fun CloudMultiSelectFloatingDock(
     deleting: Boolean,
     downloadEnabled: Boolean,
     cyanAccent: Color,
+    backdropState: ConceptBackdropState? = null,
     modifier: Modifier = Modifier,
     onPlaySelected: (List<Song>) -> Unit,
     onPlayNextSelected: (List<Song>) -> Unit,
@@ -1397,13 +1409,19 @@ internal fun CloudMultiSelectFloatingDock(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = conceptSheetContainerColor(),
+                color = Color.Transparent,
                 shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
                     }
+                    .colorOsFrostedGlass(
+                        backdropState = backdropState,
+                        shape = RoundedCornerShape(24.dp),
+                        isDark = isDark,
+                        variant = FrostedGlassVariant.FLOATING_CAPSULE
+                    )
             ) {
                 Row(
                     modifier = Modifier

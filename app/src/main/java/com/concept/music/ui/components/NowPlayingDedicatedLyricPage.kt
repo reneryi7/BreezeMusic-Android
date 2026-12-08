@@ -449,7 +449,7 @@ internal fun RedesignedDedicatedLyricPage(
                                     val s = lineScaleState.value
                                     scaleX = s
                                     scaleY = s
-                                    alpha = if (isCurrent) 1f else distanceAlphaState.value
+                                    alpha = distanceAlphaState.value
                                     if (!supportsHardwareBlur) {
                                         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                                     }
@@ -502,13 +502,18 @@ internal fun RedesignedDedicatedLyricPage(
                                         val phoneticText = line.phonetic
                                         if (showPhonetic && showPhoneticButton && !phoneticText.isNullOrBlank()) {
                                             val phoneticFontSize = (effectiveLyricPageFontSize * lyricTranslationScale * 0.86f).coerceAtLeast(11.5f)
+                                            val phoneticColor by androidx.compose.animation.animateColorAsState(
+                                                targetValue = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.72f),
+                                                animationSpec = androidx.compose.animation.core.tween(260),
+                                                label = "lyricPhoneticColor"
+                                            )
                                             Text(
                                                 text = phoneticText,
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = if (isCurrent) activePrimaryColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.72f),
+                                                    color = phoneticColor,
                                                     fontSize = phoneticFontSize.sp,
                                                     lineHeight = (phoneticFontSize * 1.38f).sp,
-                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontWeight = FontWeight.Medium,
                                                     textAlign = textAlign,
                                                     letterSpacing = 0.4.sp,
                                                     textMotion = androidx.compose.ui.text.style.TextMotion.Animated
@@ -532,14 +537,14 @@ internal fun RedesignedDedicatedLyricPage(
                                             )
                                         } else {
                                             val textColor = if (isCurrent) activePrimaryColor else Color.White
-                                            val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.SemiBold
+                                            val textWeight = if (isCurrent || isScrubTarget) FontWeight.ExtraBold else FontWeight.Bold
                                             val lineSize = effectiveLyricPageFontSize.sp
 
                                             // Android 11 及以下不支持硬件 RenderEffect，禁止退回 CPU BlurMaskFilter Shadow 软模糊（每行 15~40ms 卡顿），
-                                            // 改由零开销 GPU 景深透明度 + 弹性缩放表达聚焦层次。
+                                            // 改由零开销 GPU 景深透明度 + 弹性缩放表达聚焦层次；统一采用 headlineSmall 字体度量避免激活瞬间抖动重折行。
                                             Text(
                                                 text = line.text,
-                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                style = MaterialTheme.typography.headlineSmall.copy(
                                                     fontWeight = textWeight,
                                                     color = textColor,
                                                     fontSize = lineSize,
@@ -554,18 +559,23 @@ internal fun RedesignedDedicatedLyricPage(
                                         val trans = line.translation
                                         if (showTranslation && showTranslationButton && !trans.isNullOrBlank()) {
                                             val transFontSize = (effectiveLyricPageFontSize * lyricTranslationScale).coerceAtLeast(13f)
+                                            val transColor by androidx.compose.animation.animateColorAsState(
+                                                targetValue = when {
+                                                    isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
+                                                    isScrubTarget -> Color.White.copy(alpha = 0.85f)
+                                                    else -> Color.White.copy(alpha = 0.80f)
+                                                },
+                                                animationSpec = androidx.compose.animation.core.tween(260),
+                                                label = "lyricTransColor"
+                                            )
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(
                                                 text = trans,
                                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                                    color = when {
-                                                        isCurrent -> activePrimaryColor.copy(alpha = 0.90f)
-                                                        isScrubTarget -> Color.White.copy(alpha = 0.85f)
-                                                        else -> Color.White.copy(alpha = 0.82f)
-                                                    },
+                                                    color = transColor,
                                                     fontSize = transFontSize.sp,
                                                     lineHeight = (transFontSize * 1.42f).sp,
-                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontWeight = FontWeight.Medium,
                                                     textAlign = textAlign,
                                                     textMotion = androidx.compose.ui.text.style.TextMotion.Animated
                                                 ),
@@ -1052,7 +1062,6 @@ internal fun DrawPhaseKaraokeWordCell(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DedicatedActiveKaraokeWords(
     words: List<com.concept.music.data.model.LyricWord>,
@@ -1065,61 +1074,19 @@ private fun DedicatedActiveKaraokeWords(
     activePrimaryColor: Color,
     activeSecondaryColor: Color
 ) {
-    val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    val sampledPosMsState = remember(words) { mutableLongStateOf(lyricPositionProvider()) }
-    LaunchedEffect(initialPositionMs, words) {
-        sampledPosMsState.longValue = lyricPositionProvider()
-    }
-    LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, lyricPositionProvider, words) {
-        if (isPlaying && isScreenVisible && isRenderActive) {
-            while (isActive) {
-                withFrameMillis {
-                    sampledPosMsState.longValue = lyricPositionProvider()
-                }
-            }
-        } else {
-            sampledPosMsState.longValue = lyricPositionProvider()
-        }
-    }
-    val activeSlot by remember(words) {
-        derivedStateOf { resolveActiveKaraokeWordSlot(words, sampledPosMsState.longValue) }
-    }
     val dimColor = remember { Color.White.copy(alpha = 0.40f) }
-    val headlineSmall = MaterialTheme.typography.headlineSmall
-    val baseStyle = remember(headlineSmall, lyricFontSize) {
-        headlineSmall.copy(
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = lyricFontSize.sp,
-            lineHeight = (lyricFontSize + 9f).sp,
-            textMotion = androidx.compose.ui.text.style.TextMotion.Animated
-        )
-    }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
-
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val containerMaxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 0
-        FlowRow(
-            horizontalArrangement = flowArrangement,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            words.forEachIndexed { index, word ->
-                DrawPhaseKaraokeWordCell(
-                    text = word.text,
-                    wordStartMs = word.startTimeMs,
-                    wordDurationMs = word.durationMs,
-                    wordState = resolveKaraokeWordState(index, activeSlot),
-                    positionState = sampledPosMsState,
-                    textMeasurer = textMeasurer,
-                    baseStyle = baseStyle,
-                    activePrimaryColor = activePrimaryColor,
-                    activeSecondaryColor = activeSecondaryColor,
-                    dimColor = dimColor,
-                    liftPx = 3.4f,
-                    scaleBoost = 0.038f,
-                    maxWidthPx = containerMaxWidthPx
-                )
-            }
-        }
-    }
+    com.concept.music.ui.lyric.UnifiedKaraokeLineCanvas(
+        words = words,
+        initialPositionMs = initialPositionMs,
+        isPlaying = isPlaying,
+        isRenderActive = isRenderActive,
+        lyricPositionProvider = lyricPositionProvider,
+        fontSizeSp = lyricFontSize,
+        lineHeightSp = lyricFontSize + 9f,
+        horizontalArrangement = flowArrangement,
+        activePrimaryColor = activePrimaryColor,
+        activeSecondaryColor = activeSecondaryColor,
+        dimColor = dimColor,
+        spec = com.concept.music.ui.lyric.LyricMotionSpec.DEDICATED_PAGE
+    )
 }

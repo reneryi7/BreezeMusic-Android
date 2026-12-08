@@ -41,6 +41,15 @@
 # Keep Media3 FFmpeg audio extension renderer instantiated via reflection by DefaultRenderersFactory
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 
+# Keep Media3 1.3.1 legacy MediaSessionCompat bridge for session extras & initial RATING_HEART sync (native in Media3 1.4+)
+-keepclassmembers class androidx.media3.session.MediaSession {
+    android.support.v4.media.session.MediaSessionCompat getSessionCompat();
+}
+-keepclassmembers class android.support.v4.media.session.MediaSessionCompat {
+    public void setExtras(android.os.Bundle);
+    public void setRatingType(int);
+}
+
 # Keep Compose 1.6.x LocalLifecycleOwner accessor looked up via reflection by lifecycle-runtime-compose 2.8.x (b/336842920)
 -keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt {
     public static androidx.compose.runtime.ProvidableCompositionLocal getLocalLifecycleOwner();

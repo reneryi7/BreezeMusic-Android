@@ -45,6 +45,9 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.FrostedGlassVariant
+import com.concept.music.ui.theme.LocalConceptBackdropState
+import com.concept.music.ui.theme.colorOsFrostedGlass
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
@@ -79,32 +82,14 @@ fun MiniPlayerBar(
     if (currentSong == null) return
 
     val isDark = LocalIsDarkTheme.current
+    val backdropState = com.concept.music.ui.theme.LocalConceptBackdropState.current
     val capsuleShape = remember { RoundedCornerShape(29.dp) }
-    val mainCapsuleBrush = remember(isDark) {
-        if (isDark) {
-            Brush.horizontalGradient(
-                listOf(
-                    Color(0xF2162236),
-                    Color(0xF2131C2D),
-                    Color(0xF2172338)
-                )
-            )
-        } else {
-            Brush.horizontalGradient(
-                listOf(
-                    Color(0xFAFFFFFF),
-                    Color(0xF8F4F9FF),
-                    Color(0xFAFFFFFF)
-                )
-            )
-        }
-    }
     val vinylRimBrush = remember {
         Brush.radialGradient(listOf(Color(0xFF2B3242), Color(0xFF121620)))
     }
 
-    val primaryTextColor = MaterialTheme.colorScheme.onSurface
-    val subTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryTextColor = if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0F1D33)
+    val subTextColor = if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF0F1D33).copy(alpha = 0.70f)
     val goldColor = if (isDark) VipGold else Color(0xFFC47F00)
 
     val isLifecycleStarted = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
@@ -209,10 +194,7 @@ fun MiniPlayerBar(
         contentAlignment = Alignment.Center
     ) {
         val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
-        Surface(
-            shape = capsuleShape,
-            color = if (isDark) Color(0xFF141E30) else Color(0xFFF7FAFF),
-            shadowElevation = if (isLegacyGpu) 0.dp else if (isDark) 14.dp else 7.dp,
+        Box(
             modifier = Modifier
                 .then(
                     if (adaptiveInfo.miniPlayerMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
@@ -222,16 +204,20 @@ fun MiniPlayerBar(
                 .fillMaxWidth()
                 .height(58.dp)
                 .then(
-                    if (isLegacyGpu) {
-                        Modifier.border(
-                            width = 0.8.dp,
-                            color = if (isDark) Color.White.copy(alpha = 0.09f) else ConceptPrimary.copy(alpha = 0.14f),
-                            shape = capsuleShape
-                        )
-                    } else {
-                        Modifier
-                    }
+                    if (isLegacyGpu) Modifier
+                    else Modifier.conceptSoftPopupShadow(
+                        cornerRadius = 29.dp,
+                        isDark = isDark,
+                        ambientAlphaMultiplier = if (isDark) 0.96f else 0.72f
+                    )
                 )
+        ) {
+        Surface(
+            shape = capsuleShape,
+            color = Color.Transparent,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxSize()
                 .pointerInput(currentSong.id, swipeThreshold, maxDragPx) {
                     var rawDx = 0f
                     detectHorizontalDragGestures(
@@ -284,7 +270,12 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(mainCapsuleBrush)
+                    .colorOsFrostedGlass(
+                        backdropState = backdropState,
+                        shape = capsuleShape,
+                        isDark = isDark,
+                        variant = FrostedGlassVariant.FLOATING_CAPSULE
+                    )
                     .padding(start = 9.dp, end = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -452,7 +443,8 @@ fun MiniPlayerBar(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = if (isDark) Color.White.copy(alpha = 0.10f) else ConceptPrimary.copy(alpha = 0.11f),
+                            color = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.66f),
+                            border = if (isDark) null else androidx.compose.foundation.BorderStroke(0.6.dp, Color.White.copy(alpha = 0.85f)),
                             modifier = Modifier.size(36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -472,6 +464,7 @@ fun MiniPlayerBar(
                     }
                 }
             }
+        }
         }
     }
 }

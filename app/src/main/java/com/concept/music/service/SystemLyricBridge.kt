@@ -831,7 +831,7 @@ object SystemLyricBridge {
         val lines = currentLyricSnapshot.lines
         val prevText = lines.getOrNull(lineIndex - 1)?.text?.trim().orEmpty()
         val nextText = lines.getOrNull(lineIndex + 1)?.text?.trim().orEmpty()
-            .ifBlank { line.translation?.trim().orEmpty() }
+        val translationText = line.translation?.trim().orEmpty()
         ConceptMusicWidgetUpdater.updateLyricLine(
             context = context,
             songTitle = song.title,
@@ -839,7 +839,8 @@ object SystemLyricBridge {
             prevLyricLine = prevText,
             lyricLine = cleanText,
             nextLyricLine = nextText,
-            isPlaying = isPlaying
+            isPlaying = isPlaying,
+            lyricTranslation = translationText
         )
     }
 
@@ -906,7 +907,8 @@ object SystemLyricBridge {
 
                 val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
                 val effectiveFlags = if (st.floatingCapsuleLocked) {
                     baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -1036,7 +1038,8 @@ object SystemLyricBridge {
 
         val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
         // 锁定态直接挂载 FLAG_NOT_TOUCHABLE 全穿透，仅当窗口 Flags 实际发生变化时才执行跨进程 WindowManager IPC 更新
         val targetFlags = if (locked) {

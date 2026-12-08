@@ -89,6 +89,9 @@ import com.concept.music.ui.search.SearchScreen
 import com.concept.music.ui.settings.SettingsCategory
 import com.concept.music.ui.settings.SettingsScreen
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.LocalConceptBackdropState
+import com.concept.music.ui.theme.conceptBackdropSource
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
@@ -370,6 +373,7 @@ internal class MainOverlayStateHolder(
     val actionSheetSongState = mutableStateOf<Song?>(null)
     val actionSheetRemoveCallbackState = mutableStateOf<(() -> Unit)?>(null)
     val songToAddToPlaylistState = mutableStateOf<Song?>(null)
+    val addToPlaylistStyleFromPlayerState = mutableStateOf(false)
     val showCreatePlaylistFromGlobalState = mutableStateOf(false)
     val detailSheetSongState = mutableStateOf<Song?>(null)
     val songToDownloadState = mutableStateOf<Song?>(null)
@@ -454,6 +458,7 @@ internal class MainOverlayStateHolder(
         actionSheetSongState.value = null
         actionSheetRemoveCallbackState.value = null
         songToAddToPlaylistState.value = null
+        addToPlaylistStyleFromPlayerState.value = false
         showCreatePlaylistFromGlobalState.value = false
         detailSheetSongState.value = null
         songToDownloadState.value = null
@@ -1069,6 +1074,7 @@ internal fun MainAppScaffold(
         currentRoute == "daily_recommend" ||
         currentRoute == "new_song_express" ||
         currentRoute.startsWith("rank_detail") ||
+        currentRoute.startsWith("rank_plaza") ||
         currentRoute.startsWith("radio_station") ||
         currentRoute == "search" ||
         currentRoute == "audio_recognize" ||
@@ -1127,6 +1133,9 @@ internal fun MainAppScaffold(
             },
             onOpenRank = { rankId ->
                 safeNavigate("rank_detail/$rankId")
+            },
+            onOpenRankPlaza = {
+                safeNavigate("rank_plaza")
             },
             onOpenRadio = { channelId ->
                 val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
@@ -1200,7 +1209,6 @@ internal fun MainAppScaffold(
     // 确保 NavHost 内部 BackHandler 在 Composition 阶段严格早于 MainGlobalOverlaysHost 的常驻播放页/同路由 BackHandler 注册，
     // 并通过 LocalGlobalOverlayCoversNavContent 通知二级路由内部局部 BackHandler 在全局浮层覆盖时自动让位。
     val reducedMotion = LocalReducedMotionEnabled.current
-    val isLargeScreen = adaptiveInfo.isLargeScreenDevice
     val hasFullScreenImmersiveOverlay = (showNowPlaying && currentSong != null) ||
         showCommentsScreen ||
         activeResourceCommentTarget != null ||
@@ -1234,6 +1242,13 @@ internal fun MainAppScaffold(
         derivedStateOf { allowNavStageRecedeScale && (hasFullScreenImmersiveOverlay || navStageRecedeScaleState.value < 0.9995f) }
     }
 
+    val mainBackdropState = rememberConceptBackdropState()
+    val captureMainBackdrop = !hideObscuredNavStage &&
+        (showBottomNavBar || (showFloatingMiniBar && currentSong != null)) &&
+        !showNowPlaying &&
+        !showCommentsScreen &&
+        !showViperEffectOverlay
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1245,14 +1260,20 @@ internal fun MainAppScaffold(
                 .then(
                     if (hideObscuredNavStage) {
                         Modifier.drawWithContent { }
-                    } else if (isRecedingNow) {
-                        Modifier.graphicsLayer {
-                            val s = navStageRecedeScaleState.value
-                            scaleX = s
-                            scaleY = s
-                        }
                     } else {
                         Modifier
+                            .then(
+                                if (isRecedingNow) {
+                                    Modifier.graphicsLayer {
+                                        val s = navStageRecedeScaleState.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .conceptBackdropSource(mainBackdropState, enabled = captureMainBackdrop)
                     }
                 ),
             color = MaterialTheme.colorScheme.background
@@ -1412,7 +1433,40 @@ internal fun MainAppScaffold(
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
                         },
-                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
+                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
+                        onOpenRankPlaza = { safeNavigate("rank_plaza") }
+                    )
+                }
+
+                // 官方衍生实体榜单广场独立页（Wave 4：单曲/歌手/新碟/歌单优先，场景/IP/听书/曲谱后置）
+                spatialComposable("rank_plaza") { backStackEntry ->
+                    com.concept.music.ui.home.RankPlazaScreen(
+                        viewModel = homeViewModel,
+                        onBack = { safePopForEntry(backStackEntry.id) },
+                        onOpenRank = { rankId -> safeNavigate("rank_detail/$rankId") },
+                        onOpenArtist = { artistId ->
+                            safeNavigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}")
+                        },
+                        onOpenAlbum = { albumId ->
+                            safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
+                        },
+                        onOpenPlaylist = { playlistId ->
+                            safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId)}")
+                        },
+                        onSearchKeyword = { keyword ->
+                            val clean = keyword.trim()
+                            if (clean.isNotEmpty()) {
+                                searchViewModel.search(clean)
+                                safeNavigate("search")
+                            }
+                        },
+                        onPlaySong = { song, list ->
+                            musicPlayerViewModel.playSong(song, list)
+                        },
+                        currentSong = currentSong,
+                        onSongMoreClick = { song ->
+                            openSongActionSheet(song, null)
+                        }
                     )
                 }
 
@@ -1795,6 +1849,9 @@ internal fun MainAppScaffold(
                 ) + fadeOut(animationSpec = tween(durationMillis = 230, easing = ConceptMotion.EmphasizedDecelerate))
             }
         ) {
+            CompositionLocalProvider(
+                com.concept.music.ui.theme.LocalConceptBackdropState provides mainBackdropState
+            ) {
             BottomNavBar(
                 currentRoute = currentRoute,
                 onNavigate = { route ->
@@ -1814,6 +1871,7 @@ internal fun MainAppScaffold(
                     }
                 }
             )
+            }
         }
 
         // 精确校正避让距离至 -60.dp（严格贴合 58.8.dp 底栏 + 呼吸间隙），并改用临界阻尼零过冲曲线与亚像素收敛阈值
@@ -1877,12 +1935,16 @@ internal fun MainAppScaffold(
                         )
                     }
                 ) {
-                    IsolatedMiniPlayerBarHost(
-                        viewModel = musicPlayerViewModel,
-                        isVisibleOnScreen = isMiniBarVisibleOnScreen,
-                        onBarClick = { showNowPlaying = true },
-                        onQueueClick = { showGlobalQueueSheet = true }
-                    )
+                    CompositionLocalProvider(
+                        com.concept.music.ui.theme.LocalConceptBackdropState provides mainBackdropState
+                    ) {
+                        IsolatedMiniPlayerBarHost(
+                            viewModel = musicPlayerViewModel,
+                            isVisibleOnScreen = isMiniBarVisibleOnScreen,
+                            onBarClick = { showNowPlaying = true },
+                            onQueueClick = { showGlobalQueueSheet = true }
+                        )
+                    }
                 }
             }
         }

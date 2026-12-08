@@ -284,6 +284,7 @@ internal fun LocalMusicTabContent(
     val localL2SwipeController = rememberCategoryL2SwipeController()
     val localReducedMotion = LocalReducedMotionEnabled.current
 
+    val localBackdropState = rememberConceptBackdropState()
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -328,7 +329,12 @@ internal fun LocalMusicTabContent(
                     )
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .conceptBackdropSource(
+                    state = localBackdropState,
+                    enabled = selectionMode
+                ),
             label = "localDrillDownPageTransition"
         ) { activeDrillDown ->
             val pageBaseTracks = if (activeDrillDown == drillDown) {
@@ -918,13 +924,19 @@ internal fun LocalMusicTabContent(
             ) {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
-                    color = conceptSheetContainerColor(),
+                    color = Color.Transparent,
                     shadowElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
                             alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
                         }
+                        .colorOsFrostedGlass(
+                            backdropState = localBackdropState,
+                            shape = RoundedCornerShape(24.dp),
+                            isDark = dockDark,
+                            variant = FrostedGlassVariant.FLOATING_CAPSULE
+                        )
                 ) {
                 Row(
                     modifier = Modifier

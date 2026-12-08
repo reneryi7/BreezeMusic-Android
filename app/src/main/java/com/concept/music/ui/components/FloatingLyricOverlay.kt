@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -164,7 +167,9 @@ fun FloatingLyricOverlay(
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "desktopPlayedEndColor"
     )
-    val unplayedColor = Color(scheme.unplayedHex).copy(alpha = 0.92f)
+    val unplayedColor = Color(scheme.unplayedHex).copy(
+        alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
+    )
     val textShadow = remember(scheme) {
         Shadow(
             color = Color(scheme.strokeHex).copy(alpha = 0.92f),
@@ -379,45 +384,87 @@ fun FloatingLyricOverlay(
                         }
 
                         val containerHeightDp = maxHeight
-                        layoutPlan.rows.forEach { row ->
-                            val rowFontSizeSp = if (row.isSecondaryRow) {
-                                (state.desktopFontSize * 0.82f).coerceAtLeast(13f)
-                            } else {
-                                state.desktopFontSize
-                            }
-                            val rowHalfHeightDp = (rowFontSizeSp * 0.68f).dp
-                            val targetTopOffsetDp = (containerHeightDp * row.verticalCenterFraction - rowHalfHeightDp)
-                                .coerceAtLeast(0.dp)
+                        val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+                        val lineGroupKey = "${song?.id.orEmpty()}|$safeIdx|${currentLine?.text ?: fallbackTitle}|${state.desktopShowTranslation}"
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = lineGroupKey to layoutPlan,
+                            contentKey = { it.first },
+                            transitionSpec = {
+                                if (reducedMotion) {
+                                    fadeIn(tween(80)) togetherWith fadeOut(tween(80))
+                                } else {
+                                    val easing = ConceptMotion.LyricSmoothScrollEasing
+                                    (fadeIn(tween(420, easing = easing)) +
+                                        androidx.compose.animation.slideInVertically(tween(420, easing = easing)) { (it * 0.16f).toInt() } +
+                                        scaleIn(initialScale = 0.95f, animationSpec = tween(420, easing = easing)))
+                                        .togetherWith(
+                                            fadeOut(tween(340, easing = easing)) +
+                                                androidx.compose.animation.slideOutVertically(tween(360, easing = easing)) { -(it * 0.16f).toInt() } +
+                                                scaleOut(targetScale = 0.95f, animationSpec = tween(360, easing = easing))
+                                        )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "desktopLyricLineTransition"
+                        ) { (_, plan) ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                plan.rows.forEach { row ->
+                                    val rowFontSizeSp = if (row.isSecondaryRow) {
+                                        (state.desktopFontSize * 0.82f).coerceAtLeast(13f)
+                                    } else {
+                                        state.desktopFontSize
+                                    }
+                                    val rowHalfHeightDp = (rowFontSizeSp * 0.68f).dp
+                                    val targetTopOffsetDp = (containerHeightDp * row.verticalCenterFraction - rowHalfHeightDp)
+                                        .coerceAtLeast(0.dp)
+                                    val rowScale = when {
+                                        reducedMotion -> 1f
+                                        !row.isSecondaryRow -> com.concept.music.ui.lyric.LyricMotionEngine.ACTIVE_LINE_SCALE
+                                        row.isTranslation -> 1.0f
+                                        else -> com.concept.music.ui.lyric.LyricMotionEngine.SECONDARY_LINE_SCALE
+                                    }
+                                    val rowAlpha = if (row.isSecondaryRow && !row.isTranslation) {
+                                        com.concept.music.ui.lyric.LyricMotionEngine.SECONDARY_LINE_ALPHA
+                                    } else 1f
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .offset(y = targetTopOffsetDp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                DesktopUnifiedAnimatedLyricRow(
-                                    row = row,
-                                    isPlaying = isPlaying,
-                                    positionProvider = positionProvider,
-                                    fontSizeSp = rowFontSizeSp,
-                                    playedStartColor = playedStartColor,
-                                    playedEndColor = playedEndColor,
-                                    unplayedColor = unplayedColor,
-                                    textShadow = textShadow
-                                )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .offset(y = targetTopOffsetDp)
+                                            .graphicsLayer {
+                                                scaleX = rowScale
+                                                scaleY = rowScale
+                                                alpha = rowAlpha
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        DesktopUnifiedAnimatedLyricRow(
+                                            row = row,
+                                            isPlaying = isPlaying,
+                                            positionProvider = positionProvider,
+                                            fontSizeSp = rowFontSizeSp,
+                                            playedStartColor = playedStartColor,
+                                            playedEndColor = playedEndColor,
+                                            unplayedColor = unplayedColor,
+                                            textShadow = textShadow
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        // 前奏 / 间奏三点呼吸波点（与 App 内动效统一）
+                        // 前奏 / 间奏三点呼吸波点（直接复用播放页同款 SeamlessInterludeDots）
                         DesktopInterludeBreathingIndicator(
                             lyricData = lyricData,
                             currentLyricIndex = safeIdx,
                             isPlaying = isPlaying,
                             positionProvider = positionProvider,
                             accentColor = playedStartColor,
+                            secondaryAccentColor = playedEndColor,
+                            inactiveColor = Color(scheme.unplayedHex).copy(alpha = 0.42f),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 2.dp)
+                                .padding(top = 1.dp)
                         )
                     }
 
@@ -463,6 +510,7 @@ private fun DesktopUnifiedAnimatedLyricRow(
     textShadow: Shadow
 ) {
     val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val latestPositionProvider by rememberUpdatedState(positionProvider)
     val sampledPosMsState = remember(row, isPlaying) {
         mutableLongStateOf(if (row.isActiveKaraoke) latestPositionProvider() else -1L)
@@ -472,9 +520,11 @@ private fun DesktopUnifiedAnimatedLyricRow(
             val initPos = latestPositionProvider()
             sampledPosMsState.longValue = initPos
             if (isPlaying && isScreenVisible && row.words.isNotEmpty()) {
+                val spec = com.concept.music.ui.lyric.LyricMotionSpec.DESKTOP_OVERLAY
                 val firstStartMs = row.words.first().startTimeMs
                 val lastWord = row.words.last()
                 val lastEndMs = lastWord.startTimeMs + lastWord.durationMs.coerceAtLeast(1L)
+                val tailWindowMs = spec.activeTailWindowMs
                 while (isActive) {
                     val curPos = latestPositionProvider()
                     sampledPosMsState.longValue = curPos
@@ -485,8 +535,8 @@ private fun DesktopUnifiedAnimatedLyricRow(
                             val sleepMs = (((firstStartMs - curPos - 16L) / speed).toLong()).coerceIn(16L, 2_000L)
                             kotlinx.coroutines.delay(sleepMs)
                         }
-                        // 当前子行已唱完（如 3 行折行的上半子行或末句尾音后）：低频校验防回拖，零 120Hz 空转
-                        curPos > lastEndMs + 80L -> {
+                        // 当前子行已唱完且尾翼流光与上抬缓落均已结束：低频校验防回拖，零 120Hz 空转
+                        curPos > lastEndMs + tailWindowMs -> {
                             kotlinx.coroutines.delay(250L)
                         }
                         else -> {
@@ -504,46 +554,84 @@ private fun DesktopUnifiedAnimatedLyricRow(
 
     if (row.isActiveKaraoke && row.words.isNotEmpty()) {
         val density = LocalDensity.current
-        val bodyMedium = MaterialTheme.typography.bodyMedium
-        val measureStyle = remember(bodyMedium, fontSizeSp, textShadow) {
-            bodyMedium.copy(
-                fontSize = fontSizeSp.sp,
-                fontWeight = FontWeight.ExtraBold,
-                shadow = textShadow
+        val spec = com.concept.music.ui.lyric.LyricMotionSpec.DESKTOP_OVERLAY
+        val gradientPool = remember { com.concept.music.ui.lyric.KaraokeGradientPool() }
+        val textPaint = remember {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                isFakeBoldText = true
+                textAlign = android.graphics.Paint.Align.LEFT
+            }
+        }
+        val glowPaint = remember {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                isFakeBoldText = true
+                textAlign = android.graphics.Paint.Align.LEFT
+            }
+        }
+        val fontSizePx = with(density) { fontSizeSp * fontScale * density.density }
+        val densityVal = density.density
+        val measuredRow = remember(row.words, fontSizePx) {
+            textPaint.textSize = fontSizePx
+            val fm = textPaint.fontMetrics
+            val textH = (fm.descent - fm.ascent).coerceAtLeast(fontSizePx)
+            val widths = FloatArray(row.words.size)
+            val glyphWidths = FloatArray(row.words.size)
+            val offsets = FloatArray(row.words.size)
+            var cx = 0f
+            for (i in row.words.indices) {
+                offsets[i] = cx
+                val t = row.words[i].text
+                val fw = textPaint.measureText(t)
+                widths[i] = fw
+                val trimmed = t.trimEnd()
+                glyphWidths[i] = when {
+                    trimmed.length == t.length -> fw
+                    trimmed.isEmpty() -> 0f
+                    else -> textPaint.measureText(trimmed)
+                }
+                cx += fw
+            }
+            val runs = com.concept.music.ui.lyric.LyricMotionEngine.computePhraseRuns(
+                words = row.words,
+                wordLeftsPx = offsets,
+                wordWidthsPx = widths,
+                wordGlyphWidthsPx = glyphWidths,
+                spec = spec
+            )
+            arrayOf(widths, glyphWidths, offsets, cx, textH, fm.ascent, runs)
+        }
+        @Suppress("UNCHECKED_CAST")
+        val wordWidths = measuredRow[0] as FloatArray
+        @Suppress("UNCHECKED_CAST")
+        val glyphWidths = measuredRow[1] as FloatArray
+        @Suppress("UNCHECKED_CAST")
+        val wordOffsets = measuredRow[2] as FloatArray
+        val totalWidthPx = measuredRow[3] as Float
+        val textHeightPx = measuredRow[4] as Float
+        val fontAscent = measuredRow[5] as Float
+        @Suppress("UNCHECKED_CAST")
+        val phraseRuns = measuredRow[6] as List<com.concept.music.ui.lyric.LyricPhraseRun>
+
+        // 上下预留 >= 28dp 发光与弹性上抬安全边距（与 11dp 长音辉光严格匹配，绝不裁切）
+        val canvasHeightDp = remember(textHeightPx, fontSizeSp, density) {
+            with(density) { (textHeightPx + 28.dp.toPx()).toDp().coerceAtLeast((fontSizeSp * 1.68f).dp) }
+        }
+        val startColorInt = playedStartColor.toArgb()
+        val endColorInt = playedEndColor.toArgb()
+        val unplayedColorInt = unplayedColor.toArgb()
+        // 阴影 alpha 严格 < 255 (0xD8)，确保 HWUI setShadowLayer 独立采用 shadowColor 透明度，三态底影零闪烁
+        val shadowColorInt = (textShadow.color.toArgb() and 0x00FFFFFF) or (0xD8 shl 24)
+        val glowTintInt = remember(startColorInt, endColorInt) {
+            com.concept.music.ui.lyric.LyricMotionEngine.lerpArgb(
+                startColorInt,
+                endColorInt,
+                com.concept.music.ui.lyric.LyricMotionEngine.GLOW_TINT_MIX
             )
         }
-        val textMeasurer = rememberTextMeasurer(cacheSize = 48)
-        val measuredLayout = remember(row.words, measureStyle, textMeasurer) {
-            val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>(row.words.size)
-            val offsets = FloatArray(row.words.size)
-            var cursorX = 0f
-            var maxH = 0f
-            for (i in row.words.indices) {
-                val lr = textMeasurer.measure(
-                    text = row.words[i].text,
-                    style = measureStyle,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                offsets[i] = cursorX
-                cursorX += lr.size.width.toFloat()
-                if (lr.size.height > maxH) {
-                    maxH = lr.size.height.toFloat()
-                }
-                layouts.add(lr)
-            }
-            Triple(layouts, offsets, Offset(cursorX, maxH))
-        }
-        val wordLayouts = measuredLayout.first
-        val wordOffsets = measuredLayout.second
-        val totalWidthPx = measuredLayout.third.x
-        val maxWordHeightPx = measuredLayout.third.y
-        val canvasHeightDp = remember(maxWordHeightPx, fontSizeSp, density) {
-            with(density) { (maxWordHeightPx + 8.dp.toPx()).toDp().coerceAtLeast((fontSizeSp * 1.35f).dp) }
-        }
 
-        // 100% Draw-Phase 渲染：120Hz 播放期间 0 次 Recomposition、0 次 AnnotatedString/Brush/Shadow 堆分配；
-        // 超长句超出容器宽度时自动平滑平移跟随当前唱诵字块，彻底杜绝硬截断。
+        // 与系统桌面歌词及播放页完全同源的 Draw-Phase 共享短语外推 LinearGradient + 量化辉光 + 重叠上抬
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -559,14 +647,14 @@ private fun DesktopUnifiedAnimatedLyricRow(
             var activeCursorX = 0f
             for (i in words.indices) {
                 val word = words[i]
-                val wordW = wordLayouts[i].size.width.toFloat()
+                val ww = wordWidths[i]
                 val progress = when {
                     word.durationMs > 0L -> ((posMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
                     posMs >= word.startTimeMs -> 1f
                     else -> 0f
                 }
                 if (progress > 0f) {
-                    activeCursorX = wordOffsets[i] + wordW * progress
+                    activeCursorX = wordOffsets[i] + ww * progress
                 } else {
                     break
                 }
@@ -577,103 +665,127 @@ private fun DesktopUnifiedAnimatedLyricRow(
             } else {
                 -((activeCursorX - w * 0.5f).coerceIn(0f, (totalWidthPx - w).coerceAtLeast(0f)))
             }
-            val liftMaxPx = 2.5.dp.toPx()
+            val baselineY = (h - textHeightPx) * 0.5f - fontAscent
+            val shortGlowR = spec.shortGlowRadiusDp * densityVal
+            val longGlowR = spec.longGlowRadiusDp * densityVal
+            textPaint.textSize = fontSizePx
+            glowPaint.textSize = fontSizePx
+            drawContext.canvas.save()
+            if (totalWidthPx > w) {
+                val verticalBleedPx = 16.dp.toPx()
+                drawContext.canvas.clipRect(0f, -verticalBleedPx, w, h + verticalBleedPx)
+            }
+            run {
+                val nc = drawContext.canvas.nativeCanvas
+                val hwAccel = nc.isHardwareAccelerated
+                nc.save()
+                nc.translate(baseX, 0f)
+                for (run in phraseRuns) {
+                    val sweep = com.concept.music.ui.lyric.LyricMotionEngine.evaluatePhraseSweep(
+                        run = run,
+                        words = words,
+                        wordLeftsPx = wordOffsets,
+                        wordWidthsPx = wordWidths,
+                        wordGlyphWidthsPx = glyphWidths,
+                        posMs = posMs,
+                        fontSizePx = fontSizePx,
+                        spec = spec
+                    )
+                    val sharedShader = if (sweep.phase == 0) {
+                        gradientPool.obtainConfiguredShader(
+                            startColor = startColorInt,
+                            endColor = endColorInt,
+                            unplayedColor = unplayedColorInt,
+                            gradStartPx = sweep.gradStartPx,
+                            gradWidthPx = sweep.gradWidthPx,
+                            crestMix = sweep.crestMix,
+                            whiteBoost = sweep.whiteBoost
+                        )
+                    } else null
 
-            clipRect(left = 0f, top = 0f, right = w, bottom = h) {
-                for (i in words.indices) {
-                    val word = words[i]
-                    val lr = wordLayouts[i]
-                    val wordW = lr.size.width.toFloat()
-                    val wordH = lr.size.height.toFloat()
-                    val wx = baseX + wordOffsets[i]
-                    if (wx + wordW < -24f || wx > w + 24f) continue
-                    val wy = (h - wordH) * 0.5f
+                    for (i in run.startWordIndex..run.endWordIndexInclusive) {
+                        val word = words[i]
+                        if (word.text.isEmpty()) continue
+                        val wx = wordOffsets[i]
+                        val ww = wordWidths[i]
+                        if (baseX + wx + ww < -32f || baseX + wx > w + 32f) continue
+                        val gw = glyphWidths[i].takeIf { it > 0.5f } ?: ww
+                        val kinetic = com.concept.music.ui.lyric.LyricMotionEngine.evaluateWordKinetic(
+                            word = word,
+                            posMs = posMs,
+                            fontSizePx = fontSizePx,
+                            density = densityVal,
+                            spec = spec,
+                            reducedMotion = reducedMotion
+                        )
+                        val needsTransform = kotlin.math.abs(kinetic.liftOffsetYPx) > 0.05f || kotlin.math.abs(kinetic.scale - 1f) > 0.0008f
+                        if (needsTransform) {
+                            nc.save()
+                            nc.translate(0f, kinetic.liftOffsetYPx)
+                            nc.scale(kinetic.scale, kinetic.scale, wx + gw * 0.5f, baselineY - fontSizePx * 0.34f)
+                        }
+                        if (hwAccel && !reducedMotion && kinetic.glowAlpha > 0.01f && !word.text.isBlank()) {
+                            glowPaint.shader = null
+                            glowPaint.color = (0x08 shl 24) or (shadowColorInt and 0x00FFFFFF)
+                            glowPaint.setShadowLayer(4.4f * densityVal, 0f, 1.4f * densityVal, shadowColorInt)
+                            nc.drawText(word.text, wx, baselineY, glowPaint)
 
-                    val wordProgress = when {
-                        word.durationMs > 0L -> ((posMs - word.startTimeMs).toFloat() / word.durationMs.toFloat()).coerceIn(0f, 1f)
-                        posMs >= word.startTimeMs -> 1f
-                        else -> 0f
-                    }
-                    when {
-                        wordProgress <= 0f -> {
-                            drawText(
-                                textLayoutResult = lr,
-                                color = unplayedColor,
-                                topLeft = Offset(wx, wy)
+                            val glowR = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
+                            val gColor = com.concept.music.ui.lyric.LyricMotionEngine.withAlphaArgb(glowTintInt, kinetic.glowAlpha)
+                            glowPaint.color = com.concept.music.ui.lyric.LyricMotionEngine.withAlphaArgb(
+                                glowTintInt,
+                                (kinetic.glowAlpha * com.concept.music.ui.lyric.LyricMotionEngine.GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
                             )
+                            glowPaint.setShadowLayer(glowR, 0f, 0f, gColor)
+                            nc.drawText(word.text, wx, baselineY, glowPaint)
+                            textPaint.clearShadowLayer()
+                        } else {
+                            textPaint.setShadowLayer(4.4f * densityVal, 0f, 1.4f * densityVal, shadowColorInt)
                         }
-                        wordProgress >= 1f -> {
-                            drawText(
-                                textLayoutResult = lr,
-                                color = playedStartColor,
-                                topLeft = Offset(wx, wy)
-                            )
+                        when (sweep.phase) {
+                            -1 -> {
+                                textPaint.shader = null
+                                textPaint.color = unplayedColorInt
+                            }
+                            1 -> {
+                                textPaint.shader = null
+                                textPaint.color = startColorInt
+                            }
+                            else -> {
+                                textPaint.shader = sharedShader
+                                textPaint.color = android.graphics.Color.WHITE
+                            }
                         }
-                        else -> {
-                            val wave = sin(wordProgress * PI.toFloat())
-                            val isLongNote = word.durationMs >= 700L
-                            val liftY = -liftMaxPx * wave
-                            val scale = 1f + 0.036f * wave
-                            val sweepRight = wx + wordW * wordProgress
-                            val leadColor = if (isLongNote) {
-                                lerp(playedStartColor, Color.White, (0.28f * wave).coerceIn(0f, 0.35f))
-                            } else {
-                                playedStartColor
-                            }
-                            withTransform({
-                                translate(left = 0f, top = liftY)
-                                scale(
-                                    scaleX = scale,
-                                    scaleY = scale,
-                                    pivot = Offset(wx + wordW * 0.5f, wy + wordH * 0.5f)
-                                )
-                            }) {
-                                drawText(
-                                    textLayoutResult = lr,
-                                    color = unplayedColor,
-                                    topLeft = Offset(wx, wy)
-                                )
-                                if (sweepRight > wx + 0.5f) {
-                                    clipRect(
-                                        left = wx - 4f,
-                                        top = wy - 8f,
-                                        right = sweepRight,
-                                        bottom = wy + wordH + 8f
-                                    ) {
-                                        drawText(
-                                            textLayoutResult = lr,
-                                            color = leadColor,
-                                            topLeft = Offset(wx, wy)
-                                        )
-                                    }
-                                    val edgeW = (wordW * 0.20f).coerceIn(3f, 16f)
-                                    val edgeLeft = (sweepRight - edgeW).coerceAtLeast(wx)
-                                    if (sweepRight - edgeLeft > 1f) {
-                                        clipRect(
-                                            left = edgeLeft,
-                                            top = wy - 8f,
-                                            right = sweepRight,
-                                            bottom = wy + wordH + 8f
-                                        ) {
-                                            drawText(
-                                                textLayoutResult = lr,
-                                                color = playedEndColor,
-                                                topLeft = Offset(wx, wy)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        nc.drawText(word.text, wx, baselineY, textPaint)
+                        if (needsTransform) {
+                            nc.restore()
                         }
                     }
                 }
+                textPaint.shader = null
+                nc.restore()
             }
+            drawContext.canvas.restore()
         }
     } else {
+        val translationColor by animateColorAsState(
+            targetValue = if (row.isTranslation) {
+                playedStartColor.copy(alpha = com.concept.music.ui.lyric.LyricMotionEngine.TRANSLATION_LINE_ALPHA)
+            } else if (row.isActiveKaraoke) {
+                playedStartColor
+            } else {
+                unplayedColor.copy(alpha = 1f)
+            },
+            animationSpec = tween(
+                durationMillis = com.concept.music.ui.lyric.LyricMotionEngine.TRANSLATION_COLOR_DURATION_MS.toInt(),
+                easing = FastOutSlowInEasing
+            ),
+            label = "desktopRowStaticColor"
+        )
         Text(
             text = row.text,
             style = MaterialTheme.typography.bodyMedium.copy(
-                color = if (row.isActiveKaraoke) playedStartColor else unplayedColor.copy(alpha = if (row.isSecondaryRow) 0.82f else 0.94f),
+                color = translationColor,
                 fontWeight = if (row.isActiveKaraoke) FontWeight.ExtraBold else FontWeight.SemiBold,
                 fontSize = fontSizeSp.sp,
                 shadow = textShadow
@@ -693,6 +805,8 @@ private fun DesktopInterludeBreathingIndicator(
     isPlaying: Boolean,
     positionProvider: () -> Long,
     accentColor: Color,
+    secondaryAccentColor: Color = accentColor,
+    inactiveColor: Color = Color.White.copy(alpha = 0.42f),
     modifier: Modifier = Modifier
 ) {
     val isScreenVisible = rememberIsScreenActiveAndVisible()
@@ -712,9 +826,6 @@ private fun DesktopInterludeBreathingIndicator(
             }
         }
     }
-    var sampledPosMs by remember(lyricData, currentLyricIndex, isPlaying) {
-        mutableLongStateOf(positionProvider())
-    }
     var isVisibleInterlude by remember(lyricData, currentLyricIndex) {
         mutableStateOf(
             hasCandidate && lyricData.getInterludeProgressAt(positionProvider(), currentLyricIndex) >= 0f
@@ -722,60 +833,38 @@ private fun DesktopInterludeBreathingIndicator(
     }
     LaunchedEffect(lyricData, currentLyricIndex, hasCandidate, isPlaying, isScreenVisible) {
         val initPos = positionProvider()
-        sampledPosMs = initPos
         isVisibleInterlude = hasCandidate && lyricData.getInterludeProgressAt(initPos, currentLyricIndex) >= 0f
         if (isPlaying && isScreenVisible && hasCandidate) {
             while (isActive) {
                 val pos = positionProvider()
-                sampledPosMs = pos
                 val visible = lyricData.getInterludeProgressAt(pos, currentLyricIndex) >= 0f
                 if (visible != isVisibleInterlude) {
                     isVisibleInterlude = visible
                 }
-                if (visible) {
-                    withFrameMillis {
-                        val framePos = positionProvider()
-                        sampledPosMs = framePos
-                        val nowVisible = lyricData.getInterludeProgressAt(framePos, currentLyricIndex) >= 0f
-                        if (nowVisible != isVisibleInterlude) {
-                            isVisibleInterlude = nowVisible
-                        }
-                    }
+                val speed = com.concept.music.service.SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
+                val waitMs = if (visible) {
+                    120L
+                } else if (interludeStartMs > pos + 32L) {
+                    (((interludeStartMs - pos - 16L) / speed).toLong()).coerceIn(32L, 2_000L)
                 } else {
-                    // 尚未进入间奏：按距间奏起点的精确剩余时间休眠，彻底消除整句演唱期的 120Hz 空转
-                    val speed = com.concept.music.service.SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
-                    val waitMs = if (interludeStartMs > pos + 32L) {
-                        (((interludeStartMs - pos - 16L) / speed).toLong()).coerceIn(32L, 2_000L)
-                    } else {
-                        180L
-                    }
-                    kotlinx.coroutines.delay(waitMs)
+                    180L
                 }
+                kotlinx.coroutines.delay(waitMs)
             }
         }
     }
     if (isVisibleInterlude) {
-        // 100% Draw-Phase 渲染三点呼吸指示器，彻底消除每帧 Modifier.size() 触发布局重排与重组
-        androidx.compose.foundation.Canvas(
+        SeamlessInterludeDots(
+            progressProvider = { lyricData.getInterludeProgressAt(positionProvider(), currentLyricIndex).coerceIn(0f, 1f) },
+            isActiveLine = true,
+            isPlaying = isPlaying,
+            isRenderActive = isScreenVisible,
+            dotDiameterDp = 5.8.dp,
+            dotSpacingDp = 6.2.dp,
+            activePrimaryColor = accentColor,
+            activeSecondaryColor = secondaryAccentColor,
+            inactiveColor = inactiveColor,
             modifier = modifier
-                .width(34.dp)
-                .height(10.dp)
-        ) {
-            val progress = lyricData.getInterludeProgressAt(sampledPosMs, currentLyricIndex)
-            if (progress < 0f) return@Canvas
-            val cy = size.height * 0.5f
-            val pitch = 11.dp.toPx()
-            val startX = size.width * 0.5f - pitch
-            for (i in 0..2) {
-                val dotPhase = ((progress * 3f) - i * 0.35f).coerceIn(0f, 1f)
-                val pulse = sin(dotPhase * PI.toFloat()).coerceIn(0.25f, 1f)
-                val radiusPx = ((4.5f + 2.5f * pulse) * 0.5f).dp.toPx()
-                drawCircle(
-                    color = accentColor.copy(alpha = (0.35f + 0.60f * pulse).coerceIn(0f, 1f)),
-                    radius = radiusPx,
-                    center = androidx.compose.ui.geometry.Offset(startX + i * pitch, cy)
-                )
-            }
-        }
+        )
     }
 }

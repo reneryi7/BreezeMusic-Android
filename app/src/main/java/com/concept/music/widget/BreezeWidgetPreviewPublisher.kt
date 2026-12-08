@@ -56,6 +56,10 @@ internal object BreezeWidgetPreviewPublisher {
         val minCooldownMs = if (userInitiated) MIN_INTERVAL_USER_EDIT_MS else MIN_INTERVAL_PASSIVE_MS
         val styleSignature = buildPreviewSignature(config, isAppDark, isSystemDark)
 
+        // 修复存量 Bug：无活跃曲目且无真实封面时，跳过 setWidgetPreview 推送，避免用简陋双音符占位图覆盖精制静态预览
+        if (!snapshot.hasActiveSong && artwork.primaryCover == null) {
+            return 0
+        }
         val previewSnap = if (snapshot.hasActiveSong) {
             snapshot
         } else {
@@ -70,6 +74,7 @@ internal object BreezeWidgetPreviewPublisher {
                 prevLyric = "海面微光轻轻拍打夜色海岸",
                 currentLyric = "在微风里听见无损原声的层次",
                 nextLyric = "每一帧流光都与旋律同频呼吸",
+                lyricTranslation = "Hear the lossless breeze along the shore",
                 positionMs = 94_000L,
                 durationMs = 246_000L
             )

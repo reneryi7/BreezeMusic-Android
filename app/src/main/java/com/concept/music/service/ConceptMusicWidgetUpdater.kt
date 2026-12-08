@@ -106,7 +106,8 @@ object ConceptMusicWidgetUpdater {
         prevLyricLine: String,
         lyricLine: String,
         nextLyricLine: String,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        lyricTranslation: String = ""
     ) {
         BreezeWidgetManager.updateLyricLine(
             context = context,
@@ -115,7 +116,8 @@ object ConceptMusicWidgetUpdater {
             prevLyric = prevLyricLine,
             currentLyric = lyricLine,
             nextLyric = nextLyricLine,
-            isPlaying = isPlaying
+            isPlaying = isPlaying,
+            lyricTranslation = lyricTranslation
         )
     }
 

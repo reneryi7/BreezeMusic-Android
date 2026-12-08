@@ -242,7 +242,7 @@ internal fun SettingsWidgetStudioSection(
         loadedArtwork = BreezeWidgetArtPipeline.loadArtwork(
             context = context,
             snapshot = previewSnapshot,
-            needStackedNextCovers = config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+            needStackedNextCovers = config.style == BreezeWidgetStyle.WATERCOLOR_GALLERY
         )
     }
 
@@ -283,7 +283,11 @@ internal fun SettingsWidgetStudioSection(
             strategy = initialStrategy
         )
         lastPinAttemptResult = result
-        activeWidgetCount = BreezeWidgetManager.countActiveWidgets(context)
+        studioScope.launch {
+            activeWidgetCount = withContext(Dispatchers.IO) {
+                BreezeWidgetManager.countActiveWidgets(context)
+            }
+        }
         when (result.status) {
             WidgetPinAttemptStatus.BLOCKED_BY_PERMISSION,
             WidgetPinAttemptStatus.OEM_MANUAL_RECOMMENDED,
@@ -308,7 +312,9 @@ internal fun SettingsWidgetStudioSection(
                         if (pendingPinBaselineIds == null) return@launch
                     }
 
-                    val idsAfterFirst = BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                    val idsAfterFirst = withContext(Dispatchers.IO) {
+                        BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                    }
                     activeWidgetCount = idsAfterFirst.size
                     if (idsAfterFirst.any { it !in baselineIds }) {
                         sessionConfirmedBlockedByRom = false
@@ -335,7 +341,9 @@ internal fun SettingsWidgetStudioSection(
                         }
                         delay(remainWaitMs)
                         if (pendingPinBaselineIds == null) return@launch
-                        val idsAfterWait = BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                        val idsAfterWait = withContext(Dispatchers.IO) {
+                            BreezeWidgetManager.snapshotActiveWidgetIds(context)
+                        }
                         activeWidgetCount = idsAfterWait.size
                         if (idsAfterWait.any { it !in baselineIds }) {
                             sessionConfirmedBlockedByRom = false
@@ -449,19 +457,90 @@ internal fun SettingsWidgetStudioSection(
             else config.copy(backgroundAlpha = draftBgAlpha)
         }
 
-        // 实时高保真模拟桌面预览舞台
+        // 实时高保真模拟桌面预览舞台 + 播放/暂停/纯音乐/空态即时切换
+        var previewModeTag by remember { mutableStateOf("playing") } // playing | paused | instrumental | idle
+        val effectivePreviewSnap = remember(previewSnapshot, previewModeTag) {
+            when (previewModeTag) {
+                "paused" -> previewSnapshot.copy(isPlaying = false)
+                "instrumental" -> previewSnapshot.copy(
+                    isPlaying = true,
+                    prevLyric = "",
+                    currentLyric = "",
+                    nextLyric = "",
+                    lyricTranslation = ""
+                )
+                "idle" -> BreezeWidgetPlaybackSnapshot(isPlaying = false)
+                else -> previewSnapshot.copy(
+                    isPlaying = true,
+                    lyricTranslation = previewSnapshot.lyricTranslation.ifBlank {
+                        if (previewSnapshot.songId == "demo_breeze") "Hear the lossless breeze along the shore" else ""
+                    }
+                )
+            }
+        }
         WidgetLivePreviewStage(
             sizeClass = selectedSize,
             config = previewConfig,
-            snapshot = previewSnapshot,
+            snapshot = effectivePreviewSnap,
             palette = palette,
-            artwork = loadedArtwork,
+            artwork = if (previewModeTag == "idle") WidgetLoadedArtwork(null, null, null, null) else loadedArtwork,
             darkWallpaper = darkWallpaperPreview
         )
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "playing" to "播放态",
+                "paused" to "暂停态",
+                "instrumental" to "纯音乐",
+                "idle" to "空态快捷"
+            ).forEach { (key, label) ->
+                ConceptBorderlessChoicePill(
+                    selected = previewModeTag == key,
+                    label = label,
+                    accentColor = ConceptCyanAccent,
+                    onClick = { previewModeTag = key }
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 视觉风格三选一
+        // 一键精选预设（5 套调优组合）
+        Text(
+            text = "一键精选预设",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            com.concept.music.widget.BREEZE_WIDGET_PRESETS.forEach { preset ->
+                val matched = config.style == preset.config.style &&
+                    config.themeMode == preset.config.themeMode &&
+                    config.dynamicCoverColor == preset.config.dynamicCoverColor &&
+                    kotlin.math.abs(config.sanitizedBackgroundAlpha - preset.config.sanitizedBackgroundAlpha) < 0.05f
+                ConceptBorderlessChoicePill(
+                    selected = matched,
+                    label = preset.label,
+                    accentColor = ConceptPrimary,
+                    onClick = {
+                        draftBgAlpha = preset.config.sanitizedBackgroundAlpha
+                        applyConfig { preset.config }
+                    }
+                )
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 12.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        )
+
+        // 视觉风格双选（A 液态杂志 · 默认 / C 轻盈水彩画廊）
         Text(
             text = "视觉风格",
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)

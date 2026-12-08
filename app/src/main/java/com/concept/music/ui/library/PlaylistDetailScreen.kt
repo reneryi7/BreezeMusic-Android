@@ -65,11 +65,15 @@ import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
+import com.concept.music.ui.theme.FrostedGlassVariant
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.colorOsFrostedGlass
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.LibraryViewModel
 import kotlinx.coroutines.Dispatchers
@@ -524,8 +528,16 @@ fun PlaylistDetailScreen(
         derivedStateOf { listState.canScrollBackward }
     }
 
-    ConceptStageBackground(modifier = modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    val playlistBackdropState = rememberConceptBackdropState()
+    Box(modifier = modifier.fillMaxSize()) {
+        ConceptStageBackground(
+            modifier = Modifier
+                .fillMaxSize()
+                .conceptBackdropSource(
+                    state = playlistBackdropState,
+                    enabled = isMultiSelectMode && !isInlineReorderMode
+                )
+        ) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -1157,6 +1169,7 @@ fun PlaylistDetailScreen(
                     }
                 }
             }
+        }
 
             // 右下角悬浮按钮组（排序与多选态自动让位隐藏）
             val showScrollToTop by remember(filteredAndSortedSongs.size, isInlineReorderMode, isMultiSelectMode) {
@@ -1337,13 +1350,19 @@ fun PlaylistDetailScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = conceptSheetContainerColor(),
+                        color = Color.Transparent,
                         shadowElevation = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
                                 alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
                             }
+                            .colorOsFrostedGlass(
+                                backdropState = playlistBackdropState,
+                                shape = RoundedCornerShape(24.dp),
+                                isDark = dockDark,
+                                variant = FrostedGlassVariant.FLOATING_CAPSULE
+                            )
                     ) {
                     Row(
                         modifier = Modifier
@@ -1439,7 +1458,6 @@ fun PlaylistDetailScreen(
                 }
             }
         }
-    }
 
     // 批量移出自建歌单二次确认
     if (showBatchRemoveDialog && isCustomCreated && currentPlaylist != null) {

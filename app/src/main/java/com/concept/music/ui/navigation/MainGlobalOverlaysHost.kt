@@ -219,7 +219,10 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     reopenNowPlayingAtBackStackId = null
                     reopenNowPlayingSameRouteEntryId = null
                 },
-                onAddToPlaylist = { songToAddToPlaylist = it },
+                onAddToPlaylist = {
+                    overlayState.addToPlaylistStyleFromPlayerState.value = true
+                    songToAddToPlaylist = it
+                },
                 onOpenComments = {
                     musicPlayerViewModel.openCommentsForSong(currentSong)
                     showCommentsScreen = true
@@ -363,6 +366,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     }
                 },
                 onAddToPlaylist = {
+                    overlayState.addToPlaylistStyleFromPlayerState.value = false
                     songToAddToPlaylist = targetSong
                 },
                 onShareSong = {
@@ -430,12 +434,67 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             }
         }
 
+        val addDialogFromPlayer = overlayState.addToPlaylistStyleFromPlayerState.value
+        val activeAddDialogSong = songToAddToPlaylist
+        val dynamicAccentEnabled by remember(musicPlayerViewModel) {
+            musicPlayerViewModel.uiState
+                .map { it.dynamicCoverAccentEnabled }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = musicPlayerViewModel.uiState.value.dynamicCoverAccentEnabled)
+        var playerDialogPrimaryAccent by remember { mutableStateOf(com.concept.music.ui.theme.ConceptPrimary) }
+        var playerDialogSecondaryAccent by remember { mutableStateOf(com.concept.music.ui.theme.ConceptCyanAccent) }
+        LaunchedEffect(addDialogFromPlayer, activeAddDialogSong?.id, activeAddDialogSong?.coverUrl, dynamicAccentEnabled) {
+            if (!addDialogFromPlayer || !dynamicAccentEnabled || activeAddDialogSong == null) {
+                playerDialogPrimaryAccent = com.concept.music.ui.theme.ConceptPrimary
+                playerDialogSecondaryAccent = com.concept.music.ui.theme.ConceptCyanAccent
+            } else {
+                val url = activeAddDialogSong.coverUrl
+                if (url.isBlank()) {
+                    playerDialogPrimaryAccent = com.concept.music.ui.theme.ConceptPrimary
+                    playerDialogSecondaryAccent = com.concept.music.ui.theme.ConceptCyanAccent
+                } else {
+                    val cached = com.concept.music.ui.components.coverPaletteMemoryCache[url]
+                        ?: com.concept.music.ui.components.coverPaletteMemoryCache[
+                            com.concept.music.ui.components.normalizeKugouThumbUrl(url, "150")
+                        ]
+                    if (cached != null) {
+                        playerDialogPrimaryAccent = cached.dominantAccent
+                        playerDialogSecondaryAccent = cached.secondaryAccent
+                    } else {
+                        val extracted = withContext(Dispatchers.IO) {
+                            com.concept.music.ui.components.extractCoverMeshColors(context, url)
+                        }
+                        if (extracted != null) {
+                            playerDialogPrimaryAccent = extracted.dominantAccent
+                            playerDialogSecondaryAccent = extracted.secondaryAccent
+                        } else {
+                            playerDialogPrimaryAccent = com.concept.music.ui.theme.ConceptPrimary
+                            playerDialogSecondaryAccent = com.concept.music.ui.theme.ConceptCyanAccent
+                        }
+                    }
+                }
+            }
+        }
+
         if (songToAddToPlaylist != null) {
             val targetSong = songToAddToPlaylist!!
             val playlists by libraryViewModel.playlists.collectAsState()
+            val syncPalette = remember(addDialogFromPlayer, dynamicAccentEnabled, targetSong.coverUrl) {
+                if (addDialogFromPlayer && dynamicAccentEnabled && targetSong.coverUrl.isNotBlank()) {
+                    com.concept.music.ui.components.coverPaletteMemoryCache[targetSong.coverUrl]
+                        ?: com.concept.music.ui.components.coverPaletteMemoryCache[
+                            com.concept.music.ui.components.normalizeKugouThumbUrl(targetSong.coverUrl, "150")
+                        ]
+                } else null
+            }
+            val resolvedPrimary = syncPalette?.dominantAccent ?: playerDialogPrimaryAccent
+            val resolvedSecondary = syncPalette?.secondaryAccent ?: playerDialogSecondaryAccent
             AddToPlaylistDialog(
                 song = targetSong,
                 playlists = playlists,
+                isPlayerStyle = addDialogFromPlayer,
+                accentColor = resolvedPrimary,
+                secondaryAccentColor = resolvedSecondary,
                 headerSubtitleOverride = if (targetSong.isLocalSong) {
                     "本地歌曲仅保存在本机，不会同步到云端"
                 } else null,
@@ -444,6 +503,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 } else null,
                 onSelectPlaylist = { targetPl ->
                     songToAddToPlaylist = null
+                    overlayState.addToPlaylistStyleFromPlayerState.value = false
                     libraryViewModel.addSongToPlaylist(targetPl, targetSong) { _, msg ->
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
@@ -451,13 +511,27 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 onCreateNewPlaylist = {
                     showCreatePlaylistFromGlobal = true
                 },
-                onDismiss = { songToAddToPlaylist = null }
+                onDismiss = {
+                    songToAddToPlaylist = null
+                    if (!showCreatePlaylistFromGlobal) {
+                        overlayState.addToPlaylistStyleFromPlayerState.value = false
+                    }
+                }
             )
         }
 
         if (showCreatePlaylistFromGlobal) {
             val pendingSong = songToAddToPlaylist
             val createLocalOnly = pendingSong?.isLocalSong == true
+            val syncCreatePalette = remember(addDialogFromPlayer, dynamicAccentEnabled, pendingSong?.coverUrl) {
+                val url = pendingSong?.coverUrl.orEmpty()
+                if (addDialogFromPlayer && dynamicAccentEnabled && url.isNotBlank()) {
+                    com.concept.music.ui.components.coverPaletteMemoryCache[url]
+                        ?: com.concept.music.ui.components.coverPaletteMemoryCache[
+                            com.concept.music.ui.components.normalizeKugouThumbUrl(url, "150")
+                        ]
+                } else null
+            }
             CreatePlaylistDialog(
                 title = if (createLocalOnly) "新建本地歌单" else "新建歌单",
                 subtitle = if (createLocalOnly) {
@@ -465,7 +539,15 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 } else {
                     "输入歌单名称，创建专属音乐集"
                 },
-                onDismiss = { showCreatePlaylistFromGlobal = false },
+                isPlayerStyle = addDialogFromPlayer,
+                accentColor = syncCreatePalette?.dominantAccent ?: playerDialogPrimaryAccent,
+                secondaryAccentColor = syncCreatePalette?.secondaryAccent ?: playerDialogSecondaryAccent,
+                onDismiss = {
+                    showCreatePlaylistFromGlobal = false
+                    if (songToAddToPlaylist == null) {
+                        overlayState.addToPlaylistStyleFromPlayerState.value = false
+                    }
+                },
                 onConfirmWithCallback = { name, onComplete ->
                     if (createLocalOnly) {
                         libraryViewModel.createLocalOnlyPlaylist(
@@ -474,6 +556,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                             onCreatedPlaylist = { createdPl ->
                                 if (createdPl != null) {
                                     songToAddToPlaylist = null
+                                    overlayState.addToPlaylistStyleFromPlayerState.value = false
                                 }
                             },
                             onResult = { success, msg ->
@@ -487,6 +570,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                             onCreatedPlaylist = { createdPl ->
                                 if (createdPl != null && pendingSong != null) {
                                     songToAddToPlaylist = null
+                                    overlayState.addToPlaylistStyleFromPlayerState.value = false
                                     libraryViewModel.addSongToPlaylist(createdPl, pendingSong) { _, addMsg ->
                                         Toast.makeText(context, addMsg, Toast.LENGTH_SHORT).show()
                                     }

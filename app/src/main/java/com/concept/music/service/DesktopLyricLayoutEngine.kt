@@ -119,15 +119,22 @@ internal data class DesktopLyricRenderRow(
     val lineDurationMs: Long = 0L,
     val isActiveKaraoke: Boolean = false,
     val isSecondaryRow: Boolean = false,
-    val verticalCenterFraction: Float = 0.50f
+    val verticalCenterFraction: Float = 0.50f,
+    val isTranslation: Boolean = false
 ) {
     val isPrimary: Boolean
         get() = !isSecondaryRow
 
-    // 渲染期按字号缓存逐词测量宽度与截断文本，消除 60fps onDraw 每帧重复 JNI Paint.measureText 调用
+    // 渲染期按行独立缓存逐词测量宽度、字形有效宽、左偏移与短语段，彻底消除 3 行折行时单槽缓存互相覆盖导致的每帧重建
     @Transient internal var cachedMeasuredFontSizePx: Float = -1f
     @Transient internal var cachedTotalWordsWidthPx: Float = 0f
+    @Transient internal var cachedVisualWordsWidthPx: Float = 0f
     @Transient internal var cachedWordWidthsPx: FloatArray? = null
+    @Transient internal var cachedGlyphFontSizePx: Float = -1f
+    @Transient internal var cachedLastBaseX: Float = Float.NaN
+    @Transient internal var cachedGlyphWidthsPx: FloatArray? = null
+    @Transient internal var cachedWordLeftsPx: FloatArray? = null
+    @Transient internal var cachedPhraseRuns: List<com.concept.music.ui.lyric.LyricPhraseRun> = emptyList()
     @Transient internal var cachedEllipsizedFontPx: Float = -1f
     @Transient internal var cachedEllipsizedMaxW: Float = -1f
     @Transient internal var cachedEllipsizedText: String = ""
@@ -200,14 +207,42 @@ internal fun splitLongLyricLineIntoTwoRows(
     if (line.words.size >= 2) {
         val totalUnits = line.words.sumOf { estimateVisualCharUnits(it.text).toDouble() }.toFloat().coerceAtLeast(1f)
         val targetFirstRowUnits = (totalUnits * 0.52f).coerceAtMost(maxVisualUnitsPerLine)
-        var acc = 0f
-        var splitIdx = 1
+        val prefix = FloatArray(line.words.size + 1)
         for (i in line.words.indices) {
-            acc += estimateVisualCharUnits(line.words[i].text)
-            if (acc >= targetFirstRowUnits && i < line.words.lastIndex) {
-                splitIdx = i + 1
-                break
+            prefix[i + 1] = prefix[i] + estimateVisualCharUnits(line.words[i].text)
+        }
+        // 优先在非英文音节内部、非中文避头尾标点处寻找最接近 targetFirstRowUnits 的自然断点
+        var bestNaturalIdx = -1
+        var bestNaturalScore = Float.MAX_VALUE
+        for (k in 1 until line.words.size) {
+            val prevText = line.words[k - 1].text
+            val nextText = line.words[k].text
+            if (com.concept.music.ui.lyric.LyricMotionEngine.shouldKeepTogether(prevText, nextText)) {
+                continue
             }
+            val diff = kotlin.math.abs(prefix[k] - targetFirstRowUnits)
+            val overflowPenalty = if (prefix[k] > maxVisualUnitsPerLine * 1.04f) (prefix[k] - maxVisualUnitsPerLine) * 1.8f else 0f
+            val prevLast = prevText.lastOrNull()
+            val punctBonus = if (prevLast != null && prevLast in charArrayOf(',', '，', '、', ';', '；', '！', '!', '？', '?', '—')) -1.2f else 0f
+            val score = diff + overflowPenalty + punctBonus
+            if (score < bestNaturalScore) {
+                bestNaturalScore = score
+                bestNaturalIdx = k
+            }
+        }
+        var splitIdx = if (bestNaturalIdx in 1 until line.words.size) {
+            bestNaturalIdx
+        } else {
+            var acc = 0f
+            var fallback = 1
+            for (i in line.words.indices) {
+                acc += estimateVisualCharUnits(line.words[i].text)
+                if (acc >= targetFirstRowUnits && i < line.words.lastIndex) {
+                    fallback = i + 1
+                    break
+                }
+            }
+            fallback
         }
         splitIdx = splitIdx.coerceIn(1, line.words.lastIndex)
         val firstWords = line.words.subList(0, splitIdx)
@@ -297,8 +332,9 @@ internal fun resolveDesktopLyricLayoutPlan(
 ): DesktopLyricLayoutPlan {
     val fixedThreeLineHeight = (singleRowSlotHeightPx * 3f).coerceAtLeast(1f)
     val primaryText = currentLine?.text?.trim()?.takeIf { it.isNotBlank() } ?: fallbackTitle
+    val hasTranslation = showTranslation && !currentLine?.translation.isNullOrBlank()
     val secondaryText = when {
-        showTranslation && !currentLine?.translation.isNullOrBlank() -> currentLine?.translation?.trim().orEmpty()
+        hasTranslation -> currentLine?.translation?.trim().orEmpty()
         !nextLine?.text.isNullOrBlank() -> nextLine?.text?.trim().orEmpty()
         else -> "♪  •  •  •"
     }
@@ -334,7 +370,8 @@ internal fun resolveDesktopLyricLayoutPlan(
                     words = emptyList(),
                     isActiveKaraoke = false,
                     isSecondaryRow = true,
-                    verticalCenterFraction = 0.82f
+                    verticalCenterFraction = 0.82f,
+                    isTranslation = hasTranslation
                 )
             ),
             isThreeLineLayout = true,
@@ -358,7 +395,8 @@ internal fun resolveDesktopLyricLayoutPlan(
                     words = emptyList(),
                     isActiveKaraoke = false,
                     isSecondaryRow = true,
-                    verticalCenterFraction = 0.72f
+                    verticalCenterFraction = 0.72f,
+                    isTranslation = hasTranslation
                 )
             ),
             isThreeLineLayout = false,

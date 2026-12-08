@@ -28,36 +28,119 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 微风音乐桌面小组件三大标志性视觉风格（100% 源自 App 核心界面设计 DNA）
+ * 微风音乐桌面小组件两大差异化重做视觉风格（Wave 5）：
+ * - [LIQUID_EDITORIAL]（方向 A · 默认）：全出血海报 + 流体柔雾玻璃 + 4×4 纯音乐自动居中大封面；
+ * - [WATERCOLOR_GALLERY]（方向 C）：宣纸水彩云团 + 真实倾角明信片叠卡 + 4×4 大字引号诗意歌词。
+ *
+ * 旧版本持久化枚举向后兼容映射：
+ * - `VINYL_SLEEVE` / `AURORA_COVER` → [LIQUID_EDITORIAL]
+ * - `WATERCOLOR_STACK` → [WATERCOLOR_GALLERY]
  */
 enum class BreezeWidgetStyle(
     val label: String,
     val shortLabel: String,
     val subtitle: String
 ) {
-    VINYL_SLEEVE(
-        label = "黑胶封套",
-        shortLabel = "黑胶封套",
-        subtitle = "猜你喜欢同源 · 方形大圆角封套与半露黑胶唱盘"
+    LIQUID_EDITORIAL(
+        label = "液态杂志",
+        shortLabel = "液态杂志",
+        subtitle = "全出血海报 · 流体柔雾玻璃 · 4×4 纯音乐自动居中大封面"
     ),
-    AURORA_COVER(
-        label = "流光封面",
-        shortLabel = "流光封面",
-        subtitle = "全屏播放页同源 · 三色柔光底与旋转菱形光晕框"
-    ),
-    WATERCOLOR_STACK(
-        label = "水彩叠层",
-        shortLabel = "水彩叠层",
-        subtitle = "每日推荐同源 · 队列错位叠卡与柔光水彩洗色"
+    WATERCOLOR_GALLERY(
+        label = "轻盈水彩画廊",
+        shortLabel = "水彩画廊",
+        subtitle = "宣纸水彩云团 · 倾角明信片叠卡 · 4×4 诗意大字引号歌词"
     );
 
     companion object {
         fun fromPersistedName(raw: String?): BreezeWidgetStyle {
-            if (raw.isNullOrBlank()) return VINYL_SLEEVE
-            return runCatching { valueOf(raw.trim()) }.getOrDefault(VINYL_SLEEVE)
+            return when (raw?.trim()?.uppercase()) {
+                "WATERCOLOR_GALLERY", "WATERCOLOR_STACK" -> WATERCOLOR_GALLERY
+                "LIQUID_EDITORIAL", "AURORA_COVER", "VINYL_SLEEVE" -> LIQUID_EDITORIAL
+                else -> LIQUID_EDITORIAL
+            }
         }
     }
 }
+
+/**
+ * 小组件工坊一键精选预设
+ */
+@Immutable
+data class BreezeWidgetPreset(
+    val id: String,
+    val label: String,
+    val tagline: String,
+    val config: BreezeWidgetConfig
+)
+
+val BREEZE_WIDGET_PRESETS: List<BreezeWidgetPreset> = listOf(
+    BreezeWidgetPreset(
+        id = "frost_editorial",
+        label = "冰雾杂志",
+        tagline = "跟随系统 · 动态取色",
+        config = BreezeWidgetConfig(
+            style = BreezeWidgetStyle.LIQUID_EDITORIAL,
+            themeMode = BreezeWidgetThemeMode.FOLLOW_SYSTEM,
+            dynamicCoverColor = true,
+            backgroundAlpha = 0.94f,
+            showLyric = true,
+            showQualityBadge = true
+        )
+    ),
+    BreezeWidgetPreset(
+        id = "midnight_poster",
+        label = "暗夜海报",
+        tagline = "深邃丝绒 · 高对比",
+        config = BreezeWidgetConfig(
+            style = BreezeWidgetStyle.LIQUID_EDITORIAL,
+            themeMode = BreezeWidgetThemeMode.DARK_ABYSS,
+            dynamicCoverColor = true,
+            backgroundAlpha = 0.96f,
+            showLyric = true,
+            showQualityBadge = true
+        )
+    ),
+    BreezeWidgetPreset(
+        id = "paper_gallery",
+        label = "宣纸水彩",
+        tagline = "浅色桌搭 · 明信片",
+        config = BreezeWidgetConfig(
+            style = BreezeWidgetStyle.WATERCOLOR_GALLERY,
+            themeMode = BreezeWidgetThemeMode.LIGHT_WATERCOLOR,
+            dynamicCoverColor = true,
+            backgroundAlpha = 0.96f,
+            showLyric = true,
+            showQualityBadge = true
+        )
+    ),
+    BreezeWidgetPreset(
+        id = "mist_translucent",
+        label = "清透浮雾",
+        tagline = "轻盈透壁纸 · 极简",
+        config = BreezeWidgetConfig(
+            style = BreezeWidgetStyle.LIQUID_EDITORIAL,
+            themeMode = BreezeWidgetThemeMode.FOLLOW_APP,
+            dynamicCoverColor = true,
+            backgroundAlpha = 0.72f,
+            showLyric = true,
+            showQualityBadge = false
+        )
+    ),
+    BreezeWidgetPreset(
+        id = "sunset_postcard",
+        label = "晚霞诗笺",
+        tagline = "暖调水彩 · 暗夜墨韵",
+        config = BreezeWidgetConfig(
+            style = BreezeWidgetStyle.WATERCOLOR_GALLERY,
+            themeMode = BreezeWidgetThemeMode.DARK_ABYSS,
+            dynamicCoverColor = false,
+            backgroundAlpha = 0.92f,
+            showLyric = true,
+            showQualityBadge = false
+        )
+    )
+)
 
 /**
  * 桌面小组件明暗主题策略
@@ -69,7 +152,7 @@ enum class BreezeWidgetThemeMode(
     FOLLOW_APP("跟随应用", "随微风主题在幽邃微蓝与水彩浸润间自动切换"),
     FOLLOW_SYSTEM("跟随系统", "自动随手机系统深浅色切换，无缝融入系统桌面卡片"),
     DARK_ABYSS("幽邃微蓝", "深海暗夜基底，透出克制微蓝光感"),
-    LIGHT_WATERCOLOR("水彩浸润", "纯白圆润悬浮块配淡彩水彩柔晕");
+    LIGHT_WATERCOLOR("清透浅雾", "洁净宣纸/冰雾悬浮卡配柔和水彩微晕");
 
     companion object {
         fun fromPersistedName(raw: String?): BreezeWidgetThemeMode {
@@ -89,33 +172,33 @@ enum class BreezeWidgetSizeClass(
     val previewAspectRatio: Float
 ) {
     CARD_4X2(
-        label = "经典黑胶卡",
+        label = "杂志宽卡",
         gridSpec = "4×2",
-        subtitle = "饱满大圆角舞台 · 实时歌词 · 无框纯图标播控",
+        subtitle = "大方封 / 倾角叠卡 · 实时歌词 · 矢量控台",
         previewAspectRatio = 2.08f
     ),
     CAPSULE_4X1(
-        label = "灵动胶囊条",
+        label = "轻盈胶囊",
         gridSpec = "4×1",
-        subtitle = "饱满胶囊浮岛 · 轻盈纯粹无边框控台",
+        subtitle = "窄屏自适应护标题 · 轻盈无框控台",
         previewAspectRatio = 4.35f
     ),
     SQUARE_2X2(
-        label = "精致方卡",
+        label = "海报方卡",
         gridSpec = "2×2",
-        subtitle = "高占比艺术封面 · 纯红心与圆润播放核心",
+        subtitle = "液态杂志全出血海报 / 水彩明信片方卡",
         previewAspectRatio = 1.0f
     ),
     STAGE_4X4(
-        label = "沉浸唱片台",
+        label = "全景歌词台",
         gridSpec = "4×4",
-        subtitle = "海报级饱满唱片舞台 · 流畅滚词 · 纯净五键控台",
+        subtitle = "双语滚词 / 诗意引号 · 纯音乐自动居中大封面",
         previewAspectRatio = 0.98f
     )
 }
 
 /**
- * 离屏背景渲染画布尺寸与圆角规格（按桌面网格实际宽高比动态适配，避免 fitXY 拉伸导致圆角变形）
+ * 离屏背景渲染画布尺寸与圆角规格（按桌面网格实际宽高比动态适配）
  */
 @Immutable
 data class BreezeWidgetCanvasSpec(
@@ -125,12 +208,6 @@ data class BreezeWidgetCanvasSpec(
     val cornerRadiusDp: Float
 )
 
-/**
- * 统一解析四规格小组件的圆润饱满大圆角与等比离屏像素尺寸：
- * - 4×1：28dp（全饱满胶囊浮岛，与 App 迷你播放条同源）
- * - 2×2 / 4×2：26dp（圆润饱满现代卡片黄金圆角，与发现页核心卡片一脉相承）
- * - 4×4：28dp（海报级舒展大圆角，视觉柔和丰盈）
- */
 fun resolveWidgetBackgroundSpec(
     sizeClass: BreezeWidgetSizeClass,
     hostWidthDp: Int = 0,
@@ -179,9 +256,6 @@ private data class CanvasPreset(
     val maxAspect: Float
 )
 
-/**
- * 格式化小组件播放进度时间戳（mm:ss）
- */
 fun formatWidgetDuration(durationMs: Long): String {
     val totalSeconds = (durationMs.coerceAtLeast(0L) / 1000L).toInt()
     val minutes = totalSeconds / 60
@@ -190,11 +264,11 @@ fun formatWidgetDuration(durationMs: Long): String {
 }
 
 /**
- * 桌面小组件全局外观与显示配置
+ * 桌面小组件外观与显示配置（支持全局默认 + per-widgetId 独立配置）
  */
 @Immutable
 data class BreezeWidgetConfig(
-    val style: BreezeWidgetStyle = BreezeWidgetStyle.VINYL_SLEEVE,
+    val style: BreezeWidgetStyle = BreezeWidgetStyle.LIQUID_EDITORIAL,
     val themeMode: BreezeWidgetThemeMode = BreezeWidgetThemeMode.FOLLOW_APP,
     val dynamicCoverColor: Boolean = true,
     val backgroundAlpha: Float = 0.94f,
@@ -212,7 +286,7 @@ data class BreezeWidgetConfig(
 }
 
 /**
- * 桌面小组件渲染所需的实时播放快照
+ * 桌面小组件渲染所需的实时播放快照（Wave 5 新增独立 `lyricTranslation` 字段，彻底修复译文仅末句显示问题）
  */
 @Immutable
 data class BreezeWidgetPlaybackSnapshot(
@@ -230,6 +304,7 @@ data class BreezeWidgetPlaybackSnapshot(
     val prevLyric: String = "",
     val currentLyric: String = "",
     val nextLyric: String = "",
+    val lyricTranslation: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val isLocalSong: Boolean = false,
@@ -261,6 +336,7 @@ data class BreezeWidgetPlaybackSnapshot(
             prevLyric: String = "",
             currentLyric: String = "",
             nextLyric: String = "",
+            lyricTranslation: String = "",
             positionMs: Long = 0L,
             durationMs: Long = song?.durationMs ?: 0L
         ): BreezeWidgetPlaybackSnapshot {
@@ -286,6 +362,7 @@ data class BreezeWidgetPlaybackSnapshot(
                 prevLyric = prevLyric,
                 currentLyric = currentLyric,
                 nextLyric = nextLyric,
+                lyricTranslation = lyricTranslation,
                 positionMs = positionMs.coerceAtLeast(0L),
                 durationMs = durationMs.coerceAtLeast(0L),
                 isLocalSong = song.isLocalSong,
@@ -304,7 +381,7 @@ data class BreezeWidgetPlaybackSnapshot(
 }
 
 /**
- * 经 WCAG 对比度与 CIE L* 色阶对齐后的桌面小组件完整渲染色盘
+ * 经 WCAG AA 对比度与 CIE L* 色阶对齐后的桌面小组件完整渲染色盘
  */
 @Immutable
 data class BreezeWidgetPalette(
@@ -342,7 +419,7 @@ data class BreezeWidgetPalette(
 
 /**
  * 结合当前主题、风格与 24-bin 封面取色生成全套 WCAG AA 可读色盘。
- * 纯函数实现，零 Android UI 依赖，可供渲染引擎、设置预览与 JVM 单元测试共用。
+ * 已修复旧版 `AURORA_COVER` 浅色模式下被强锁 `isDarkSurface = true` 的存量 Bug，以及重复 `else if` 死分支。
  */
 fun resolveBreezeWidgetPalette(
     config: BreezeWidgetConfig,
@@ -352,105 +429,99 @@ fun resolveBreezeWidgetPalette(
     coverTertiaryColor: Color? = null,
     isSystemDark: Boolean = isAppDark
 ): BreezeWidgetPalette {
-    val resolvedThemeDark = when (config.themeMode) {
+    val isDarkSurface = when (config.themeMode) {
         BreezeWidgetThemeMode.FOLLOW_APP -> isAppDark
         BreezeWidgetThemeMode.FOLLOW_SYSTEM -> isSystemDark
         BreezeWidgetThemeMode.DARK_ABYSS -> true
         BreezeWidgetThemeMode.LIGHT_WATERCOLOR -> false
     }
-    // 「流光封面」风格在深邃封面柔光舞台下恒保证深色前景高对比（同时允许浅色主题下采用清透高明度柔雾底）
-    val isDarkSurface = when (config.style) {
-        BreezeWidgetStyle.AURORA_COVER -> resolvedThemeDark || config.themeMode != BreezeWidgetThemeMode.LIGHT_WATERCOLOR
-        else -> resolvedThemeDark
-    }
 
+    val isWatercolor = config.style == BreezeWidgetStyle.WATERCOLOR_GALLERY
     val useCoverSeed = config.dynamicCoverColor && coverSeedColor != null
-    val effectiveSeed = if (useCoverSeed) {
-        coverSeedColor!!
-    } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
-        ConceptCoralAccent
-    } else {
-        ConceptPrimary
+    val effectiveSeed = when {
+        useCoverSeed -> coverSeedColor!!
+        isWatercolor -> ConceptCoralAccent
+        else -> ConceptPrimary
     }
-    val effectiveSecondary = if (useCoverSeed && coverSecondaryColor != null) {
-        coverSecondaryColor
-    } else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) {
-        ConceptVioletAccent
-    } else {
-        ConceptVioletAccent
+    val effectiveSecondary = when {
+        useCoverSeed && coverSecondaryColor != null -> coverSecondaryColor
+        isWatercolor -> WatercolorPeachAccent
+        else -> ConceptVioletAccent
     }
-    val effectiveTertiary = if (useCoverSeed && coverTertiaryColor != null) {
-        coverTertiaryColor
-    } else {
-        ConceptCyanAccent
+    val effectiveTertiary = when {
+        useCoverSeed && coverTertiaryColor != null -> coverTertiaryColor
+        isWatercolor -> ConceptVioletAccent
+        else -> ConceptCyanAccent
     }
 
-    val baseSurface = if (isDarkSurface) Color(0xFF121724) else Color(0xFFFAFBFD)
+    val baseSurface = if (isDarkSurface) Color(0xFF101624) else Color(0xFFFAFBFD)
     val roles = effectiveSeed.toCoverColorRoles(isDark = isDarkSurface, baseSurface = baseSurface)
     val secondaryPalette = effectiveSecondary.toTonalPalette()
 
     return if (isDarkSurface) {
-        val cardBase = when (config.style) {
-            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF0E1320)
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFF151929), roles.palette.tone(18), if (useCoverSeed) 0.34f else 0.18f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFF131826), roles.palette.tone(16), if (useCoverSeed) 0.24f else 0.08f)
+        val cardBase = if (isWatercolor) {
+            lerp(Color(0xFF141827), roles.palette.tone(18), if (useCoverSeed) 0.36f else 0.18f)
+        } else {
+            lerp(Color(0xFF0E1422), roles.palette.tone(18), if (useCoverSeed) 0.32f else 0.12f)
         }
-        val cardEnd = when (config.style) {
-            BreezeWidgetStyle.AURORA_COVER -> Color(0xFF151D2F)
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFF1B2136), secondaryPalette.tone(16), if (useCoverSeed) 0.28f else 0.14f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFF1A2234), secondaryPalette.tone(14), if (useCoverSeed) 0.20f else 0.10f)
+        val cardEnd = if (isWatercolor) {
+            lerp(Color(0xFF1B2034), secondaryPalette.tone(16), if (useCoverSeed) 0.30f else 0.14f)
+        } else {
+            lerp(Color(0xFF161F33), secondaryPalette.tone(16), if (useCoverSeed) 0.26f else 0.12f)
         }
-        // 深色丝绒柔光主播放钮：动态封面取柔亮丝绸色配同色相深墨图标（Material 3 Expressive 质感）；
-        // 默认态采用微风标志性柔靛蓝/暖珊瑚丝绒渐变配纯白图标
         val playStart = when {
-            useCoverSeed -> roles.palette.tone(76)
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF7B6B)
-            else -> Color(0xFF5A8BFF)
+            useCoverSeed -> roles.palette.tone(80)
+            isWatercolor -> Color(0xFFFF8676)
+            else -> Color(0xFFF3F7FF)
         }
         val playEnd = when {
-            useCoverSeed -> lerp(roles.palette.tone(66), secondaryPalette.tone(72), 0.34f)
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFEB5750)
-            else -> Color(0xFF3E6BE8)
+            useCoverSeed -> lerp(roles.palette.tone(72), secondaryPalette.tone(76), 0.30f)
+            isWatercolor -> Color(0xFFEC5C52)
+            else -> Color(0xFFDAE6FA)
         }
-        val playIcon = if (useCoverSeed) roles.palette.tone(14) else Color.White
+        val playIcon = when {
+            useCoverSeed -> roles.palette.tone(12)
+            isWatercolor -> Color.White
+            else -> Color(0xFF101829)
+        }
         val lyricHighlight = when {
             useCoverSeed -> roles.stageLyricPrimary
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFFB4A8)
-            else -> Color(0xFF9AC5FF)
+            isWatercolor -> Color(0xFFFFC1B6)
+            else -> Color(0xFFEAF2FF)
         }
         val accentMain = when {
             useCoverSeed -> roles.primary
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF9688)
-            else -> Color(0xFF7FB3FF)
+            isWatercolor -> Color(0xFFFF9688)
+            else -> Color(0xFF8AB9FF)
         }
         val accentAlt = when {
             useCoverSeed -> secondaryPalette.tone(78)
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFC4B5FD)
+            isWatercolor -> Color(0xFFCBBBFD)
             else -> Color(0xFF8BE2D9)
         }
-        val badgeTextColor = if (useCoverSeed) roles.palette.tone90 else Color(0xFFB5D6FF)
+        val badgeTextColor = if (useCoverSeed) roles.palette.tone90 else Color(0xFFC8E0FF)
 
         BreezeWidgetPalette(
             isDarkSurface = true,
             cardBase = cardBase,
             cardGradientEnd = cardEnd,
-            glowPrimary = if (useCoverSeed) roles.palette.tone50 else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) Color(0xFF7B3E4B) else Color(0xFF2B4D8C),
-            glowSecondary = if (useCoverSeed) secondaryPalette.tone40 else Color(0xFF342E6E),
-            glowTertiary = if (useCoverSeed) effectiveTertiary else Color(0xFF164A62),
-            hairlineHighlight = Color.White.copy(alpha = 0.09f),
-            primaryText = Color(0xFFF5F8FF),
-            secondaryText = Color(0xFFB6C3D8),
+            glowPrimary = if (useCoverSeed) roles.palette.tone50 else if (isWatercolor) Color(0xFF7B3E4B) else Color(0xFF2F559A),
+            glowSecondary = if (useCoverSeed) secondaryPalette.tone40 else Color(0xFF3A3278),
+            glowTertiary = if (useCoverSeed) effectiveTertiary else Color(0xFF1A546E),
+            hairlineHighlight = Color.White.copy(alpha = 0.14f),
+            primaryText = Color(0xFFF7FAFF),
+            secondaryText = Color(0xFFC0CCE0),
             lyricActiveText = lyricHighlight,
-            lyricDimText = Color(0xFF98A7BF).copy(alpha = 0.72f),
+            lyricDimText = Color(0xFFA0AEC6).copy(alpha = 0.78f),
             accentPrimary = accentMain,
             accentSecondary = accentAlt,
             playButtonStart = playStart,
             playButtonEnd = playEnd,
             playButtonIcon = playIcon,
-            controlIconTint = Color(0xFFF4F7FE),
-            controlSecondaryTint = Color(0xFFD2DDF0),
-            controlButtonBg = Color.White.copy(alpha = 0.12f),
-            badgeBg = (if (useCoverSeed) roles.palette.tone30 else Color(0xFF21375E)).copy(alpha = 0.62f),
+            controlIconTint = Color(0xFFF5F8FF),
+            controlSecondaryTint = Color(0xFFD5E0F2),
+            controlButtonBg = Color.White.copy(alpha = 0.14f),
+            badgeBg = (if (useCoverSeed) roles.palette.tone30 else Color(0xFF21375E)).copy(alpha = 0.56f),
             badgeText = badgeTextColor,
             favoriteActive = Color(0xFFFF5E84),
             progressTrack = Color.White.copy(alpha = 0.14f),
@@ -458,34 +529,35 @@ fun resolveBreezeWidgetPalette(
             progressActiveEnd = accentAlt
         )
     } else {
-        val cardBase = when (config.style) {
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFFFFFFF), roles.palette.tone95, if (useCoverSeed) 0.52f else 0.44f)
-            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFF8FBFF), roles.palette.tone95, 0.45f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFFFCFDFF), roles.palette.tone95, if (useCoverSeed) 0.30f else 0.12f)
+        // 浅色模式：LIQUID_EDITORIAL 清透冰雾；WATERCOLOR_GALLERY 温润宣纸柔雾
+        val cardBase = if (isWatercolor) {
+            lerp(Color(0xFFFFFDFA), roles.palette.tone95, if (useCoverSeed) 0.46f else 0.36f)
+        } else {
+            lerp(Color(0xFFF8FBFF), roles.palette.tone95, if (useCoverSeed) 0.40f else 0.18f)
         }
-        val cardEnd = when (config.style) {
-            BreezeWidgetStyle.WATERCOLOR_STACK -> lerp(Color(0xFFF7F9FF), secondaryPalette.tone95, if (useCoverSeed) 0.42f else 0.30f)
-            BreezeWidgetStyle.AURORA_COVER -> lerp(Color(0xFFF0F6FF), secondaryPalette.tone95, 0.36f)
-            BreezeWidgetStyle.VINYL_SLEEVE -> lerp(Color(0xFFF2F6FE), secondaryPalette.tone95, if (useCoverSeed) 0.24f else 0.14f)
+        val cardEnd = if (isWatercolor) {
+            lerp(Color(0xFFF9F6F2), secondaryPalette.tone95, if (useCoverSeed) 0.38f else 0.28f)
+        } else {
+            lerp(Color(0xFFEEF4FC), secondaryPalette.tone95, if (useCoverSeed) 0.34f else 0.20f)
         }
         val playStart = when {
-            useCoverSeed -> roles.palette.tone(46)
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFFF725E)
-            else -> Color(0xFF3E7BFF)
+            useCoverSeed -> roles.palette.tone(42)
+            isWatercolor -> Color(0xFFE86352)
+            else -> Color(0xFF1C2B45)
         }
         val playEnd = when {
-            useCoverSeed -> lerp(roles.palette.tone(40), secondaryPalette.tone(46), 0.32f)
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFEB5447)
-            else -> Color(0xFF5D6BFF)
+            useCoverSeed -> lerp(roles.palette.tone(36), secondaryPalette.tone(42), 0.30f)
+            isWatercolor -> Color(0xFFD64B3E)
+            else -> Color(0xFF2B4168)
         }
         val accentMain = when {
             useCoverSeed -> roles.primary
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> Color(0xFFD94A3D)
+            isWatercolor -> Color(0xFFC94135)
             else -> ConceptPrimaryLight
         }
         val accentAlt = when {
             useCoverSeed -> secondaryPalette.tone40
-            config.style == BreezeWidgetStyle.WATERCOLOR_STACK -> ConceptVioletDark
+            isWatercolor -> ConceptVioletDark
             else -> Color(0xFF4F5EE8)
         }
         val badgeBgColor = roles.primaryContainer.copy(alpha = 0.86f).compositeOver(cardBase)
@@ -494,22 +566,22 @@ fun resolveBreezeWidgetPalette(
             isDarkSurface = false,
             cardBase = cardBase,
             cardGradientEnd = cardEnd,
-            glowPrimary = if (useCoverSeed) roles.palette.tone80 else if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) WatercolorPeachAccent else WatercolorBlueWash,
+            glowPrimary = if (useCoverSeed) roles.palette.tone80 else if (isWatercolor) WatercolorPeachAccent else WatercolorBlueWash,
             glowSecondary = if (useCoverSeed) secondaryPalette.tone80 else WatercolorLavenderAccent,
-            glowTertiary = if (config.style == BreezeWidgetStyle.WATERCOLOR_STACK) Color(0xFFFFD8C8) else WatercolorCyanWash,
-            hairlineHighlight = Color.White.copy(alpha = 0.90f),
+            glowTertiary = if (isWatercolor) Color(0xFFFFE1D2) else WatercolorCyanWash,
+            hairlineHighlight = Color.White.copy(alpha = 0.94f),
             primaryText = TextPrimaryLight,
-            secondaryText = Color(0xFF576A86),
+            secondaryText = Color(0xFF4E607A),
             lyricActiveText = accentMain,
-            lyricDimText = Color(0xFF667A96).copy(alpha = 0.68f),
+            lyricDimText = Color(0xFF5D708C).copy(alpha = 0.72f),
             accentPrimary = accentMain,
             accentSecondary = accentAlt,
             playButtonStart = playStart,
             playButtonEnd = playEnd,
             playButtonIcon = Color.White,
             controlIconTint = Color(0xFF17263D),
-            controlSecondaryTint = Color(0xFF4F6482),
-            controlButtonBg = if (useCoverSeed) roles.palette.tone90.copy(alpha = 0.85f) else Color(0xFFFFFFFF),
+            controlSecondaryTint = Color(0xFF4B607D),
+            controlButtonBg = if (useCoverSeed) roles.palette.tone90.copy(alpha = 0.88f) else Color(0xFFFFFFFF),
             badgeBg = badgeBgColor,
             badgeText = if (useCoverSeed) roles.onPrimaryContainer else Color(0xFF12468A),
             favoriteActive = Color(0xFFFF4B75),
@@ -521,7 +593,7 @@ fun resolveBreezeWidgetPalette(
 }
 
 /**
- * 音质徽标强调色解析（Hi-Res 鎏金、SQ/FLAC 主题蓝）
+ * 音质徽标强调色解析（修复深色下浑浊土褐底，改清透鎏金质感）
  */
 fun resolveQualityBadgeColorPair(
     badgeText: String,
@@ -530,9 +602,9 @@ fun resolveQualityBadgeColorPair(
     val upper = badgeText.uppercase()
     return if (upper.contains("HI-RES") || upper.contains("DSD")) {
         if (palette.isDarkSurface) {
-            Color(0x38E5A93B) to VipGold
+            Color(0x28F6C867) to Color(0xFFF6CE72)
         } else {
-            Color(0xFFFFF3D6) to Color(0xFF9E6E17)
+            Color(0xFFFFF4DA) to Color(0xFF946511)
         }
     } else {
         palette.badgeBg to palette.badgeText
@@ -540,7 +612,7 @@ fun resolveQualityBadgeColorPair(
 }
 
 /**
- * 桌面小组件全局配置持久化仓储
+ * 桌面小组件全局 + 单卡 (`per-widgetId`) 配置持久化仓储
  */
 object BreezeWidgetPrefs {
     private const val PREFS_NAME = "breeze_widget_config_v2"
@@ -551,6 +623,7 @@ object BreezeWidgetPrefs {
     private const val KEY_SHOW_LYRIC = "widget_show_lyric"
     private const val KEY_SHOW_QUALITY = "widget_show_quality"
     private const val KEY_SHOW_PROGRESS = "widget_show_progress"
+    private const val PREFIX_WIDGET = "widget_config_by_id_"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -564,40 +637,123 @@ object BreezeWidgetPrefs {
             if (prefs != null) return
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = sp
-            _config.value = BreezeWidgetConfig(
-                style = BreezeWidgetStyle.fromPersistedName(sp.getString(KEY_STYLE, null)),
-                themeMode = BreezeWidgetThemeMode.fromPersistedName(sp.getString(KEY_THEME_MODE, null)),
-                dynamicCoverColor = sp.getBoolean(KEY_DYNAMIC_COVER, true),
-                backgroundAlpha = sp.getFloat(KEY_BG_ALPHA, 0.94f)
-                    .coerceIn(BreezeWidgetConfig.MIN_BG_ALPHA, BreezeWidgetConfig.MAX_BG_ALPHA),
-                showLyric = sp.getBoolean(KEY_SHOW_LYRIC, true),
-                showQualityBadge = sp.getBoolean(KEY_SHOW_QUALITY, true),
-                showProgressBar = false
-            )
+            _config.value = readConfig(sp, prefix = "")
         }
     }
 
-    fun update(context: Context, transform: (BreezeWidgetConfig) -> BreezeWidgetConfig): BreezeWidgetConfig {
+    private fun readConfig(sp: SharedPreferences, prefix: String, fallback: BreezeWidgetConfig = BreezeWidgetConfig()): BreezeWidgetConfig {
+        return BreezeWidgetConfig(
+            style = BreezeWidgetStyle.fromPersistedName(sp.getString("$prefix$KEY_STYLE", fallback.style.name)),
+            themeMode = BreezeWidgetThemeMode.fromPersistedName(sp.getString("$prefix$KEY_THEME_MODE", fallback.themeMode.name)),
+            dynamicCoverColor = sp.getBoolean("$prefix$KEY_DYNAMIC_COVER", fallback.dynamicCoverColor),
+            backgroundAlpha = sp.getFloat("$prefix$KEY_BG_ALPHA", fallback.sanitizedBackgroundAlpha)
+                .coerceIn(BreezeWidgetConfig.MIN_BG_ALPHA, BreezeWidgetConfig.MAX_BG_ALPHA),
+            showLyric = sp.getBoolean("$prefix$KEY_SHOW_LYRIC", fallback.showLyric),
+            showQualityBadge = sp.getBoolean("$prefix$KEY_SHOW_QUALITY", fallback.showQualityBadge),
+            showProgressBar = false
+        )
+    }
+
+    private fun writeConfig(editor: SharedPreferences.Editor, prefix: String, cfg: BreezeWidgetConfig) {
+        editor
+            .putString("$prefix$KEY_STYLE", cfg.style.name)
+            .putString("$prefix$KEY_THEME_MODE", cfg.themeMode.name)
+            .putBoolean("$prefix$KEY_DYNAMIC_COVER", cfg.dynamicCoverColor)
+            .putFloat("$prefix$KEY_BG_ALPHA", cfg.sanitizedBackgroundAlpha)
+            .putBoolean("$prefix$KEY_SHOW_LYRIC", cfg.showLyric)
+            .putBoolean("$prefix$KEY_SHOW_QUALITY", cfg.showQualityBadge)
+            .putBoolean("$prefix$KEY_SHOW_PROGRESS", false)
+    }
+
+    fun hasCustomConfig(context: Context, appWidgetId: Int): Boolean {
+        if (appWidgetId <= 0) return false
+        init(context)
+        return prefs?.contains("${PREFIX_WIDGET}${appWidgetId}_$KEY_STYLE") == true
+    }
+
+    /** 读取指定 appWidgetId 的独立配置；若未单独定制则返回全局默认配置 */
+    fun configForWidget(context: Context, appWidgetId: Int): BreezeWidgetConfig {
+        init(context)
+        val global = _config.value
+        if (appWidgetId <= 0) return global
+        val sp = prefs ?: return global
+        val prefix = "${PREFIX_WIDGET}${appWidgetId}_"
+        if (!sp.contains("$prefix$KEY_STYLE")) return global
+        return readConfig(sp, prefix = prefix, fallback = global)
+    }
+
+    /** 更新全局默认配置（保持 `(context, transform)` 位置调用 100% 兼容） */
+    fun update(
+        context: Context,
+        transform: (BreezeWidgetConfig) -> BreezeWidgetConfig
+    ): BreezeWidgetConfig = updateGlobal(context, clearPerWidgetOverrides = false, transform = transform)
+
+    /** 更新全局默认配置（可选同时清除各单卡覆盖以统一生效） */
+    fun updateGlobal(
+        context: Context,
+        clearPerWidgetOverrides: Boolean = false,
+        transform: (BreezeWidgetConfig) -> BreezeWidgetConfig
+    ): BreezeWidgetConfig {
         init(context)
         val rawNext = transform(_config.value)
         val sanitized = rawNext.copy(
             backgroundAlpha = rawNext.backgroundAlpha.coerceIn(
                 BreezeWidgetConfig.MIN_BG_ALPHA,
                 BreezeWidgetConfig.MAX_BG_ALPHA
-            )
+            ),
+            showProgressBar = false
         )
         _config.value = sanitized
         runCatching {
-            prefs?.edit()
-                ?.putString(KEY_STYLE, sanitized.style.name)
-                ?.putString(KEY_THEME_MODE, sanitized.themeMode.name)
-                ?.putBoolean(KEY_DYNAMIC_COVER, sanitized.dynamicCoverColor)
-                ?.putFloat(KEY_BG_ALPHA, sanitized.backgroundAlpha)
-                ?.putBoolean(KEY_SHOW_LYRIC, sanitized.showLyric)
-                ?.putBoolean(KEY_SHOW_QUALITY, sanitized.showQualityBadge)
-                ?.putBoolean(KEY_SHOW_PROGRESS, sanitized.showProgressBar)
-                ?.apply()
+            val sp = prefs ?: return@runCatching
+            val editor = sp.edit()
+            writeConfig(editor, "", sanitized)
+            if (clearPerWidgetOverrides) {
+                sp.all.keys.filter { it.startsWith(PREFIX_WIDGET) }.forEach { editor.remove(it) }
+            }
+            editor.apply()
         }
         return sanitized
+    }
+
+    /** 仅为单个桌面小组件实例写入独立外观配置 */
+    fun updateForWidget(
+        context: Context,
+        appWidgetId: Int,
+        transform: (BreezeWidgetConfig) -> BreezeWidgetConfig
+    ): BreezeWidgetConfig {
+        if (appWidgetId <= 0) return update(context, transform = transform)
+        init(context)
+        val current = configForWidget(context, appWidgetId)
+        val rawNext = transform(current)
+        val sanitized = rawNext.copy(
+            backgroundAlpha = rawNext.backgroundAlpha.coerceIn(
+                BreezeWidgetConfig.MIN_BG_ALPHA,
+                BreezeWidgetConfig.MAX_BG_ALPHA
+            ),
+            showProgressBar = false
+        )
+        runCatching {
+            prefs?.edit()?.also { writeConfig(it, "${PREFIX_WIDGET}${appWidgetId}_", sanitized) }?.apply()
+        }
+        return sanitized
+    }
+
+    fun clearWidgetConfigs(context: Context, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
+        init(context)
+        runCatching {
+            val sp = prefs ?: return@runCatching
+            val editor = sp.edit()
+            var changed = false
+            for (id in appWidgetIds) {
+                val prefix = "${PREFIX_WIDGET}${id}_"
+                sp.all.keys.filter { it.startsWith(prefix) }.forEach { k ->
+                    editor.remove(k)
+                    changed = true
+                }
+            }
+            if (changed) editor.apply()
+        }
     }
 }

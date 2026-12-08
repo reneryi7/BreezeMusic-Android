@@ -701,6 +701,14 @@ internal object FastModelTypeAdapters {
             out.name("rankType").value(value.rankType)
             out.name("category").value(value.category)
             out.name("totalSongs").value(value.totalSongs)
+            if (value.apiRankType != 1) out.name("apiRankType").value(value.apiRankType)
+            if (value.intro.isNotEmpty()) out.name("intro").value(value.intro)
+            if (value.bannerUrl.isNotEmpty()) out.name("bannerUrl").value(value.bannerUrl)
+            if (value.isVol) out.name("isVol").value(true)
+            if (value.latestVolId > 0) out.name("latestVolId").value(value.latestVolId)
+            if (value.publishDate.isNotEmpty()) out.name("publishDate").value(value.publishDate)
+            if (value.isCityRank) out.name("isCityRank").value(true)
+            if (value.playTimes > 0L) out.name("playTimes").value(value.playTimes)
             out.endObject()
         }
 
@@ -721,6 +729,14 @@ internal object FastModelTypeAdapters {
             var rankType = 1
             var category = "官方热榜"
             var totalSongs = 100
+            var apiRankType = 1
+            var intro = ""
+            var bannerUrl = ""
+            var isVol = false
+            var latestVolId = 0
+            var publishDate = ""
+            var isCityRank = false
+            var playTimes = 0L
             reader.beginObject()
             while (reader.hasNext()) {
                 when (reader.nextName()) {
@@ -732,6 +748,14 @@ internal object FastModelTypeAdapters {
                     "rankType" -> rankType = readSafeInt(reader, 1)
                     "category" -> category = readSafeString(reader, "官方热榜")
                     "totalSongs" -> totalSongs = readSafeInt(reader, 100)
+                    "apiRankType" -> apiRankType = readSafeInt(reader, 1).coerceAtLeast(1)
+                    "intro" -> intro = readSafeString(reader)
+                    "bannerUrl" -> bannerUrl = readSafeString(reader)
+                    "isVol" -> isVol = readSafeBoolean(reader, false)
+                    "latestVolId" -> latestVolId = readSafeInt(reader, 0).coerceAtLeast(0)
+                    "publishDate" -> publishDate = readSafeString(reader)
+                    "isCityRank" -> isCityRank = readSafeBoolean(reader, false)
+                    "playTimes" -> playTimes = readSafeLong(reader, 0L).coerceAtLeast(0L)
                     else -> reader.skipValue()
                 }
             }
@@ -744,7 +768,15 @@ internal object FastModelTypeAdapters {
                 topSongsPreview = topSongsPreview,
                 rankType = rankType,
                 category = category,
-                totalSongs = totalSongs
+                totalSongs = totalSongs,
+                apiRankType = apiRankType,
+                intro = intro,
+                bannerUrl = bannerUrl,
+                isVol = isVol,
+                latestVolId = latestVolId,
+                publishDate = publishDate,
+                isCityRank = isCityRank,
+                playTimes = playTimes
             )
         }
     }

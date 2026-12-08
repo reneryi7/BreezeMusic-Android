@@ -103,6 +103,7 @@ private fun toJsonElement(value: Any?): JsonElement? = when (value) {
 
 internal fun JsonObject.text(key: String): String? = get(key).asSafeString()
 internal fun JsonObject.number(key: String): Int? = get(key).asSafeInt()
+internal fun JsonObject.longNumber(key: String): Long? = get(key).asSafeLong()
 internal fun JsonObject.obj(key: String): JsonObject? = get(key).asSafeJsonObject()
 internal fun JsonObject.arr(key: String): JsonArray? = get(key).asSafeJsonArray()
 internal fun JsonObject.objects(key: String): List<JsonObject> = arr(key)

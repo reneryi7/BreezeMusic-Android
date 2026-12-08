@@ -68,87 +68,112 @@ internal fun BreezeWidgetRenderer.renderArtworkStageImpl(
     }
 }
 
+/**
+ * 生成直角 `RGB_565` (2 B/px) 高清 1:1 封面图：
+ * - 专供 API 31+ `LIQUID_EDITORIAL` 硬件 `clipToOutline`（`system_app_widget_inner_radius`）同心圆角容器与 2×2 全出血海报；
+ * - 相比 `ARGB_8888` 节省 **50%** Binder IPC 内存，且零缩放锯齿；无封面时绘制现代极简微风流体渐变，告别 2010s 粗描边双音符。
+ */
+internal fun BreezeWidgetRenderer.renderRgb565SquareCover(
+    sizePx: Int,
+    primaryCover: Bitmap?,
+    palette: BreezeWidgetPalette
+): Bitmap {
+    val s = sizePx.coerceIn(72, 320)
+    val out = Bitmap.createBitmap(s, s, Bitmap.Config.RGB_565)
+    val canvas = Canvas(out)
+    val dst = RectF(0f, 0f, s.toFloat(), s.toFloat())
+    if (primaryCover != null && !primaryCover.isRecycled && primaryCover.width > 0 && primaryCover.height > 0) {
+        val sw = primaryCover.width
+        val sh = primaryCover.height
+        val crop = min(sw, sh)
+        val left = (sw - crop) / 2
+        val top = (sh - crop) / 2
+        val src = android.graphics.Rect(left, top, left + crop, top + crop)
+        canvas.drawBitmap(primaryCover, src, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG))
+    } else {
+        // 极简现代微风渐变占位（低饱和三色流体 + 精致细线单音律圆环）
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, s.toFloat(), s.toFloat(),
+                intArrayOf(
+                    lerp(palette.cardBase, palette.glowPrimary, 0.55f).toArgb(),
+                    lerp(palette.accentPrimary, palette.accentSecondary, 0.5f).toArgb(),
+                    lerp(palette.cardGradientEnd, palette.glowTertiary, 0.45f).toArgb()
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(dst, bg)
+        val cx = s * 0.5f
+        val cy = s * 0.5f
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1.8f, s * 0.018f)
+            color = Color.White.copy(alpha = 0.28f).toArgb()
+        }
+        canvas.drawCircle(cx, cy, s * 0.28f, ring)
+        canvas.drawCircle(cx, cy, s * 0.16f, ring)
+        val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.White.copy(alpha = 0.72f).toArgb()
+        }
+        canvas.drawCircle(cx, cy, s * 0.048f, dot)
+    }
+    return out
+}
+
 internal fun BreezeWidgetRenderer.renderCompactArtwork(
     style: BreezeWidgetStyle,
     primaryCover: Bitmap?,
     palette: BreezeWidgetPalette,
     isPlaying: Boolean
 ): Bitmap {
-    val size = 144
+    val size = 128
     val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
-    val cx = size * 0.5f
-    val cy = size * 0.5f
 
     when (style) {
-        BreezeWidgetStyle.VINYL_SLEEVE -> {
-            // MiniPlayerBar 同源饱满黑胶圆盘
-            val outerR = size * 0.47f
-            val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, cy, outerR,
-                    intArrayOf(0xFF282E3E.toInt(), 0xFF111520.toInt(), 0xFF0A0D14.toInt()),
-                    floatArrayOf(0f, 0.70f, 1f),
+        BreezeWidgetStyle.LIQUID_EDITORIAL -> {
+            // 黄金同心圆角（15%）极简封面 + 顶部细微玻璃高光
+            val pad = size * 0.04f
+            val rect = RectF(pad, pad, size - pad, size - pad)
+            val corner = size * 0.16f
+            drawRoundedArtwork(canvas, primaryCover, rect, corner, palette)
+            val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+                shader = LinearGradient(
+                    0f, rect.top, 0f, rect.bottom,
+                    if (isPlaying) 0x66FFFFFF else 0x38FFFFFF,
+                    0x08FFFFFF,
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawCircle(cx, cy, outerR, discPaint)
-            val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = SweepGradient(
-                    cx, cy,
-                    intArrayOf(0x00FFFFFF, 0x22FFFFFF, 0x00FFFFFF, 0x1EFFFFFF, 0x00FFFFFF),
-                    floatArrayOf(0f, 0.14f, 0.48f, 0.64f, 1f)
-                )
-            }
-            canvas.drawCircle(cx, cy, outerR * 0.96f, sheen)
-            drawCircularArtwork(canvas, primaryCover, cx, cy, outerR * 0.77f, palette)
-            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = 2.0f
-                color = 0x55FFFFFF
-            }
-            canvas.drawCircle(cx, cy, outerR * 0.15f, ringPaint)
-            val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (palette.isDarkSurface) 0xFF131926.toInt() else 0xFFFFFFFF.toInt()
-            }
-            canvas.drawCircle(cx, cy, outerR * 0.115f, holePaint)
+            canvas.drawRoundRect(rect, corner, corner, rim)
         }
-        BreezeWidgetStyle.AURORA_COVER -> {
-            // 圆润软方封面 + 柔光极光环
-            val pad = size * 0.085f
-            val rect = RectF(pad, pad, size - pad, size - pad)
-            val innerCorner = size * 0.25f
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = size * 0.042f
-                shader = SweepGradient(
-                    cx, cy,
-                    intArrayOf(
-                        palette.accentSecondary.toArgb(),
-                        palette.accentPrimary.toArgb(),
-                        palette.glowTertiary.toArgb(),
-                        palette.accentSecondary.toArgb()
-                    ),
-                    null
-                )
-                alpha = if (isPlaying) 210 else 135
-            }
-            canvas.drawRoundRect(
-                RectF(pad - 2.5f, pad - 2.5f, size - pad + 2.5f, size - pad + 2.5f),
-                innerCorner + 2.5f, innerCorner + 2.5f, glowPaint
-            )
-            drawRoundedArtwork(canvas, primaryCover, rect, innerCorner, palette)
-        }
-        BreezeWidgetStyle.WATERCOLOR_STACK -> {
-            // 圆润双层错位小卡
-            val corner = size * 0.24f
-            val backRect = RectF(size * 0.20f, size * 0.14f, size * 0.94f, size * 0.88f)
+        BreezeWidgetStyle.WATERCOLOR_GALLERY -> {
+            // 轻盈微倾明信片双叠小卡
+            val corner = size * 0.16f
+            canvas.save()
+            canvas.rotate(5.5f, size * 0.54f, size * 0.52f)
+            val backRect = RectF(size * 0.18f, size * 0.14f, size * 0.90f, size * 0.86f)
             val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = withAlpha(palette.accentPrimary, if (palette.isDarkSurface) 0.46f else 0.28f)
+                color = withAlpha(palette.accentPrimary, if (palette.isDarkSurface) 0.42f else 0.28f)
             }
             canvas.drawRoundRect(backRect, corner, corner, backPaint)
-            val frontRect = RectF(size * 0.06f, size * 0.08f, size * 0.84f, size * 0.86f)
+            canvas.restore()
+
+            canvas.save()
+            canvas.rotate(-3.2f, size * 0.46f, size * 0.48f)
+            val frontRect = RectF(size * 0.08f, size * 0.10f, size * 0.82f, size * 0.84f)
             drawRoundedArtwork(canvas, primaryCover, frontRect, corner, palette)
+            val paperRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = 2.0f
+                color = if (palette.isDarkSurface) 0x45FFFFFF else 0xEAFFFFFF.toInt()
+            }
+            canvas.drawRoundRect(frontRect, corner, corner, paperRim)
+            canvas.restore()
         }
     }
     return out
@@ -171,145 +196,107 @@ internal fun BreezeWidgetRenderer.renderSquareOrStageArtwork(
     val h = heightPx.toFloat()
 
     when (style) {
-        BreezeWidgetStyle.VINYL_SLEEVE -> {
-            // 发现页「猜你喜欢」同源：饱满 22% 大圆角封套 + 右侧探出 38% 拟真黑胶唱片
-            val sleeveSize = min(h * 0.90f, w * 0.67f)
-            val totalVisualW = sleeveSize * 1.38f
-            val startX = if (alignLeft) (w * 0.03f) else (w - totalVisualW) * 0.5f
-            val topY = (h - sleeveSize) * 0.5f
-            val sleeveCorner = sleeveSize * 0.22f
+        BreezeWidgetStyle.LIQUID_EDITORIAL -> {
+            // 方向 A：现代杂志大方封（14% 同心黄金圆角，不再 22% 反超外框；保留柔和漫反射阴影与顶光折射）
+            val coverSize = min(w, h) * 0.90f
+            val left = if (alignLeft) w * 0.04f else (w - coverSize) * 0.5f
+            val top = (h - coverSize) * 0.5f
+            val corner = coverSize * 0.14f
+            val coverRect = RectF(left, top, left + coverSize, top + coverSize)
+            drawSoftRoundedShadow(canvas, coverRect, corner, palette.isDarkSurface)
+            drawRoundedArtwork(canvas, primaryCover, coverRect, corner, palette)
 
-            // 1. 右侧拟真黑胶唱片
-            val discR = sleeveSize * 0.455f
-            val discCx = startX + sleeveSize * 0.92f
-            val discCy = topY + sleeveSize * 0.50f
-            drawRealisticVinylDisc(canvas, discCx, discCy, discR, primaryCover, palette)
-
-            // 2. 双层柔和漫反射暗影（摆脱生硬单层黑边）
-            drawSoftRoundedShadow(
-                canvas = canvas,
-                rect = RectF(startX, topY, startX + sleeveSize, topY + sleeveSize),
-                corner = sleeveCorner,
-                isDark = palette.isDarkSurface
-            )
-
-            // 3. 前景饱满大圆角专辑封套
-            val sleeveRect = RectF(startX, topY, startX + sleeveSize, topY + sleeveSize)
-            drawRoundedArtwork(canvas, primaryCover, sleeveRect, sleeveCorner, palette)
-
-            // 温润微光内沿
             val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
                 strokeWidth = 1.6f
                 shader = LinearGradient(
-                    sleeveRect.left, sleeveRect.top, sleeveRect.left, sleeveRect.bottom,
-                    if (palette.isDarkSurface) 0x38FFFFFF else 0x80FFFFFF.toInt(),
+                    coverRect.left, coverRect.top, coverRect.left, coverRect.bottom,
+                    if (palette.isDarkSurface) (if (isPlaying) 0x52FFFFFF else 0x34FFFFFF) else 0xA8FFFFFF.toInt(),
                     0x06FFFFFF,
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRoundRect(sleeveRect, sleeveCorner, sleeveCorner, rimPaint)
+            canvas.drawRoundRect(coverRect, corner, corner, rimPaint)
         }
 
-        BreezeWidgetStyle.AURORA_COVER -> {
-            // 全屏沉浸播放页同源：饱满大圆角封面 + 45° 旋转圆角菱形棱镜光晕框
-            val coverSize = min(w, h) * 0.72f
-            val cx = if (alignLeft) (coverSize * 0.68f) else (w * 0.5f)
-            val cy = h * 0.5f
-            val corner = coverSize * 0.22f
+        BreezeWidgetStyle.WATERCOLOR_GALLERY -> {
+            // 方向 C：轻盈水彩画廊 · 真实倾角 (-4.5° / +5.5°) 宣纸白边明信片三叠卡
+            val frontSize = min(h * 0.78f, w * 0.64f)
+            val totalW = frontSize * 1.28f
+            val left0 = if (alignLeft) (w * 0.06f) else (w - totalW) * 0.48f
+            val top0 = (h - frontSize) * 0.50f
+            val paperBorderColor = if (palette.isDarkSurface) 0x38FFFFFF else 0xF2FFFFFF.toInt()
+            val paperBorderW = max(1.8f, frontSize * 0.022f)
 
-            drawDiamondPrismaticAura(
-                canvas = canvas,
-                cx = cx,
-                cy = cy,
-                coverSize = coverSize,
-                cornerPx = corner,
-                palette = palette,
-                isPlaying = isPlaying
+            // 第 3 张底卡（右倾 +7.5°）
+            val s3 = frontSize * 0.78f
+            val r3 = RectF(
+                left0 + frontSize * 0.46f,
+                top0 + (frontSize - s3) * 0.48f,
+                left0 + frontSize * 0.46f + s3,
+                top0 + (frontSize - s3) * 0.48f + s3
             )
-
-            val coverRect = RectF(
-                cx - coverSize * 0.5f,
-                cy - coverSize * 0.5f,
-                cx + coverSize * 0.5f,
-                cy + coverSize * 0.5f
-            )
-            drawSoftRoundedShadow(canvas, coverRect, corner, palette.isDarkSurface)
-            drawRoundedArtwork(canvas, primaryCover, coverRect, corner, palette)
-
-            val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = 1.8f
-                shader = LinearGradient(
-                    coverRect.left, coverRect.top, coverRect.right, coverRect.bottom,
-                    withAlpha(palette.accentPrimary, 0.64f),
-                    withAlpha(palette.accentSecondary, 0.42f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRoundRect(coverRect, corner, corner, edgePaint)
-        }
-
-        BreezeWidgetStyle.WATERCOLOR_STACK -> {
-            // 发现页「每日推荐」同源：三层饱满大圆角阶梯错位叠卡
-            val frontSize = min(h * 0.89f, w * 0.68f)
-            val totalW = frontSize * 1.32f
-            val left0 = if (alignLeft) (w * 0.03f) else (w - totalW) * 0.5f
-            val top0 = (h - frontSize) * 0.5f
-
-            // 第 3 层（最深、最小）
-            val s3 = frontSize * 0.76f
-            val rect3 = RectF(
-                left0 + frontSize * 0.56f,
-                top0 + (frontSize - s3) * 0.50f,
-                left0 + frontSize * 0.56f + s3,
-                top0 + (frontSize - s3) * 0.50f + s3
-            )
+            canvas.save()
+            canvas.rotate(7.5f, r3.centerX(), r3.centerY())
             drawStackedCardLayer(
                 canvas = canvas,
                 bitmap = nextCover2,
-                rect = rect3,
-                corner = s3 * 0.22f,
-                fallbackStart = lerp(palette.glowTertiary, palette.cardBase, 0.22f),
-                fallbackEnd = lerp(palette.glowSecondary, palette.cardGradientEnd, 0.30f),
-                dimOverlayAlpha = if (palette.isDarkSurface) 0.30f else 0.14f
+                rect = r3,
+                corner = s3 * 0.14f,
+                fallbackStart = lerp(palette.glowTertiary, palette.cardBase, 0.24f),
+                fallbackEnd = lerp(palette.glowSecondary, palette.cardGradientEnd, 0.28f),
+                dimOverlayAlpha = if (palette.isDarkSurface) 0.28f else 0.14f
             )
+            val b3 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = paperBorderW * 0.75f
+                color = paperBorderColor
+            }
+            canvas.drawRoundRect(r3, s3 * 0.14f, s3 * 0.14f, b3)
+            canvas.restore()
 
-            // 第 2 层（中层）
+            // 第 2 张中卡（右倾 +4.5°）
             val s2 = frontSize * 0.88f
-            val rect2 = RectF(
-                left0 + frontSize * 0.30f,
-                top0 + (frontSize - s2) * 0.50f,
-                left0 + frontSize * 0.30f + s2,
-                top0 + (frontSize - s2) * 0.50f + s2
+            val r2 = RectF(
+                left0 + frontSize * 0.24f,
+                top0 + (frontSize - s2) * 0.46f,
+                left0 + frontSize * 0.24f + s2,
+                top0 + (frontSize - s2) * 0.46f + s2
             )
+            canvas.save()
+            canvas.rotate(4.5f, r2.centerX(), r2.centerY())
+            drawSoftRoundedShadow(canvas, r2, s2 * 0.14f, palette.isDarkSurface)
             drawStackedCardLayer(
                 canvas = canvas,
                 bitmap = nextCover1,
-                rect = rect2,
-                corner = s2 * 0.22f,
-                fallbackStart = lerp(palette.accentSecondary, palette.cardBase, 0.16f),
+                rect = r2,
+                corner = s2 * 0.14f,
+                fallbackStart = lerp(palette.accentSecondary, palette.cardBase, 0.18f),
                 fallbackEnd = lerp(palette.accentPrimary, palette.cardGradientEnd, 0.24f),
-                dimOverlayAlpha = if (palette.isDarkSurface) 0.14f else 0.07f
+                dimOverlayAlpha = if (palette.isDarkSurface) 0.14f else 0.06f
             )
+            val b2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = paperBorderW * 0.88f
+                color = paperBorderColor
+            }
+            canvas.drawRoundRect(r2, s2 * 0.14f, s2 * 0.14f, b2)
+            canvas.restore()
 
-            // 主封面柔和漫影 + 饱满大圆角主封
-            val frontCorner = frontSize * 0.22f
+            // 主明信片（轻盈左倾 -3.8° + 宣纸白边 + 柔和漫影）
+            val frontCorner = frontSize * 0.15f
             val rect1 = RectF(left0, top0, left0 + frontSize, top0 + frontSize)
+            canvas.save()
+            canvas.rotate(-3.8f, rect1.centerX(), rect1.centerY())
             drawSoftRoundedShadow(canvas, rect1, frontCorner, palette.isDarkSurface)
             drawRoundedArtwork(canvas, primaryCover, rect1, frontCorner, palette)
-
             val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
-                strokeWidth = 1.6f
-                shader = LinearGradient(
-                    rect1.left, rect1.top, rect1.left, rect1.bottom,
-                    if (palette.isDarkSurface) 0x42FFFFFF else 0xB8FFFFFF.toInt(),
-                    0x08FFFFFF,
-                    Shader.TileMode.CLAMP
-                )
+                strokeWidth = paperBorderW
+                color = paperBorderColor
             }
             canvas.drawRoundRect(rect1, frontCorner, frontCorner, rim)
+            canvas.restore()
         }
     }
     return out

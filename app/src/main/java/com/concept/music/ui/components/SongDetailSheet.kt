@@ -1,6 +1,7 @@
 package com.concept.music.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -51,6 +53,13 @@ fun SongDetailSheet(
         key2 = detail.song.actualPlayQuality
     ) {
         value = runCatching { VipManager.music.fetchSongDetail(detail.song) }.getOrDefault(detail)
+    }
+    val rankingSummary by produceState<com.concept.music.data.model.SongRankingSummary?>(
+        initialValue = null,
+        key1 = detail.song.albumAudioId,
+        key2 = detail.song.mixSongId
+    ) {
+        value = runCatching { VipManager.music.songRankingSummary(detail.song) }.getOrNull()
     }
 
     val panelShape = if (isLandscape) {
@@ -167,6 +176,59 @@ fun SongDetailSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                rankingSummary?.takeIf { it.hasRanking }?.let { summary ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = VipGold.copy(alpha = if (isDark) 0.14f else 0.11f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EmojiEvents,
+                                    contentDescription = null,
+                                    tint = if (isDark) VipGold else Color(0xFFB77B14),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = summary.headline.ifBlank { "官方在榜成绩单" },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) VipGold else Color(0xFF935F09),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (summary.badges.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(7.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    summary.badges.forEach { badge ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = (if (isDark) VipGold else Color(0xFFB77B14)).copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = badge,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isDark) Color(0xFFFFE4A3) else Color(0xFF7B4E04),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

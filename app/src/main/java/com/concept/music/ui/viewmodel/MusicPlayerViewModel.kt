@@ -1406,7 +1406,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 .setArtist(rSong.artist)
                                 .setAlbumTitle(rSong.album)
                                 .setArtworkUri(rSong.coverUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
-                                .setUserRating(androidx.media3.common.HeartRating(rSong.isFavorite || PlaybackCoordinator.currentSongFavoriteSnapshot))
+                                .setUserRating(
+                                    androidx.media3.common.HeartRating(
+                                        rSong.isFavorite || (
+                                            com.concept.music.service.SystemLyricBridge.currentSongSnapshot?.id == rSong.id &&
+                                                PlaybackCoordinator.currentSongFavoriteSnapshot
+                                            )
+                                    )
+                                )
                                 .build()
                         ).build()
                     ListenStatsCoordinator.registerSongs(list)

@@ -50,10 +50,12 @@ import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.viewmodel.LibraryViewModel
 
 private val STANDALONE_CLOUD_UPLOAD_MIME_TYPES = arrayOf(
@@ -349,6 +351,7 @@ fun CloudDiskScreen(
                 }
             }
         ) { innerPadding ->
+            val cloudPageBackdropState = rememberConceptBackdropState()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -360,7 +363,11 @@ fun CloudDiskScreen(
                     state = listState,
                     modifier = Modifier
                         .widthIn(max = 880.dp)
-                        .fillMaxSize(),
+                        .fillMaxSize()
+                        .conceptBackdropSource(
+                            state = cloudPageBackdropState,
+                            enabled = selectionMode
+                        ),
                     contentPadding = PaddingValues(
                         start = horizontalPad,
                         end = horizontalPad,
@@ -643,6 +650,7 @@ fun CloudDiskScreen(
                     deleting = deleting,
                     downloadEnabled = downloadEnabled,
                     cyanAccent = cyanAccent,
+                    backdropState = cloudPageBackdropState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()

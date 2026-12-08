@@ -75,7 +75,10 @@ internal object BreezeWidgetRenderer {
             BreezeWidgetConfig.MIN_BG_ALPHA,
             BreezeWidgetConfig.MAX_BG_ALPHA
         )
-        val coverSig = if (style == BreezeWidgetStyle.AURORA_COVER && coverBitmap != null && !coverBitmap.isRecycled) {
+        // API 31+ 硬件 Outline 裁切时输出满不透明 RGB_565 (2 B/px，IPC 体积立降 50%)，透明度交由 ImageView.setImageAlpha 零重绘控制
+        val useRgb565Opaque = clipToSystemOutline
+        val effectiveAlpha = if (useRgb565Opaque) 1f else alphaFactor
+        val coverSig = if (style == BreezeWidgetStyle.LIQUID_EDITORIAL && coverBitmap != null && !coverBitmap.isRecycled) {
             "${System.identityHashCode(coverBitmap)}_${coverBitmap.generationId}"
         } else {
             "none"
@@ -84,14 +87,18 @@ internal object BreezeWidgetRenderer {
             append(w).append('x').append(h).append(':')
             append((cornerRadiusPx * 10f).roundToInt()).append(':')
             append(style.ordinal).append(':')
-            append((alphaFactor * 100f).roundToInt()).append(':')
+            append((effectiveAlpha * 100f).roundToInt()).append(':')
             append(if (isStage4x4) 1 else 0).append(if (clipToSystemOutline) 1 else 0).append(':')
             append(palette.hashCode()).append(':').append(coverSig)
         }
         synchronized(renderedBitmapCacheLock) {
             cardBackgroundCache[bgCacheKey]?.takeIf { !it.isRecycled }?.let { return it }
         }
-        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val output = Bitmap.createBitmap(
+            w,
+            h,
+            if (useRgb565Opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        )
         val canvas = Canvas(output)
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val radius = cornerRadiusPx.coerceIn(10f, min(w, h) * 0.48f)
@@ -104,41 +111,42 @@ internal object BreezeWidgetRenderer {
             canvas.clipPath(clipPath)
         }
 
-        // 1. 丝绒基底渐变画布
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // 1. 丝绒/宣纸基底渐变画布
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, w.toFloat(), h.toFloat(),
-                withAlpha(palette.cardBase, alphaFactor),
-                withAlpha(palette.cardGradientEnd, alphaFactor),
+                withAlpha(palette.cardBase, effectiveAlpha),
+                withAlpha(palette.cardGradientEnd, effectiveAlpha),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(rect, basePaint)
 
         when (style) {
-            BreezeWidgetStyle.VINYL_SLEEVE -> {
-                drawVinylSleeveBackdropGlows(canvas, w.toFloat(), h.toFloat(), palette, alphaFactor, isStage4x4)
+            BreezeWidgetStyle.LIQUID_EDITORIAL -> {
+                drawLiquidEditorialBackdrop(canvas, w.toFloat(), h.toFloat(), palette, coverBitmap, effectiveAlpha, isStage4x4)
             }
-            BreezeWidgetStyle.AURORA_COVER -> {
-                drawAuroraBackdrop(canvas, w.toFloat(), h.toFloat(), palette, coverBitmap, alphaFactor, isStage4x4)
-            }
-            BreezeWidgetStyle.WATERCOLOR_STACK -> {
-                drawWatercolorStackBackdrop(canvas, w.toFloat(), h.toFloat(), palette, alphaFactor, isStage4x4)
+            BreezeWidgetStyle.WATERCOLOR_GALLERY -> {
+                drawWatercolorGalleryBackdrop(canvas, w.toFloat(), h.toFloat(), palette, effectiveAlpha, isStage4x4)
             }
         }
 
-        // 2. 4×4 沉浸唱片台专属：顶部柔光聚焦 + 底部无边框极柔雾沉降（彻底去除硬分隔线）
+        // 2. 4×4 沉浸舞台专属柔光聚焦与底部无边框气韵沉降
         if (isStage4x4) {
-            drawStage4x4ArchitecturalDepth(canvas, w.toFloat(), h.toFloat(), palette, alphaFactor)
+            drawStage4x4ArchitecturalDepth(canvas, w.toFloat(), h.toFloat(), palette, effectiveAlpha)
         }
 
-        // 3. 克制温润的顶部丝绸柔光边（塑造饱满微凸玻璃质感，拒绝廉价全周硬框线）
+        // 3. 4×4 Bayer 确定性防色带微颗粒抖动（消除 RGB_565 与低分拉伸 8-bit 阶梯色带，赋予玉质/宣纸触感）
+        val grainPaint = obtainBayerGrainPaint(isDark = palette.isDarkSurface, isWatercolor = style == BreezeWidgetStyle.WATERCOLOR_GALLERY)
+        canvas.drawRect(rect, grainPaint)
+
+        // 4. 克制温润的 1px 顶部丝绸折射高光边
         if (clipToSystemOutline) {
-            val topGlowHeight = max(2.4f, min(w, h) * 0.026f)
+            val topGlowHeight = max(2.2f, min(w, h) * 0.022f)
             val topSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, 0f, topGlowHeight,
-                    withAlpha(palette.hairlineHighlight, alphaFactor * 0.78f),
+                    withAlpha(palette.hairlineHighlight, effectiveAlpha * 0.85f),
                     0x00000000,
                     Shader.TileMode.CLAMP
                 )
@@ -150,7 +158,7 @@ internal object BreezeWidgetRenderer {
                 strokeWidth = max(1.1f, min(w, h) * 0.0055f)
                 shader = LinearGradient(
                     0f, 0f, 0f, h * 0.65f,
-                    withAlpha(palette.hairlineHighlight, alphaFactor * 0.85f),
+                    withAlpha(palette.hairlineHighlight, effectiveAlpha * 0.88f),
                     0x00000000,
                     Shader.TileMode.CLAMP
                 )
@@ -224,52 +232,48 @@ internal object BreezeWidgetRenderer {
         canvas.drawRect(0f, dockTop, w, h, dockPaint)
     }
 
-    private fun drawVinylSleeveBackdropGlows(
-        canvas: Canvas,
-        w: Float,
-        h: Float,
-        palette: BreezeWidgetPalette,
-        alphaFactor: Float,
-        isStage4x4: Boolean
-    ) {
-        val boost = if (isStage4x4) 1.12f else 1.0f
-        val g1Alpha = (if (palette.isDarkSurface) 0.38f else 0.20f) * boost
-        val g2Alpha = (if (palette.isDarkSurface) 0.28f else 0.16f) * boost
-        val g3Alpha = (if (palette.isDarkSurface) 0.18f else 0.12f) * boost
+    @Volatile
+    private var cachedBayerTile: Bitmap? = null
 
-        // 左侧封面区主氛围漫反射
-        val glow1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.22f, h * 0.42f, max(w, h) * 0.72f,
-                intArrayOf(withAlpha(palette.glowPrimary, g1Alpha * alphaFactor), 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
+    /** 4×4 Bayer ordered-dither 微颗粒平铺贴图（重复成 16×16 约 1KB），彻底打散 RGB_565 渐变色带 */
+    private fun obtainBayerGrainPaint(isDark: Boolean, isWatercolor: Boolean): Paint {
+        val existing = cachedBayerTile
+        val tile = if (existing != null && !existing.isRecycled) {
+            existing
+        } else {
+            val bayer4 = intArrayOf(
+                0, 8, 2, 10,
+                12, 4, 14, 6,
+                3, 11, 1, 9,
+                15, 7, 13, 5
             )
+            val s = 16
+            val pixels = IntArray(s * s)
+            for (y in 0 until s) {
+                for (x in 0 until s) {
+                    val v = bayer4[(y and 3) * 4 + (x and 3)]
+                    val lum = (v * 17).coerceIn(0, 255)
+                    pixels[y * s + x] = (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
+                }
+            }
+            Bitmap.createBitmap(pixels, s, s, Bitmap.Config.ARGB_8888).also { cachedBayerTile = it }
         }
-        // 右上角冷暖呼吸过渡晕
-        val glow2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.88f, h * 0.16f, max(w, h) * 0.66f,
-                intArrayOf(withAlpha(palette.glowSecondary, g2Alpha * alphaFactor), 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
+        return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            alpha = when {
+                isWatercolor && !isDark -> 10
+                isDark -> 9
+                else -> 7
+            }
         }
-        // 右下角微光托底
-        val glow3 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.76f, h * 0.92f, max(w, h) * 0.58f,
-                intArrayOf(withAlpha(palette.glowTertiary, g3Alpha * alphaFactor), 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h, glow1)
-        canvas.drawRect(0f, 0f, w, h, glow2)
-        canvas.drawRect(0f, 0f, w, h, glow3)
     }
 
-    private fun drawAuroraBackdrop(
+    /**
+     * 方向 A · 液态杂志 (`LIQUID_EDITORIAL`) 背景：
+     * - 保留 ~75% 封面鲜活色相（彻底告别旧版厚重洗灰遮罩）；
+     * - 深色呈丝绒电影感流体光晕，浅色呈清透冰雾水彩浸润（不再强锁暗底！）。
+     */
+    private fun drawLiquidEditorialBackdrop(
         canvas: Canvas,
         w: Float,
         h: Float,
@@ -278,14 +282,13 @@ internal object BreezeWidgetRenderer {
         alphaFactor: Float,
         isStage4x4: Boolean
     ) {
-        // 封面快速软模糊柔光铺底（O(W·H) 滑动窗口定点 BoxBlur 3x 迭代 + 弱引用缓存，零重复模糊与 RenderScript 依赖）
         if (coverBitmap != null && !coverBitmap.isRecycled) {
             val blurred = getOrCreateFastBlurredBackdrop(coverBitmap)
             if (blurred != null && !blurred.isRecycled) {
                 val baseCoverOpacity = if (palette.isDarkSurface) {
-                    if (isStage4x4) 0.68f else 0.60f
+                    if (isStage4x4) 0.78f else 0.74f
                 } else {
-                    if (isStage4x4) 0.32f else 0.28f
+                    if (isStage4x4) 0.42f else 0.38f
                 }
                 val coverPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                     alpha = (baseCoverOpacity * alphaFactor * 255f).roundToInt().coerceIn(0, 255)
@@ -296,17 +299,17 @@ internal object BreezeWidgetRenderer {
             }
         }
 
-        // 三色有机流体极光光斑
-        val meshAlpha = (if (palette.isDarkSurface) 0.44f else 0.26f) * alphaFactor
+        // 三色有机流体柔光光斑
+        val meshAlpha = (if (palette.isDarkSurface) 0.42f else 0.28f) * alphaFactor
         val orbs = listOf(
-            Triple(w * 0.16f, h * 0.22f, palette.glowPrimary),
-            Triple(w * 0.86f, h * 0.24f, palette.glowSecondary),
-            Triple(w * 0.54f, h * 0.90f, palette.glowTertiary)
+            Triple(w * 0.16f, h * 0.24f, palette.glowPrimary),
+            Triple(w * 0.86f, h * 0.20f, palette.glowSecondary),
+            Triple(w * 0.56f, h * 0.88f, palette.glowTertiary)
         )
         orbs.forEach { (cx, cy, color) ->
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    cx, cy, max(w, h) * 0.68f,
+                    cx, cy, max(w, h) * 0.72f,
                     intArrayOf(withAlpha(color, meshAlpha), 0x00000000),
                     floatArrayOf(0f, 1f),
                     Shader.TileMode.CLAMP
@@ -315,15 +318,15 @@ internal object BreezeWidgetRenderer {
             canvas.drawRect(0f, 0f, w, h, p)
         }
 
-        // 方向性丝绒可读性保护层（保留封面区色彩生命力，柔和加深文字与无框图标区对比度）
+        // 克制可读性护字柔雾（比旧版轻薄 25%+，保证文字 WCAG AA 同时保留鲜活色彩）
         val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = if (palette.isDarkSurface) {
                 LinearGradient(
                     0f, 0f, w, h,
                     intArrayOf(
-                        withAlpha(Color(0xFF0A0F1D), 0.34f * alphaFactor),
-                        withAlpha(Color(0xFF0A101E), 0.54f * alphaFactor),
-                        withAlpha(Color(0xFF080D19), 0.66f * alphaFactor)
+                        withAlpha(Color(0xFF0A0F1D), 0.20f * alphaFactor),
+                        withAlpha(Color(0xFF090F1E), 0.38f * alphaFactor),
+                        withAlpha(Color(0xFF070C18), 0.50f * alphaFactor)
                     ),
                     floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP
@@ -332,9 +335,9 @@ internal object BreezeWidgetRenderer {
                 LinearGradient(
                     0f, 0f, w, h,
                     intArrayOf(
-                        withAlpha(Color(0xFFFFFFFF), 0.68f * alphaFactor),
-                        withAlpha(Color(0xFFF6F9FF), 0.78f * alphaFactor),
-                        withAlpha(Color(0xFFF1F6FF), 0.84f * alphaFactor)
+                        withAlpha(Color(0xFFFFFFFF), 0.52f * alphaFactor),
+                        withAlpha(Color(0xFFF6F9FF), 0.62f * alphaFactor),
+                        withAlpha(Color(0xFFF0F5FE), 0.68f * alphaFactor)
                     ),
                     floatArrayOf(0f, 0.55f, 1f),
                     Shader.TileMode.CLAMP
@@ -344,7 +347,11 @@ internal object BreezeWidgetRenderer {
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
     }
 
-    private fun drawWatercolorStackBackdrop(
+    /**
+     * 方向 C · 轻盈水彩画廊 (`WATERCOLOR_GALLERY`) 背景：
+     * - 宣纸暖雾 / 深海墨蓝基底 + 三团低饱和水彩漫反射云团 + 柔润边角晕染。
+     */
+    private fun drawWatercolorGalleryBackdrop(
         canvas: Canvas,
         w: Float,
         h: Float,
@@ -352,13 +359,13 @@ internal object BreezeWidgetRenderer {
         alphaFactor: Float,
         isStage4x4: Boolean
     ) {
-        val boost = if (isStage4x4) 1.10f else 1f
-        val washA = (if (palette.isDarkSurface) 0.38f else 0.34f) * alphaFactor * boost
-        val washB = (if (palette.isDarkSurface) 0.26f else 0.26f) * alphaFactor * boost
-        val washC = (if (palette.isDarkSurface) 0.20f else 0.22f) * alphaFactor * boost
+        val boost = if (isStage4x4) 1.14f else 1f
+        val washA = (if (palette.isDarkSurface) 0.44f else 0.42f) * alphaFactor * boost
+        val washB = (if (palette.isDarkSurface) 0.30f else 0.32f) * alphaFactor * boost
+        val washC = (if (palette.isDarkSurface) 0.24f else 0.28f) * alphaFactor * boost
         val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                w * 0.16f, h * 0.34f, max(w, h) * 0.66f,
+                w * 0.14f, h * 0.26f, max(w, h) * 0.68f,
                 intArrayOf(withAlpha(palette.glowPrimary, washA), 0x00000000),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
@@ -366,7 +373,7 @@ internal object BreezeWidgetRenderer {
         }
         val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                w * 0.86f, h * 0.16f, max(w, h) * 0.60f,
+                w * 0.88f, h * 0.18f, max(w, h) * 0.62f,
                 intArrayOf(withAlpha(palette.glowSecondary, washB), 0x00000000),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
@@ -374,7 +381,7 @@ internal object BreezeWidgetRenderer {
         }
         val p3 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                w * 0.56f, h * 0.88f, max(w, h) * 0.62f,
+                w * 0.62f, h * 0.90f, max(w, h) * 0.64f,
                 intArrayOf(withAlpha(palette.glowTertiary, washC), 0x00000000),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP

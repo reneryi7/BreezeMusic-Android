@@ -153,14 +153,64 @@ internal fun CarChartsDrawerContent(
     } else if (ranks.isEmpty()) {
         CarDrawerEmptyState("正在加载巅峰排行榜...", "刷新") { homeViewModel.refresh() }
     } else {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 180.dp),
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 18.dp)
-        ) {
-            itemsIndexed(ranks.take(16), key = { idx, rank -> "chart_${rank.rankId}_$idx" }) { _, rank ->
+        val categoryOrder = listOf("全部", "官方热榜", "曲风流派", "特色热榜", "全球权威", "地区语种")
+        val categories = remember(ranks) {
+            val present = ranks.map { it.category.ifBlank { "特色热榜" } }.toSet()
+            categoryOrder.filter { it == "全部" || it in present }
+        }
+        var selectedCategory by remember { mutableStateOf("全部") }
+        val displayRanks = remember(ranks, selectedCategory) {
+            if (selectedCategory == "全部") ranks
+            else ranks.filter { it.category.ifBlank { "特色热榜" } == selectedCategory }
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (categories.size > 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        val active = cat == selectedCategory
+                        val shortLabel = when (cat) {
+                            "官方热榜" -> "官方"
+                            "曲风流派" -> "曲风"
+                            "特色热榜" -> "特色"
+                            "全球权威" -> "全球"
+                            "地区语种" -> "地区"
+                            else -> cat
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) accentSecondary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f),
+                            modifier = Modifier
+                                .border(
+                                    1.dp,
+                                    if (active) accentSecondary.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .softCardClickable(shape = RoundedCornerShape(14.dp)) { selectedCategory = cat }
+                        ) {
+                            Text(
+                                text = shortLabel,
+                                color = if (active) Color.White else Color.White.copy(alpha = 0.72f),
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 180.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 18.dp)
+            ) {
+                itemsIndexed(displayRanks, key = { idx, rank -> "chart_${rank.rankId}_$idx" }) { _, rank ->
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = Color.White.copy(alpha = 0.075f),
@@ -207,6 +257,7 @@ internal fun CarChartsDrawerContent(
                     }
                 }
             }
+        }
         }
     }
 }

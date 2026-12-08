@@ -21,10 +21,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.concept.music.BuildConfig
+import com.concept.music.service.ExternalLyricEcosystemBridge
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.VipGold
@@ -335,6 +338,14 @@ internal fun LyricSettingsDialog(
                                     onSetBackgroundDim = onSetBackgroundDim,
                                     onSetBlurIntensity = onSetBlurIntensity
                                 )
+                                if (!BuildConfig.IS_CAR_FLAVOR) {
+                                    ExternalLyricEcosystemCard(
+                                        themeAccent = themeAccent,
+                                        cardBg = glassCardBg,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -384,6 +395,15 @@ internal fun LyricSettingsDialog(
                             onSetBlurEnabled = onSetBlurEnabled,
                             onSetKeepScreenOn = onSetKeepScreenOn
                         )
+
+                        if (!BuildConfig.IS_CAR_FLAVOR) {
+                            ExternalLyricEcosystemCard(
+                                themeAccent = themeAccent,
+                                cardBg = glassCardBg,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -842,6 +862,90 @@ private fun LyricTogglesGridCard(
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
                 onToggle = { onSetKeepScreenOn(!keepScreenOn) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExternalLyricEcosystemCard(
+    themeAccent: Color,
+    cardBg: Color,
+    textPrimary: Color,
+    textSecondary: Color
+) {
+    val context = LocalContext.current
+    LaunchedEffect(context) {
+        ExternalLyricEcosystemBridge.init(context)
+    }
+    val ecoState by ExternalLyricEcosystemBridge.state.collectAsState()
+    val isTablet = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (isTablet) 10.dp else 8.dp)
+    ) {
+        CompactTogglePillTile(
+            icon = Icons.Rounded.NotificationsActive,
+            title = "锁屏 / 流体云实时歌词",
+            subtitle = if (ecoState.notificationLiveLyricEnabled) "通知卡片与流体云同步显示歌词" else "保持显示原歌名（蓝牙手表友好）",
+            checked = ecoState.notificationLiveLyricEnabled,
+            accentColor = themeAccent,
+            cardBg = cardBg,
+            textPrimary = textPrimary,
+            textSecondary = textSecondary,
+            onToggle = {
+                ExternalLyricEcosystemBridge.setNotificationLiveLyricEnabled(
+                    context,
+                    !ecoState.notificationLiveLyricEnabled
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(if (isTablet) 12.dp else 8.dp)
+        ) {
+            CompactTogglePillTile(
+                icon = Icons.Rounded.Subtitles,
+                title = "Flyme 状态栏歌词",
+                subtitle = when {
+                    ecoState.flymeStatusBarLyricEnabled -> "魅族/插件 Ticker 输出中"
+                    ecoState.isFlymeRom -> "已识别 Flyme · 可开启"
+                    else -> "需 Flyme 或状态栏插件"
+                },
+                checked = ecoState.flymeStatusBarLyricEnabled,
+                accentColor = themeAccent,
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onToggle = {
+                    ExternalLyricEcosystemBridge.setFlymeStatusBarLyricEnabled(
+                        context,
+                        !ecoState.flymeStatusBarLyricEnabled
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+            CompactTogglePillTile(
+                icon = Icons.Rounded.DynamicFeed,
+                title = "SuperLyric 推送",
+                subtitle = when {
+                    !ecoState.superLyricEnabled -> "已关闭逐字文档发布"
+                    ecoState.isSuperLyricSdkAvailable -> "已连接 KRC 逐字接口"
+                    else -> "未检测到模块（静默）"
+                },
+                checked = ecoState.superLyricEnabled,
+                accentColor = themeAccent,
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onToggle = {
+                    ExternalLyricEcosystemBridge.setSuperLyricEnabled(
+                        context,
+                        !ecoState.superLyricEnabled
+                    )
+                },
                 modifier = Modifier.weight(1f)
             )
         }

@@ -96,6 +96,7 @@ fun HomeScreen(
     onOpenDailyRecommend: () -> Unit = {},
     onOpenNewSongExpress: () -> Unit = {},
     onOpenRank: (Int) -> Unit = {},
+    onOpenRankPlaza: (() -> Unit)? = null,
     onOpenRadio: (String) -> Unit = {},
     currentSong: Song? = null,
     isPlaying: Boolean = false,
@@ -245,7 +246,10 @@ fun HomeScreen(
     }
 
     val rankCategories = remember(ranks) {
-        listOf("全部") + ranks.map { it.category.ifBlank { "热门" } }.distinct()
+        val officialOrder = listOf("官方热榜", "曲风流派", "特色热榜", "全球权威", "地区语种")
+        val present = ranks.map { it.category.ifBlank { "特色热榜" } }.distinct()
+        val ordered = officialOrder.filter { it in present } + present.filter { it !in officialOrder }
+        listOf("全部") + ordered
     }
     ConceptStageBackground(
         modifier = modifier
@@ -551,22 +555,48 @@ fun HomeScreen(
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .softClickable { showRankGridSheet = true }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = "全部榜单",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "榜单宫格",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                if (onOpenRankPlaza != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .softClickable { onOpenRankPlaza() }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "榜单广场",
+                                            color = ConceptPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = "榜单广场",
+                                            tint = ConceptPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .softClickable { showRankGridSheet = true }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "全部榜单",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = "榜单宫格",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -575,8 +605,10 @@ fun HomeScreen(
                                 rankCategories.map { cat ->
                                     val catAccent = when (cat) {
                                         "官方热榜" -> ConceptCoralAccent
-                                        "特色曲风" -> ConceptVioletAccent
+                                        "曲风流派" -> ConceptVioletAccent
+                                        "特色热榜", "特色曲风" -> com.concept.music.ui.theme.ConceptAmberAccent
                                         "全球权威" -> ConceptCyanAccent
+                                        "地区语种" -> com.concept.music.ui.theme.ConceptMintAccent
                                         else -> ConceptPrimary
                                     }
                                     ConceptCategoryTabItem(
@@ -590,9 +622,10 @@ fun HomeScreen(
                                 tabs = rankTabItems,
                                 selectedKey = selectedRankCategory,
                                 onSelectTab = { selectedRankCategory = it },
-                                itemSpacing = 22.dp,
+                                itemSpacing = 20.dp,
                                 fontSize = 13.5.sp,
                                 indicatorWidth = 18.dp,
+                                scrollable = true,
                                 modifier = Modifier.padding(bottom = 2.dp)
                             )
                             HorizontalDivider(

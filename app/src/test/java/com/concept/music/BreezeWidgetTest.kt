@@ -104,11 +104,24 @@ class BreezeWidgetTest {
     }
 
     @Test
-    fun `BreezeWidgetConfig sanitizes alpha bounds and parses invalid enum names safely`() {
+    fun `BreezeWidgetConfig sanitizes alpha bounds and parses legacy and invalid enum names safely`() {
         assertEquals(BreezeWidgetConfig.MIN_BG_ALPHA, BreezeWidgetConfig(backgroundAlpha = 0.05f).sanitizedBackgroundAlpha, 1e-4f)
         assertEquals(BreezeWidgetConfig.MAX_BG_ALPHA, BreezeWidgetConfig(backgroundAlpha = 2.5f).sanitizedBackgroundAlpha, 1e-4f)
-        assertEquals(BreezeWidgetStyle.VINYL_SLEEVE, BreezeWidgetStyle.fromPersistedName("UNKNOWN_STYLE"))
+        // Wave 5 精简为 A (LIQUID_EDITORIAL 默认) 与 C (WATERCOLOR_GALLERY) 两套差异化风格，并完整兼容旧版持久化枚举
+        assertEquals(2, BreezeWidgetStyle.entries.size)
+        assertEquals(BreezeWidgetStyle.LIQUID_EDITORIAL, BreezeWidgetStyle.fromPersistedName("UNKNOWN_STYLE"))
+        assertEquals(BreezeWidgetStyle.LIQUID_EDITORIAL, BreezeWidgetStyle.fromPersistedName("VINYL_SLEEVE"))
+        assertEquals(BreezeWidgetStyle.LIQUID_EDITORIAL, BreezeWidgetStyle.fromPersistedName("AURORA_COVER"))
+        assertEquals(BreezeWidgetStyle.WATERCOLOR_GALLERY, BreezeWidgetStyle.fromPersistedName("WATERCOLOR_STACK"))
+        assertEquals(BreezeWidgetStyle.WATERCOLOR_GALLERY, BreezeWidgetStyle.fromPersistedName("WATERCOLOR_GALLERY"))
         assertEquals(BreezeWidgetThemeMode.FOLLOW_APP, BreezeWidgetThemeMode.fromPersistedName(null))
+
+        // 验证修复存量 Bug：浅色主题下 LIQUID_EDITORIAL 不再被强锁为 isDarkSurface = true
+        val lightEditorial = resolveBreezeWidgetPalette(
+            config = BreezeWidgetConfig(style = BreezeWidgetStyle.LIQUID_EDITORIAL, themeMode = BreezeWidgetThemeMode.FOLLOW_APP),
+            isAppDark = false
+        )
+        assertFalse("液态杂志在浅色模式下应输出清透浅雾底而非强锁暗底", lightEditorial.isDarkSurface)
     }
 
     @Test
@@ -406,14 +419,49 @@ class BreezeWidgetTest {
         val builderCode = File(root, "app/src/main/java/com/concept/music/widget/BreezeWidgetRemoteViewsBuilder.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("应优先读取 API 31+ OPTION_APPWIDGET_SIZES 精确网格尺寸", builderCode.contains("OPTION_APPWIDGET_SIZES"))
 
+        val v2Layouts = listOf(
+            "app/src/main/res/layout/widget_v2_editorial_2x2.xml",
+            "app/src/main/res/layout/widget_v2_editorial_4x2.xml",
+            "app/src/main/res/layout/widget_v2_editorial_4x4.xml",
+            "app/src/main/res/layout/widget_v2_watercolor_2x2.xml",
+            "app/src/main/res/layout/widget_v2_watercolor_4x2.xml",
+            "app/src/main/res/layout/widget_v2_watercolor_4x4.xml",
+            "app/src/main/res/layout/widget_v2_compact_4x1.xml"
+        )
+        v2Layouts.forEach { path ->
+            val xml = File(root, path).readModuleSourceText(Charsets.UTF_8)
+            assertTrue("$path 根布局必须声明 @android:id/background", xml.contains("""android:id="@android:id/background""""))
+            assertTrue("$path 根布局必须开启 clipToOutline", xml.contains("""android:clipToOutline="true""""))
+            assertTrue("$path 控钮应具备原生水波纹反馈", xml.contains("selectableItemBackgroundBorderless"))
+            assertFalse("$path 不得残留条形进度条", xml.contains("widget_progress_image"))
+        }
+
+        // 车机 flavor 4×2 布局 11 个必需 ID 物理隔离守护
+        val carXml = File(root, "app/src/car/res/layout/widget_concept_music.xml").readModuleSourceText(Charsets.UTF_8)
+        listOf(
+            "@android:id/background",
+            "widget_bg_image",
+            "widget_artwork_stage",
+            "widget_song_title",
+            "widget_quality_badge_img",
+            "widget_song_artist",
+            "widget_lyric_line",
+            "widget_btn_favorite",
+            "widget_btn_prev",
+            "widget_btn_play",
+            "widget_btn_next"
+        ).forEach { idName ->
+            assertTrue("车机 4×2 布局缺失必需 ID: $idName", carXml.contains(idName))
+        }
+
         // 验证 FOLLOW_SYSTEM 主题跟随系统深浅色而非锁死 App 主题
         val sysLightOverAppDark = resolveBreezeWidgetPalette(
-            config = BreezeWidgetConfig(style = BreezeWidgetStyle.VINYL_SLEEVE, themeMode = BreezeWidgetThemeMode.FOLLOW_SYSTEM),
+            config = BreezeWidgetConfig(style = BreezeWidgetStyle.LIQUID_EDITORIAL, themeMode = BreezeWidgetThemeMode.FOLLOW_SYSTEM),
             isAppDark = true,
             isSystemDark = false
         )
         val sysDarkOverAppLight = resolveBreezeWidgetPalette(
-            config = BreezeWidgetConfig(style = BreezeWidgetStyle.VINYL_SLEEVE, themeMode = BreezeWidgetThemeMode.FOLLOW_SYSTEM),
+            config = BreezeWidgetConfig(style = BreezeWidgetStyle.LIQUID_EDITORIAL, themeMode = BreezeWidgetThemeMode.FOLLOW_SYSTEM),
             isAppDark = false,
             isSystemDark = true
         )

@@ -100,16 +100,32 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
                     .add(PlaybackService.SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC_LOCK)
                     .add(SessionCommand(SessionCommand.COMMAND_CODE_SESSION_SET_RATING))
                     .build()
+                // 音乐场景剥离播客快退/快进位（REWIND / FAST_FORWARD），对齐标准音乐会话位图
+                // 避免部分 OEM 媒体卡片/流体云（如 ColorOS 16）因多余播控位挤压自定义收藏槽位
+                val musicPlayerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    .buildUpon()
+                    .remove(Player.COMMAND_SEEK_BACK)
+                    .remove(Player.COMMAND_SEEK_FORWARD)
+                    .build()
                 MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
-                    .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                    .setAvailablePlayerCommands(musicPlayerCommands)
                     .setCustomLayout(customButtons)
                     .build()
             }
             isCarHost -> {
+                val carSessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                    .buildUpon()
+                    .add(SessionCommand(SessionCommand.COMMAND_CODE_SESSION_SET_RATING))
+                    .build()
+                val carPlayerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    .buildUpon()
+                    .remove(Player.COMMAND_SEEK_BACK)
+                    .remove(Player.COMMAND_SEEK_FORWARD)
+                    .build()
                 MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                    .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)
-                    .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                    .setAvailableSessionCommands(carSessionCommands)
+                    .setAvailablePlayerCommands(carPlayerCommands)
                     .build()
             }
             else -> {
@@ -145,7 +161,6 @@ internal fun PlaybackService.createCarMediaLibrarySessionCallback(
         val customButtons = PlaybackService.buildNotificationCustomLayout()
         runCatching {
             session.setCustomLayout(controller, customButtons)
-            session.setCustomLayout(customButtons)
         }
     }
 

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 5 · 方向 A 液态杂志 2×2 全出血封面海报（零冗余边框 + 右上 42dp 红心 + 底部柔雾暗幕 + 播放/下一首双键） -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_system_surface"
+    android:clipToOutline="true">
+
+    <!-- 满铺背景/封面底图（RGB_565 + Bayer 微颗粒） -->
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop"
+        android:src="@drawable/bg_widget_concept" />
+
+    <!-- 全出血高清封面海报层 -->
+    <ImageView
+        android:id="@+id/widget_artwork_stage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/app_name"
+        android:scaleType="centerCrop" />
+
+    <!-- 底部电影感柔雾渐变护字层 -->
+    <ImageView
+        android:id="@+id/widget_poster_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitXY"
+        android:src="@drawable/bg_widget_poster_scrim_dark" />
+
+    <!-- 右上角 42dp 无框红心 -->
+    <ImageView
+        android:id="@+id/widget_btn_favorite"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="6dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/widget_cd_favorite"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_widget_vec_heart_off" />
+
+    <!-- 左上角极细音质标签 -->
+    <TextView
+        android:id="@+id/widget_quality_badge_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="13dp"
+        android:background="@drawable/bg_widget_quality_pill"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingLeft="6dp"
+        android:paddingTop="1.5dp"
+        android:paddingRight="6dp"
+        android:paddingBottom="1.5dp"
+        android:textColor="#FFF5F8FF"
+        android:textSize="9sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- 底部非对称歌名 + 播放 / 下一首 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:gravity="bottom"
+        android:orientation="horizontal"
+        android:paddingLeft="13dp"
+        android:paddingRight="10dp"
+        android:paddingBottom="11dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingBottom="2dp">
+
+            <TextView
+                android:id="@+id/widget_song_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#66000000"
+                android:shadowDy="1"
+                android:shadowRadius="4"
+                android:text="@string/app_name"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_song_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1.5dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#55000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/widget_idle_subtitle"
+                android:textColor="#DCE6F5"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/widget_btn_play"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/widget_cd_play_pause"
+            android:padding="2dp">
+
+            <ImageView
+                android:id="@+id/widget_btn_play_bg"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:src="@drawable/bg_widget_play_circle" />
+
+            <ImageView
+                android:id="@+id/widget_btn_play_icon"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_widget_vec_play" />
+        </FrameLayout>
+
+        <ImageView
+            android:id="@+id/widget_btn_next"
+            android:layout_width="34dp"
+            android:layout_height="42dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/widget_cd_next"
+            android:paddingLeft="4dp"
+            android:paddingTop="10dp"
+            android:paddingRight="4dp"
+            android:paddingBottom="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_vec_next" />
+    </LinearLayout>
+</FrameLayout>

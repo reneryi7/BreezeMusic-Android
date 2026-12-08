@@ -45,6 +45,7 @@ internal class CarLyricForwardingListener(
     private val delegate: Player.Listener,
     private val isCarBluetoothLyricActive: () -> Boolean,
     private val resolveEffectiveMetadata: () -> MediaMetadata,
+    private val enrichRawMetadata: (MediaMetadata) -> MediaMetadata = { it },
     private val resolveMediaItem: (MediaItem?) -> MediaItem? = { it },
     private val transformAvailableCommands: (Player.Commands) -> Player.Commands = ::mergeCarNavigationCommands
 ) : Player.Listener {
@@ -66,8 +67,12 @@ internal class CarLyricForwardingListener(
     }
 
     override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-        val effectiveMeta = if (isCarBluetoothLyricActive()) resolveEffectiveMetadata() else mediaMetadata
-        delegate.onMediaMetadataChanged(effectiveMeta)
+        val next = if (isCarBluetoothLyricActive()) {
+            resolveEffectiveMetadata()
+        } else {
+            enrichRawMetadata(mediaMetadata)
+        }
+        delegate.onMediaMetadataChanged(next)
     }
 
     override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -252,12 +257,18 @@ internal class CarLyricForwardingPlayer(
             .build()
     }
 
+    private fun enrichMetadataWithHeartRating(meta: MediaMetadata): MediaMetadata {
+        val rating = HeartRating(isFavoriteProvider())
+        return if (meta.userRating == rating) meta else meta.buildUpon().setUserRating(rating).build()
+    }
+
     private fun wrapListener(listener: Player.Listener): Player.Listener {
         return CarLyricForwardingListener(
             forwardingPlayer = this,
             delegate = listener,
             isCarBluetoothLyricActive = isCarBluetoothLyricActiveProvider,
             resolveEffectiveMetadata = { getMediaMetadata() },
+            enrichRawMetadata = ::enrichMetadataWithHeartRating,
             resolveMediaItem = ::enrichMediaItemWithHeartRating,
             transformAvailableCommands = ::mergeCarNavigationCommands
         )
@@ -347,10 +358,10 @@ internal class CarLyricForwardingPlayer(
         val base = super.getMediaMetadata()
         val rating = HeartRating(isFavoriteProvider())
         if (!isCarBluetoothLyricActiveProvider()) {
-            return if (base.userRating == rating) {
+            return if (base.userRating == rating && base.overallRating == rating) {
                 base
             } else {
-                base.buildUpon().setUserRating(rating).build()
+                base.buildUpon().setUserRating(rating).setOverallRating(rating).build()
             }
         }
         val snap = buildAvrcpSnapshotProvider(base)
@@ -360,6 +371,7 @@ internal class CarLyricForwardingPlayer(
             .setDisplayTitle(snap.notificationTitle)
             .setSubtitle(snap.notificationArtist)
             .setUserRating(rating)
+            .setOverallRating(rating)
             .build()
     }
 
@@ -378,6 +390,10 @@ internal class CarLyricForwardingPlayer(
             }
         }
     }
+
+    @Volatile
+    internal var lastLyricOnlyPushElapsedMs: Long = 0L
+        private set
 
     fun pushAvrcpMetadataIfChanged(force: Boolean = false): Long {
         val liveLyricActive = isCarBluetoothLyricActiveProvider()
@@ -433,13 +449,18 @@ internal class CarLyricForwardingPlayer(
         lastPushedDisplayTitle = nextDisplayTitle
         lastPushedSubtitle = nextSubtitle
         lastPushElapsedMs = nowElapsed
+        if (!force) {
+            lastLyricOnlyPushElapsedMs = nowElapsed
+        }
 
+        val liveRating = HeartRating(isFavoriteProvider())
         val updatedMeta = baseMeta.buildUpon()
             .setTitle(nextTitle)
             .setArtist(nextArtist)
             .setDisplayTitle(nextDisplayTitle)
             .setSubtitle(nextSubtitle)
-            .setUserRating(HeartRating(isFavoriteProvider()))
+            .setUserRating(liveRating)
+            .setOverallRating(liveRating)
             .build()
 
         val events = Player.Events(

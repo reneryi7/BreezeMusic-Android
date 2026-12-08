@@ -272,9 +272,10 @@ object KrcDecoder {
                     val wordText = unescapeLyricEntities(rawWord)
                     if (wordText.isNotEmpty()) {
                         val offset = parseSignedLong(text, offBegin, offEnd)
-                        val duration = parseSignedLong(text, wdBegin, wdEnd)
+                        val duration = parseSignedLong(text, wdBegin, wdEnd).coerceAtLeast(0L)
+                        val safeWordStart = (lineStart + offset).coerceAtLeast(0L)
                         val list = words ?: ArrayList<LyricWord>(16).also { words = it }
-                        list.add(LyricWord(lineStart + offset, duration, wordText))
+                        list.add(LyricWord(safeWordStart, duration, wordText))
                         lineTextBuilder.append(wordText)
                     }
                 }

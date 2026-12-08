@@ -24,7 +24,7 @@ import java.util.Locale
 /**
  * 实时歌词元数据输出模式：
  * - `NONE`：透传原始曲目元数据（如关闭媒体通知权限、车联投屏宿主或独立车机默认状态）；
- * - `NOTIFICATION_CARD`：非车机通知卡片实时歌词（`displayTitle` / 通知标题 = 实时歌词，`subtitle & artist` = `歌名 - 歌手`，`title` 保留原歌名保护普通蓝牙外设）；
+ * - `NOTIFICATION_CARD`：非车机通知卡片/流体云实时歌词（`title` & `displayTitle` = 实时歌词，`artist` & `subtitle` = `歌名 - 歌手`；兼容 ColorOS 16 / Android 16 锁屏卡片优先读取 `METADATA_KEY_TITLE`）；
  * - `CAR_BLUETOOTH_AVRCP`：车载蓝牙中控呼吸歌词（`title` = 实时歌词/呼吸间奏，`artist` = `歌名 · 歌手`）。
  */
 internal enum class LiveLyricMetadataMode {
@@ -224,13 +224,8 @@ object CarAvrcpLyricFormatter {
             )
         }
 
-        // 超过 5 秒的器乐长间奏平滑回显原歌名与原歌手
-        val interludeProgress = lyricData.getInterludeProgressAt(
-            positionMs = adjustedPositionMs,
-            currentIndex = lineIdx,
-            minGapMs = 5_000L
-        )
-        if (interludeProgress >= 0f) {
+        // 超过 5 秒的器乐长间奏平滑回显原歌名与原歌手（严格区间 [vocalEndMs, nextStartMs)，避免 UI 波点 -150ms 提前退出导致闪回旧歌词）
+        if (isInStrictLongInterlude(lyricData, adjustedPositionMs, lineIdx, minGapMs = 5_000L)) {
             return CarAvrcpMetadataSnapshot(
                 avrTitle = origTitle,
                 avrArtist = origArtist,
@@ -249,7 +244,9 @@ object CarAvrcpLyricFormatter {
                 break
             }
         }
-        val lyricText = resolvedVocalLine?.text?.trim().orEmpty()
+        val lyricText = resolvedVocalLine?.let {
+            resolveNotificationLyricSegment(it, adjustedPositionMs)
+        }.orEmpty()
         if (lyricText.isBlank()) {
             return CarAvrcpMetadataSnapshot(
                 avrTitle = origTitle,
@@ -266,6 +263,166 @@ object CarAvrcpLyricFormatter {
             notificationTitle = lyricText,
             notificationArtist = songArtistSubtitle
         )
+    }
+
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private const val NOTIF_SEGMENT_MAX_COLS = 28.0f
+    private const val NOTIF_SEGMENT_MIN_LINE_DURATION_MS = 2_600L
+    private const val NOTIF_SEGMENT_MIN_PART_DURATION_MS = 900L
+
+    internal fun isInStrictLongInterlude(
+        lyricData: LyricData,
+        positionMs: Long,
+        currentIndex: Int,
+        minGapMs: Long = 5_000L
+    ): Boolean {
+        val lines = lyricData.lines
+        if (currentIndex !in lines.indices || currentIndex + 1 >= lines.size) return false
+        val curLine = lines[currentIndex]
+        val nextLine = lines[currentIndex + 1]
+        val vocalEndMs = when {
+            curLine.words.isNotEmpty() -> curLine.effectiveEndTimeMs
+            lyricData.isKrc && curLine.durationMs > 0L -> curLine.startTimeMs + curLine.durationMs
+            else -> return false
+        }
+        if (vocalEndMs <= curLine.startTimeMs) return false
+        val gap = nextLine.startTimeMs - vocalEndMs
+        if (gap < minGapMs) return false
+        return positionMs in vocalEndMs until nextLine.startTimeMs
+    }
+
+    private fun estimateVisualCols(text: String): Float {
+        var cols = 0f
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            cols += when {
+                cp <= 0x20 -> 0.55f
+                cp in 0x21..0x7E -> 1.0f
+                else -> 2.0f
+            }
+            i += Character.charCount(cp)
+        }
+        return cols
+    }
+
+    private fun isNaturalBreakChar(ch: Char): Boolean {
+        return ch == ',' || ch == '，' || ch == '、' || ch == ';' || ch == '；' ||
+            ch == '!' || ch == '！' || ch == '?' || ch == '？' ||
+            ch == '—' || ch == '·' || ch == ' ' || ch == '\t'
+    }
+
+    /**
+     * 对具备 KRC 逐字时间戳的超长歌词行按自然标点/空格/气口停顿切分为 2~3 段短句，
+     * 避免 ColorOS 流体云 / 锁屏卡片跑马灯起步延迟 1.2~2s 导致单句滚不完即硬切。
+     */
+    internal fun computeNotificationLyricSegments(line: LyricLine): List<Pair<Long, String>> {
+        val rawClean = line.text.trim().replace(MULTI_SPACE_REGEX, " ")
+        if (rawClean.isBlank()) return emptyList()
+        val words = line.words
+        if (words.size < 2) return listOf(line.startTimeMs to rawClean)
+        val totalCols = estimateVisualCols(rawClean)
+        val lineStart = words.first().startTimeMs.coerceAtLeast(line.startTimeMs)
+        val lineEnd = line.effectiveEndTimeMs
+        val totalDur = (lineEnd - lineStart).coerceAtLeast(0L)
+        if (totalCols <= NOTIF_SEGMENT_MAX_COLS || totalDur < NOTIF_SEGMENT_MIN_LINE_DURATION_MS) {
+            return listOf(line.startTimeMs to rawClean)
+        }
+
+        val prefixCols = FloatArray(words.size + 1)
+        for (i in words.indices) {
+            prefixCols[i + 1] = prefixCols[i] + estimateVisualCols(words[i].text)
+        }
+        val allCols = prefixCols[words.size]
+        val targetParts = if (allCols > NOTIF_SEGMENT_MAX_COLS * 1.95f && totalDur >= 5_400L) 3 else 2
+
+        val splitIndices = mutableListOf<Int>()
+        var searchStart = 0
+        for (part in 1 until targetParts) {
+            val idealCols = allCols * (part.toFloat() / targetParts.toFloat())
+            var bestIdx = -1
+            var bestScore = Float.MAX_VALUE
+            val prevStartTime = if (searchStart == 0) lineStart else words[searchStart].startTimeMs
+            for (k in (searchStart + 1) until words.size) {
+                val leftDur = words[k].startTimeMs - prevStartTime
+                val rightDur = lineEnd - words[k].startTimeMs
+                val minRemaining = NOTIF_SEGMENT_MIN_PART_DURATION_MS * (targetParts - part)
+                if (leftDur < NOTIF_SEGMENT_MIN_PART_DURATION_MS || rightDur < minRemaining) continue
+                val prevText = words[k - 1].text
+                val curText = words[k].text
+                val prevLast = prevText.lastOrNull()
+                val curFirst = curText.firstOrNull()
+                // 避免从英文单词中间音节硬劈断
+                val midLatinWord = prevLast != null && curFirst != null &&
+                    prevLast.code in 0x41..0x7A && curFirst.code in 0x41..0x7A &&
+                    (prevLast.isLetter() || prevLast == '\'') && (curFirst.isLetter() || curFirst == '\'')
+                if (midLatinWord) continue
+                val balancePenalty = kotlin.math.abs(prefixCols[k] - idealCols) / allCols.coerceAtLeast(1f)
+                val gapMs = (words[k].startTimeMs - (words[k - 1].startTimeMs + words[k - 1].durationMs.coerceAtLeast(0L)))
+                val bonus = when {
+                    prevLast != null && prevLast in charArrayOf(',', '，', '、', ';', '；', '!', '！', '?', '？', '—') -> -0.28f
+                    gapMs >= 80L -> -0.18f
+                    (prevLast != null && isNaturalBreakChar(prevLast)) || (curFirst != null && isNaturalBreakChar(curFirst)) -> -0.10f
+                    else -> 0f
+                }
+                val score = balancePenalty + bonus
+                if (score < bestScore) {
+                    bestScore = score
+                    bestIdx = k
+                }
+            }
+            if (bestIdx in (searchStart + 1) until words.size) {
+                splitIndices.add(bestIdx)
+                searchStart = bestIdx
+            }
+        }
+        if (splitIndices.isEmpty()) return listOf(line.startTimeMs to rawClean)
+
+        val result = ArrayList<Pair<Long, String>>(splitIndices.size + 1)
+        var startIdx = 0
+        for (splitIdx in splitIndices) {
+            val segText = buildString {
+                for (j in startIdx until splitIdx) append(words[j].text)
+            }.trim().replace(MULTI_SPACE_REGEX, " ")
+            if (segText.isNotBlank()) {
+                val segStart = if (startIdx == 0) line.startTimeMs else words[startIdx].startTimeMs
+                result.add(segStart to segText)
+            }
+            startIdx = splitIdx
+        }
+        val tailText = buildString {
+            for (j in startIdx until words.size) append(words[j].text)
+        }.trim().replace(MULTI_SPACE_REGEX, " ")
+        if (tailText.isNotBlank()) {
+            val segStart = if (startIdx == 0) line.startTimeMs else words[startIdx].startTimeMs
+            result.add(segStart to tailText)
+        }
+        return if (result.size >= 2) result else listOf(line.startTimeMs to rawClean)
+    }
+
+    internal fun resolveNotificationLyricSegment(line: LyricLine, adjustedPositionMs: Long): String {
+        val segments = computeNotificationLyricSegments(line)
+        if (segments.isEmpty()) return ""
+        var active = segments.first().second
+        for (i in 1 until segments.size) {
+            if (adjustedPositionMs >= segments[i].first) {
+                active = segments[i].second
+            } else {
+                break
+            }
+        }
+        return active
+    }
+
+    internal fun findNextNotificationSegmentStartMs(line: LyricLine, adjustedPositionMs: Long): Long {
+        val segments = computeNotificationLyricSegments(line)
+        if (segments.size < 2) return -1L
+        for (i in 1 until segments.size) {
+            if (segments[i].first > adjustedPositionMs) {
+                return segments[i].first
+            }
+        }
+        return -1L
     }
 
     /**
@@ -326,13 +483,8 @@ object CarAvrcpLyricFormatter {
         val footer = formatSongArtistFooter(origTitle, origArtist)
         val notifSubtitle = formatNotificationSongArtistSubtitle(origTitle, origArtist)
 
-        // 2. 长间奏音符呼吸态（>= 5000ms 无词器乐间奏）
-        val interludeProgress = lyricData.getInterludeProgressAt(
-            positionMs = adjustedPositionMs,
-            currentIndex = lineIdx,
-            minGapMs = 5_000L
-        )
-        if (interludeProgress >= 0f) {
+        // 2. 长间奏音符呼吸态（>= 5000ms 无词器乐间奏，严格区间避免末尾 150ms 闪回旧歌词）
+        if (isInStrictLongInterlude(lyricData, adjustedPositionMs, lineIdx, minGapMs = 5_000L)) {
             val interludeText = when (interludeStyle) {
                 CarInterludeStyle.BREATHING_NOTES -> "♪  •••  ♪"
                 CarInterludeStyle.SONG_TITLE_NOTES -> "♪  $origTitle  ♪"
@@ -402,7 +554,10 @@ object CarAvrcpLyricFormatter {
             }
             val hasLongInterlude = nextLine != null && vocalEndMs > curLine.startTimeMs &&
                 (nextLine.startTimeMs - vocalEndMs) >= 5_000L
+            val nextSegMs = findNextNotificationSegmentStartMs(curLine, adjustedPositionMs)
             when {
+                nextSegMs > adjustedPositionMs && (nextLine == null || nextSegMs < nextLine.startTimeMs) &&
+                    (!hasLongInterlude || nextSegMs < vocalEndMs) -> nextSegMs
                 hasLongInterlude && adjustedPositionMs < vocalEndMs -> vocalEndMs
                 nextLine != null -> nextLine.startTimeMs
                 else -> return -1L

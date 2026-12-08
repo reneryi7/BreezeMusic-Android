@@ -90,17 +90,129 @@ internal suspend fun MusicApiRepository.dailyRecommendImpl(): List<Song> {
     return fallbackSongs?.songs ?: emptyList()
 }
 
-internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int {
-    val todayKey = "${rankId}_${today()}"
-    rankLatestVolMap[todayKey]?.let { if (it > 0) return it }
-    val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
-    val fetchedVol = suspendRunCatching {
-        val response = transport.callAdvanced(
-            path = "/api/v3/rank/vol",
-            host = "http://mobilecdnbj.kugou.com",
+private val NON_PLAYABLE_SHELL_RANK_IDS = setOf(33911, 67149, 82754, 44687)
+private val NON_PLAYABLE_SHELL_CUSTOM_TYPES = setOf(5, 8, 11, 16)
+
+internal fun MusicApiRepository.resolveRankApiType(rankId: Int): Int {
+    rankApiTypeMap[rankId]?.let { if (it > 0) return it }
+    return if (rankId == 6666 || rankId == 8888) 2 else 1
+}
+
+internal fun mapOfficialRankCategory(classify: Int, rankName: String): String {
+    return when (classify) {
+        1 -> "官方热榜"
+        2 -> "地区语种"
+        3 -> "特色热榜"
+        4 -> "全球权威"
+        5 -> "曲风流派"
+        else -> when {
+            rankName.contains("飙升") || rankName.contains("TOP") || rankName.contains("内地榜") -> "官方热榜"
+            rankName.contains("Billboard", ignoreCase = true) || rankName.contains("英国") ||
+                rankName.contains("公信榜") || rankName.contains("Melon", ignoreCase = true) ||
+                rankName.contains("Beatport", ignoreCase = true) -> "全球权威"
+            rankName.contains("香港") || rankName.contains("台湾") || rankName.contains("KKBOX", ignoreCase = true) ||
+                rankName.contains("欧美榜") || rankName.contains("韩国榜") || rankName.contains("日本榜") -> "地区语种"
+            rankName.contains("摇滚") || rankName.contains("民谣") || rankName.contains("电音") ||
+                rankName.contains("说唱") || rankName.contains("ACG") || rankName.contains("爵士") ||
+                rankName.contains("古典") || rankName.contains("纯音乐") || rankName.contains("国潮") -> "曲风流派"
+            else -> "特色热榜"
+        }
+    }
+}
+
+internal fun parseRankVolumeYearGroups(root: JsonObject?): List<com.concept.music.data.model.RankVolumeYearGroup> {
+    val infoArr = root?.obj("data")?.arr("info")
+        ?: root?.arr("info")
+        ?: root?.arr("vol_list")
+        ?: return emptyList()
+    val groups = mutableListOf<com.concept.music.data.model.RankVolumeYearGroup>()
+    val flatVols = mutableListOf<com.concept.music.data.model.RankVolumeItem>()
+    for (el in infoArr) {
+        if (!el.isJsonObject) continue
+        val obj = el.asJsonObject
+        val nestedVols = obj.arr("vols")
+        if (nestedVols != null && nestedVols.size() > 0) {
+            val year = (obj.text("year") ?: obj.number("year")?.toString() ?: "").trim()
+            val items = mutableListOf<com.concept.music.data.model.RankVolumeItem>()
+            for (vEl in nestedVols) {
+                if (!vEl.isJsonObject) continue
+                val vo = vEl.asJsonObject
+                val vid = vo.number("volid") ?: vo.number("rank_cid") ?: 0
+                if (vid <= 0) continue
+                val vName = (vo.text("volname") ?: vo.text("name") ?: "第${vid}期").trim()
+                val vDate = (vo.text("date") ?: vo.text("publish_date") ?: "").trim()
+                items.add(
+                    com.concept.music.data.model.RankVolumeItem(
+                        volId = vid,
+                        volName = vName,
+                        year = year,
+                        dateText = vDate
+                    )
+                )
+            }
+            if (items.isNotEmpty()) {
+                groups.add(
+                    com.concept.music.data.model.RankVolumeYearGroup(
+                        year = year.ifBlank { "往期" },
+                        volumes = items
+                    )
+                )
+            }
+        } else {
+            val vid = obj.number("volid") ?: obj.number("rank_cid") ?: 0
+            if (vid > 0) {
+                val year = (obj.text("year") ?: "").trim()
+                val vName = (obj.text("volname") ?: obj.text("name") ?: "第${vid}期").trim()
+                val vDate = (obj.text("date") ?: obj.text("publish_date") ?: "").trim()
+                flatVols.add(
+                    com.concept.music.data.model.RankVolumeItem(
+                        volId = vid,
+                        volName = vName,
+                        year = year.ifBlank { "最新" },
+                        dateText = vDate
+                    )
+                )
+            }
+        }
+    }
+    if (groups.isEmpty() && flatVols.isNotEmpty()) {
+        groups.add(com.concept.music.data.model.RankVolumeYearGroup(year = "全部期数", volumes = flatVols))
+    }
+    return groups
+}
+
+internal suspend fun MusicApiRepository.rankVolumesImpl(
+    rankId: Int,
+    apiRankType: Int = resolveRankApiType(rankId)
+): List<com.concept.music.data.model.RankVolumeYearGroup> {
+    val session = accounts.context()?.session
+    val gatewayGroups = suspendRunCatching {
+        val resp = transport.callAdvanced(
+            path = "/ocean/v6/rank/vol",
+            session = session,
             query = mapOf(
-                "plat" to "0",
-                "ranktype" to "2",
+                "plat" to "2",
+                "rankid" to rankId.toString(),
+                "rank_cid" to "0",
+                "ranktype" to apiRankType.coerceAtLeast(1).toString(),
+                "type" to "0"
+            ),
+            sign = true,
+            includeDefaultParams = true,
+            idempotent = true
+        ).requireSuccess()
+        parseRankVolumeYearGroups(resp.data)
+    }.getOrDefault(emptyList())
+    if (gatewayGroups.isNotEmpty()) return gatewayGroups
+
+    val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
+    return suspendRunCatching {
+        val resp = transport.callAdvanced(
+            path = "/api/v3/rank/vol",
+            host = "https://mobilecdnbj.kugou.com",
+            query = mapOf(
+                "plat" to "2",
+                "ranktype" to apiRankType.coerceAtLeast(1).toString(),
                 "rankid" to rankId.toString(),
                 "with_res_tag" to "0",
                 "_t" to minuteStamp
@@ -108,11 +220,31 @@ internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int
             sign = false,
             includeDefaultParams = false
         ).requireSuccess()
-        val infoArr = response.data.obj("data")?.arr("info")
-            ?: response.data.arr("info")
-            ?: response.data.arr("vol_list")
-        val latestObj = infoArr?.firstOrNull { it.isJsonObject }?.asJsonObject
-        latestObj?.number("volid") ?: latestObj?.number("rank_cid") ?: 0
+        parseRankVolumeYearGroups(resp.data)
+    }.getOrDefault(emptyList())
+}
+
+internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int {
+    val todayKey = "${rankId}_${today()}"
+    rankLatestVolMap[todayKey]?.let { if (it > 0) return it }
+    val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
+    val effectiveRankType = resolveRankApiType(rankId)
+    val fetchedVol = suspendRunCatching {
+        val response = transport.callAdvanced(
+            path = "/api/v3/rank/vol",
+            host = "http://mobilecdnbj.kugou.com",
+            query = mapOf(
+                "plat" to "0",
+                "ranktype" to effectiveRankType.toString(),
+                "rankid" to rankId.toString(),
+                "with_res_tag" to "0",
+                "_t" to minuteStamp
+            ),
+            sign = false,
+            includeDefaultParams = false
+        ).requireSuccess()
+        // 同时兼容真实按年嵌套 info[].vols[].volid 与旧测试平铺 info[].volid 结构
+        parseRankVolumeYearGroups(response.data).firstOrNull()?.volumes?.firstOrNull()?.volId ?: 0
     }.getOrDefault(0)
     if (fetchedVol > 0) {
         rankLatestVolMap[todayKey] = fetchedVol
@@ -120,103 +252,208 @@ internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int
     return fetchedVol
 }
 
+private fun MusicApiRepository.parseRankItemsFromArray(
+    topArray: JsonArray,
+    todayKeySuffix: String
+): List<RankItem> {
+    val flatObjects = mutableListOf<JsonObject>()
+    for (el in topArray) {
+        if (el.isJsonObject) {
+            val obj = el.asJsonObject
+            val children = obj.arr("children")
+            if (children != null && children.size() > 0) {
+                children.filter { it.isJsonObject }.forEach { flatObjects.add(it.asJsonObject) }
+            }
+            if (obj.number("rankid") != null) {
+                flatObjects.add(obj)
+            }
+        }
+    }
+
+    val seenRankIds = HashSet<Int>()
+    return flatObjects.mapNotNull { o ->
+        val id = o.number("rankid") ?: return@mapNotNull null
+        if (id <= 0 || !seenRankIds.add(id)) return@mapNotNull null
+        val name = (o.text("rankname") ?: "").trim()
+        if (name.isBlank()) return@mapNotNull null
+
+        val customType = o.number("custom_type") ?: 0
+        val apiRankTypeRaw = o.number("ranktype") ?: if (id == 6666 || id == 8888) 2 else 1
+        val jumpUrl = (o.text("jump_url") ?: "").trim()
+        val songsArr = o.arr("songinfo") ?: o.arr("songs")
+        val hasPreviewSongs = songsArr != null && songsArr.size() > 0
+        // 过滤无歌曲流的 H5/小程序/铃声纯跳转壳榜（避免点进展示 0 首空列表）
+        if (id in NON_PLAYABLE_SHELL_RANK_IDS ||
+            customType in NON_PLAYABLE_SHELL_CUSTOM_TYPES ||
+            (apiRankTypeRaw == 0 && !hasPreviewSongs && jumpUrl.isNotBlank())
+        ) {
+            return@mapNotNull null
+        }
+
+        val apiRankType = apiRankTypeRaw.coerceAtLeast(1)
+        rankApiTypeMap[id] = apiRankType
+
+        val volId = o.number("rank_cid") ?: o.number("volid") ?: 0
+        if (volId > 0) {
+            rankLatestVolMap["${id}_$todayKeySuffix"] = volId
+        }
+
+        val coverRaw = o.text("imgurl") ?: o.text("pic") ?: o.text("banner7url") ?: o.text("album_img")
+        val bannerRaw = o.text("banner_9") ?: o.text("banner7url") ?: o.text("bannerurl")
+        val rawUpdate = (o.text("update_frequency") ?: "").trim()
+        val update = rawUpdate.ifBlank { "每日更新" }
+
+        val classify = o.number("classify") ?: 0
+        val category = mapOfficialRankCategory(classify, name)
+        val totalCount = o.number("songcount") ?: o.number("count") ?: if (name.contains("500")) 500 else 100
+        val topSongs = songsArr?.filter { it.isJsonObject }?.take(3)?.mapNotNull {
+            val s = it.asJsonObject
+            val sName = s.text("songname") ?: s.text("name") ?: s.text("audio_name") ?: ""
+            val singer = s.text("singername") ?: s.text("author_name") ?: ""
+            if (sName.isNotBlank()) {
+                if (singer.isNotBlank() && !sName.contains(singer)) "$sName - $singer" else sName
+            } else null
+        } ?: emptyList()
+
+        val intro = (o.text("intro") ?: "").trim()
+        val isVol = (o.number("isvol") ?: 0) == 1
+        val publishDate = (o.text("rank_id_publish_date") ?: "").trim()
+        val isCityRank = (o.number("is_city_rank") ?: 0) == 1
+        val playTimes = o.longNumber("play_times") ?: 0L
+
+        RankItem(
+            rankId = id,
+            rankName = name,
+            coverUrl = imageUrl(coverRaw),
+            updateFrequency = update,
+            topSongsPreview = topSongs,
+            rankType = classify.takeIf { it > 0 } ?: 1,
+            category = category,
+            totalSongs = totalCount,
+            apiRankType = apiRankType,
+            intro = intro,
+            bannerUrl = imageUrl(bannerRaw),
+            isVol = isVol,
+            latestVolId = volId.coerceAtLeast(0),
+            publishDate = publishDate,
+            isCityRank = isCityRank,
+            playTimes = playTimes.coerceAtLeast(0L)
+        )
+    }
+}
+
+internal suspend fun MusicApiRepository.rankRecommendedListImpl(): List<RankItem> {
+    val session = accounts.context()?.session
+    val todayKeySuffix = today()
+    return suspendRunCatching {
+        val resp = transport.callAdvanced(
+            path = "/mobileservice/api/v5/rank/rec_rank_list",
+            session = session,
+            query = mapOf("plat" to "2", "withsong" to "1"),
+            sign = true,
+            includeDefaultParams = true,
+            idempotent = true
+        ).requireSuccess()
+        val arr = resp.data.obj("data")?.arr("info")
+            ?: resp.data.obj("data")?.arr("list")
+            ?: resp.data.arr("info")
+            ?: return@suspendRunCatching emptyList()
+        parseRankItemsFromArray(arr, todayKeySuffix)
+    }.getOrDefault(emptyList())
+}
+
 internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = coroutineScope {
+    val session = accounts.context()?.session
     val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
     val todayKeySuffix = today()
-    val rawRanks = suspendRunCatching {
+
+    // 主通道：HTTPS 签名网关 /ocean/v6/rank/list（实测 appid=3116 覆写 clientver=20809 & apiver=20 即可拿到全量 65 个官方榜）
+    val gatewayRanks = suspendRunCatching {
         val response = transport.callAdvanced(
-            path = "/api/v3/rank/list",
-            host = "http://mobilecdnbj.kugou.com",
+            path = "/ocean/v6/rank/list",
+            session = session,
             query = mapOf(
-                "version" to "9108",
-                "plat" to "0",
-                "showtype" to "2",
+                "plat" to "2",
                 "withsong" to "1",
                 "parentid" to "0",
-                "apiver" to "6",
-                "area_code" to "1",
-                "_t" to minuteStamp
+                "showtype" to "2",
+                "apiver" to "20",
+                "clientver" to "20809",
+                "area_code" to "1"
             ),
-            sign = false,
-            includeDefaultParams = false
+            sign = true,
+            includeDefaultParams = true,
+            idempotent = true
         ).requireSuccess()
         val topArray = response.data.obj("data")?.arr("info")
-            ?: response.data.arr("info") ?: return@suspendRunCatching emptyList<RankItem>()
-
-        // showtype=2 下既可能是平铺榜单，也可能包含 children 子榜单列表
-        val flatObjects = mutableListOf<JsonObject>()
-        for (el in topArray) {
-            if (el.isJsonObject) {
-                val obj = el.asJsonObject
-                val children = obj.arr("children")
-                if (children != null && children.size() > 0) {
-                    children.filter { it.isJsonObject }.forEach { flatObjects.add(it.asJsonObject) }
-                }
-                if (obj.number("rankid") != null) {
-                    flatObjects.add(obj)
-                }
-            }
-        }
-
-        val seenRankIds = HashSet<Int>()
-        flatObjects.mapNotNull { o ->
-            val id = o.number("rankid") ?: return@mapNotNull null
-            if (id <= 0 || !seenRankIds.add(id)) return@mapNotNull null
-            val name = (o.text("rankname") ?: "").trim()
-            if (name.isBlank()) return@mapNotNull null
-
-            val volId = o.number("volid") ?: o.number("rank_cid") ?: 0
-            if (volId > 0) {
-                rankLatestVolMap["${id}_$todayKeySuffix"] = volId
-            }
-
-            val coverRaw = o.text("imgurl") ?: o.text("pic") ?: o.text("banner7url") ?: o.text("album_img")
-            val rawUpdate = (o.text("update_frequency") ?: "").trim()
-            val isDailyRank = name.contains("飙升") || name.contains("TOP") || name.contains("新歌") ||
-                name.contains("热歌") || name.contains("红歌") || name.contains("分享") ||
-                name.contains("雷达") || name.contains("每日") || name.contains("DJ") ||
-                name.contains("抖音") || name.contains("快手") || rawUpdate.contains("天") || rawUpdate.contains("日")
-            val update = if (isDailyRank) "每日实时更新" else rawUpdate.ifBlank { "每日更新" }
-
-            val classify = o.number("classify") ?: 0
-            val category = when {
-                name.contains("飙升") || name.contains("TOP") || name.contains("热歌") || name.contains("新歌") || name.contains("分享") || name.contains("红歌") || classify == 1 -> "官方热榜"
-                name.contains("ビルボード") || name.contains("Billboard") || name.contains("UK") || name.contains("韩国") || name.contains("日本") || name.contains("欧美") || classify == 4 -> "全球权威"
-                else -> "特色曲风"
-            }
-            val totalCount = o.number("songcount") ?: o.number("count") ?: if (name.contains("500")) 500 else 100
-            val songsArr = o.arr("songinfo") ?: o.arr("songs")
-            val topSongs = songsArr?.filter { it.isJsonObject }?.take(3)?.mapNotNull {
-                val s = it.asJsonObject
-                val sName = s.text("songname") ?: s.text("name") ?: s.text("audio_name") ?: ""
-                val singer = s.text("singername") ?: s.text("author_name") ?: ""
-                if (sName.isNotBlank()) {
-                    if (singer.isNotBlank() && !sName.contains(singer)) "$sName - $singer" else sName
-                } else null
-            } ?: emptyList()
-
-            RankItem(
-                rankId = id,
-                rankName = name,
-                coverUrl = imageUrl(coverRaw),
-                updateFrequency = update,
-                topSongsPreview = topSongs,
-                rankType = classify,
-                category = category,
-                totalSongs = totalCount
-            )
-        }
+            ?: response.data.arr("info")
+            ?: return@suspendRunCatching emptyList<RankItem>()
+        parseRankItemsFromArray(topArray, todayKeySuffix)
     }.getOrDefault(emptyList())
 
-    val priorityRankOrder = listOf(6666, 8888, 31308, 23784, 52144, 59703, 24971, 33162, 4681, 4673, 38623)
+    // 回退通道：CDN /api/v3/rank/list 升级至 version=20809 & apiver=25（同样全量 65 榜，优先 HTTPS）
+    val rawRanks = if (gatewayRanks.isNotEmpty()) {
+        gatewayRanks
+    } else {
+        suspendRunCatching {
+            val response = transport.callAdvanced(
+                path = "/api/v3/rank/list",
+                host = "https://mobilecdnbj.kugou.com",
+                query = mapOf(
+                    "version" to "20809",
+                    "plat" to "2",
+                    "showtype" to "2",
+                    "withsong" to "1",
+                    "parentid" to "0",
+                    "apiver" to "25",
+                    "area_code" to "1",
+                    "_t" to minuteStamp
+                ),
+                sign = false,
+                includeDefaultParams = false
+            ).requireSuccess()
+            val topArray = response.data.obj("data")?.arr("info")
+                ?: response.data.arr("info")
+                ?: return@suspendRunCatching emptyList<RankItem>()
+            parseRankItemsFromArray(topArray, todayKeySuffix)
+        }.getOrDefault(emptyList()).ifEmpty {
+            suspendRunCatching {
+                val response = transport.callAdvanced(
+                    path = "/api/v3/rank/list",
+                    host = "http://mobilecdnbj.kugou.com",
+                    query = mapOf(
+                        "version" to "20809",
+                        "plat" to "2",
+                        "showtype" to "2",
+                        "withsong" to "1",
+                        "parentid" to "0",
+                        "apiver" to "25",
+                        "area_code" to "1",
+                        "_t" to minuteStamp
+                    ),
+                    sign = false,
+                    includeDefaultParams = false
+                ).requireSuccess()
+                val topArray = response.data.obj("data")?.arr("info")
+                    ?: response.data.arr("info")
+                    ?: return@suspendRunCatching emptyList<RankItem>()
+                parseRankItemsFromArray(topArray, todayKeySuffix)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    val priorityRankOrder = listOf(6666, 8888, 74534, 119413, 90379, 31308, 82831, 52144, 24971, 33165, 33162, 4681, 4673, 38623)
     val sortedRawRanks = rawRanks.sortedWith(
         compareBy<RankItem> { item ->
             val pIdx = priorityRankOrder.indexOf(item.rankId)
             when {
                 pIdx >= 0 -> pIdx
                 item.category == "官方热榜" -> 100
-                item.category == "特色曲风" -> 200
-                else -> 300
+                item.category == "曲风流派" -> 200
+                item.category == "特色热榜" -> 300
+                item.category == "全球权威" -> 400
+                item.category == "地区语种" -> 500
+                else -> 600
             }
         }
     )
@@ -243,37 +480,82 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
     }.map { it.await() }
 }
 
-/**
- * 排行榜单页曲目（实时三通道）：
- * 1. 优先解析该榜单今日最新期数 volid / rank_cid，调用实时官方榜单接口 /api/v3/rank/song
- * 2. 网关通道 /openapi/kmr/v2/rank/audio 传入最新 rank_cid（不再硬编码为 0，避免返回历史旧快照）
- * 3. 移动 Web 实时榜单通道 http://m.kugou.com/rank/info/
- */
+private fun MusicApiRepository.captureRankSongTrends(
+    root: JsonObject?,
+    rankId: Int,
+    volId: Int,
+    page: Int,
+    pageSize: Int
+) {
+    val infoArr = root?.obj("data")?.arr("info")
+        ?: root?.obj("data")?.arr("songlist")
+        ?: root?.arr("info")
+        ?: return
+    if (infoArr.size() == 0) return
+    val cacheKey = "${rankId}_${volId.coerceAtLeast(0)}"
+    val merged = HashMap<String, com.concept.music.data.model.RankSongTrend>(
+        rankSongTrendCache[cacheKey] ?: emptyMap()
+    )
+    val baseRank = ((page - 1).coerceAtLeast(0)) * pageSize
+    for ((idx, el) in infoArr.withIndex()) {
+        if (!el.isJsonObject) continue
+        val o = el.asJsonObject
+        val hash = (o.text("hash") ?: o.text("320hash") ?: o.text("sqhash") ?: "").trim().lowercase()
+        val audioId = (o.text("audio_id") ?: o.longNumber("audio_id")?.toString() ?: "").trim()
+        val key = hash.ifBlank { audioId }
+        if (key.isBlank()) continue
+        val sort = (o.number("sort") ?: (baseRank + idx + 1)).coerceAtLeast(1)
+        val lastSort = o.number("last_sort") ?: 0
+        val rankCount = o.number("rank_count") ?: 0
+        val isFirst = (o.number("isfirst") ?: 0) == 1 || (lastSort == 0 && rankCount == 1)
+        val reason = (o.text("recommend_reason") ?: "").trim()
+        merged[key] = com.concept.music.data.model.RankSongTrend(
+            sort = sort,
+            lastSort = lastSort,
+            rankCount = rankCount,
+            isNew = isFirst,
+            recommendReason = reason
+        )
+    }
+    if (merged.isNotEmpty()) {
+        rankSongTrendCache.put(cacheKey, merged)
+    }
+}
 
+/**
+ * 排行榜单页曲目（实时三通道，支持指定历史期数 `volId` 与真实 `apiRankType`）：
+ * 1. 官方实时排行榜曲目接口 `/api/v3/rank/song`（附带期数 `volid`、真实 `ranktype` 并采集排名升降趋势）
+ * 2. 网关通道 `/openapi/kmr/v2/rank/audio`（仅传 `kg-tid: 369`，严禁传 `x-router: openapi.kugou.com` 以免 HTTP 502）
+ * 3. 移动 Web 实时榜单通道 `https://m.kugou.com/rank/info/`
+ */
 internal suspend fun MusicApiRepository.rankSongsImpl(
     rankId: Int,
     page: Int = 1,
     pageSize: Int = 100,
-    enrichPrivilege: Boolean = true
+    enrichPrivilege: Boolean = true,
+    volId: Int? = null,
+    apiRankType: Int? = null
 ): List<Song> {
     val session = accounts.context()?.session
     val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
-    val latestVolId = resolveLatestRankVolId(rankId)
+    val effectiveRankType = (apiRankType ?: resolveRankApiType(rankId)).coerceAtLeast(1)
+    val targetVolId = if (volId != null && volId > 0) volId else resolveLatestRankVolId(rankId)
+    val trendVolKey = if (volId != null && volId > 0) volId else 0
 
-    // 通道 1：官方实时排行榜曲目接口 /api/v3/rank/song（附带最新期数 volid 与实时防缓存时间戳）
+    // 通道 1：官方实时排行榜曲目接口 /api/v3/rank/song
     val cdnList = suspendRunCatching {
         val queryMap = linkedMapOf(
-            "version" to "9108",
-            "ranktype" to "2",
+            "version" to "20809",
+            "ranktype" to effectiveRankType.toString(),
             "rankid" to rankId.toString(),
             "page" to page.toString(),
             "pagesize" to pageSize.toString(),
-            "plat" to "0",
+            "plat" to "2",
             "area_code" to "1",
             "_t" to minuteStamp
         )
-        if (latestVolId > 0) {
-            queryMap["volid"] = latestVolId.toString()
+        if (targetVolId > 0) {
+            queryMap["volid"] = targetVolId.toString()
         }
         val response = transport.callAdvanced(
             path = "/api/v3/rank/song",
@@ -282,29 +564,32 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
             sign = false,
             includeDefaultParams = false
         ).requireSuccess()
+        captureRankSongTrends(response.data, rankId, trendVolKey, page, pageSize)
         parseSongs(response.data)
     }.getOrNull()
 
-    // 若带 volid 请求未返回，尝试不带 volid 直连最新默认期
+    // 若带 volid 请求未返回（仅最新期允许去掉 volid 回退，指定往期则交由 KMR v2 精确查往期）
     val effectiveCdnList = if (!cdnList.isNullOrEmpty()) {
         cdnList
-    } else if (latestVolId > 0) {
+    } else if (targetVolId > 0 && (volId == null || volId <= 0)) {
         suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/api/v3/rank/song",
                 host = "http://mobilecdnbj.kugou.com",
                 query = mapOf(
-                    "version" to "9108",
+                    "version" to "20809",
+                    "ranktype" to effectiveRankType.toString(),
                     "rankid" to rankId.toString(),
                     "page" to page.toString(),
                     "pagesize" to pageSize.toString(),
-                    "plat" to "0",
+                    "plat" to "2",
                     "area_code" to "1",
                     "_t" to minuteStamp
                 ),
                 sign = false,
                 includeDefaultParams = false
             ).requireSuccess()
+            captureRankSongTrends(response.data, rankId, trendVolKey, page, pageSize)
             parseSongs(response.data)
         }.getOrNull()
     } else null
@@ -315,7 +600,7 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
         } else effectiveCdnList
     }
 
-    // 通道 2：KMR 网关接口 /openapi/kmr/v2/rank/audio (传入解析到的今日最新 rank_cid)
+    // 通道 2：KMR 网关接口 /openapi/kmr/v2/rank/audio（注意：严禁添加 x-router: openapi.kugou.com，否则网关必返 HTTP 502）
     val gatewayList = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/openapi/kmr/v2/rank/audio",
@@ -327,19 +612,19 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
                 "filter_original_remarks" to 1,
                 "area_code" to 1,
                 "pagesize" to pageSize,
-                "rank_cid" to latestVolId,
+                "rank_cid" to targetVolId,
                 "type" to 1,
                 "page" to page,
                 "rank_id" to rankId
             ),
             headers = mapOf(
-                "x-router" to "openapi.kugou.com",
                 "kg-tid" to "369"
             ),
             sign = true,
             includeDefaultParams = true,
             idempotent = true
         ).requireSuccess()
+        captureRankSongTrends(response.data, rankId, trendVolKey, page, pageSize)
         val parsed = parseSongs(response.data)
         if (parsed.isNotEmpty()) parsed else parseSongs(response.body)
     }.getOrNull()
@@ -350,7 +635,8 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
         } else gatewayList
     }
 
-    // 通道 3：M 站实时榜单接口
+    // 通道 3：M 站实时榜单接口（仅查最新期兜底）
+    if (volId != null && volId > 0) return emptyList()
     val mList = suspendRunCatching {
         val response = transport.callAdvanced(
             path = "/rank/info/",
@@ -374,13 +660,14 @@ internal suspend fun MusicApiRepository.rankSongsImpl(
 }
 
 /**
- * 排行榜全量曲目多页聚合拉取（支持每页到达后增量回调 onProgress，以实现首屏瞬时渲染 + 后台静默补齐 500 首）
+ * 排行榜全量曲目多页聚合拉取（支持每页到达后增量回调 onProgress 及往期 `volId` 查询）
  */
-
 internal suspend fun MusicApiRepository.rankSongsAllImpl(
     rankId: Int,
     maxSongs: Int = 500,
     pageSize: Int = 100,
+    volId: Int? = null,
+    apiRankType: Int? = null,
     onProgress: ((List<Song>) -> Unit)? = null
 ): List<Song> {
     val maxPages = ((maxSongs + pageSize - 1) / pageSize).coerceIn(1, 8)
@@ -388,7 +675,15 @@ internal suspend fun MusicApiRepository.rankSongsAllImpl(
     val seenKeys = HashSet<String>()
     for (page in 1..maxPages) {
         currentCoroutineContext().ensureActive()
-        val batch = suspendRunCatching { rankSongs(rankId, page = page, pageSize = pageSize) }.getOrDefault(emptyList())
+        val batch = suspendRunCatching {
+            rankSongs(
+                rankId = rankId,
+                page = page,
+                pageSize = pageSize,
+                volId = volId,
+                apiRankType = apiRankType
+            )
+        }.getOrDefault(emptyList())
         if (batch.isEmpty()) break
         var added = 0
         for (song in batch) {
@@ -898,12 +1193,16 @@ internal suspend fun MusicApiRepository.newSongExpressImpl(
 // =========================================================================
 
 internal fun MusicApiRepository.defaultRanks(): List<RankItem> = listOf(
-    RankItem(6666, "酷狗飙升榜", "https://imge.kugou.com/commendpic/20210729/20210729175317789524.jpg", "每天更新", listOf("1. 瞬 - 告五人", "2. 奢香夫人 - 凤凰传奇", "3. 离别开出花 - 就是南方凯"), 1, "官方热榜", 100),
-    RankItem(8888, "酷狗TOP500", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每天更新", listOf("1. 晴天 - 周杰伦", "2. 爱在西元前 - 周杰伦", "3. 篇章 - 张韶涵"), 1, "官方热榜", 500),
-    RankItem(23784, "网络红歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175344315250.jpg", "每天更新", listOf("1. 悬溺 - 葛东琪", "2. 若把你 - Kirsty刘瑾睿", "3. 晚风告白 - 星野"), 1, "官方热榜", 100),
-    RankItem(31308, "华语新歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175317789524.jpg", "每天更新", listOf("1. 向云端 - 小霞", "2. 笼 - 张碧晨", "3. 想见你想见你想见你 - 八三夭"), 1, "官方热榜", 100),
-    RankItem(24971, "粤语金曲榜", "https://imge.kugou.com/commendpic/20210729/20210729175409477029.jpg", "每周更新", listOf("1. 富士山下 - 陈奕迅", "2. 月半小夜曲 - 李克勤", "3. 海阔天空 - Beyond"), 2, "特色曲风", 100),
-    RankItem(33162, "欧美金曲榜", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每周更新", listOf("1. Cruel Summer - Taylor Swift", "2. Counting Stars - OneRepublic", "3. Flowers - Miley Cyrus"), 2, "特色曲风", 100),
-    RankItem(4681, "美国BillBoard榜", "https://imge.kugou.com/commendpic/20210729/20210729175344315250.jpg", "每周更新", listOf("1. Die With A Smile - Lady Gaga", "2. Birds of a Feather - Billie Eilish", "3. Espresso - Sabrina Carpenter"), 4, "全球权威", 100),
-    RankItem(4673, "日本公信榜", "https://imge.kugou.com/commendpic/20210729/20210729175409477029.jpg", "每周更新", listOf("1. Idol - YOASOBI", "2. Lemon - 米津玄师", "3. 怪兽的花呗 - Vaundy"), 4, "全球权威", 100)
+    RankItem(6666, "酷狗飙升榜", "https://imge.kugou.com/commendpic/20210729/20210729175317789524.jpg", "每天更新", listOf("1. 瞬 - 告五人", "2. 奢香夫人 - 凤凰传奇", "3. 离别开出花 - 就是南方凯"), 1, "官方热榜", 100, apiRankType = 2, isVol = true),
+    RankItem(8888, "酷狗TOP500", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每天更新", listOf("1. 晴天 - 周杰伦", "2. 爱在西元前 - 周杰伦", "3. 篇章 - 张韶涵"), 1, "官方热榜", 500, apiRankType = 2, isVol = true),
+    RankItem(74534, "酷狗新歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175317789524.jpg", "每天更新", emptyList(), 1, "官方热榜", 100, apiRankType = 1, isVol = true),
+    RankItem(119413, "在听热度榜", "https://imge.kugou.com/commendpic/20210729/20210729175344315250.jpg", "实时更新", emptyList(), 1, "官方热榜", 100, apiRankType = 1),
+    RankItem(90379, "星曜星光榜", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每小时更新", emptyList(), 1, "官方热榜", 300, apiRankType = 1),
+    RankItem(82831, "网络热歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175344315250.jpg", "每天更新", emptyList(), 1, "官方热榜", 100, apiRankType = 1, isVol = true),
+    RankItem(24971, "DJ热歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175409477029.jpg", "每天更新", emptyList(), 1, "官方热榜", 100, apiRankType = 1, isVol = true),
+    RankItem(33165, "粤语金曲榜", "https://imge.kugou.com/commendpic/20210729/20210729175409477029.jpg", "每周更新", listOf("1. 富士山下 - 陈奕迅", "2. 月半小夜曲 - 李克勤", "3. 海阔天空 - Beyond"), 1, "官方热榜", 100, apiRankType = 1, isVol = true),
+    RankItem(33162, "ACG新歌榜", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每周更新", emptyList(), 5, "曲风流派", 100, apiRankType = 1, isVol = true),
+    RankItem(33166, "欧美金曲榜", "https://imge.kugou.com/commendpic/20210729/20210729175249561655.jpg", "每周更新", listOf("1. Cruel Summer - Taylor Swift", "2. Counting Stars - OneRepublic", "3. Flowers - Miley Cyrus"), 3, "特色热榜", 100, apiRankType = 1, isVol = true),
+    RankItem(4681, "美国BillBoard榜", "https://imge.kugou.com/commendpic/20210729/20210729175344315250.jpg", "每周更新", listOf("1. Die With A Smile - Lady Gaga", "2. Birds of a Feather - Billie Eilish", "3. Espresso - Sabrina Carpenter"), 4, "全球权威", 100, apiRankType = 1, isVol = true),
+    RankItem(4673, "日本公信榜", "https://imge.kugou.com/commendpic/20210729/20210729175409477029.jpg", "每周更新", listOf("1. Idol - YOASOBI", "2. Lemon - 米津玄师", "3. 怪兽的花呗 - Vaundy"), 4, "全球权威", 100, apiRankType = 1, isVol = true)
 )
