@@ -131,7 +131,6 @@ internal data class DesktopLyricRenderRow(
     @Transient internal var cachedVisualWordsWidthPx: Float = 0f
     @Transient internal var cachedWordWidthsPx: FloatArray? = null
     @Transient internal var cachedGlyphFontSizePx: Float = -1f
-    @Transient internal var cachedLastBaseX: Float = Float.NaN
     @Transient internal var cachedGlyphWidthsPx: FloatArray? = null
     @Transient internal var cachedWordLeftsPx: FloatArray? = null
     @Transient internal var cachedPhraseRuns: List<com.concept.music.ui.lyric.LyricPhraseRun> = emptyList()

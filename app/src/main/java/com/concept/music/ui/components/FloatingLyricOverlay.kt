@@ -170,12 +170,16 @@ fun FloatingLyricOverlay(
     val unplayedColor = Color(scheme.unplayedHex).copy(
         alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
     )
-    val textShadow = remember(scheme) {
-        Shadow(
-            color = Color(scheme.strokeHex).copy(alpha = 0.92f),
-            offset = Offset(0f, 3f),
-            blurRadius = 8f
-        )
+    val textShadow = remember(scheme, density) {
+        with(density) {
+            Shadow(
+                color = Color(scheme.strokeHex).copy(
+                    alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_MAX_ALPHA
+                ),
+                offset = Offset(0f, com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_DY_DP.dp.toPx()),
+                blurRadius = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_RADIUS_DP.dp.toPx()
+            )
+        }
     }
 
     val topHudReserveDp = 46.dp
@@ -621,8 +625,7 @@ private fun DesktopUnifiedAnimatedLyricRow(
         val startColorInt = playedStartColor.toArgb()
         val endColorInt = playedEndColor.toArgb()
         val unplayedColorInt = unplayedColor.toArgb()
-        // 阴影 alpha 严格 < 255 (0xD8)，确保 HWUI setShadowLayer 独立采用 shadowColor 透明度，三态底影零闪烁
-        val shadowColorInt = (textShadow.color.toArgb() and 0x00FFFFFF) or (0xD8 shl 24)
+        val shadowBaseRgbInt = (textShadow.color.toArgb() and 0x00FFFFFF) or (0xFF shl 24)
         val glowTintInt = remember(startColorInt, endColorInt) {
             com.concept.music.ui.lyric.LyricMotionEngine.lerpArgb(
                 startColorInt,
@@ -631,7 +634,7 @@ private fun DesktopUnifiedAnimatedLyricRow(
             )
         }
 
-        // 与系统桌面歌词及播放页完全同源的 Draw-Phase 共享短语外推 LinearGradient + 量化辉光 + 重叠上抬
+        // 直接复用 LyricMotionEngine.drawKaraokePhraseRun（与系统桌面歌词及播放页 100% 同源，严格隔离阴影与 Shader）
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -666,8 +669,6 @@ private fun DesktopUnifiedAnimatedLyricRow(
                 -((activeCursorX - w * 0.5f).coerceIn(0f, (totalWidthPx - w).coerceAtLeast(0f)))
             }
             val baselineY = (h - textHeightPx) * 0.5f - fontAscent
-            val shortGlowR = spec.shortGlowRadiusDp * densityVal
-            val longGlowR = spec.longGlowRadiusDp * densityVal
             textPaint.textSize = fontSizePx
             glowPaint.textSize = fontSizePx
             drawContext.canvas.save()
@@ -677,93 +678,40 @@ private fun DesktopUnifiedAnimatedLyricRow(
             }
             run {
                 val nc = drawContext.canvas.nativeCanvas
-                val hwAccel = nc.isHardwareAccelerated
                 nc.save()
                 nc.translate(baseX, 0f)
-                for (run in phraseRuns) {
-                    val sweep = com.concept.music.ui.lyric.LyricMotionEngine.evaluatePhraseSweep(
-                        run = run,
-                        words = words,
-                        wordLeftsPx = wordOffsets,
-                        wordWidthsPx = wordWidths,
-                        wordGlyphWidthsPx = glyphWidths,
-                        posMs = posMs,
-                        fontSizePx = fontSizePx,
-                        spec = spec
-                    )
-                    val sharedShader = if (sweep.phase == 0) {
-                        gradientPool.obtainConfiguredShader(
+                try {
+                    val cullW = if (totalWidthPx > w) w else Float.POSITIVE_INFINITY
+                    for (run in phraseRuns) {
+                        com.concept.music.ui.lyric.LyricMotionEngine.drawKaraokePhraseRun(
+                            canvas = nc,
+                            run = run,
+                            words = words,
+                            wordLeftsPx = wordOffsets,
+                            wordWidthsPx = wordWidths,
+                            wordGlyphWidthsPx = glyphWidths,
+                            posMs = posMs,
+                            baselineY = baselineY,
+                            fontSizePx = fontSizePx,
+                            density = densityVal,
                             startColor = startColorInt,
                             endColor = endColorInt,
                             unplayedColor = unplayedColorInt,
-                            gradStartPx = sweep.gradStartPx,
-                            gradWidthPx = sweep.gradWidthPx,
-                            crestMix = sweep.crestMix,
-                            whiteBoost = sweep.whiteBoost
-                        )
-                    } else null
-
-                    for (i in run.startWordIndex..run.endWordIndexInclusive) {
-                        val word = words[i]
-                        if (word.text.isEmpty()) continue
-                        val wx = wordOffsets[i]
-                        val ww = wordWidths[i]
-                        if (baseX + wx + ww < -32f || baseX + wx > w + 32f) continue
-                        val gw = glyphWidths[i].takeIf { it > 0.5f } ?: ww
-                        val kinetic = com.concept.music.ui.lyric.LyricMotionEngine.evaluateWordKinetic(
-                            word = word,
-                            posMs = posMs,
-                            fontSizePx = fontSizePx,
-                            density = densityVal,
+                            glowTintColor = glowTintInt,
                             spec = spec,
-                            reducedMotion = reducedMotion
+                            gradientPool = gradientPool,
+                            textPaint = textPaint,
+                            glowPaint = glowPaint,
+                            reducedMotion = reducedMotion,
+                            rowAlpha = 1f,
+                            readabilityShadowColor = shadowBaseRgbInt,
+                            cullOffsetX = baseX,
+                            cullViewportWidth = cullW
                         )
-                        val needsTransform = kotlin.math.abs(kinetic.liftOffsetYPx) > 0.05f || kotlin.math.abs(kinetic.scale - 1f) > 0.0008f
-                        if (needsTransform) {
-                            nc.save()
-                            nc.translate(0f, kinetic.liftOffsetYPx)
-                            nc.scale(kinetic.scale, kinetic.scale, wx + gw * 0.5f, baselineY - fontSizePx * 0.34f)
-                        }
-                        if (hwAccel && !reducedMotion && kinetic.glowAlpha > 0.01f && !word.text.isBlank()) {
-                            glowPaint.shader = null
-                            glowPaint.color = (0x08 shl 24) or (shadowColorInt and 0x00FFFFFF)
-                            glowPaint.setShadowLayer(4.4f * densityVal, 0f, 1.4f * densityVal, shadowColorInt)
-                            nc.drawText(word.text, wx, baselineY, glowPaint)
-
-                            val glowR = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
-                            val gColor = com.concept.music.ui.lyric.LyricMotionEngine.withAlphaArgb(glowTintInt, kinetic.glowAlpha)
-                            glowPaint.color = com.concept.music.ui.lyric.LyricMotionEngine.withAlphaArgb(
-                                glowTintInt,
-                                (kinetic.glowAlpha * com.concept.music.ui.lyric.LyricMotionEngine.GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
-                            )
-                            glowPaint.setShadowLayer(glowR, 0f, 0f, gColor)
-                            nc.drawText(word.text, wx, baselineY, glowPaint)
-                            textPaint.clearShadowLayer()
-                        } else {
-                            textPaint.setShadowLayer(4.4f * densityVal, 0f, 1.4f * densityVal, shadowColorInt)
-                        }
-                        when (sweep.phase) {
-                            -1 -> {
-                                textPaint.shader = null
-                                textPaint.color = unplayedColorInt
-                            }
-                            1 -> {
-                                textPaint.shader = null
-                                textPaint.color = startColorInt
-                            }
-                            else -> {
-                                textPaint.shader = sharedShader
-                                textPaint.color = android.graphics.Color.WHITE
-                            }
-                        }
-                        nc.drawText(word.text, wx, baselineY, textPaint)
-                        if (needsTransform) {
-                            nc.restore()
-                        }
                     }
+                } finally {
+                    nc.restore()
                 }
-                textPaint.shader = null
-                nc.restore()
             }
             drawContext.canvas.restore()
         }

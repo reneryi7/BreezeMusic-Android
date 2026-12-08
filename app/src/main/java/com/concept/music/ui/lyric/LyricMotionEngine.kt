@@ -169,6 +169,12 @@ object LyricMotionEngine {
     const val GLOW_TINT_MIX = 0.35f
     /** Pass 1 仅承载纯净外发光阴影，低底字 alpha 避免透过半透明未唱字提前染黄（绘制期保底 alpha >= 4 防 Skia early-out） */
     const val GLOW_FILL_ALPHA_FACTOR = 0.06f
+    /** 桌面悬浮歌词独立 Pass 0 可读性暗影规范（仅在 shader == null 画笔上绘制，严禁与 LinearGradient 混用） */
+    const val DESKTOP_SHADOW_RADIUS_DP = 2.8f
+    const val DESKTOP_SHADOW_DY_DP = 1.0f
+    const val DESKTOP_SHADOW_MAX_ALPHA = 0.68f
+    /** 活跃词绽放辉光时暗影平滑让渡系数：满辉光时保留 22% 轻影，避免暗影吞噬单字柔和光晕并兼顾浅色背景可读性 */
+    const val DESKTOP_SHADOW_GLOW_YIELD = 0.78f
     const val ACTIVE_LINE_SCALE = 1.05f
     const val SECONDARY_LINE_SCALE = 0.93f
     const val SECONDARY_LINE_ALPHA = 0.58f
@@ -520,6 +526,182 @@ object LyricMotionEngine {
         return (a shl 24) or (color and 0x00FFFFFF)
     }
 
+    /**
+     * 计算桌面悬浮歌词单字底层可读性暗影透明度（纯函数，支持 JVM 单元测试）：
+     * - 非活跃词（glowAlpha == 0）：返回完整轻盈可读性暗影 `DESKTOP_SHADOW_MAX_ALPHA * rowAlpha`；
+     * - 活跃发光词（glowAlpha > 0）：随 `glowAlpha` 按 C1 连续包络平滑让渡暗影，
+     *   避免深黑底影在 `PixelFormat.TRANSLUCENT` 悬浮窗合成时抵消 Pass 1 单字彩色光晕；
+     * - 单字唱完瞬间（glowAlpha 归零）平滑恢复正常暗影，绝无闪烁或拖尾。
+     */
+    fun computeDesktopReadabilityShadowAlpha(
+        glowAlpha: Float,
+        rowAlpha: Float = 1f,
+        spec: LyricMotionSpec = LyricMotionSpec.DESKTOP_OVERLAY
+    ): Float {
+        val clampedRow = rowAlpha.coerceIn(0f, 1f)
+        if (clampedRow <= 0.005f) return 0f
+        val refPeak = spec.shortGlowMaxAlpha.coerceAtLeast(0.05f)
+        val glowNorm = (glowAlpha / refPeak).coerceIn(0f, 1f)
+        val yieldFactor = 1f - DESKTOP_SHADOW_GLOW_YIELD * glowNorm
+        return (DESKTOP_SHADOW_MAX_ALPHA * yieldFactor * clampedRow).coerceIn(0f, 0.92f)
+    }
+
+    /**
+     * 全端唯一规范的逐字流光短语段绘制管线（独立歌词页 / 横屏页 / 竖屏封面小歌词 / 系统桌面歌词 / 应用内悬浮歌词共用）：
+     * - 严格画笔隔离：
+     *   1) `glowPaint` 始终 `shader = null`，仅用于 Pass 0 桌面可读性暗影与 Pass 1 活跃单字主题光晕；
+     *   2) `textPaint` 始终 `clearShadowLayer()`，仅用于 Pass 2 锐利本体（纯色或共享 `LinearGradient`）；
+     *   彻底根除 Android HWUI `BlurDrawLooper::apply()` 不清空 `Paint.shader` 导致的“已唱多词连片彩色光晕 / 未唱词白晕 / 唱完爆光”缺陷；
+     * - 单字光晕严格遵循 `evaluateWordKinetic` 的 `(wStart, wEnd)` 独立包络：同一时刻仅当前唱诵字/词发光，唱完前平滑收拢、唱完瞬间精确归零。
+     */
+    internal fun drawKaraokePhraseRun(
+        canvas: android.graphics.Canvas,
+        run: LyricPhraseRun,
+        words: List<LyricWord>,
+        wordLeftsPx: FloatArray,
+        wordWidthsPx: FloatArray,
+        wordGlyphWidthsPx: FloatArray,
+        posMs: Long,
+        baselineY: Float,
+        fontSizePx: Float,
+        density: Float,
+        startColor: Int,
+        endColor: Int,
+        unplayedColor: Int,
+        glowTintColor: Int,
+        spec: LyricMotionSpec,
+        gradientPool: KaraokeGradientPool,
+        textPaint: Paint,
+        glowPaint: Paint,
+        reducedMotion: Boolean = false,
+        rowAlpha: Float = 1f,
+        readabilityShadowColor: Int = 0,
+        cullOffsetX: Float = 0f,
+        cullViewportWidth: Float = Float.POSITIVE_INFINITY
+    ) {
+        val sweep = evaluatePhraseSweep(
+            run = run,
+            words = words,
+            wordLeftsPx = wordLeftsPx,
+            wordWidthsPx = wordWidthsPx,
+            wordGlyphWidthsPx = wordGlyphWidthsPx,
+            posMs = posMs,
+            fontSizePx = fontSizePx,
+            spec = spec
+        )
+        val sharedShader = if (sweep.phase == 0) {
+            gradientPool.obtainConfiguredShader(
+                startColor = startColor,
+                endColor = endColor,
+                unplayedColor = unplayedColor,
+                gradStartPx = sweep.gradStartPx,
+                gradWidthPx = sweep.gradWidthPx,
+                crestMix = sweep.crestMix,
+                whiteBoost = sweep.whiteBoost
+            )
+        } else null
+
+        val hwAccel = canvas.isHardwareAccelerated
+        val shortGlowR = spec.shortGlowRadiusDp * density
+        val longGlowR = spec.longGlowRadiusDp * density
+        val hasReadabilityShadow = (readabilityShadowColor and 0xFF000000.toInt()) != 0
+        val shadowR = DESKTOP_SHADOW_RADIUS_DP * density
+        val shadowDy = DESKTOP_SHADOW_DY_DP * density
+        val clampedRowAlpha = rowAlpha.coerceIn(0f, 1f)
+        val enableCull = cullViewportWidth.isFinite()
+
+        // 铁律：本体画笔绝不挂载阴影层，防止与 LinearGradient 着色器共存触发 HWUI BlurDrawLooper 染色光晕
+        textPaint.clearShadowLayer()
+        glowPaint.shader = null
+
+        for (k in run.startWordIndex..run.endWordIndexInclusive) {
+            val word = words[k]
+            if (word.text.isEmpty()) continue
+            val wx = wordLeftsPx[k]
+            val ww = wordWidthsPx[k]
+            if (enableCull && (cullOffsetX + wx + ww < -32f || cullOffsetX + wx > cullViewportWidth + 32f)) {
+                continue
+            }
+            val gw = wordGlyphWidthsPx[k].takeIf { it > 0.5f } ?: ww
+            val kinetic = evaluateWordKinetic(
+                word = word,
+                posMs = posMs,
+                fontSizePx = fontSizePx,
+                density = density,
+                spec = spec,
+                reducedMotion = reducedMotion
+            )
+            val needsTransform = abs(kinetic.liftOffsetYPx) > 0.05f || abs(kinetic.scale - 1f) > 0.0008f
+            if (needsTransform) {
+                canvas.save()
+                val pivotX = wx + gw * 0.5f
+                val pivotY = baselineY - fontSizePx * 0.34f
+                canvas.translate(0f, kinetic.liftOffsetYPx)
+                canvas.scale(kinetic.scale, kinetic.scale, pivotX, pivotY)
+            }
+
+            val isVisibleGlyph = !word.text.isBlank()
+            val effGlowAlpha = (kinetic.glowAlpha * clampedRowAlpha).coerceIn(0f, 1f)
+
+            // Pass 0（仅桌面悬浮歌词启用）：独立无着色器画笔绘制克制可读性暗影，并在活跃词发光时平滑让渡
+            if (hasReadabilityShadow && isVisibleGlyph) {
+                val shadowAlpha = computeDesktopReadabilityShadowAlpha(
+                    glowAlpha = kinetic.glowAlpha,
+                    rowAlpha = clampedRowAlpha,
+                    spec = spec
+                )
+                if (shadowAlpha > 0.01f) {
+                    glowPaint.shader = null
+                    // 阴影色 alpha 严格 < 255，确保 HWUI 独立采用 shadowColor 透明度；底字 alpha 保底 4 防 Skia early-out
+                    glowPaint.color = (0x04 shl 24) or (readabilityShadowColor and 0x00FFFFFF)
+                    glowPaint.setShadowLayer(
+                        shadowR,
+                        0f,
+                        shadowDy,
+                        withAlphaArgb(readabilityShadowColor, shadowAlpha)
+                    )
+                    canvas.drawText(word.text, wx, baselineY, glowPaint)
+                }
+            }
+
+            // Pass 1：全端一致的量化 2 档半径活跃单字主题色柔光（仅当前正在唱诵的字/词触发，唱完自然归零）
+            if (hwAccel && !reducedMotion && effGlowAlpha > 0.015f && isVisibleGlyph) {
+                val r = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
+                val gColor = withAlphaArgb(glowTintColor, effGlowAlpha)
+                glowPaint.shader = null
+                glowPaint.color = withAlphaArgb(
+                    glowTintColor,
+                    (effGlowAlpha * GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
+                )
+                glowPaint.setShadowLayer(r, 0f, 0f, gColor)
+                canvas.drawText(word.text, wx, baselineY, glowPaint)
+            }
+
+            // Pass 2：行级共享外推 LinearGradient 锐利本体（严格 clearShadowLayer）
+            when (sweep.phase) {
+                -1 -> {
+                    textPaint.shader = null
+                    textPaint.color = unplayedColor
+                }
+                1 -> {
+                    textPaint.shader = null
+                    textPaint.color = startColor
+                }
+                else -> {
+                    textPaint.shader = sharedShader
+                    textPaint.color = AndroidColor.WHITE
+                }
+            }
+            canvas.drawText(word.text, wx, baselineY, textPaint)
+
+            if (needsTransform) {
+                canvas.restore()
+            }
+        }
+        textPaint.shader = null
+        glowPaint.clearShadowLayer()
+    }
+
     /** 仅用于连续性单测校验的 CPU 采样器，与 5-stop `LinearGradient` 数学一致 */
     fun sampleSweepColorAtX(
         xPx: Float,
@@ -831,8 +1013,6 @@ internal fun UnifiedKaraokeLineCanvas(
         val glowTintArgb = remember(startArgb, endArgb) {
             LyricMotionEngine.lerpArgb(startArgb, endArgb, LyricMotionEngine.GLOW_TINT_MIX)
         }
-        val shortGlowR = spec.shortGlowRadiusDp * densityVal
-        val longGlowR = spec.longGlowRadiusDp * densityVal
 
         // 视觉高度保持精确 contentHeightDp，上下仅在绘制期负偏移外扩 glowBleedDp 承载外发光与上抬，不破坏列表间距
         Canvas(
@@ -856,7 +1036,6 @@ internal fun UnifiedKaraokeLineCanvas(
             glowPaint.textSize = block.fontSizePx
             drawIntoCanvas { composeCanvas ->
                 val nc = composeCanvas.nativeCanvas
-                val hwAccel = nc.isHardwareAccelerated
                 // 不对 nc 做紧贴 clipRect，允许外发光柔和溢出至 glowBleedPx 邻域
                 @Suppress("UNUSED_VARIABLE")
                 val bleedRef = glowBleedPx
@@ -864,87 +1043,31 @@ internal fun UnifiedKaraokeLineCanvas(
                 for (vLine in block.visualLines) {
                     val baselineY = vLine.baselineOffsetYPx
                     for (run in vLine.runs) {
-                        val sweep = LyricMotionEngine.evaluatePhraseSweep(
+                        LyricMotionEngine.drawKaraokePhraseRun(
+                            canvas = nc,
                             run = run,
                             words = block.words,
                             wordLeftsPx = block.wordLeftsPx,
                             wordWidthsPx = block.wordWidthsPx,
                             wordGlyphWidthsPx = block.wordGlyphWidthsPx,
                             posMs = posMs,
+                            baselineY = baselineY,
                             fontSizePx = block.fontSizePx,
-                            spec = spec
+                            density = densityVal,
+                            startColor = startArgb,
+                            endColor = endArgb,
+                            unplayedColor = dimArgb,
+                            glowTintColor = glowTintArgb,
+                            spec = spec,
+                            gradientPool = gradientPool,
+                            textPaint = textPaint,
+                            glowPaint = glowPaint,
+                            reducedMotion = reducedMotion,
+                            rowAlpha = 1f,
+                            readabilityShadowColor = 0
                         )
-                        val sharedShader = if (sweep.phase == 0) {
-                            gradientPool.obtainConfiguredShader(
-                                startColor = startArgb,
-                                endColor = endArgb,
-                                unplayedColor = dimArgb,
-                                gradStartPx = sweep.gradStartPx,
-                                gradWidthPx = sweep.gradWidthPx,
-                                crestMix = sweep.crestMix,
-                                whiteBoost = sweep.whiteBoost
-                            )
-                        } else null
-
-                        for (k in run.startWordIndex..run.endWordIndexInclusive) {
-                            val word = block.words[k]
-                            if (word.text.isEmpty()) continue
-                            val wx = block.wordLeftsPx[k]
-                            val gw = block.wordGlyphWidthsPx[k].takeIf { it > 0.5f } ?: block.wordWidthsPx[k]
-                            val kinetic = LyricMotionEngine.evaluateWordKinetic(
-                                word = word,
-                                posMs = posMs,
-                                fontSizePx = block.fontSizePx,
-                                density = densityVal,
-                                spec = spec,
-                                reducedMotion = reducedMotion
-                            )
-                            val needsTransform = abs(kinetic.liftOffsetYPx) > 0.05f || abs(kinetic.scale - 1f) > 0.0008f
-                            if (needsTransform) {
-                                nc.save()
-                                val pivotX = wx + gw * 0.5f
-                                val pivotY = baselineY - block.fontSizePx * 0.34f
-                                nc.translate(0f, kinetic.liftOffsetYPx)
-                                nc.scale(kinetic.scale, kinetic.scale, pivotX, pivotY)
-                            }
-
-                            // Pass 1：量化 2 档半径主题色柔光（仅对当前 1~3 个活跃词触发，零 BlurMaskFilter）
-                            if (hwAccel && !reducedMotion && kinetic.glowAlpha > 0.02f && !word.text.isBlank()) {
-                                val r = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
-                                val gColor = LyricMotionEngine.withAlphaArgb(glowTintArgb, kinetic.glowAlpha)
-                                glowPaint.color = LyricMotionEngine.withAlphaArgb(
-                                    glowTintArgb,
-                                    (kinetic.glowAlpha * LyricMotionEngine.GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
-                                )
-                                glowPaint.setShadowLayer(r, 0f, 0f, gColor)
-                                nc.drawText(word.text, wx, baselineY, glowPaint)
-                            }
-
-                            // Pass 2：行级共享外推 LinearGradient 锐利本体
-                            textPaint.clearShadowLayer()
-                            when (sweep.phase) {
-                                -1 -> {
-                                    textPaint.shader = null
-                                    textPaint.color = dimArgb
-                                }
-                                1 -> {
-                                    textPaint.shader = null
-                                    textPaint.color = startArgb
-                                }
-                                else -> {
-                                    textPaint.shader = sharedShader
-                                    textPaint.color = AndroidColor.WHITE
-                                }
-                            }
-                            nc.drawText(word.text, wx, baselineY, textPaint)
-
-                            if (needsTransform) {
-                                nc.restore()
-                            }
-                        }
                     }
                 }
-                textPaint.shader = null
             }
         }
     }

@@ -325,4 +325,78 @@ class Wave1And2OptimizationTest {
         assertTrue(psSrc.contains("ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_PREVIOUS"))
         assertTrue(psSrc.contains("ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_NEXT"))
     }
+
+    @Test
+    fun desktopLyricGlowMatchesDedicatedPage_strictSingleWordNoPostGlowAndShaderShadowIsolation() {
+        val spec = LyricMotionSpec.DESKTOP_OVERLAY
+        assertEquals("桌面歌词与独立歌词页必须 100% 共用同一套 LyricMotionSpec", LyricMotionSpec.DEDICATED_PAGE, spec)
+
+        val density = 3f
+        val fontSizePx = 20f * density
+        val sentenceWords = listOf(
+            LyricWord(1_000L, 380L, "Brick "),
+            LyricWord(1_380L, 260L, "by "),
+            LyricWord(1_640L, 420L, "brick "),
+            LyricWord(2_060L, 320L, "you "),
+            LyricWord(2_380L, 460L, "build "),
+            LyricWord(2_840L, 300L, "your "),
+            LyricWord(3_140L, 620L, "walls")
+        )
+
+        // 1. 全句逐毫秒（每 10ms）采样，包括尾翼扫光窗口 (3760..3960ms)：
+        //    任意时刻最多仅 1 个当前唱诵单词发光，所有已唱完词与未唱词辉光严格为 0
+        for (posMs in 950L..4_000L step 10L) {
+            var glowingCount = 0
+            for (word in sentenceWords) {
+                val k = LyricMotionEngine.evaluateWordKinetic(word, posMs, fontSizePx, density, spec)
+                val wEnd = word.startTimeMs + word.durationMs
+                if (posMs <= word.startTimeMs || posMs >= wEnd) {
+                    assertEquals(
+                        "非唱诵区间词 '${word.text}' 在 posMs=$posMs 严禁残留光晕",
+                        0f,
+                        k.glowAlpha,
+                        0.0001f
+                    )
+                }
+                if (k.glowAlpha > 0f) glowingCount++
+            }
+            assertTrue("posMs=$posMs 时同时发光单词数不得超过 1，实际=$glowingCount", glowingCount <= 1)
+        }
+
+        // 2. 单词长句（如 "Anymore"）在唱完进入 phraseTailSweepMs 期间辉光必须严格归 0，绝不唱完复燃
+        val singleWord = LyricWord(10_000L, 1_400L, "Anymore")
+        val kMid = LyricMotionEngine.evaluateWordKinetic(singleWord, 10_700L, fontSizePx, density, spec)
+        val kLateFade = LyricMotionEngine.evaluateWordKinetic(singleWord, 11_360L, fontSizePx, density, spec)
+        val kDoneTail = LyricMotionEngine.evaluateWordKinetic(singleWord, 11_420L, fontSizePx, density, spec)
+        assertTrue("长音唱诵中段应柔和发光", kMid.glowAlpha > 0.45f)
+        assertTrue("唱完前尾段应平滑衰减至极低值", kLateFade.glowAlpha in 0.001f..(kMid.glowAlpha * 0.35f))
+        assertEquals("唱完瞬间及尾翼扫光期内辉光必须精确归零", 0f, kDoneTail.glowAlpha, 0.0001f)
+
+        // 3. 桌面可读性暗影在活跃词发光时平滑让渡、唱完回归完整暗影且透明度严格 < 1f
+        val fullShadowA = LyricMotionEngine.computeDesktopReadabilityShadowAlpha(0f, 1f, spec)
+        val midShadowA = LyricMotionEngine.computeDesktopReadabilityShadowAlpha(spec.shortGlowMaxAlpha * 0.5f, 1f, spec)
+        val peakShadowA = LyricMotionEngine.computeDesktopReadabilityShadowAlpha(spec.shortGlowMaxAlpha, 1f, spec)
+        assertEquals(LyricMotionEngine.DESKTOP_SHADOW_MAX_ALPHA, fullShadowA, 0.0001f)
+        assertTrue("暗影随辉光上升必须严格单调让渡: full=$fullShadowA mid=$midShadowA peak=$peakShadowA", fullShadowA > midShadowA && midShadowA > peakShadowA)
+        assertTrue("满辉光时保留微弱可读性暗影且不吞噬光晕", peakShadowA in 0.08f..0.22f)
+        assertEquals(0f, LyricMotionEngine.computeDesktopReadabilityShadowAlpha(0f, 0f, spec), 0.0001f)
+
+        // 4. 结构性源码回归守卫：全端共用 drawKaraokePhraseRun 且彻底禁止 Shader 与 ShadowLayer 共存于同一 Paint
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/lyric/LyricMotionEngine.kt").exists() }
+        val engineSrc = File(root, "app/src/main/java/com/concept/music/ui/lyric/LyricMotionEngine.kt").readText(Charsets.UTF_8)
+        val drawRunBlock = engineSrc.substringAfter("internal fun drawKaraokePhraseRun(").substringBefore("fun sampleSweepColorAtX(")
+        assertTrue("drawKaraokePhraseRun 必须显式清空 textPaint 阴影层", drawRunBlock.contains("textPaint.clearShadowLayer()"))
+        assertFalse("drawKaraokePhraseRun 严禁对携带 Shader 的 textPaint 调用 setShadowLayer", drawRunBlock.contains("textPaint.setShadowLayer("))
+
+        val nativeDesktopSrc = File(root, "app/src/main/java/com/concept/music/service/NativeDesktopLyricView.kt").readText(Charsets.UTF_8)
+        assertTrue("NativeDesktopLyricView 必须复用 LyricMotionEngine.drawKaraokePhraseRun", nativeDesktopSrc.contains("LyricMotionEngine.drawKaraokePhraseRun("))
+        val dotsBlock = nativeDesktopSrc.substringAfter("private fun drawInterludeBreathingDots(").substringBefore("private fun ellipsizeToWidth(")
+        assertTrue("drawInterludeBreathingDots 必须对带 Shader 的 dotBodyPaint 清除 ShadowLayer", dotsBlock.contains("dotBodyPaint.clearShadowLayer()"))
+        assertFalse("drawInterludeBreathingDots 严禁对 dotBodyPaint 设置 ShadowLayer", dotsBlock.contains("dotBodyPaint.setShadowLayer("))
+
+        val floatingSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingLyricOverlay.kt").readText(Charsets.UTF_8)
+        assertTrue("FloatingLyricOverlay 必须复用 LyricMotionEngine.drawKaraokePhraseRun", floatingSrc.contains("LyricMotionEngine.drawKaraokePhraseRun("))
+        assertFalse("FloatingLyricOverlay 严禁对 textPaint 设置 ShadowLayer", floatingSrc.contains("textPaint.setShadowLayer("))
+    }
 }

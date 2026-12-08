@@ -174,6 +174,7 @@ internal class NativeDesktopLyricView(
     private var cachedDotHalos: Array<RadialGradient>? = null
     private val dotBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dotShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dotShaderMatrix = Matrix()
 
     private var cachedReducedMotionCheckMs: Long = 0L
@@ -1046,9 +1047,16 @@ internal class NativeDesktopLyricView(
         val effStart = if (alphaClamped < 0.995f) scaleArgbAlpha(startColor, alphaClamped) else startColor
         val effEnd = if (alphaClamped < 0.995f) scaleArgbAlpha(endColor, alphaClamped) else endColor
         val effUnplayed = if (alphaClamped < 0.995f) scaleArgbAlpha(unplayedColor, alphaClamped) else unplayedColor
-        // 阴影 alpha 严格 < 255 (0xD8 = 85%)，确保 Android HWUI setShadowLayer 独立采用 shadowColor 透明度，
-        // 避免 Pass 0 低 paint.alpha 导致暗影消失，且未唱/发光/已唱完三态底影恒定零闪烁
-        val effShadow = scaleArgbAlpha((shadowColor and 0x00FFFFFF) or (0xD8 shl 24), alphaClamped)
+        val spec = LyricMotionSpec.DESKTOP_OVERLAY
+        val shadowR = LyricMotionEngine.DESKTOP_SHADOW_RADIUS_DP * d
+        val shadowDy = LyricMotionEngine.DESKTOP_SHADOW_DY_DP * d
+        // 阴影 alpha 严格 < 255，确保 Android HWUI setShadowLayer 独立采用 shadowColor 透明度且绝不与 Shader 混用
+        val baseShadowAlpha = LyricMotionEngine.computeDesktopReadabilityShadowAlpha(
+            glowAlpha = 0f,
+            rowAlpha = alphaClamped,
+            spec = spec
+        )
+        val effShadow = LyricMotionEngine.withAlphaArgb(shadowColor, baseShadowAlpha)
 
         val needsRowScale = abs(rowScale - 1f) > 0.001f
         if (needsRowScale) {
@@ -1056,11 +1064,7 @@ internal class NativeDesktopLyricView(
             canvas.scale(rowScale, rowScale, width * 0.5f, rowCenterY)
         }
         try {
-            mainTextPaint.setShadowLayer(4.8f * d, 0f, 1.5f * d, effShadow)
-
-            val spec = LyricMotionSpec.DESKTOP_OVERLAY
-            val hwAccel = canvas.isHardwareAccelerated
-            // 若该行包含逐字时间戳且处于激活唱诵状态，使用共享 LyricMotionEngine 连续短语流光 + 量化辉光 + 克制重叠上抬
+            // 若该行包含逐字时间戳且处于激活唱诵状态，直接复用 LyricMotionEngine.drawKaraokePhraseRun（与歌词播放页 100% 同源）
             if (row.isActiveKaraoke && row.words.isNotEmpty() && posMs >= 0L) {
                 var widths = row.cachedWordWidthsPx
                 if (widths == null || widths.size != row.words.size || abs(row.cachedMeasuredFontSizePx - fontSizePx) > 0.05f) {
@@ -1085,145 +1089,111 @@ internal class NativeDesktopLyricView(
                     row.cachedGlyphFontSizePx = -1f
                     widths = measured
                 }
-                val visualW = row.cachedVisualWordsWidthPx.coerceAtLeast(1f)
-                if (visualW <= maxWidthPx * 1.04f) {
-                    val baseX = ((width - visualW) / 2f).coerceAtLeast(16f * d)
-                    if (row.cachedGlyphWidthsPx == null ||
-                        row.cachedWordLeftsPx == null ||
-                        row.cachedGlyphWidthsPx!!.size != row.words.size ||
-                        abs(row.cachedGlyphFontSizePx - fontSizePx) > 0.05f ||
-                        abs(row.cachedLastBaseX - baseX) > 0.5f
-                    ) {
-                        val gWidths = FloatArray(row.words.size)
-                        val lefts = FloatArray(row.words.size)
-                        var cx = baseX
-                        for (i in row.words.indices) {
-                            lefts[i] = cx
-                            val t = row.words[i].text
-                            val trimmed = t.trimEnd()
-                            gWidths[i] = when {
-                                trimmed.length == t.length -> widths[i]
-                                trimmed.isEmpty() -> 0f
-                                else -> mainTextPaint.measureText(trimmed)
-                            }
-                            cx += widths[i]
+                if (row.cachedGlyphWidthsPx == null ||
+                    row.cachedWordLeftsPx == null ||
+                    row.cachedGlyphWidthsPx!!.size != row.words.size ||
+                    abs(row.cachedGlyphFontSizePx - fontSizePx) > 0.05f
+                ) {
+                    // 行内局部坐标（0f 起算），水平居中与超长行平滑跟唱平移零缓存失效、零分配
+                    val gWidths = FloatArray(row.words.size)
+                    val lefts = FloatArray(row.words.size)
+                    var cx = 0f
+                    for (i in row.words.indices) {
+                        lefts[i] = cx
+                        val t = row.words[i].text
+                        val trimmed = t.trimEnd()
+                        gWidths[i] = when {
+                            trimmed.length == t.length -> widths[i]
+                            trimmed.isEmpty() -> 0f
+                            else -> mainTextPaint.measureText(trimmed)
                         }
-                        row.cachedGlyphWidthsPx = gWidths
-                        row.cachedWordLeftsPx = lefts
-                        row.cachedGlyphFontSizePx = fontSizePx
-                        row.cachedLastBaseX = baseX
-                        row.cachedPhraseRuns = LyricMotionEngine.computePhraseRuns(
-                            words = row.words,
-                            wordLeftsPx = lefts,
-                            wordWidthsPx = widths,
-                            wordGlyphWidthsPx = gWidths,
-                            spec = spec
-                        )
+                        cx += widths[i]
                     }
+                    row.cachedGlyphWidthsPx = gWidths
+                    row.cachedWordLeftsPx = lefts
+                    row.cachedGlyphFontSizePx = fontSizePx
+                    row.cachedPhraseRuns = LyricMotionEngine.computePhraseRuns(
+                        words = row.words,
+                        wordLeftsPx = lefts,
+                        wordWidthsPx = widths,
+                        wordGlyphWidthsPx = gWidths,
+                        spec = spec
+                    )
+                }
 
-                    val lefts = row.cachedWordLeftsPx!!
-                    val gWidths = row.cachedGlyphWidthsPx!!
-                    val runs = row.cachedPhraseRuns
-                    val glowTint = LyricMotionEngine.lerpArgb(startColor, endColor, LyricMotionEngine.GLOW_TINT_MIX)
-                    val shortGlowR = spec.shortGlowRadiusDp * d
-                    val longGlowR = spec.longGlowRadiusDp * d
-                    desktopGlowTextPaint.textSize = fontSizePx
-                    desktopGlowTextPaint.typeface = mainTextPaint.typeface
+                val visualW = row.cachedVisualWordsWidthPx.coerceAtLeast(1f)
+                val lefts = row.cachedWordLeftsPx!!
+                val gWidths = row.cachedGlyphWidthsPx!!
+                val runs = row.cachedPhraseRuns
+                val glowTint = LyricMotionEngine.lerpArgb(startColor, endColor, LyricMotionEngine.GLOW_TINT_MIX)
+                desktopGlowTextPaint.textSize = fontSizePx
+                desktopGlowTextPaint.typeface = mainTextPaint.typeface
 
+                val isOverflowRow = visualW > maxWidthPx * 1.04f
+                val baseX = if (!isOverflowRow) {
+                    ((width - visualW) * 0.5f).coerceAtLeast(16f * d)
+                } else {
+                    var activeCursorX = 0f
+                    for (i in row.words.indices) {
+                        val wItem = row.words[i]
+                        val ww = widths[i]
+                        val p = when {
+                            wItem.durationMs > 0L -> ((posMs - wItem.startTimeMs).toFloat() / wItem.durationMs.toFloat()).coerceIn(0f, 1f)
+                            posMs >= wItem.startTimeMs -> 1f
+                            else -> 0f
+                        }
+                        if (p > 0f) {
+                            activeCursorX = lefts[i] + ww * p
+                        } else {
+                            break
+                        }
+                    }
+                    val viewLeft = (width - maxWidthPx) * 0.5f
+                    val maxPan = (visualW - maxWidthPx).coerceAtLeast(0f)
+                    viewLeft - (activeCursorX - maxWidthPx * 0.5f).coerceIn(0f, maxPan)
+                }
+
+                canvas.save()
+                if (isOverflowRow) {
+                    val clipLeft = ((width - maxWidthPx) * 0.5f - 6f * d).coerceAtLeast(0f)
+                    val clipRight = ((width + maxWidthPx) * 0.5f + 6f * d).coerceAtMost(width.toFloat())
+                    val vBleed = fontSizePx * 1.8f + 16f * d
+                    canvas.clipRect(clipLeft, rowCenterY - vBleed, clipRight, rowCenterY + vBleed)
+                }
+                canvas.translate(baseX, 0f)
+                try {
+                    val cullViewportW = if (isOverflowRow) width.toFloat() else Float.POSITIVE_INFINITY
                     for (run in runs) {
-                        val sweep = LyricMotionEngine.evaluatePhraseSweep(
+                        LyricMotionEngine.drawKaraokePhraseRun(
+                            canvas = canvas,
                             run = run,
                             words = row.words,
                             wordLeftsPx = lefts,
                             wordWidthsPx = widths,
                             wordGlyphWidthsPx = gWidths,
                             posMs = posMs,
+                            baselineY = baselineY,
                             fontSizePx = fontSizePx,
-                            spec = spec
+                            density = d,
+                            startColor = effStart,
+                            endColor = effEnd,
+                            unplayedColor = effUnplayed,
+                            glowTintColor = glowTint,
+                            spec = spec,
+                            gradientPool = karaokeGradientPool,
+                            textPaint = mainTextPaint,
+                            glowPaint = desktopGlowTextPaint,
+                            reducedMotion = reducedMotion,
+                            rowAlpha = alphaClamped,
+                            readabilityShadowColor = shadowColor,
+                            cullOffsetX = baseX,
+                            cullViewportWidth = cullViewportW
                         )
-                        val sharedShader = if (sweep.phase == 0) {
-                            karaokeGradientPool.obtainConfiguredShader(
-                                startColor = effStart,
-                                endColor = effEnd,
-                                unplayedColor = effUnplayed,
-                                gradStartPx = sweep.gradStartPx,
-                                gradWidthPx = sweep.gradWidthPx,
-                                crestMix = sweep.crestMix,
-                                whiteBoost = sweep.whiteBoost
-                            )
-                        } else null
-
-                        for (idx in run.startWordIndex..run.endWordIndexInclusive) {
-                            val word = row.words[idx]
-                            if (word.text.isEmpty()) continue
-                            val wx = lefts[idx]
-                            val gw = gWidths[idx].takeIf { it > 0.5f } ?: widths[idx]
-                            val kinetic = LyricMotionEngine.evaluateWordKinetic(
-                                word = word,
-                                posMs = posMs,
-                                fontSizePx = fontSizePx,
-                                density = d,
-                                spec = spec,
-                                reducedMotion = reducedMotion
-                            )
-                            val needsTransform = abs(kinetic.liftOffsetYPx) > 0.05f || abs(kinetic.scale - 1f) > 0.0008f
-                            if (needsTransform) {
-                                canvas.save()
-                                val pivotX = wx + gw * 0.5f
-                                val pivotY = baselineY - fontSizePx * 0.34f
-                                canvas.translate(0f, kinetic.liftOffsetYPx)
-                                canvas.scale(kinetic.scale, kinetic.scale, pivotX, pivotY)
-                            }
-
-                            // Pass 0：常驻深色可读性暗影（与非发光词严格同半径同偏移，永不跳变）
-                            // Pass 1：量化 2 档半径纯净外发光（仅在逐字唱诵区间内平滑绽放与熄灭，唱完瞬间精确归 0；低底字 alpha 不染黄未唱字母）
-                            val effGlowAlpha = kinetic.glowAlpha * alphaClamped
-                            if (hwAccel && !reducedMotion && effGlowAlpha > 0.01f && !word.text.isBlank()) {
-                                desktopGlowTextPaint.shader = null
-                                desktopGlowTextPaint.color = scaleArgbAlpha(shadowColor, 0.04f * alphaClamped).let { c ->
-                                    if (((c ushr 24) and 0xFF) < 4) (0x04 shl 24) or (c and 0x00FFFFFF) else c
-                                }
-                                desktopGlowTextPaint.setShadowLayer(4.4f * d, 0f, 1.4f * d, effShadow)
-                                canvas.drawText(word.text, wx, baselineY, desktopGlowTextPaint)
-
-                                val glowR = if (kinetic.useLongGlowRadius) longGlowR else shortGlowR
-                                val gColor = LyricMotionEngine.withAlphaArgb(glowTint, effGlowAlpha)
-                                desktopGlowTextPaint.color = LyricMotionEngine.withAlphaArgb(
-                                    glowTint,
-                                    (effGlowAlpha * LyricMotionEngine.GLOW_FILL_ALPHA_FACTOR).coerceAtLeast(0.02f)
-                                )
-                                desktopGlowTextPaint.setShadowLayer(glowR, 0f, 0f, gColor)
-                                canvas.drawText(word.text, wx, baselineY, desktopGlowTextPaint)
-                                mainTextPaint.clearShadowLayer()
-                            } else {
-                                mainTextPaint.setShadowLayer(4.4f * d, 0f, 1.4f * d, effShadow)
-                            }
-
-                            // Pass 2：行级共享外推 LinearGradient 锐利本体
-                            when (sweep.phase) {
-                                -1 -> {
-                                    mainTextPaint.shader = null
-                                    mainTextPaint.color = effUnplayed
-                                }
-                                1 -> {
-                                    mainTextPaint.shader = null
-                                    mainTextPaint.color = effStart
-                                }
-                                else -> {
-                                    mainTextPaint.shader = sharedShader
-                                    mainTextPaint.color = android.graphics.Color.WHITE
-                                }
-                            }
-                            canvas.drawText(word.text, wx, baselineY, mainTextPaint)
-
-                            if (needsTransform) {
-                                canvas.restore()
-                            }
-                        }
                     }
-                    mainTextPaint.shader = null
-                    return
+                } finally {
+                    canvas.restore()
                 }
+                return
             }
 
             // 整行平滑外推渐变扫光 / 译文染色 / 下一句预读回退渲染
@@ -1238,11 +1208,14 @@ internal class NativeDesktopLyricView(
             val textW = row.cachedEllipsizedTextW.coerceAtLeast(1f)
             val startX = ((width - textW) / 2f).coerceAtLeast(16f * d)
 
+            var usesShader = false
             if (row.isActiveKaraoke && posMs >= 0L && row.lineDurationMs > 0L) {
                 val clampP = ((posMs - row.lineStartTimeMs).toFloat() / row.lineDurationMs.toFloat()).coerceIn(0f, 1f)
                 if (clampP <= 0.001f) {
+                    mainTextPaint.shader = null
                     mainTextPaint.color = effUnplayed
                 } else if (clampP >= 0.999f) {
+                    mainTextPaint.shader = null
                     mainTextPaint.color = effStart
                 } else {
                     val bandW = (fontSizePx * 1.15f).coerceIn(24f * d, textW.coerceAtLeast(24f * d))
@@ -1258,14 +1231,17 @@ internal class NativeDesktopLyricView(
                         whiteBoost = 0f
                     )
                     mainTextPaint.color = android.graphics.Color.WHITE
+                    usesShader = true
                 }
             } else if (row.isTranslation) {
                 // 与播放页严格一致：激活行译文着主高亮色 @ 0.90f，260ms 平滑显色
                 val dimTrans = LyricMotionEngine.withAlphaArgb(unplayedColor, 0.72f)
                 val activeTrans = LyricMotionEngine.withAlphaArgb(startColor, LyricMotionEngine.TRANSLATION_LINE_ALPHA)
                 val blended = LyricMotionEngine.lerpArgb(dimTrans, activeTrans, translationColorMix)
+                mainTextPaint.shader = null
                 mainTextPaint.color = scaleArgbAlpha(blended, alphaClamped)
             } else {
+                mainTextPaint.shader = null
                 mainTextPaint.color = if (row.isActiveKaraoke) {
                     effStart
                 } else {
@@ -1274,9 +1250,26 @@ internal class NativeDesktopLyricView(
                 }
             }
 
+            if (usesShader) {
+                // 铁律：Shader 本体与阴影严格分离，避免 HWUI BlurDrawLooper 将渐变色错误渲染为整行彩色光晕
+                if (baseShadowAlpha > 0.01f) {
+                    desktopGlowTextPaint.shader = null
+                    desktopGlowTextPaint.textSize = fontSizePx
+                    desktopGlowTextPaint.typeface = mainTextPaint.typeface
+                    desktopGlowTextPaint.color = (0x04 shl 24) or (shadowColor and 0x00FFFFFF)
+                    desktopGlowTextPaint.setShadowLayer(shadowR, 0f, shadowDy, effShadow)
+                    canvas.drawText(displayText, startX, baselineY, desktopGlowTextPaint)
+                    desktopGlowTextPaint.clearShadowLayer()
+                }
+                mainTextPaint.clearShadowLayer()
+            } else {
+                mainTextPaint.setShadowLayer(shadowR, 0f, shadowDy, effShadow)
+            }
             canvas.drawText(displayText, startX, baselineY, mainTextPaint)
-            mainTextPaint.shader = null
         } finally {
+            mainTextPaint.shader = null
+            mainTextPaint.clearShadowLayer()
+            desktopGlowTextPaint.clearShadowLayer()
             if (needsRowScale) {
                 canvas.restore()
             }
@@ -1320,15 +1313,30 @@ internal class NativeDesktopLyricView(
             val r = baseR * st.scale
             val diam = (r * 2f).coerceAtLeast(1f)
 
-            if (st.glowStrength > 0.02f) {
+            if (hwAccel) {
+                val dotShadowA = (0.52f * (1f - 0.72f * st.glowStrength)).coerceIn(0f, 0.55f)
+                if (dotShadowA > 0.02f) {
+                    dotShadowPaint.shader = null
+                    dotShadowPaint.color = (0x04 shl 24) or (shadowColor and 0x00FFFFFF)
+                    dotShadowPaint.setShadowLayer(
+                        2.0f * d,
+                        0f,
+                        0.8f * d,
+                        LyricMotionEngine.withAlphaArgb(shadowColor, dotShadowA)
+                    )
+                    canvas.drawCircle(cx, cy, r, dotShadowPaint)
+                }
+            }
+
+            if (st.glowStrength > 0.01f) {
                 val haloIdx = ((st.crestSecondaryMix / 0.78f) * (halos.size - 1)).roundToInt().coerceIn(0, halos.lastIndex)
-                val haloR = r * (2.05f + 0.45f * st.glowStrength)
+                val haloR = (r * (2.15f + 0.55f * st.glowStrength)).coerceAtLeast(r + 1f)
                 dotShaderMatrix.setScale(haloR, haloR)
                 dotShaderMatrix.postTranslate(cx, cy)
                 val haloShader = halos[haloIdx]
                 haloShader.setLocalMatrix(dotShaderMatrix)
                 dotHaloPaint.shader = haloShader
-                dotHaloPaint.alpha = (st.glowStrength * 225f).roundToInt().coerceIn(0, 255)
+                dotHaloPaint.alpha = (st.glowStrength.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
                 canvas.drawCircle(cx, cy, haloR, dotHaloPaint)
             }
 
@@ -1336,19 +1344,17 @@ internal class NativeDesktopLyricView(
             val bodyShader = bodies[bodyIdx]
             val xLeft = cx - r
             val gStart = xLeft + st.gradStartRatio * diam
-            val gSpan = ((st.gradEndRatio - st.gradStartRatio) * diam).coerceAtLeast(1f)
+            val gSpan = ((st.gradEndRatio - st.gradStartRatio) * diam).coerceAtLeast(0.5f)
             dotShaderMatrix.setScale(gSpan, 1f)
             dotShaderMatrix.postTranslate(gStart, 0f)
             bodyShader.setLocalMatrix(dotShaderMatrix)
+            // 严禁在带 Shader 的 dotBodyPaint 上设置 ShadowLayer（防止 HWUI BlurDrawLooper 用渐变色污染底影）
+            dotBodyPaint.clearShadowLayer()
             dotBodyPaint.shader = bodyShader
             dotBodyPaint.alpha = 255
-            if (hwAccel) {
-                dotBodyPaint.setShadowLayer(2.2f * d, 0f, 0.9f * d, scaleArgbAlpha(shadowColor, 0.65f))
-            } else {
-                dotBodyPaint.clearShadowLayer()
-            }
             canvas.drawCircle(cx, cy, r, dotBodyPaint)
         }
+        dotShadowPaint.clearShadowLayer()
     }
 
     private fun ellipsizeToWidth(text: String, paint: Paint, maxWidth: Float): String {
