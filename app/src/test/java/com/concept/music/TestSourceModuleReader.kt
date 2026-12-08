@@ -120,7 +120,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     ),
     "ui/settings/SettingsScreen.kt" to listOf(
         "ui/settings/AppUpdateChecker.kt",
-        "ui/settings/SettingsSharedComponents.kt"
+        "ui/settings/SettingsSharedComponents.kt",
+        "ui/settings/SettingsSearchCatalog.kt"
     ),
     "ui/settings/SettingsChangelogAndAbout.kt" to listOf(
         "ui/settings/ChangelogHistoryData.kt",

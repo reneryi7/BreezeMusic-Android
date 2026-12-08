@@ -1414,8 +1414,8 @@ class ExtendedFeaturesAndAuditRegressionTest {
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
 
-        // 1. 产品边界守卫：保留全部 13 个设置分类枚举，重命名「推荐偏好」，下载入口默认隐藏于权限管理中
-        assertEquals(13, com.concept.music.ui.settings.SettingsCategory.entries.size)
+        // 1. 产品边界守卫：精简整理为 11 个语义清晰的一级设置分类（合并倍速定时至播放与外设、合并问题反馈至关于子页），下载入口默认隐藏于权限管理中
+        assertEquals(11, com.concept.music.ui.settings.SettingsCategory.entries.size)
         assertEquals("推荐偏好", com.concept.music.ui.settings.SettingsCategory.RECOMMENDATION_PREFERENCE.title)
         assertFalse(
             "音乐下载开关默认必须为关闭，一级设置默认隐藏「下载」入口",
@@ -1487,11 +1487,12 @@ class ExtendedFeaturesAndAuditRegressionTest {
         )
         assertFalse("设置页不应再残留旧名称「歌词屏幕常亮」", settingsCode.contains("歌词屏幕常亮"))
         val keepScreenOnMatches = Regex("title = \"播放页屏幕常亮\"").findAll(settingsCode).count()
-        assertTrue("「播放页屏幕常亮」应在外观与歌词设置中均有清晰入口", keepScreenOnMatches >= 2)
+        assertEquals("「播放页屏幕常亮」应在外观与播放样式保留唯一清晰入口，不再重复堆叠", 1, keepScreenOnMatches)
         assertTrue(
             "「播放页屏幕常亮」副标题应清晰覆盖封面页、歌词页与横屏页",
             settingsCode.contains("在封面页、歌词页与横屏页播放时保持屏幕常亮，暂停或离开即恢复息屏")
         )
+        assertTrue("设置页一级菜单应提供顶部轻量搜索栏与 M3 分组列表容器", settingsCode.contains("SettingsSearchBar(") && settingsCode.contains("SettingsGroupedCard"))
 
         val appearanceIdx = settingsCode.indexOf("SettingsCategory.APPEARANCE ->")
         val widgetsIdx = settingsCode.indexOf("SettingsCategory.WIDGETS ->")

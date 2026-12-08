@@ -71,8 +71,9 @@ import kotlin.math.roundToInt
  * 生成预填充当前设备与系统环境信息的标准 GitHub Issue Markdown 模板
  */
 /**
- * 设置页二级菜单分类定义：
- * 告别原先单页长瀑布流堆叠，一级页面仅展示分类入口与实时配置摘要，点击进入对应的二级设置详情页。
+ * 设置页精简分类定义（11 项，3 大语义分组）：
+ * 合并原「倍速与睡眠定时」至「播放与外设」、原「问题反馈与建议」至「关于与反馈」子页，
+ * 搭配顶置内联搜索栏与分组式紧凑列表，让全量设置近一屏尽览、秒级直达。
  */
 enum class SettingsCategory(
     val title: String,
@@ -80,55 +81,47 @@ enum class SettingsCategory(
 ) {
     APPEARANCE(
         title = "外观与播放样式",
-        subtitle = "深浅主题 · 唱片样式 · 播放页常亮"
+        subtitle = "主题色彩 · 唱片样式 · 屏幕常亮"
+    ),
+    LYRICS(
+        title = "歌词显示",
+        subtitle = "字号排版 · 逐字流光 · 蓝牙延迟"
     ),
     WIDGETS(
         title = "桌面小组件",
-        subtitle = "四种规格 · 实时预览 · 添加到桌面"
+        subtitle = "四规格预览 · 一键添加到桌面"
     ),
     AUDIO_QUALITY(
         title = "音质与音效",
-        subtitle = "蝰蛇音效 · 默认音质 · 切歌过渡"
+        subtitle = "默认音质 · 蝰蛇调音 · 音量均衡"
     ),
     PLAYBACK_CONTROL(
-        title = "外设与播放控制",
-        subtitle = "声音共存 · 耳机线控 · 启动续播"
-    ),
-    CAR_INTERCONNECT(
-        title = "车载互联与座舱声学",
-        subtitle = "智能识别车机 · 导航避让 · 车机中控同步"
+        title = "播放与外设",
+        subtitle = "过渡 · 倍速定时 · 声音共存 · 耳机"
     ),
     RECOMMENDATION_PREFERENCE(
         title = "推荐偏好",
-        subtitle = "推荐模式 · 语种曲风偏好 · 屏蔽名单"
+        subtitle = "推荐模式 · 语种曲风 · 屏蔽名单"
     ),
-    LYRICS(
-        title = "歌词显示设置",
-        subtitle = "字号排版 · 播放页常亮 · 蓝牙延迟校准"
-    ),
-    SPEED_SLEEP(
-        title = "倍速与睡眠定时",
-        subtitle = "播放倍速 · 音调调节 · 定时停止"
+    CAR_INTERCONNECT(
+        title = "车载互联",
+        subtitle = "车机识别 · 座舱声学 · 中控歌词"
     ),
     STORAGE(
         title = "存储与缓存",
-        subtitle = "缓存清理 · 空间上限 · 本地曲库偏好"
+        subtitle = "缓存清理 · 空间上限 · 本地曲库"
     ),
     DOWNLOAD(
-        title = "下载",
-        subtitle = "下载音质 · 保存目录 · 封面歌词写入"
+        title = "下载管理",
+        subtitle = "下载音质 · 保存目录 · 标签写入"
     ),
     PERMISSIONS(
         title = "权限管理",
-        subtitle = "权限透明说明 · 功能独立开关"
-    ),
-    FEEDBACK(
-        title = "问题反馈与建议",
-        subtitle = "反馈填写指南 · 一键复制设备信息"
+        subtitle = "用途透明说明 · 功能独立开关"
     ),
     ABOUT(
-        title = "关于微风音乐",
-        subtitle = "检查更新 · 更新日志 · 开源声明"
+        title = "关于与反馈",
+        subtitle = "检查更新 · 更新日志 · 问题反馈"
     )
 }
 
@@ -317,14 +310,14 @@ fun SettingsScreen(
     val isMasterDetail = adaptiveInfo.useMasterDetailSettings
 
     var activeCategoryName by rememberSaveable(initialCategory) { mutableStateOf(initialCategory?.name) }
-    var showChangelogSubPage by rememberSaveable { mutableStateOf(false) }
-    var showDownloadHistorySubPage by rememberSaveable { mutableStateOf(false) }
+    var activeSubPageName by rememberSaveable { mutableStateOf(SettingsSubPageTarget.NONE.name) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var pendingDetailScrollIndex by remember { mutableStateOf<Int?>(null) }
     var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsState()
     LaunchedEffect(pendingWidgetStudioRequest) {
         val req = pendingWidgetStudioRequest ?: return@LaunchedEffect
-        showChangelogSubPage = false
-        showDownloadHistorySubPage = false
+        activeSubPageName = SettingsSubPageTarget.NONE.name
         activeCategoryName = SettingsCategory.WIDGETS.name
         requestedWidgetStudioSizeName = req.second
         com.concept.music.MainActivity.openWidgetStudioRequestFlow.value = null
@@ -332,34 +325,37 @@ fun SettingsScreen(
     val activeCategory = remember(activeCategoryName) {
         activeCategoryName?.let { name -> runCatching { SettingsCategory.valueOf(name) }.getOrNull() }
     }
+    val activeSubPage = remember(activeSubPageName) {
+        runCatching { SettingsSubPageTarget.valueOf(activeSubPageName) }.getOrDefault(SettingsSubPageTarget.NONE)
+    }
     val effectiveMasterDetailCategory = activeCategory ?: SettingsCategory.APPEARANCE
     val shouldReturnDirectlyOnBack = returnDirectlyFromInitialCategory &&
         initialCategory != null &&
         activeCategory == initialCategory &&
-        !showChangelogSubPage &&
-        !showDownloadHistorySubPage
+        activeSubPage == SettingsSubPageTarget.NONE
 
-    // 若权限管理中关闭了「音乐下载与歌词保存」，自动退出并隐藏「下载」设置项
+    // 若权限管理中关闭了「音乐下载与歌词保存」，自动退出并隐藏「下载管理」设置项
     LaunchedEffect(permissionState.musicDownloadEnabled, activeCategory) {
         if (activeCategory == SettingsCategory.DOWNLOAD && !permissionState.musicDownloadEnabled) {
-            showDownloadHistorySubPage = false
+            activeSubPageName = SettingsSubPageTarget.NONE.name
             activeCategoryName = null
         }
     }
 
-    // 处于更新日志、最近下载记录子页面或二级菜单时，系统返回手势逐级退回上一层（直达入口且未进入更深子页时不拦截，直接交由 NavHost 出栈回发现页；平板左右分栏模式下仅对三级子页拦截返回，且受全局浮层门控）
+    // 处于更新日志、问题反馈、最近下载记录子页面、二级菜单或搜索状态时，系统返回手势逐级退回上一层
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     BackHandler(
         enabled = !isCoveredByGlobalOverlay && if (isMasterDetail) {
-            showChangelogSubPage || showDownloadHistorySubPage
+            activeSubPage != SettingsSubPageTarget.NONE || searchQuery.isNotBlank()
         } else {
-            !shouldReturnDirectlyOnBack && (activeCategory != null || showChangelogSubPage || showDownloadHistorySubPage)
+            (!shouldReturnDirectlyOnBack && (activeCategory != null || activeSubPage != SettingsSubPageTarget.NONE)) ||
+                (activeCategory == null && searchQuery.isNotBlank())
         }
     ) {
         when {
-            showChangelogSubPage -> showChangelogSubPage = false
-            showDownloadHistorySubPage -> showDownloadHistorySubPage = false
-            else -> activeCategoryName = null
+            activeSubPage != SettingsSubPageTarget.NONE -> activeSubPageName = SettingsSubPageTarget.NONE.name
+            activeCategory != null -> activeCategoryName = null
+            searchQuery.isNotBlank() -> searchQuery = ""
         }
     }
 
@@ -395,209 +391,274 @@ fun SettingsScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
             val selectCategoryAction: (SettingsCategory) -> Unit = { cat ->
-                showChangelogSubPage = false
-                showDownloadHistorySubPage = false
+                activeSubPageName = SettingsSubPageTarget.NONE.name
+                pendingDetailScrollIndex = null
                 activeCategoryName = cat.name
+            }
+            val openSearchEntryAction: (SettingsSearchEntry) -> Unit = { entry ->
+                searchQuery = ""
+                activeCategoryName = entry.category.name
+                activeSubPageName = entry.subPage.name
+                pendingDetailScrollIndex = if (entry.subPage == SettingsSubPageTarget.NONE && entry.targetSectionIndex > 0) {
+                    entry.targetSectionIndex
+                } else {
+                    null
+                }
+            }
+            val searchResults by remember(permissionState.musicDownloadEnabled) {
+                derivedStateOf {
+                    SettingsSearchCatalog.filter(
+                        rawQuery = searchQuery,
+                        musicDownloadEnabled = permissionState.musicDownloadEnabled
+                    )
+                }
             }
 
             val renderMasterMenuList: @Composable (Modifier, SettingsCategory?) -> Unit = { listMod, highlightedCat ->
+                val themeShort = when (themeMode) {
+                    AppThemeMode.DARK_ABYSS_BLUE -> "深色"
+                    AppThemeMode.LIGHT_WATERCOLOR -> "浅色"
+                    AppThemeMode.SYSTEM -> "跟随系统"
+                }
+                val coverShort = when (coverStyle) {
+                    CoverStyle.VINYL -> "黑胶"
+                    CoverStyle.SQUARE -> "方形"
+                }
+                val widgetStatusText = if (activeWidgetCount > 0) {
+                    "已添${activeWidgetCount}个"
+                } else {
+                    widgetConfig.style.label
+                }
+                val recBlockedCnt = recPrefSummaryState.blockedPreferenceCount + recPrefSummaryState.totalBlacklistCount
+                val recStatus = if (recBlockedCnt > 0) {
+                    "${recPrefSummaryState.preference.mode.label} · 屏蔽$recBlockedCnt"
+                } else {
+                    "${recPrefSummaryState.preference.mode.label}模式"
+                }
+                val focusShortStatus = when (audioFocusMode) {
+                    AudioFocusMode.EXCLUSIVE -> "独占播放"
+                    AudioFocusMode.DUCK -> "柔和降音"
+                    AudioFocusMode.MIX -> "同时播放"
+                }
+                val carStatus = when {
+                    carInterconnectState.isCarModeActive -> carInterconnectState.cabinAcousticMode.shortBadge
+                    !carInterconnectState.featureEnabled -> "已关闭"
+                    carInterconnectState.confirmedCarCount > 0 -> "已绑${carInterconnectState.confirmedCarCount}台"
+                    else -> "座舱就绪"
+                }
+
                 LazyColumn(
                     state = masterListState,
                     modifier = listMod,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 140.dp, top = 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 128.dp, top = 6.dp)
                 ) {
-                    item(key = "hdr_av", contentType = "settings_group_hdr") {
-                        SettingsGroupHeader(title = "视听与显示")
-                    }
-                    item(key = "cat_appearance", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.APPEARANCE,
-                            icon = Icons.Rounded.Palette,
-                            accentColor = ConceptVioletAccent,
-                            statusText = "${themeMode.label} · ${coverStyle.label}",
-                            selected = highlightedCat == SettingsCategory.APPEARANCE,
-                            onClick = { selectCategoryAction(SettingsCategory.APPEARANCE) }
-                        )
-                    }
-                    item(key = "cat_widgets", contentType = "settings_entry") {
-                        val widgetStatusText = if (activeWidgetCount > 0) {
-                            "已添${activeWidgetCount}个 · ${widgetConfig.style.label}"
-                        } else {
-                            "${widgetConfig.style.label} · 4种规格"
-                        }
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.WIDGETS,
-                            icon = Icons.Rounded.Widgets,
-                            accentColor = ConceptPrimary,
-                            statusText = widgetStatusText,
-                            selected = highlightedCat == SettingsCategory.WIDGETS,
-                            onClick = { selectCategoryAction(SettingsCategory.WIDGETS) }
-                        )
-                    }
-                    item(key = "cat_lyrics", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.LYRICS,
-                            icon = Icons.Rounded.Lyrics,
-                            accentColor = ConceptCyanAccent,
-                            statusText = "${lyricFontSize.toInt()}sp · ${lyricAlignment.label}",
-                            selected = highlightedCat == SettingsCategory.LYRICS,
-                            onClick = { selectCategoryAction(SettingsCategory.LYRICS) }
+                    item(key = "settings_search_bar", contentType = "settings_search") {
+                        SettingsSearchBar(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it }
                         )
                     }
 
-                    item(key = "hdr_playback", contentType = "settings_group_hdr") {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        SettingsGroupHeader(title = "播放与控制")
-                    }
-                    item(key = "cat_rec_pref", contentType = "settings_entry") {
-                        val recBlockedCnt = recPrefSummaryState.blockedPreferenceCount + recPrefSummaryState.totalBlacklistCount
-                        val recStatus = if (recBlockedCnt > 0) {
-                            "${recPrefSummaryState.preference.mode.label} · 屏蔽$recBlockedCnt"
-                        } else {
-                            "${recPrefSummaryState.preference.mode.label}模式"
-                        }
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.RECOMMENDATION_PREFERENCE,
-                            icon = Icons.Rounded.Tune,
-                            accentColor = ConceptMintAccent,
-                            statusText = recStatus,
-                            selected = highlightedCat == SettingsCategory.RECOMMENDATION_PREFERENCE,
-                            onClick = { selectCategoryAction(SettingsCategory.RECOMMENDATION_PREFERENCE) }
-                        )
-                    }
-                    item(key = "cat_audio_quality", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.AUDIO_QUALITY,
-                            icon = Icons.Rounded.HighQuality,
-                            accentColor = ConceptMintAccent,
-                            statusText = if (audioEffectState.isEnabled) "${preferredQuality.shortBadge} · 蝰蛇开" else preferredQuality.label,
-                            selected = highlightedCat == SettingsCategory.AUDIO_QUALITY,
-                            onClick = { selectCategoryAction(SettingsCategory.AUDIO_QUALITY) }
-                        )
-                    }
-                    item(key = "cat_playback_ctrl", contentType = "settings_entry") {
-                        val focusShortStatus = when (audioFocusMode) {
-                            AudioFocusMode.EXCLUSIVE -> "独占播放"
-                            AudioFocusMode.DUCK -> "柔和降音"
-                            AudioFocusMode.MIX -> "同时播放"
-                        }
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.PLAYBACK_CONTROL,
-                            icon = Icons.Rounded.Headphones,
-                            accentColor = ConceptCoralAccent,
-                            statusText = focusShortStatus,
-                            selected = highlightedCat == SettingsCategory.PLAYBACK_CONTROL,
-                            onClick = { selectCategoryAction(SettingsCategory.PLAYBACK_CONTROL) }
-                        )
-                    }
-                    if (!BuildConfig.IS_TABLET_FLAVOR) {
-                        item(key = "cat_car", contentType = "settings_entry") {
-                            val carStatus = when {
-                                carInterconnectState.isCarModeActive -> carInterconnectState.cabinAcousticMode.shortBadge
-                                !carInterconnectState.featureEnabled -> "已关闭"
-                                carInterconnectState.confirmedCarCount > 0 -> "已绑${carInterconnectState.confirmedCarCount}台"
-                                else -> "座舱就绪"
+                    if (searchQuery.isNotBlank()) {
+                        if (searchResults.isEmpty()) {
+                            item(key = "settings_search_empty", contentType = "settings_empty") {
+                                SettingsGroupedCard {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SearchOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                        Text(
+                                            text = "未找到包含「${searchQuery.trim()}」的设置项",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "可尝试搜索：黑胶、音质、均衡器、定时、蓝牙延迟、缓存、反馈",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.8.sp
+                                        )
+                                    }
+                                }
                             }
-                            SettingsMenuEntryCard(
-                                category = SettingsCategory.CAR_INTERCONNECT,
-                                icon = Icons.Rounded.DirectionsCar,
-                                accentColor = ConceptCyanAccent,
-                                statusText = carStatus,
-                                selected = highlightedCat == SettingsCategory.CAR_INTERCONNECT,
-                                onClick = { selectCategoryAction(SettingsCategory.CAR_INTERCONNECT) }
-                            )
+                        } else {
+                            item(key = "settings_search_hdr", contentType = "settings_group_hdr") {
+                                SettingsGroupHeader(title = "找到 ${searchResults.size} 项相关设置")
+                            }
+                            item(key = "settings_search_card", contentType = "settings_group_card") {
+                                SettingsGroupedCard {
+                                    searchResults.forEachIndexed { idx, entry ->
+                                        if (idx > 0) SettingsGroupedDivider()
+                                        SettingsSearchResultRow(
+                                            entry = entry,
+                                            onClick = { openSearchEntryAction(entry) }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                    item(key = "cat_speed_sleep", contentType = "settings_entry") {
-                        // 局部隔离睡眠定时每秒倒计时订阅，杜绝整个 SettingsScreen 每秒重组
-                        val liveSleepSec by remember(viewModel) {
-                            viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
-                        }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
-                        val isSleepActiveLocal = liveSleepSec > 0L || sleepPendingStopAtTrackEnd
-                        val speedPitchStatus = when {
-                            liveSleepSec > 0L -> "剩余 ${liveSleepSec / 60}分${liveSleepSec % 60}秒"
-                            isSleepActiveLocal -> "播完当前歌曲后停止"
-                            kotlin.math.abs(playbackPitch - 1.0f) > 0.01f -> String.format(
-                                Locale.getDefault(),
-                                "%.2fx · 调%.2f",
-                                playbackSpeed,
-                                playbackPitch
-                            )
-                            else -> "${String.format(Locale.getDefault(), "%.2f", playbackSpeed)}x"
+                    } else {
+                        // ==================== 组 1：外观与显示 ====================
+                        item(key = "grp_display", contentType = "settings_group_card") {
+                            Column {
+                                SettingsGroupHeader(title = "外观与显示")
+                                SettingsGroupedCard {
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.APPEARANCE,
+                                        icon = Icons.Rounded.Palette,
+                                        accentColor = ConceptVioletAccent,
+                                        statusText = "$themeShort · $coverShort",
+                                        selected = highlightedCat == SettingsCategory.APPEARANCE,
+                                        onClick = { selectCategoryAction(SettingsCategory.APPEARANCE) }
+                                    )
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.LYRICS,
+                                        icon = Icons.Rounded.Lyrics,
+                                        accentColor = ConceptCyanAccent,
+                                        statusText = "${lyricFontSize.toInt()}sp · ${lyricAlignment.label}",
+                                        selected = highlightedCat == SettingsCategory.LYRICS,
+                                        onClick = { selectCategoryAction(SettingsCategory.LYRICS) }
+                                    )
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.WIDGETS,
+                                        icon = Icons.Rounded.Widgets,
+                                        accentColor = ConceptPrimary,
+                                        statusText = widgetStatusText,
+                                        selected = highlightedCat == SettingsCategory.WIDGETS,
+                                        onClick = { selectCategoryAction(SettingsCategory.WIDGETS) }
+                                    )
+                                }
+                            }
                         }
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.SPEED_SLEEP,
-                            icon = Icons.Rounded.Speed,
-                            accentColor = ConceptPrimary,
-                            statusText = speedPitchStatus,
-                            selected = highlightedCat == SettingsCategory.SPEED_SLEEP,
-                            onClick = { selectCategoryAction(SettingsCategory.SPEED_SLEEP) }
-                        )
-                    }
 
-                    item(key = "hdr_system", contentType = "settings_group_hdr") {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        SettingsGroupHeader(title = "系统与信息")
-                    }
-                    item(key = "cat_storage", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.STORAGE,
-                            icon = Icons.Rounded.Storage,
-                            accentColor = ConceptAmberAccent,
-                            statusText = AudioCacheManager.formatSize(cacheSizeBytes),
-                            selected = highlightedCat == SettingsCategory.STORAGE,
-                            onClick = { selectCategoryAction(SettingsCategory.STORAGE) }
-                        )
-                    }
-                    if (permissionState.musicDownloadEnabled) {
-                        item(key = "cat_download", contentType = "settings_entry") {
-                            SettingsMenuEntryCard(
-                                category = SettingsCategory.DOWNLOAD,
-                                icon = Icons.Rounded.Download,
-                                accentColor = ConceptCyanAccent,
-                                statusText = downloadConfig.defaultDownloadQuality.shortBadge,
-                                selected = highlightedCat == SettingsCategory.DOWNLOAD,
-                                onClick = { selectCategoryAction(SettingsCategory.DOWNLOAD) }
-                            )
+                        // ==================== 组 2：音频与播放 ====================
+                        item(key = "grp_audio_playback", contentType = "settings_group_card") {
+                            // 局部隔离睡眠定时每秒倒计时订阅，杜绝整个 SettingsScreen 每秒重组
+                            val liveSleepSec by remember(viewModel) {
+                                viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
+                            }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
+                            val playbackStatusText = when {
+                                liveSleepSec > 0L -> "定时 ${liveSleepSec / 60}分${liveSleepSec % 60}秒"
+                                sleepPendingStopAtTrackEnd -> "播完本首停"
+                                abs(playbackSpeed - 1.0f) > 0.01f -> String.format(Locale.getDefault(), "%.2fx", playbackSpeed)
+                                else -> focusShortStatus
+                            }
+
+                            Column {
+                                SettingsGroupHeader(title = "音频与播放")
+                                SettingsGroupedCard {
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.AUDIO_QUALITY,
+                                        icon = Icons.Rounded.HighQuality,
+                                        accentColor = ConceptMintAccent,
+                                        statusText = if (audioEffectState.isEnabled) "${preferredQuality.shortBadge} · 蝰蛇开" else preferredQuality.shortBadge,
+                                        selected = highlightedCat == SettingsCategory.AUDIO_QUALITY,
+                                        onClick = { selectCategoryAction(SettingsCategory.AUDIO_QUALITY) }
+                                    )
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.PLAYBACK_CONTROL,
+                                        icon = Icons.Rounded.Headphones,
+                                        accentColor = ConceptCoralAccent,
+                                        statusText = playbackStatusText,
+                                        selected = highlightedCat == SettingsCategory.PLAYBACK_CONTROL,
+                                        onClick = { selectCategoryAction(SettingsCategory.PLAYBACK_CONTROL) }
+                                    )
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.RECOMMENDATION_PREFERENCE,
+                                        icon = Icons.Rounded.Tune,
+                                        accentColor = ConceptMintAccent,
+                                        statusText = recStatus,
+                                        selected = highlightedCat == SettingsCategory.RECOMMENDATION_PREFERENCE,
+                                        onClick = { selectCategoryAction(SettingsCategory.RECOMMENDATION_PREFERENCE) }
+                                    )
+                                    if (!BuildConfig.IS_TABLET_FLAVOR) {
+                                        SettingsGroupedDivider()
+                                        SettingsGroupedMenuRow(
+                                            category = SettingsCategory.CAR_INTERCONNECT,
+                                            icon = Icons.Rounded.DirectionsCar,
+                                            accentColor = ConceptCyanAccent,
+                                            statusText = carStatus,
+                                            selected = highlightedCat == SettingsCategory.CAR_INTERCONNECT,
+                                            onClick = { selectCategoryAction(SettingsCategory.CAR_INTERCONNECT) }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                    item(key = "cat_permissions", contentType = "settings_entry") {
-                        val permEnabledCnt = permissionState.enabledCount
-                        val permTotalCnt = permissionState.totalCount
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.PERMISSIONS,
-                            icon = Icons.Rounded.VerifiedUser,
-                            accentColor = ConceptMintAccent,
-                            statusText = "已开 $permEnabledCnt/$permTotalCnt",
-                            selected = highlightedCat == SettingsCategory.PERMISSIONS,
-                            onClick = { selectCategoryAction(SettingsCategory.PERMISSIONS) }
-                        )
-                    }
-                    item(key = "cat_feedback", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.FEEDBACK,
-                            icon = Icons.Rounded.BugReport,
-                            accentColor = ConceptRoseAccent,
-                            statusText = "反馈指南",
-                            selected = highlightedCat == SettingsCategory.FEEDBACK,
-                            onClick = { selectCategoryAction(SettingsCategory.FEEDBACK) }
-                        )
-                    }
-                    item(key = "cat_about", contentType = "settings_entry") {
-                        SettingsMenuEntryCard(
-                            category = SettingsCategory.ABOUT,
-                            icon = Icons.Rounded.Info,
-                            accentColor = ConceptPrimary,
-                            statusText = appVersionInfo.displayVersion,
-                            selected = highlightedCat == SettingsCategory.ABOUT,
-                            onClick = { selectCategoryAction(SettingsCategory.ABOUT) }
-                        )
+
+                        // ==================== 组 3：存储与系统 ====================
+                        item(key = "grp_system", contentType = "settings_group_card") {
+                            val permEnabledCnt = permissionState.enabledCount
+                            val permTotalCnt = permissionState.totalCount
+                            Column {
+                                SettingsGroupHeader(title = "存储与系统")
+                                SettingsGroupedCard {
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.STORAGE,
+                                        icon = Icons.Rounded.Storage,
+                                        accentColor = ConceptAmberAccent,
+                                        statusText = AudioCacheManager.formatSize(cacheSizeBytes),
+                                        selected = highlightedCat == SettingsCategory.STORAGE,
+                                        onClick = { selectCategoryAction(SettingsCategory.STORAGE) }
+                                    )
+                                    if (permissionState.musicDownloadEnabled) {
+                                        SettingsGroupedDivider()
+                                        SettingsGroupedMenuRow(
+                                            category = SettingsCategory.DOWNLOAD,
+                                            icon = Icons.Rounded.Download,
+                                            accentColor = ConceptCyanAccent,
+                                            statusText = downloadConfig.defaultDownloadQuality.shortBadge,
+                                            selected = highlightedCat == SettingsCategory.DOWNLOAD,
+                                            onClick = { selectCategoryAction(SettingsCategory.DOWNLOAD) }
+                                        )
+                                    }
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.PERMISSIONS,
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        accentColor = ConceptMintAccent,
+                                        statusText = "$permEnabledCnt/$permTotalCnt",
+                                        selected = highlightedCat == SettingsCategory.PERMISSIONS,
+                                        onClick = { selectCategoryAction(SettingsCategory.PERMISSIONS) }
+                                    )
+                                    SettingsGroupedDivider()
+                                    SettingsGroupedMenuRow(
+                                        category = SettingsCategory.ABOUT,
+                                        icon = Icons.Rounded.Info,
+                                        accentColor = ConceptPrimary,
+                                        statusText = appVersionInfo.displayVersion,
+                                        selected = highlightedCat == SettingsCategory.ABOUT,
+                                        onClick = { selectCategoryAction(SettingsCategory.ABOUT) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, Boolean, Boolean, androidx.compose.foundation.lazy.LazyListState) -> Unit = { detailMod, category, isChangelogPage, isDownloadHistoryPage, listState ->
+            val renderDetailCategoryPane: @Composable (Modifier, SettingsCategory, SettingsSubPageTarget, androidx.compose.foundation.lazy.LazyListState) -> Unit = { detailMod, category, subPage, listState ->
+                LaunchedEffect(category, subPage, pendingDetailScrollIndex) {
+                    val targetIdx = pendingDetailScrollIndex
+                    if (subPage == SettingsSubPageTarget.NONE && targetIdx != null && targetIdx > 0) {
+                        runCatching { listState.animateScrollToItem(targetIdx) }
+                        pendingDetailScrollIndex = null
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = detailMod,
@@ -855,12 +916,13 @@ fun SettingsScreen(
 
                                 item {
                                     SettingsSectionCard(
-                                        title = "在线音质与播放过渡",
+                                        title = "默认在线播放音质",
                                         icon = Icons.Rounded.HighQuality
                                     ) {
                                         Text(
-                                            text = "默认在线播放音质",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            text = "优先按所选音质播放在线歌曲",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
                                         FlowRow(
@@ -891,12 +953,17 @@ fun SettingsScreen(
                                             checked = wifiOnlyLossless,
                                             onCheckedChange = { viewModel.setWifiOnlyLossless(it) }
                                         )
+                                    }
+                                }
+                            }
 
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        )
-
+                            SettingsCategory.PLAYBACK_CONTROL -> {
+                                // 卡片 0：播放体验与切歌过渡（合并原音质页的淡入淡出/副歌速刷与启动续播/横屏感应）
+                                item {
+                                    SettingsSectionCard(
+                                        title = "播放体验与过渡",
+                                        icon = Icons.Rounded.Tune
+                                    ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -936,17 +1003,170 @@ fun SettingsScreen(
                                         )
 
                                         SettingToggleRow(
+                                            title = "播放/暂停音量渐入渐出",
+                                            subtitle = "点击播放或暂停时音量柔和过渡，不突兀",
+                                            checked = smoothPlayPauseFade,
+                                            onCheckedChange = { viewModel.setSmoothPlayPauseFade(it) }
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        SettingToggleRow(
+                                            title = "启动时自动续播",
+                                            subtitle = "打开应用后自动恢复上次正在听的歌曲",
+                                            checked = autoPlayOnStartup,
+                                            onCheckedChange = { viewModel.setAutoPlayOnStartup(it) }
+                                        )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        SettingToggleRow(
                                             title = "副歌速刷",
                                             subtitle = "切歌时直接从高潮副歌段落开始试听",
                                             checked = climaxModeEnabled,
                                             onCheckedChange = { viewModel.setClimaxMode(it) },
                                             thumbColor = VipGold
                                         )
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        SettingToggleRow(
+                                            title = "横放手机自动进入横屏播放",
+                                            subtitle = if (systemAutoRotateEnabled) {
+                                                "打开播放页横放手机时自动切换横屏（与权限管理「横屏感应」同步）"
+                                            } else {
+                                                "需先在手机下拉栏开启「自动旋转」（当前系统未开启；与权限管理「横屏感应」同步）"
+                                            },
+                                            checked = motionOrientationPermissionEnabled,
+                                            onCheckedChange = { enabled ->
+                                                viewModel.setMotionOrientationPermissionEnabled(enabled)
+                                            }
+                                        )
                                     }
                                 }
-                            }
 
-                            SettingsCategory.PLAYBACK_CONTROL -> {
+                                // 卡片 1：倍速、音调与睡眠定时（由原独立分类精简合并，保留局部倒计时订阅隔离防重组）
+                                item(key = "sleep_timer_card") {
+                                    val sleepTimerRemainingSec by remember(viewModel) {
+                                        viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
+                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
+                                    val sleepTimerSelectedPresetMinutes by remember(viewModel) {
+                                        viewModel.uiState.map { it.sleepTimerSelectedPresetMinutes }.distinctUntilChanged()
+                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerSelectedPresetMinutes)
+                                    val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
+                                    val sleepStatusText = when {
+                                        sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
+                                        sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
+                                        else -> "定时未开启"
+                                    }
+                                    SettingsSectionCard(
+                                        title = "倍速与睡眠定时",
+                                        icon = Icons.Rounded.Bedtime
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "倍速 ${String.format(Locale.getDefault(), "%.2f", playbackSpeed)}x · 音调 ${String.format(Locale.getDefault(), "%.2f", playbackPitch)}x",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (playbackSpeed != 1.0f || playbackPitch != 1.0f) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                TextButton(onClick = { viewModel.resetSpeedAndPitch() }) {
+                                                    Text("恢复原速", color = ConceptPrimary, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { preset ->
+                                                ConceptBorderlessChoicePill(
+                                                    selected = abs(playbackSpeed - preset) < 0.03f,
+                                                    label = "${preset}x",
+                                                    accentColor = ConceptPrimary,
+                                                    onClick = { viewModel.setPlaybackSpeed(preset) }
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        SettingToggleRow(
+                                            title = "变速联动变调",
+                                            subtitle = "音调随倍速同步升降",
+                                            checked = linkPitchToSpeed,
+                                            onCheckedChange = { viewModel.setLinkPitchToSpeed(it) }
+                                        )
+
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("睡眠定时关闭", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                                Text(
+                                                    text = sleepStatusText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (isSleepActive) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (isSleepActive) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                TextButton(onClick = { viewModel.cancelSleepTimer() }) {
+                                                    Text("取消定时", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(15, 30, 45, 60).forEach { mins ->
+                                                val isPresetActive = sleepTimerRemainingSec > 0L && sleepTimerSelectedPresetMinutes == mins
+                                                ConceptBorderlessChoicePill(
+                                                    selected = isPresetActive,
+                                                    label = "${mins}分钟",
+                                                    accentColor = ConceptPrimary,
+                                                    onClick = {
+                                                        viewModel.setSleepTimer(mins, sleepStopAfterCurrentSong)
+                                                        Toast.makeText(context, "已设置 $mins 分钟后停止", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                )
+                                            }
+                                            ConceptBorderlessChoicePill(
+                                                selected = sleepPendingStopAtTrackEnd && sleepTimerRemainingSec == 0L,
+                                                label = "播完本首",
+                                                accentColor = ConceptPrimary,
+                                                onClick = {
+                                                    viewModel.setSleepTimer(0, true)
+                                                    Toast.makeText(context, "将在当前歌曲播完后暂停", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        SettingToggleRow(
+                                            title = "播完当前歌曲再停",
+                                            subtitle = "倒计时结束后等待当前歌曲自然播完",
+                                            checked = sleepStopAfterCurrentSong,
+                                            onCheckedChange = { viewModel.setSleepStopAfterCurrentSongPreference(it) }
+                                        )
+                                    }
+                                }
+
+                                // 卡片 2：与其他应用的声音共存
                                 item {
                                     SettingsSectionCard(
                                         title = "与其他应用的声音共存",
@@ -1176,44 +1396,6 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-
-                                item {
-                                    SettingsSectionCard(
-                                        title = "播放与启动行为",
-                                        icon = Icons.Rounded.Tune
-                                    ) {
-                                        SettingToggleRow(
-                                            title = "启动时自动续播",
-                                            subtitle = "打开应用后自动恢复上次正在听的歌曲",
-                                            checked = autoPlayOnStartup,
-                                            onCheckedChange = { viewModel.setAutoPlayOnStartup(it) }
-                                        )
-
-                                        Spacer(modifier = Modifier.height(10.dp))
-
-                                        SettingToggleRow(
-                                            title = "播放/暂停音量渐入渐出",
-                                            subtitle = "点击播放或暂停时音量柔和过渡，不突兀",
-                                            checked = smoothPlayPauseFade,
-                                            onCheckedChange = { viewModel.setSmoothPlayPauseFade(it) }
-                                        )
-
-                                        Spacer(modifier = Modifier.height(10.dp))
-
-                                        SettingToggleRow(
-                                            title = "横放手机自动进入横屏播放",
-                                            subtitle = if (systemAutoRotateEnabled) {
-                                                "打开播放页横放手机时自动切换横屏（与权限管理「横屏感应」同步）"
-                                            } else {
-                                                "需先在手机下拉栏开启「自动旋转」（当前系统未开启；与权限管理「横屏感应」同步）"
-                                            },
-                                            checked = motionOrientationPermissionEnabled,
-                                            onCheckedChange = { enabled ->
-                                                viewModel.setMotionOrientationPermissionEnabled(enabled)
-                                            }
-                                        )
-                                    }
-                                }
                             }
 
                             SettingsCategory.LYRICS -> {
@@ -1322,15 +1504,6 @@ fun SettingsScreen(
                                             checked = lyricBlurEnabled,
                                             onCheckedChange = { viewModel.setLyricBlurEnabled(it) }
                                         )
-
-                                        Spacer(modifier = Modifier.height(10.dp))
-
-                                        SettingToggleRow(
-                                            title = "播放页屏幕常亮",
-                                            subtitle = "在封面页、歌词页与横屏页播放时保持屏幕常亮，暂停或离开即恢复息屏",
-                                            checked = lyricKeepScreenOn,
-                                            onCheckedChange = { viewModel.setLyricKeepScreenOn(it) }
-                                        )
                                     }
                                 }
 
@@ -1345,137 +1518,6 @@ fun SettingsScreen(
                                             isBluetoothConnected = isBluetoothAudioConnected,
                                             onEnabledChange = { viewModel.setBluetoothLyricOffsetEnabled(it) },
                                             onOffsetChange = { viewModel.setBluetoothLyricOffsetMs(it) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            SettingsCategory.SPEED_SLEEP -> {
-                                item {
-                                    SettingsSectionCard(
-                                        title = "倍速与音调调节",
-                                        icon = Icons.Rounded.Speed
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = "倍速 ${String.format(Locale.getDefault(), "%.2f", playbackSpeed)}x · 音调 ${String.format(Locale.getDefault(), "%.2f", playbackPitch)}x",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (playbackSpeed != 1.0f || playbackPitch != 1.0f) {
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                TextButton(onClick = { viewModel.resetSpeedAndPitch() }) {
-                                                    Text("恢复原速", color = ConceptPrimary, maxLines = 1, softWrap = false)
-                                                }
-                                            }
-                                        }
-
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { preset ->
-                                                ConceptBorderlessChoicePill(
-                                                    selected = abs(playbackSpeed - preset) < 0.03f,
-                                                    label = "${preset}x",
-                                                    accentColor = ConceptPrimary,
-                                                    onClick = { viewModel.setPlaybackSpeed(preset) }
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        SettingToggleRow(
-                                            title = "变速联动变调",
-                                            subtitle = "音调随倍速同步升降",
-                                            checked = linkPitchToSpeed,
-                                            onCheckedChange = { viewModel.setLinkPitchToSpeed(it) }
-                                        )
-                                    }
-                                }
-
-                                item(key = "sleep_timer_card") {
-                                    // 独立局部订阅每秒倒计时与所选预设，避免外层 SettingsScreen 重组
-                                    val sleepTimerRemainingSec by remember(viewModel) {
-                                        viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
-                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
-                                    val sleepTimerSelectedPresetMinutes by remember(viewModel) {
-                                        viewModel.uiState.map { it.sleepTimerSelectedPresetMinutes }.distinctUntilChanged()
-                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerSelectedPresetMinutes)
-                                    val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
-                                    val sleepStatusText = when {
-                                        sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
-                                        sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
-                                        else -> "定时未开启"
-                                    }
-                                    SettingsSectionCard(
-                                        title = "睡眠定时关闭",
-                                        icon = Icons.Rounded.Bedtime
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("睡眠定时", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                                Text(
-                                                    text = sleepStatusText,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (isSleepActive) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            if (isSleepActive) {
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                TextButton(onClick = { viewModel.cancelSleepTimer() }) {
-                                                    Text("取消定时", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
-                                                }
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(15, 30, 45, 60).forEach { mins ->
-                                                val isPresetActive = sleepTimerRemainingSec > 0L && sleepTimerSelectedPresetMinutes == mins
-                                                ConceptBorderlessChoicePill(
-                                                    selected = isPresetActive,
-                                                    label = "${mins}分钟",
-                                                    accentColor = ConceptPrimary,
-                                                    onClick = {
-                                                        viewModel.setSleepTimer(mins, sleepStopAfterCurrentSong)
-                                                        Toast.makeText(context, "已设置 $mins 分钟后停止", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                )
-                                            }
-                                            ConceptBorderlessChoicePill(
-                                                selected = sleepPendingStopAtTrackEnd && sleepTimerRemainingSec == 0L,
-                                                label = "播完本首",
-                                                accentColor = ConceptPrimary,
-                                                onClick = {
-                                                    viewModel.setSleepTimer(0, true)
-                                                    Toast.makeText(context, "将在当前歌曲播完后暂停", Toast.LENGTH_SHORT).show()
-                                                }
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        SettingToggleRow(
-                                            title = "播完当前歌曲再停",
-                                            subtitle = "倒计时结束后等待当前歌曲自然播完",
-                                            checked = sleepStopAfterCurrentSong,
-                                            onCheckedChange = { viewModel.setSleepStopAfterCurrentSongPreference(it) }
                                         )
                                     }
                                 }
@@ -1544,13 +1586,13 @@ fun SettingsScreen(
 
                             SettingsCategory.DOWNLOAD -> {
                                 item {
-                                    if (isDownloadHistoryPage) {
+                                    if (subPage == SettingsSubPageTarget.DOWNLOAD_HISTORY) {
                                         DownloadHistorySubPageContent()
                                     } else {
                                         DownloadSettingsSectionContent(
                                             context = context,
                                             refreshTick = systemPermissionRefreshTick,
-                                            onOpenDownloadHistory = { showDownloadHistorySubPage = true }
+                                            onOpenDownloadHistory = { activeSubPageName = SettingsSubPageTarget.DOWNLOAD_HISTORY.name }
                                         )
                                     }
                                 }
@@ -1579,44 +1621,45 @@ fun SettingsScreen(
                                 }
                             }
 
-                            SettingsCategory.FEEDBACK -> {
-                                item {
-                                    FeedbackGuideSectionContent(context = context)
-                                }
-                            }
-
                             SettingsCategory.ABOUT -> {
                                 item {
-                                    if (isChangelogPage) {
-                                        ChangelogSubPageContent(appVersionInfo = appVersionInfo)
-                                    } else {
-                                        AboutAppSectionContent(
-                                            context = context,
-                                            appVersionInfo = appVersionInfo,
-                                            updateState = updateCheckState,
-                                            onOpenChangelog = { showChangelogSubPage = true },
-                                            onTriggerCheckUpdate = {
-                                                if (updateCheckState !is UpdateCheckResult.Checking) {
-                                                    updateCheckState = UpdateCheckResult.Checking
-                                                    coroutineScope.launch {
-                                                        val res = checkGitHubLatestRelease(appVersionInfo.rawVersionName)
-                                                        updateCheckState = res
-                                                        when (res) {
-                                                            is UpdateCheckResult.UpToDate -> {
-                                                                Toast.makeText(context, "当前已是最新版本 (${res.versionText})", Toast.LENGTH_SHORT).show()
+                                    when (subPage) {
+                                        SettingsSubPageTarget.CHANGELOG -> {
+                                            ChangelogSubPageContent(appVersionInfo = appVersionInfo)
+                                        }
+                                        SettingsSubPageTarget.FEEDBACK -> {
+                                            FeedbackGuideSectionContent(context = context)
+                                        }
+                                        else -> {
+                                            AboutAppSectionContent(
+                                                context = context,
+                                                appVersionInfo = appVersionInfo,
+                                                updateState = updateCheckState,
+                                                onOpenChangelog = { activeSubPageName = SettingsSubPageTarget.CHANGELOG.name },
+                                                onOpenFeedback = { activeSubPageName = SettingsSubPageTarget.FEEDBACK.name },
+                                                onTriggerCheckUpdate = {
+                                                    if (updateCheckState !is UpdateCheckResult.Checking) {
+                                                        updateCheckState = UpdateCheckResult.Checking
+                                                        coroutineScope.launch {
+                                                            val res = checkGitHubLatestRelease(appVersionInfo.rawVersionName)
+                                                            updateCheckState = res
+                                                            when (res) {
+                                                                is UpdateCheckResult.UpToDate -> {
+                                                                    Toast.makeText(context, "当前已是最新版本 (${res.versionText})", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                                is UpdateCheckResult.HasUpdate -> {
+                                                                    Toast.makeText(context, "发现新版本：${res.latestVersion}", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                                is UpdateCheckResult.Error -> {
+                                                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                                else -> {}
                                                             }
-                                                            is UpdateCheckResult.HasUpdate -> {
-                                                                Toast.makeText(context, "发现新版本：${res.latestVersion}", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                            is UpdateCheckResult.Error -> {
-                                                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                            else -> {}
                                                         }
                                                     }
                                                 }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1644,10 +1687,11 @@ fun SettingsScreen(
                                 TopAppBar(
                                     title = {
                                         Text(
-                                            text = when {
-                                                showChangelogSubPage -> "更新日志"
-                                                showDownloadHistorySubPage -> "最近下载记录"
-                                                else -> "设置 · ${effectiveMasterDetailCategory.title}"
+                                            text = when (activeSubPage) {
+                                                SettingsSubPageTarget.CHANGELOG -> "更新日志"
+                                                SettingsSubPageTarget.DOWNLOAD_HISTORY -> "最近下载记录"
+                                                SettingsSubPageTarget.FEEDBACK -> "问题反馈与建议"
+                                                SettingsSubPageTarget.NONE -> "设置 · ${effectiveMasterDetailCategory.title}"
                                             },
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontWeight = FontWeight.ExtraBold,
@@ -1660,10 +1704,10 @@ fun SettingsScreen(
                                     navigationIcon = {
                                         IconButton(
                                             onClick = {
-                                                when {
-                                                    showChangelogSubPage -> showChangelogSubPage = false
-                                                    showDownloadHistorySubPage -> showDownloadHistorySubPage = false
-                                                    else -> onBackClick()
+                                                if (activeSubPage != SettingsSubPageTarget.NONE) {
+                                                    activeSubPageName = SettingsSubPageTarget.NONE.name
+                                                } else {
+                                                    onBackClick()
                                                 }
                                             }
                                         ) {
@@ -1695,7 +1739,7 @@ fun SettingsScreen(
                                 effectiveMasterDetailCategory
                             )
 
-                            val detailTransitionState = Triple(effectiveMasterDetailCategory, showChangelogSubPage, showDownloadHistorySubPage)
+                            val detailTransitionState = Pair(effectiveMasterDetailCategory, activeSubPage)
                             val settingsReducedMotion = LocalReducedMotionEnabled.current
                             AnimatedContent(
                                 targetState = detailTransitionState,
@@ -1715,7 +1759,7 @@ fun SettingsScreen(
                                 },
                                 label = "MasterDetailRightPaneTransition"
                             ) { paneState ->
-                                val (cat, isChangelogPage, isDownloadHistoryPage) = paneState
+                                val (cat, subPage) = paneState
                                 val paneListState = rememberLazyListState()
                                 LaunchedEffect(paneListState, paneState, detailTransitionState) {
                                     if (paneState == detailTransitionState) {
@@ -1726,8 +1770,7 @@ fun SettingsScreen(
                                 renderDetailCategoryPane(
                                     Modifier.fillMaxSize(),
                                     cat,
-                                    isChangelogPage,
-                                    isDownloadHistoryPage,
+                                    subPage,
                                     paneListState
                                 )
                             }
@@ -1738,7 +1781,7 @@ fun SettingsScreen(
                 // 单栏/竖屏整页级空间路由转场（严格对标日推等 NavHost 独立页）：
                 // 每层级自带完整不透明 ConceptStageBackground + TopAppBar + 左侧 12dp 柔和投影 + 底层微暗景深，
                 // 并显式绑定 targetContentZIndex = depth.toFloat()，彻底消除透明文字穿透、标题硬切与返回首帧层级闪屏。
-                val subPageTransitionState = Triple(activeCategory, showChangelogSubPage, showDownloadHistorySubPage)
+                val subPageTransitionState = Pair(activeCategory, activeSubPage)
                 val settingsReducedMotion = LocalReducedMotionEnabled.current
                 val isDarkStage = LocalIsDarkTheme.current
 
@@ -1748,8 +1791,8 @@ fun SettingsScreen(
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
                     transitionSpec = {
-                        fun depth(state: Triple<SettingsCategory?, Boolean, Boolean>): Int = when {
-                            state.second || state.third -> 2
+                        fun depth(state: Pair<SettingsCategory?, SettingsSubPageTarget>): Int = when {
+                            state.second != SettingsSubPageTarget.NONE -> 2
                             state.first != null -> 1
                             else -> 0
                         }
@@ -1791,9 +1834,9 @@ fun SettingsScreen(
                         }
                     },
                     label = "SettingsSubPageTransition"
-                ) { (category, isChangelogPage, isDownloadHistoryPage) ->
+                ) { (category, subPage) ->
                     val pageDepth = when {
-                        isChangelogPage || isDownloadHistoryPage -> 2
+                        subPage != SettingsSubPageTarget.NONE -> 2
                         category != null -> 1
                         else -> 0
                     }
@@ -1825,8 +1868,9 @@ fun SettingsScreen(
                         derivedStateOf { pageListState.canScrollBackward }
                     }
                     val pageTitle = when {
-                        isChangelogPage -> "更新日志"
-                        isDownloadHistoryPage -> "最近下载记录"
+                        subPage == SettingsSubPageTarget.CHANGELOG -> "更新日志"
+                        subPage == SettingsSubPageTarget.DOWNLOAD_HISTORY -> "最近下载记录"
+                        subPage == SettingsSubPageTarget.FEEDBACK -> "问题反馈与建议"
                         category != null -> category.title
                         else -> "设置"
                     }
@@ -1883,8 +1927,7 @@ fun SettingsScreen(
                                                 IconButton(
                                                     onClick = {
                                                         when {
-                                                            isChangelogPage -> showChangelogSubPage = false
-                                                            isDownloadHistoryPage -> showDownloadHistorySubPage = false
+                                                            subPage != SettingsSubPageTarget.NONE -> activeSubPageName = SettingsSubPageTarget.NONE.name
                                                             returnDirectlyFromInitialCategory && initialCategory != null && category == initialCategory -> onBackClick()
                                                             category != null -> activeCategoryName = null
                                                             else -> onBackClick()
@@ -1921,8 +1964,7 @@ fun SettingsScreen(
                                         renderDetailCategoryPane(
                                             contentMod,
                                             category,
-                                            isChangelogPage,
-                                            isDownloadHistoryPage,
+                                            subPage,
                                             pageListState
                                         )
                                     }

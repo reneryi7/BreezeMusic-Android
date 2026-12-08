@@ -373,10 +373,19 @@ internal fun LandscapePlayerPage(
                             minOf(maxWidth * 0.74f, maxHeight * 0.88f).coerceIn(152.dp, 238.dp)
                         }
                         val vinylScale = minOf(
-                            (maxWidth * 0.80f) / 312.dp,
-                            (maxHeight * 0.95f) / 296.dp
-                        ).coerceIn(0.52f, 1.12f)
+                            (maxWidth * 0.86f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
+                            (maxHeight * 0.94f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
+                        ).coerceIn(0.50f, 1.08f)
                         val cornerRadiusDp = if (isTabletLandscape) 30.dp else 26.dp
+                        val quantizedLandscapeVinylProgress by remember(rawPositionProvider, durationMs) {
+                            derivedStateOf {
+                                if (durationMs > 0L) {
+                                    ((rawPositionProvider() * 200L) / durationMs).coerceIn(0L, 200L) / 200f
+                                } else {
+                                    0.32f
+                                }
+                            }
+                        }
 
                         if (isTabletLandscape && coverStyle == CoverStyle.VINYL) {
                             // 平板横屏合并播放页直接复用手机版带精密液压平衡唱臂的 MasterVinylTurntableView，
@@ -386,7 +395,8 @@ internal fun LandscapePlayerPage(
                                 isPlaying = isPlaying,
                                 accentColor = accentPrimary,
                                 rotationProvider = rotationProvider,
-                                scale = vinylScale
+                                scale = vinylScale,
+                                progressProvider = { quantizedLandscapeVinylProgress }
                             )
                         } else {
                             Box(

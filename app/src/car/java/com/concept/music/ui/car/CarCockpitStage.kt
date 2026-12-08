@@ -702,7 +702,7 @@ private fun CarDriverLeftZone(
                     contentAlignment = Alignment.Center
                 ) {
                     if (playerState.coverStyle == CoverStyle.VINYL && renderCaps.enableAnimatedBackground) {
-                        val vinylScale = (coverSide.value / 280f).coerceIn(0.32f, 1.10f)
+                        val vinylScale = (coverSide.value / 332f).coerceIn(0.32f, 1.05f)
                         MasterVinylTurntableView(
                             coverUrl = song.coverUrl,
                             isPlaying = playerState.isPlaying && !playerState.loading,

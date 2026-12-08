@@ -57,7 +57,7 @@ class UiAlignmentRegressionTest {
         assertFalse(AudioEffectState().equalLoudnessCompensation)
         assertFalse(state.allowPlayWithOtherApps)
         assertTrue(state.wiredHeadsetControlEnabled)
-        assertEquals(13, com.concept.music.ui.settings.SettingsCategory.entries.size)
+        assertEquals(11, com.concept.music.ui.settings.SettingsCategory.entries.size)
         assertTrue(com.concept.music.ui.settings.SettingsCategory.entries.contains(com.concept.music.ui.settings.SettingsCategory.WIDGETS))
         assertFalse("外观与播放样式副标题不应再包含小组件", com.concept.music.ui.settings.SettingsCategory.APPEARANCE.subtitle.contains("小组件"))
         assertTrue(com.concept.music.ui.settings.SettingsCategory.entries.contains(com.concept.music.ui.settings.SettingsCategory.CAR_INTERCONNECT))
@@ -66,6 +66,63 @@ class UiAlignmentRegressionTest {
         assertTrue(com.concept.music.ui.settings.SettingsCategory.entries.contains(com.concept.music.ui.settings.SettingsCategory.DOWNLOAD))
         assertFalse("音乐下载开关默认必须为关闭状态", com.concept.music.service.AppPermissionState().musicDownloadEnabled)
         assertFalse("车载连接自动续播默认必须为关闭状态", com.concept.music.service.CarInterconnectState().autoPlayOnCarConnect)
+    }
+
+    @Test
+    fun testStreamlinedSettingsSearchAndMasterVinylGeometry() {
+        // 1. 验证设置页精简搜索索引与同义词直达
+        val vinylHits = com.concept.music.ui.settings.SettingsSearchCatalog.filter("黑胶", musicDownloadEnabled = false)
+        assertTrue("搜「黑胶」应命中外观与播放样式", vinylHits.any { it.category == com.concept.music.ui.settings.SettingsCategory.APPEARANCE })
+
+        val sleepHits = com.concept.music.ui.settings.SettingsSearchCatalog.filter("定时", musicDownloadEnabled = false)
+        assertTrue("搜「定时」应命中合并后的播放与外设分类", sleepHits.any { it.category == com.concept.music.ui.settings.SettingsCategory.PLAYBACK_CONTROL })
+
+        val feedbackHits = com.concept.music.ui.settings.SettingsSearchCatalog.filter("反馈", musicDownloadEnabled = false)
+        assertTrue(
+            "搜「反馈」应直达关于与反馈下的问题反馈子页",
+            feedbackHits.any {
+                it.category == com.concept.music.ui.settings.SettingsCategory.ABOUT &&
+                    it.subPage == com.concept.music.ui.settings.SettingsSubPageTarget.FEEDBACK
+            }
+        )
+
+        val downloadHidden = com.concept.music.ui.settings.SettingsSearchCatalog.filter("保存目录", musicDownloadEnabled = false)
+        assertTrue("未开启下载权限时不应露出下载管理搜索项", downloadHidden.none { it.category == com.concept.music.ui.settings.SettingsCategory.DOWNLOAD })
+        val downloadShown = com.concept.music.ui.settings.SettingsSearchCatalog.filter("保存目录", musicDownloadEnabled = true)
+        assertTrue("开启下载权限后应命中下载管理", downloadShown.any { it.category == com.concept.music.ui.settings.SettingsCategory.DOWNLOAD })
+
+        val tabletCarHidden = com.concept.music.ui.settings.SettingsSearchCatalog.filter("车载", musicDownloadEnabled = false, isTabletFlavor = true)
+        assertTrue("平板端不应露出车载互联搜索项", tabletCarHidden.none { it.category == com.concept.music.ui.settings.SettingsCategory.CAR_INTERCONNECT })
+
+        // 2. 验证黑胶唱臂正超距切线几何（暂停离盘外停，播放全过程稳落黑胶沟槽带，绝不扎中心封面）
+        val px = com.concept.music.ui.components.TONEARM_PIVOT_REL_X
+        val py = com.concept.music.ui.components.TONEARM_PIVOT_REL_Y
+        val len = com.concept.music.ui.components.TONEARM_EFFECTIVE_LEN_REL
+        val coverR = com.concept.music.ui.components.VINYL_COVER_RATIO
+
+        fun stylusRadiusForAngle(rotFromDownDeg: Float): Float {
+            val thetaRad = (rotFromDownDeg + 90f) * (Math.PI / 180.0)
+            val sx = px + len * kotlin.math.cos(thetaRad).toFloat()
+            val sy = py + len * kotlin.math.sin(thetaRad).toFloat()
+            return kotlin.math.hypot(sx.toDouble(), sy.toDouble()).toFloat()
+        }
+
+        val pausedAngle = com.concept.music.ui.components.computeMasterTonearmAngleDeg(isPlaying = false)
+        val pausedR = stylusRadiusForAngle(pausedAngle)
+        assertTrue("暂停态唱针必须稳停于黑胶外缘外侧 (r=$pausedR)", pausedR > 1.12f)
+
+        val startAngle = com.concept.music.ui.components.computeMasterTonearmAngleDeg(isPlaying = true, progress = 0f)
+        val midAngle = com.concept.music.ui.components.computeMasterTonearmAngleDeg(isPlaying = true, progress = 0.5f)
+        val endAngle = com.concept.music.ui.components.computeMasterTonearmAngleDeg(isPlaying = true, progress = 1f)
+
+        assertTrue("播放过程唱臂应随进度平滑向内摆动", startAngle < midAngle && midAngle < endAngle)
+        assertTrue("暂停态到播放起轨应有明显摆动角度差", (startAngle - pausedAngle) > 10f)
+
+        listOf(startAngle, midAngle, endAngle).forEach { ang ->
+            val r = stylusRadiusForAngle(ang)
+            assertTrue("播放态唱针必须落在黑胶调制沟槽带内 (0.65R..0.93R), 实际=$r", r in 0.65f..0.93f)
+            assertTrue("播放态唱针必须与中心专辑封面保持 ≥0.10R 安全黑胶余量", r - coverR >= 0.10f)
+        }
     }
 
     @Test

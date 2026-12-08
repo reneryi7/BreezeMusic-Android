@@ -253,14 +253,29 @@ internal fun CoverPlayerPageContent(
                 contentAlignment = Alignment.Center
             ) {
                 val vinylScale = if (isLargeScreen) {
-                    minOf((maxWidth * 0.78f) / 312.dp, (maxHeight * 0.88f) / 296.dp).coerceIn(1.0f, 1.42f)
+                    minOf(
+                        (maxWidth * 0.82f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
+                        (maxHeight * 0.88f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
+                    ).coerceIn(0.92f, 1.36f)
                 } else {
-                    1.0f
+                    minOf(
+                        (maxWidth * 0.98f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
+                        (maxHeight * 0.90f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
+                    ).coerceIn(0.84f, 1.08f)
                 }
                 val squareCoverSize = if (isLargeScreen) {
                     minOf(maxWidth * 0.72f, maxHeight * 0.84f).coerceIn(276.dp, 392.dp)
                 } else {
                     276.dp
+                }
+                val quantizedVinylProgress by remember(rawPositionProvider, durationMs) {
+                    derivedStateOf {
+                        if (durationMs > 0L) {
+                            ((rawPositionProvider() * 200L) / durationMs).coerceIn(0L, 200L) / 200f
+                        } else {
+                            0.32f
+                        }
+                    }
                 }
 
                 when (coverStyle) {
@@ -270,7 +285,8 @@ internal fun CoverPlayerPageContent(
                             isPlaying = isPlaying,
                             accentColor = accentPrimary,
                             rotationProvider = rotationProvider,
-                            scale = vinylScale
+                            scale = vinylScale,
+                            progressProvider = { quantizedVinylProgress }
                         )
                     }
                     CoverStyle.SQUARE -> {
