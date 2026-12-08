@@ -829,7 +829,9 @@ fun ConceptMusicTheme(
 
     val reducedMotionEnabled = rememberIsReducedMotionEnabled()
     val (sharedScreenActive, sharedPowerSave) = rememberSharedPowerAndScreenState()
+    val hostLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     CompositionLocalProvider(
+        androidx.lifecycle.compose.LocalLifecycleOwner provides hostLifecycleOwner,
         LocalDensity provides adaptiveDensity,
         LocalConfiguration provides effectiveConfiguration
     ) {

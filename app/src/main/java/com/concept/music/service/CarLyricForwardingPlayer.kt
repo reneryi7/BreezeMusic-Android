@@ -404,11 +404,13 @@ internal class CarLyricForwardingPlayer(
             return 0L
         }
         wasCarBluetoothLyricActive = true
-        val updatedMeta = mediaMetadata
-        val nextTitle = updatedMeta.title?.toString().orEmpty()
-        val nextArtist = updatedMeta.artist?.toString().orEmpty()
-        val nextDisplayTitle = updatedMeta.displayTitle?.toString().orEmpty()
-        val nextSubtitle = updatedMeta.subtitle?.toString().orEmpty()
+        // 先计算文本快照并执行内容 diff / 节流判定，未变化时跳过 HeartRating 与 MediaMetadata.Builder.build() 堆分配
+        val baseMeta = super.getMediaMetadata()
+        val snap = buildAvrcpSnapshotProvider(baseMeta)
+        val nextTitle = snap.avrTitle
+        val nextArtist = snap.avrArtist
+        val nextDisplayTitle = snap.notificationTitle
+        val nextSubtitle = snap.notificationArtist
         val contentChanged = nextTitle != lastPushedAvrTitle ||
             nextArtist != lastPushedAvrArtist ||
             nextDisplayTitle != lastPushedDisplayTitle ||
@@ -431,6 +433,14 @@ internal class CarLyricForwardingPlayer(
         lastPushedDisplayTitle = nextDisplayTitle
         lastPushedSubtitle = nextSubtitle
         lastPushElapsedMs = nowElapsed
+
+        val updatedMeta = baseMeta.buildUpon()
+            .setTitle(nextTitle)
+            .setArtist(nextArtist)
+            .setDisplayTitle(nextDisplayTitle)
+            .setSubtitle(nextSubtitle)
+            .setUserRating(HeartRating(isFavoriteProvider()))
+            .build()
 
         val events = Player.Events(
             FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()

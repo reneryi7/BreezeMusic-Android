@@ -17,7 +17,9 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -157,6 +159,24 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val memoryHistory = ConcurrentHashMap<String, List<Song>>()
 
+    /**
+     * 仅释放内存中的播放历史列表（绝不删除磁盘文件），默认保留当前活跃账号避免返回列表闪烁。
+     */
+    @Synchronized
+    fun trimMemoryCaches(activeUserId: String?, keepActiveUser: Boolean = true) {
+        val activeKey = "songs_${activeUserId ?: "guest"}"
+        if (keepActiveUser) {
+            val iter = memoryHistory.keys.iterator()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                if (k != activeKey) iter.remove()
+            }
+        } else {
+            flushPendingPersist()
+            memoryHistory.clear()
+        }
+    }
+
     private val _historyVersion = MutableStateFlow(0)
     val historyVersion: StateFlow<Int> = _historyVersion.asStateFlow()
 
@@ -201,23 +221,60 @@ open class PlaybackHistoryRepository(private val context: Context?) {
         return deduped
     }
 
-    private fun persistHistoryAsync(key: String, songs: List<Song>) {
-        ioScope.launch {
-            runCatching {
-                val file = historyFileFor(key)
-                if (file != null) {
-                    file.parentFile?.let { dir -> if (!dir.exists()) dir.mkdirs() }
-                    AtomicFilePersistence.writeJsonAtomically(file) { writer ->
-                        KugouSigner.gson.toJson(songs, writer)
-                    }
-                    if (prefs?.contains(key) == true) {
-                        prefs?.edit()?.remove(key)?.apply()
-                    }
-                } else {
-                    val json = KugouSigner.gson.toJson(songs)
-                    prefs?.edit()?.putString(key, json)?.apply()
+    private val pendingPersistJobs = ConcurrentHashMap<String, Job>()
+    private val pendingPersistDirtyKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private fun writeHistoryNow(key: String, songs: List<Song>, syncToDisk: Boolean) {
+        runCatching {
+            val file = historyFileFor(key)
+            if (file != null) {
+                file.parentFile?.let { dir -> if (!dir.exists()) dir.mkdirs() }
+                AtomicFilePersistence.writeJsonAtomically(file, syncToDisk = syncToDisk) { writer ->
+                    KugouSigner.gson.toJson(songs, writer)
                 }
-                Unit
+                if (prefs?.contains(key) == true) {
+                    prefs?.edit()?.remove(key)?.apply()
+                }
+            } else {
+                val json = KugouSigner.gson.toJson(songs)
+                prefs?.edit()?.putString(key, json)?.apply()
+            }
+            Unit
+        }
+    }
+
+    private fun persistHistoryAsync(key: String, songs: List<Song>, debounced: Boolean = false) {
+        if (!debounced) {
+            pendingPersistJobs.remove(key)?.cancel()
+            pendingPersistDirtyKeys.remove(key)
+            ioScope.launch {
+                writeHistoryNow(key, songs, syncToDisk = true)
+            }
+            return
+        }
+        pendingPersistDirtyKeys.add(key)
+        pendingPersistJobs.remove(key)?.cancel()
+        pendingPersistJobs[key] = ioScope.launch {
+            delay(2_500L)
+            val latest = synchronized(this@PlaybackHistoryRepository) {
+                pendingPersistJobs.remove(key)
+                if (!pendingPersistDirtyKeys.remove(key)) return@synchronized null
+                memoryHistory[key]
+            } ?: return@launch
+            writeHistoryNow(key, latest, syncToDisk = false)
+        }
+    }
+
+    @Synchronized
+    fun flushPendingPersist() {
+        if (pendingPersistDirtyKeys.isEmpty()) return
+        val keys = pendingPersistDirtyKeys.toList()
+        keys.forEach { key ->
+            pendingPersistJobs.remove(key)?.cancel()
+            pendingPersistDirtyKeys.remove(key)
+            val latest = memoryHistory[key] ?: return@forEach
+            ioScope.launch {
+                writeHistoryNow(key, latest, syncToDisk = false)
             }
         }
     }
@@ -226,14 +283,26 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     open fun add(userId: String?, song: Song) {
         val key = "songs_${userId ?: "guest"}"
         val current = get(userId)
-        val matchedExisting = current.firstOrNull { isSameMusicTrack(it, song) }
-        val mergedTop = if (matchedExisting != null) mergeTrackHigherQuality(song, matchedExisting) else song
-        // 保留最近 3000 条去重听歌历史（远高于旧 100 首上限，同时避免长期无限膨胀导致 OOM）
-        val updated = (listOf(mergedTop) + current.filterNot { isSameMusicTrack(it, song) })
-            .take(MAX_HISTORY_ENTRIES)
+        // 单遍去重合并（消除旧版 firstOrNull + filterNot 双遍线性扫描）
+        var matchedExisting: Song? = null
+        val updated = ArrayList<Song>((current.size + 1).coerceAtMost(MAX_HISTORY_ENTRIES))
+        updated.add(song)
+        for (item in current) {
+            if (isSameMusicTrack(item, song)) {
+                if (matchedExisting == null) {
+                    matchedExisting = item
+                }
+            } else if (updated.size < MAX_HISTORY_ENTRIES) {
+                updated.add(item)
+            }
+        }
+        if (matchedExisting != null) {
+            updated[0] = mergeTrackHigherQuality(song, matchedExisting)
+        }
         memoryHistory[key] = updated
         _historyVersion.value += 1
-        persistHistoryAsync(key, updated)
+        // 连续快速切歌合并为单次 2.5s 防抖落盘，避免每次切歌全量序列化 3000 首并阻塞 fsync
+        persistHistoryAsync(key, updated, debounced = true)
     }
 
     @Synchronized
@@ -254,6 +323,8 @@ open class PlaybackHistoryRepository(private val context: Context?) {
     open fun clear(userId: String?) {
         val key = "songs_${userId ?: "guest"}"
         // 先置空列表再异步串行删盘，彻底杜绝删盘完成前并发 get() 读旧文件导致已清空历史复活
+        pendingPersistJobs.remove(key)?.cancel()
+        pendingPersistDirtyKeys.remove(key)
         memoryHistory[key] = emptyList()
         _historyVersion.value += 1
         ioScope.launch {
@@ -307,7 +378,44 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryDailyHistoryIndex = ConcurrentHashMap<String, List<String>>()
     // 按缓存键粒度的单飞读锁：冷启动 VipManager 预热与 HomeViewModel 水合并发命中同一文件时仅反序列化 1 次
     private val keyLoadLocks = ConcurrentHashMap<String, Any>()
+    private val swrWriteCounter = java.util.concurrent.atomic.AtomicInteger(0)
     private fun keyLockFor(key: String): Any = keyLoadLocks.computeIfAbsent(key) { Any() }
+
+    /**
+     * 仅释放纯内存 SWR 歌单/榜单/歌手副本与闲置锁对象（严格保留磁盘 `swr_playlists/`，随时可秒级读盘恢复）。
+     */
+    fun trimMemoryCaches() {
+        memorySongListMap.clear()
+        memoryRankList.clear()
+        memoryFmChannelList.clear()
+        memoryPlaylistList.clear()
+        memoryFollowedArtistList.clear()
+        memoryPurchasedAlbumList.clear()
+        memoryPurchasedSongList.clear()
+        memoryCloudDiskSummary.clear()
+        memoryDailyHistoryIndex.clear()
+        if (keyLoadLocks.size > 64) {
+            keyLoadLocks.clear()
+        }
+    }
+
+    private fun pruneSwrPlaylistDirIfNeeded(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") } ?: return
+        val maxFiles = 96
+        val maxTotalBytes = 24L * 1024L * 1024L
+        var totalBytes = files.sumOf { it.length() }
+        if (files.size <= maxFiles && totalBytes <= maxTotalBytes) return
+        val sorted = files.sortedBy { it.lastModified() }
+        var remainingCount = sorted.size
+        for (file in sorted) {
+            if (remainingCount <= 76 && totalBytes <= (maxTotalBytes * 3L) / 4L) break
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                remainingCount--
+                totalBytes = (totalBytes - len).coerceAtLeast(0L)
+            }
+        }
+    }
 
     private val songListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<Song?>>() {}.type }
     private val stringListType by lazy(LazyThreadSafetyMode.PUBLICATION) { object : TypeToken<List<String>>() {}.type }
@@ -373,6 +481,9 @@ class DiscoverLocalCache(context: Context? = null) {
                     // SWR 缓存位于 cacheDir 且可随时由云端重建：保留临时文件+flush+原子 rename，关闭 fsync 消除冷启动闪存阻塞
                     AtomicFilePersistence.writeJsonAtomically(f, syncToDisk = false) { writer ->
                         KugouSigner.gson.toJson(payload, writer)
+                    }
+                    if ((swrWriteCounter.incrementAndGet() and 7) == 0) {
+                        f.parentFile?.let { pruneSwrPlaylistDirIfNeeded(it) }
                     }
                     if (prefs?.contains(key) == true) {
                         prefs?.edit()?.remove(key)?.apply()

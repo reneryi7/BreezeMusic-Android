@@ -375,14 +375,14 @@ internal class StereoSchroederReverb {
 
     private val maxPreDelaySamples = 8192
     private val preDelayMask = maxPreDelaySamples - 1
-    private val preDelayBuffer = FloatArray(maxPreDelaySamples)
+    private var preDelayBuffer: FloatArray? = null
     private var preDelayWriteIdx = 0
     private var activePreDelaySamples = 790
 
     private val baseCombLengths = intArrayOf(1116, 1188, 1277, 1356)
     private val baseAllpassLengths = intArrayOf(556, 441)
-    private val combBuffersL = Array(4) { FloatArray(4096) }
-    private val combBuffersR = Array(4) { FloatArray(4096) }
+    private var combBuffersL: Array<FloatArray>? = null
+    private var combBuffersR: Array<FloatArray>? = null
     private val combFilterStoreL = FloatArray(4)
     private val combFilterStoreR = FloatArray(4)
     private val combWriteIdxL = IntArray(4)
@@ -390,19 +390,20 @@ internal class StereoSchroederReverb {
     private val combEffectiveLenL = IntArray(4) { 1116 }
     private val combEffectiveLenR = IntArray(4) { 1139 }
 
-    private val allpassBuffersL = Array(2) { FloatArray(2048) }
-    private val allpassBuffersR = Array(2) { FloatArray(2048) }
+    private var allpassBuffersL: Array<FloatArray>? = null
+    private var allpassBuffersR: Array<FloatArray>? = null
     private val allpassWriteIdxL = IntArray(2)
     private val allpassWriteIdxR = IntArray(2)
     private val allpassEffectiveLenL = IntArray(2) { 556 }
     private val allpassEffectiveLenR = IntArray(2) { 579 }
 
-    // 块化混响复用工作区（零堆分配）
-    private var blockCleanL = DoubleArray(512)
-    private var blockCleanR = DoubleArray(512)
-    private var blockMonoIn = FloatArray(512)
-    private var blockAccL = FloatArray(512)
-    private var blockAccR = FloatArray(512)
+    // 块化混响复用工作区（首次开启混响时惰性分配，直通/无混响态 0 内存占用）
+    private var blockCleanL: DoubleArray? = null
+    private var blockCleanR: DoubleArray? = null
+    private var blockMonoIn: FloatArray? = null
+    private var blockAccL: FloatArray? = null
+    private var blockAccR: FloatArray? = null
+    private var buffersDirty: Boolean = false
 
     var cachedReverbMode: ReverbMode = ReverbMode.NONE
         private set
@@ -410,13 +411,24 @@ internal class StereoSchroederReverb {
         private set
     private var cachedReverbDamping = 0.35f
 
+    private fun ensureDelayBuffersAllocated() {
+        if (preDelayBuffer != null) return
+        preDelayBuffer = FloatArray(maxPreDelaySamples)
+        combBuffersL = Array(4) { FloatArray(4096) }
+        combBuffersR = Array(4) { FloatArray(4096) }
+        allpassBuffersL = Array(2) { FloatArray(2048) }
+        allpassBuffersR = Array(2) { FloatArray(2048) }
+    }
+
     private fun ensureBlockCapacity(frames: Int) {
-        if (blockMonoIn.size < frames) {
-            blockCleanL = DoubleArray(frames)
-            blockCleanR = DoubleArray(frames)
-            blockMonoIn = FloatArray(frames)
-            blockAccL = FloatArray(frames)
-            blockAccR = FloatArray(frames)
+        val current = blockMonoIn
+        if (current == null || current.size < frames) {
+            val allocFrames = frames.coerceAtLeast(512)
+            blockCleanL = DoubleArray(allocFrames)
+            blockCleanR = DoubleArray(allocFrames)
+            blockMonoIn = FloatArray(allocFrames)
+            blockAccL = FloatArray(allocFrames)
+            blockAccR = FloatArray(allocFrames)
         }
     }
 
@@ -434,22 +446,29 @@ internal class StereoSchroederReverb {
     }
 
     fun clearBuffers() {
-        preDelayBuffer.fill(0f)
+        if (!buffersDirty) return
+        val pd = preDelayBuffer
+        val cL = combBuffersL
+        val cR = combBuffersR
+        val apL = allpassBuffersL
+        val apR = allpassBuffersR
+        pd?.fill(0f)
         preDelayWriteIdx = 0
         for (i in 0 until 4) {
-            combBuffersL[i].fill(0f)
-            combBuffersR[i].fill(0f)
+            cL?.get(i)?.fill(0f)
+            cR?.get(i)?.fill(0f)
             combFilterStoreL[i] = 0f
             combFilterStoreR[i] = 0f
             combWriteIdxL[i] = 0
             combWriteIdxR[i] = 0
         }
         for (i in 0 until 2) {
-            allpassBuffersL[i].fill(0f)
-            allpassBuffersR[i].fill(0f)
+            apL?.get(i)?.fill(0f)
+            apR?.get(i)?.fill(0f)
             allpassWriteIdxL[i] = 0
             allpassWriteIdxR[i] = 0
         }
+        buffersDirty = false
     }
 
     fun configure(sr: Int, newReverb: ReverbMode, state: AudioEffectState) {
@@ -460,17 +479,22 @@ internal class StereoSchroederReverb {
             cachedReverbMode = newReverb
         }
         if (newReverb != ReverbMode.NONE) {
+            ensureDelayBuffersAllocated()
             val srScale = (sr / 44100f) * newReverb.roomScale.coerceIn(0.4f, 1.4f)
             val stereoSpread = (23 * (sr / 44100f)).toInt().coerceAtLeast(11)
+            val cL = combBuffersL!!
+            val cR = combBuffersR!!
+            val apL = allpassBuffersL!!
+            val apR = allpassBuffersR!!
             for (i in 0 until 4) {
-                combEffectiveLenL[i] = (baseCombLengths[i] * srScale).toInt().coerceIn(128, combBuffersL[i].size - 4)
-                combEffectiveLenR[i] = ((baseCombLengths[i] + stereoSpread) * srScale).toInt().coerceIn(128, combBuffersR[i].size - 4)
+                combEffectiveLenL[i] = (baseCombLengths[i] * srScale).toInt().coerceIn(128, cL[i].size - 4)
+                combEffectiveLenR[i] = ((baseCombLengths[i] + stereoSpread) * srScale).toInt().coerceIn(128, cR[i].size - 4)
                 if (combWriteIdxL[i] >= combEffectiveLenL[i]) combWriteIdxL[i] = 0
                 if (combWriteIdxR[i] >= combEffectiveLenR[i]) combWriteIdxR[i] = 0
             }
             for (i in 0 until 2) {
-                allpassEffectiveLenL[i] = (baseAllpassLengths[i] * srScale).toInt().coerceIn(64, allpassBuffersL[i].size - 4)
-                allpassEffectiveLenR[i] = ((baseAllpassLengths[i] + stereoSpread) * srScale).toInt().coerceIn(64, allpassBuffersR[i].size - 4)
+                allpassEffectiveLenL[i] = (baseAllpassLengths[i] * srScale).toInt().coerceIn(64, apL[i].size - 4)
+                allpassEffectiveLenR[i] = ((baseAllpassLengths[i] + stereoSpread) * srScale).toInt().coerceIn(64, apR[i].size - 4)
                 if (allpassWriteIdxL[i] >= allpassEffectiveLenL[i]) allpassWriteIdxL[i] = 0
                 if (allpassWriteIdxR[i] >= allpassEffectiveLenR[i]) allpassWriteIdxR[i] = 0
             }
@@ -508,9 +532,11 @@ internal class StereoSchroederReverb {
      */
     fun processBlockStereo(bufL: DoubleArray, bufR: DoubleArray, frames: Int, mode: ReverbMode) {
         if (frames <= 0) return
+        ensureDelayBuffersAllocated()
         ensureBlockCapacity(frames)
-        val cleanL = blockCleanL
-        val cleanR = blockCleanR
+        buffersDirty = true
+        val cleanL = blockCleanL!!
+        val cleanR = blockCleanR!!
         System.arraycopy(bufL, 0, cleanL, 0, frames)
         System.arraycopy(bufR, 0, cleanR, 0, frames)
 
@@ -518,8 +544,12 @@ internal class StereoSchroederReverb {
         reverbInputLpf.processBlockStereo(cleanL, cleanR, frames)
 
         var corrupted = false
-        val monoIn = blockMonoIn
-        val pdBuf = preDelayBuffer
+        val monoIn = blockMonoIn!!
+        val pdBuf = preDelayBuffer!!
+        val cBufsL = combBuffersL!!
+        val cBufsR = combBuffersR!!
+        val apBufsL = allpassBuffersL!!
+        val apBufsR = allpassBuffersR!!
         val pdMask = preDelayMask
         val pdOffset = maxPreDelaySamples - activePreDelaySamples
         var pdWrite = preDelayWriteIdx
@@ -537,8 +567,8 @@ internal class StereoSchroederReverb {
         }
         preDelayWriteIdx = pdWrite
 
-        val accL = blockAccL
-        val accR = blockAccR
+        val accL = blockAccL!!
+        val accR = blockAccR!!
         accL.fill(0f, 0, frames)
         accR.fill(0f, 0, frames)
 
@@ -548,12 +578,12 @@ internal class StereoSchroederReverb {
 
         // L/R 交错 + 分段零回绕分支梳状滤波：同时释放双通道指令级并行（ILP=2）并消除内循环回绕分支
         for (c in 0 until 4) {
-            val cBufL = combBuffersL[c]
+            val cBufL = cBufsL[c]
             val cLenL = combEffectiveLenL[c]
             var cIdxL = combWriteIdxL[c]
             var cStoreL = combFilterStoreL[c]
 
-            val cBufR = combBuffersR[c]
+            val cBufR = cBufsR[c]
             val cLenR = combEffectiveLenR[c]
             var cIdxR = combWriteIdxR[c]
             var cStoreR = combFilterStoreR[c]
@@ -607,11 +637,11 @@ internal class StereoSchroederReverb {
 
         // 2 级全通扩散器：L/R 交错 + 分段零回绕分支
         for (a in 0 until 2) {
-            val apBufL = allpassBuffersL[a]
+            val apBufL = apBufsL[a]
             val apLenL = allpassEffectiveLenL[a]
             var apIdxL = allpassWriteIdxL[a]
 
-            val apBufR = allpassBuffersR[a]
+            val apBufR = apBufsR[a]
             val apLenR = allpassEffectiveLenR[a]
             var apIdxR = allpassWriteIdxR[a]
 
@@ -669,13 +699,21 @@ internal class StereoSchroederReverb {
     }
 
     fun processStereo(inL: Float, inR: Float, mode: ReverbMode, outPair: FloatArray) {
+        ensureDelayBuffersAllocated()
+        buffersDirty = true
+        val pdBuf = preDelayBuffer!!
+        val cBufsL = combBuffersL!!
+        val cBufsR = combBuffersR!!
+        val apBufsL = allpassBuffersL!!
+        val apBufsR = allpassBuffersR!!
+
         val cleanL = reverbInputLpf.processLeft(reverbInputHpf.processLeft(inL))
         val cleanR = reverbInputLpf.processRight(reverbInputHpf.processRight(inR))
         val rawMono = (cleanL + cleanR) * 0.24f
 
         val preDelayReadIdx = (preDelayWriteIdx - activePreDelaySamples + maxPreDelaySamples) and preDelayMask
-        val inputMono = preDelayBuffer[preDelayReadIdx]
-        preDelayBuffer[preDelayWriteIdx] = rawMono
+        val inputMono = pdBuf[preDelayReadIdx]
+        pdBuf[preDelayWriteIdx] = rawMono
         preDelayWriteIdx = (preDelayWriteIdx + 1) and preDelayMask
 
         val feedback = mode.decayFeedback.coerceIn(0.25f, 0.84f)
@@ -686,7 +724,7 @@ internal class StereoSchroederReverb {
         var sumR = 0f
 
         for (i in 0 until 4) {
-            val bufL = combBuffersL[i]
+            val bufL = cBufsL[i]
             val idxL = combWriteIdxL[i]
             val delayedL = bufL[idxL]
             val storeL = delayedL * damp2 + combFilterStoreL[i] * damp1
@@ -696,7 +734,7 @@ internal class StereoSchroederReverb {
             combWriteIdxL[i] = if (nextIdxL >= combEffectiveLenL[i]) 0 else nextIdxL
             sumL += delayedL
 
-            val bufR = combBuffersR[i]
+            val bufR = cBufsR[i]
             val idxR = combWriteIdxR[i]
             val delayedR = bufR[idxR]
             val storeR = delayedR * damp2 + combFilterStoreR[i] * damp1
@@ -711,7 +749,7 @@ internal class StereoSchroederReverb {
         var revR = sumR * 0.26f
 
         for (i in 0 until 2) {
-            val apBufL = allpassBuffersL[i]
+            val apBufL = apBufsL[i]
             val apIdxL = allpassWriteIdxL[i]
             val bufOutL = apBufL[apIdxL]
             val newInL = (revL + bufOutL * 0.5f).coerceIn(-2.0f, 2.0f)
@@ -720,7 +758,7 @@ internal class StereoSchroederReverb {
             val nextApL = apIdxL + 1
             allpassWriteIdxL[i] = if (nextApL >= allpassEffectiveLenL[i]) 0 else nextApL
 
-            val apBufR = allpassBuffersR[i]
+            val apBufR = apBufsR[i]
             val apIdxR = allpassWriteIdxR[i]
             val bufOutR = apBufR[apIdxR]
             val newInR = (revR + bufOutR * 0.5f).coerceIn(-2.0f, 2.0f)

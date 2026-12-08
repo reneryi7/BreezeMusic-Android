@@ -281,6 +281,7 @@ dependencies {
     // Core Android & Lifecycle
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.activity:activity-compose:1.9.0")
     // ART Baseline Profile 自动安装器：确保侧载 Release APK 安装后即对启动与 120Hz 滚动热路径执行 AOT 编译

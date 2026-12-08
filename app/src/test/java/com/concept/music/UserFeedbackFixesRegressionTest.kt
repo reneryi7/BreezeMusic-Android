@@ -629,8 +629,10 @@ class UserFeedbackFixesRegressionTest {
 
         val serviceCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "PlaybackService 应启用 EXTENSION_RENDERER_MODE_PREFER 绕开旧机型损坏的 c2.android.flac.decoder",
-            serviceCode.contains("DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER")
+            "PlaybackService 应启用智能混合解码分流（API<=31 全量 FLAC 与 Hi-Res FLAC/APE/ALAC 优先 FFmpeg 绕开损坏 Codec2，标准格式优先硬件解码并保留 FFmpeg 回退）",
+            serviceCode.contains("DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON") &&
+                serviceCode.contains("fun shouldPreferFfmpegForFormat(") &&
+                serviceCode.contains("override fun buildAudioRenderers(")
         )
 
         val vmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)

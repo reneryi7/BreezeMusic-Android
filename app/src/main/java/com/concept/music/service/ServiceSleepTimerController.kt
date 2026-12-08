@@ -8,12 +8,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 后台媒体服务级睡眠定时倒计时、末尾 5 秒平滑淡出与播完当前曲目即停协调器。
@@ -22,8 +24,17 @@ internal object ServiceSleepTimerController {
     private val serviceSleepScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile
     private var serviceSleepJob: Job? = null
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile
+    internal var isAppForegroundForUi: Boolean = true
     private val _sleepTimerState = MutableStateFlow(PlaybackService.ServiceSleepTimerState())
     val sleepTimerState: StateFlow<PlaybackService.ServiceSleepTimerState> = _sleepTimerState.asStateFlow()
+
+    fun wakeUpForVisibleSync() {
+        if (serviceSleepJob?.isActive == true) {
+            wakeSignal.trySend(Unit)
+        }
+    }
 
     @Volatile
     var selectedPresetMinutes: Int = 0
@@ -109,7 +120,18 @@ internal object ServiceSleepTimerController {
                     val fadeVol = (remSec / 5f).coerceIn(0.10f, 1f)
                     onPlayerMain(activePlayerProvider) { it.volume = fadeVol }
                 }
-                delay(1000L)
+                val uiVisible = isAppForegroundForUi && SystemLyricBridge.isScreenInteractiveCached
+                val sleepMs = if (remSec <= 6L || uiVisible) {
+                    1_000L
+                } else {
+                    // 熄屏或退后台且尚未进入末尾 5s 淡出期：精确长休眠，亮屏/回前台瞬间由 wakeSignal 打断补刷
+                    (remMs - 5_500L).coerceIn(1_000L, 60_000L)
+                }
+                if (sleepMs <= 1_000L) {
+                    delay(sleepMs)
+                } else {
+                    withTimeoutOrNull(sleepMs) { wakeSignal.receive() }
+                }
             }
             selectedPresetMinutes = 0
             var shouldWaitTrackEnd = false

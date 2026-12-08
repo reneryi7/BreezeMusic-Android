@@ -2780,6 +2780,21 @@ class UiAlignmentRegressionTest {
         assertTrue("ConceptAnchoredPopup 应采用 ClipOp.Difference 镂空双层自绘软影", anchoredPopupCode.contains("ClipOp.Difference") && anchoredPopupCode.contains("conceptSoftPopupShadow("))
         assertTrue("ConceptAnchoredPopup 卡片应禁用硬件 shadowElevation 改由双层软影同步显现", anchoredPopupCode.contains("shadowElevation = 0.dp"))
         assertTrue("ConceptAnchoredPopup.kt 应提供 ConceptSoftFloatingVisibility 供底部悬浮条/回顶按钮复用", anchoredPopupCode.contains("fun ConceptSoftFloatingVisibility("))
+        assertTrue("ConceptAnchoredPopup API <= 30 圆形柔影应改用 Brush.radialGradient 单次居中绘制避免硬环与下偏", anchoredPopupCode.contains("Brush.radialGradient(") && anchoredPopupCode.contains("drawCircle("))
+        val floatingBtnCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/FloatingScrollToTopButton.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue("FloatingScrollToTopButton.kt 应提供统一 FloatingLocateCurrentSongButton 并居中对齐容器", floatingBtnCode.contains("fun FloatingLocateCurrentSongButton(") && floatingBtnCode.contains("contentAlignment = Alignment.Center"))
+        listOf(
+            "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
+            "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
+        ).forEach { relPath ->
+            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue("$relPath 定位当前播放歌曲按钮应复用 FloatingLocateCurrentSongButton", code.contains("FloatingLocateCurrentSongButton("))
+            assertFalse("$relPath 定位按钮不得再使用易在 API 30 产生八边形伪影的 .shadow(8.dp, CircleShape)", code.contains(".shadow(8.dp, CircleShape)"))
+        }
 
         val popupAdopters = listOf(
             "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",

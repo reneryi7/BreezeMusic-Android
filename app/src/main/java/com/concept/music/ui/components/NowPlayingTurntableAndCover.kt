@@ -471,7 +471,8 @@ internal class RoundedCoverMotionState private constructor(
     private val staticPhase: Float = 0f,
     private val staticHaloPulse: Float = 1f,
     private val staticPlayTransition: Float = 0f,
-    private val staticCoverScale: Float = 1.0f
+    private val staticCoverScale: Float = 1.0f,
+    private val sharedShaderCache: RoundedCoverShaderCache? = null
 ) {
     constructor(
         dispersionPhase: Float,
@@ -493,7 +494,8 @@ internal class RoundedCoverMotionState private constructor(
         phaseState: FloatState,
         breathPhaseState: FloatState,
         playTransitionState: State<Float>,
-        coverScaleState: State<Float>
+        coverScaleState: State<Float>,
+        sharedShaderCache: RoundedCoverShaderCache? = null
     ) : this(
         phaseState = phaseState,
         breathPhaseState = breathPhaseState,
@@ -502,7 +504,8 @@ internal class RoundedCoverMotionState private constructor(
         staticPhase = 0f,
         staticHaloPulse = 1f,
         staticPlayTransition = 0f,
-        staticCoverScale = 1.0f
+        staticCoverScale = 1.0f,
+        sharedShaderCache = sharedShaderCache
     )
 
     val dispersionPhase: Float get() = phaseState?.floatValue ?: staticPhase
@@ -516,7 +519,7 @@ internal class RoundedCoverMotionState private constructor(
         }
 
     // 惰性零分配原生 Shader 缓存：仅在真正进入 Android DrawScope 绘制时初始化，纯 JVM 单元测试零副作用
-    internal val shaderCache: RoundedCoverShaderCache by lazy { RoundedCoverShaderCache() }
+    internal val shaderCache: RoundedCoverShaderCache by lazy { sharedShaderCache ?: RoundedCoverShaderCache() }
 }
 
 /**
@@ -603,8 +606,11 @@ internal fun evaluateRoundedCoverDecelerationStep(
 internal fun rememberRoundedCoverMotionState(
     isPlaying: Boolean,
     songKey: Any? = null,
-    activeAndVisible: Boolean = true
+    activeAndVisible: Boolean = true,
+    maxFps: Int = 0
 ): RoundedCoverMotionState {
+    // 跨曲复用离屏预烘焙纹理与原生 Shader 缓存，避免每次切歌丢弃 ~1.25MB Bitmap 重新分配
+    val sharedShaderCache = remember { RoundedCoverShaderCache() }
     val phaseState = remember(songKey) { mutableFloatStateOf(ROUNDED_COVER_INITIAL_REST_PHASE_RAD) }
     val velocityRef = remember(songKey) { FloatArray(1) }
     val breathPhaseState = remember(songKey) { mutableFloatStateOf(0f) }
@@ -624,9 +630,11 @@ internal fun rememberRoundedCoverMotionState(
     val isScreenActiveAndVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val effectiveActiveAndVisible = activeAndVisible && isScreenActiveAndVisible
     val coverReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    LaunchedEffect(isPlaying, songKey, effectiveActiveAndVisible, coverReducedMotion) {
+    LaunchedEffect(isPlaying, songKey, effectiveActiveAndVisible, coverReducedMotion, maxFps) {
         if (!effectiveActiveAndVisible || coverReducedMotion) return@LaunchedEffect
         val twoPi = ROUNDED_COVER_TWO_PI_RAD
+        val throttleSleepMs = if (maxFps in 1..55) ((1000L / maxFps) - 2L).coerceAtLeast(1L) else 0L
+        val maxPlayingDt = if (throttleSleepMs > 0L) 0.12f else 0.08f
         if (isPlaying) {
             hasEverPlayedRef[0] = true
             val startOmega = velocityRef[0].coerceAtLeast(0f)
@@ -637,7 +645,7 @@ internal fun rememberRoundedCoverMotionState(
                     val dt = if (lastFrameNanos < 0L) {
                         0f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, maxPlayingDt)
                     }
                     lastFrameNanos = frameNanos
                     elapsedSec += dt
@@ -648,6 +656,9 @@ internal fun rememberRoundedCoverMotionState(
                     velocityRef[0] = currentOmega
                     phaseState.floatValue = (phaseState.floatValue + currentOmega * dt) % twoPi
                     breathPhaseState.floatValue = (breathPhaseState.floatValue + dt * (twoPi / 6.0f)) % twoPi
+                }
+                if (throttleSleepMs > 0L) {
+                    kotlinx.coroutines.delay(throttleSleepMs)
                 }
             }
         } else if (hasEverPlayedRef[0] || velocityRef[0] > 0.005f) {
@@ -665,12 +676,13 @@ internal fun rememberRoundedCoverMotionState(
             if (durationSec > 0f && deltaRad > 1e-4f) {
                 var elapsedSec = 0f
                 var lastFrameNanos = -1L
+                val maxDecelDt = if (throttleSleepMs > 0L) 0.10f else 0.05f
                 while (isActive && elapsedSec < durationSec) {
                     withFrameNanos { frameNanos ->
                         val dt = if (lastFrameNanos < 0L) {
                             0f
                         } else {
-                            ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                            ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, maxDecelDt)
                         }
                         lastFrameNanos = frameNanos
                         elapsedSec = (elapsedSec + dt).coerceAtMost(durationSec)
@@ -684,6 +696,9 @@ internal fun rememberRoundedCoverMotionState(
                         velocityRef[0] = nextVel
                         breathPhaseState.floatValue = (breathPhaseState.floatValue + dt * (twoPi / 6.0f) * (1f - elapsedSec / durationSec)) % twoPi
                     }
+                    if (throttleSleepMs > 0L && elapsedSec < durationSec) {
+                        kotlinx.coroutines.delay(throttleSleepMs)
+                    }
                 }
             }
             phaseState.floatValue = ((targetPhase % twoPi) + twoPi) % twoPi
@@ -691,12 +706,13 @@ internal fun rememberRoundedCoverMotionState(
         }
     }
 
-    return remember(phaseState, breathPhaseState, playTransitionState, coverScaleState) {
+    return remember(phaseState, breathPhaseState, playTransitionState, coverScaleState, sharedShaderCache) {
         RoundedCoverMotionState(
             phaseState = phaseState,
             breathPhaseState = breathPhaseState,
             playTransitionState = playTransitionState,
-            coverScaleState = coverScaleState
+            coverScaleState = coverScaleState,
+            sharedShaderCache = sharedShaderCache
         )
     }
 }
@@ -887,7 +903,8 @@ internal class RoundedCoverShaderCache {
                 h = h,
                 cornerPx = cornerPx,
                 density = density,
-                padPx = haloPadPx
+                padPx = haloPadPx,
+                reuseBitmap = bakedSoftHaloBitmap
             )
         }
 
@@ -899,6 +916,7 @@ internal class RoundedCoverShaderCache {
             cornerPx = cornerPx,
             density = density,
             padPx = framePadPx,
+            reuseBitmap = bakedRotatingFrameBitmap,
             sweepColors = intArrayOf(
                 prismCyanArgb,
                 lerp(accentPrimary, Color.White, 0.18f).toArgb(),
@@ -971,7 +989,8 @@ internal class RoundedCoverShaderCache {
         h: Float,
         cornerPx: Float,
         density: Float,
-        padPx: Float
+        padPx: Float,
+        reuseBitmap: android.graphics.Bitmap? = null
     ): android.graphics.Bitmap? = runCatching {
         val logicalW = (w + padPx * 2f).coerceAtLeast(1f)
         val logicalH = (h + padPx * 2f).coerceAtLeast(1f)
@@ -981,7 +1000,19 @@ internal class RoundedCoverShaderCache {
         val texW = (logicalW * scale).roundToInt().coerceIn(64, 256)
         val texH = (logicalH * scale).roundToInt().coerceIn(64, 256)
 
-        val bmp = android.graphics.Bitmap.createBitmap(texW, texH, android.graphics.Bitmap.Config.ARGB_8888)
+        val bmp = if (
+            reuseBitmap != null &&
+            !reuseBitmap.isRecycled &&
+            reuseBitmap.isMutable &&
+            reuseBitmap.width == texW &&
+            reuseBitmap.height == texH &&
+            reuseBitmap.config == android.graphics.Bitmap.Config.ARGB_8888
+        ) {
+            reuseBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+            reuseBitmap
+        } else {
+            android.graphics.Bitmap.createBitmap(texW, texH, android.graphics.Bitmap.Config.ARGB_8888)
+        }
         val canvas = android.graphics.Canvas(bmp)
         canvas.scale(texW / logicalW, texH / logicalH)
 
@@ -1010,6 +1041,7 @@ internal class RoundedCoverShaderCache {
         cornerPx: Float,
         density: Float,
         padPx: Float,
+        reuseBitmap: android.graphics.Bitmap? = null,
         sweepColors: IntArray,
         sweepPositions: FloatArray
     ): android.graphics.Bitmap? = runCatching {
@@ -1021,7 +1053,19 @@ internal class RoundedCoverShaderCache {
         val texW = (logicalW * scale).roundToInt().coerceIn(96, 512)
         val texH = (logicalH * scale).roundToInt().coerceIn(96, 512)
 
-        val bmp = android.graphics.Bitmap.createBitmap(texW, texH, android.graphics.Bitmap.Config.ARGB_8888)
+        val bmp = if (
+            reuseBitmap != null &&
+            !reuseBitmap.isRecycled &&
+            reuseBitmap.isMutable &&
+            reuseBitmap.width == texW &&
+            reuseBitmap.height == texH &&
+            reuseBitmap.config == android.graphics.Bitmap.Config.ARGB_8888
+        ) {
+            reuseBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+            reuseBitmap
+        } else {
+            android.graphics.Bitmap.createBitmap(texW, texH, android.graphics.Bitmap.Config.ARGB_8888)
+        }
         val canvas = android.graphics.Canvas(bmp)
         canvas.scale(texW / logicalW, texH / logicalH)
 

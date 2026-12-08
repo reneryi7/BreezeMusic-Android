@@ -32,6 +32,14 @@ import java.util.Base64
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+private val sharedShareNoRedirectClient: OkHttpClient by lazy {
+    NetworkClientProvider.baseClient.newBuilder()
+        .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+}
+
 sealed class ParsedKugouShareDescriptor {
     data class SingleSongDescriptor(
         val hash: String = "",
@@ -755,13 +763,14 @@ object KugouShareLinkParser {
         if (!com.concept.music.util.SecurityGuards.isTrustedKugouShareUrl(startUrl)) {
             return null
         }
-        val noRedirectClient = (clientOverrideForTest ?: NetworkClientProvider.baseClient.newBuilder()
-            .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
-            .build())
-            .newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val noRedirectClient = if (clientOverrideForTest == null) {
+            sharedShareNoRedirectClient
+        } else {
+            clientOverrideForTest.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
 
         var currentUrl = startUrl
         var bestPartialDescriptor: ParsedKugouShareDescriptor? = parseUrlParametersOnly(currentUrl)

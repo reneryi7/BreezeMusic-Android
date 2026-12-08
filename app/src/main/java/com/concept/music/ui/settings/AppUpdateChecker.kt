@@ -429,14 +429,8 @@ internal fun evaluateUpdateProbeConsensus(outcomes: List<UpdateProbeOutcome>): U
  * - 采用 `supervisorScope` + `Channel` 并行发起探测，同时对所有响应流施加大小上限、DNS 重绑定拦截与官方 GitHub Release 路径钉扎；
  * - 仅将 GitHub 官方直连通道标记为权威源，第三方镜像代理需跨独立运营方双通道共识或权威源确认，防止单一恶意镜像投毒伪造更新。
  */
-internal suspend fun checkGitHubLatestRelease(
-    localVersionName: String = BuildConfig.VERSION_NAME
-): UpdateCheckResult = withContext(Dispatchers.IO) {
-    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
-        return@withContext UpdateCheckResult.Error("已在权限管理中关闭「网络访问」权限，请先开启后再检查更新")
-    }
-    val rawLocalVersion = localVersionName.trim().ifBlank { BuildConfig.VERSION_NAME }
-    val fastClient = NetworkClientProvider.baseClient.newBuilder()
+private val sharedUpdateProbeClient by lazy {
+    NetworkClientProvider.baseClient.newBuilder()
         .dns(SecurityGuards.publicOnlyDns)
         .followRedirects(false)
         .followSslRedirects(false)
@@ -444,11 +438,25 @@ internal suspend fun checkGitHubLatestRelease(
         .readTimeout(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
         .callTimeout(2800, java.util.concurrent.TimeUnit.MILLISECONDS)
         .build()
+}
+
+internal suspend fun checkGitHubLatestRelease(
+    localVersionName: String = BuildConfig.VERSION_NAME
+): UpdateCheckResult = withContext(Dispatchers.IO) {
+    if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
+        return@withContext UpdateCheckResult.Error("已在权限管理中关闭「网络访问」权限，请先开启后再检查更新")
+    }
+    val rawLocalVersion = localVersionName.trim().ifBlank { BuildConfig.VERSION_NAME }
+    val fastClient = sharedUpdateProbeClient
     val noRedirectClient = fastClient
 
     val cacheBuster = System.currentTimeMillis() / 15000L
 
-    fun probeReleaseApi(apiEndpoint: String, requireGitHubOfficialHost: Boolean = false): UpdateCheckResult? = runCatching {
+    fun probeReleaseApi(
+        apiEndpoint: String,
+        requireGitHubOfficialHost: Boolean = false,
+        onCallCreated: (okhttp3.Call) -> Unit = {}
+    ): UpdateCheckResult? = runCatching {
         val headers = mapOf(
             "Accept" to "application/vnd.github+json, application/json",
             "Cache-Control" to "no-cache, no-store, max-age=0",
@@ -459,7 +467,8 @@ internal suspend fun checkGitHubLatestRelease(
             baseClient = fastClient,
             initialUrl = apiEndpoint,
             headers = headers,
-            requireGitHubOfficialHost = requireGitHubOfficialHost
+            requireGitHubOfficialHost = requireGitHubOfficialHost,
+            onCallCreated = onCallCreated
         ).use { resp ->
             val code = resp.code
             val body = if (resp.isSuccessful) {
@@ -476,7 +485,11 @@ internal suspend fun checkGitHubLatestRelease(
         }
     }.getOrNull()
 
-    fun probeWebRedirect(webUrl: String, requireGitHubOfficialHost: Boolean = false): UpdateCheckResult? = runCatching {
+    fun probeWebRedirect(
+        webUrl: String,
+        requireGitHubOfficialHost: Boolean = false,
+        onCallCreated: (okhttp3.Call) -> Unit = {}
+    ): UpdateCheckResult? = runCatching {
         val requestUrl = "$webUrl?_t=$cacheBuster"
         if (!SecurityGuards.isSafeUpdateProbeHopUrl(requestUrl, requireGitHubOfficialHost = requireGitHubOfficialHost)) {
             return@runCatching null
@@ -488,7 +501,9 @@ internal suspend fun checkGitHubLatestRelease(
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) BreezeMusic/${BuildConfig.VERSION_NAME}")
             .get()
             .build()
-        noRedirectClient.newCall(webReq).execute().use { webResp ->
+        val call = noRedirectClient.newCall(webReq)
+        onCallCreated(call)
+        call.execute().use { webResp ->
             val loc = webResp.header("Location").orEmpty()
             val resolvedLoc = if (loc.isNotBlank()) {
                 webResp.request.url.resolve(loc)?.toString().orEmpty()
@@ -517,18 +532,34 @@ internal suspend fun checkGitHubLatestRelease(
         val channel = Channel<UpdateProbeOutcome>(Channel.UNLIMITED)
         // 仅查询真实 GitHub Releases 正式版接口（/releases/latest 原生排除 draft 与 prerelease），
         // 绝不从 main 分支 build.gradle.kts 或 Git Tags 推断版本，防止已撤回为预发布版（Pre-release）或未发版提交误推送给用户
-        val probeSpecs = listOf<Triple<String, Boolean, () -> UpdateCheckResult?>>(
-            Triple("github.com", true) { probeWebRedirect(ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL, requireGitHubOfficialHost = true) },
-            Triple("github.com", true) { probeReleaseApi("${ProjectLinks.GITHUB_LATEST_RELEASE_API}?_t=$cacheBuster", requireGitHubOfficialHost = true) },
-            Triple("ghfast.top", false) { probeWebRedirect("https://ghfast.top/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}") },
-            Triple("ghfast.top", false) { probeReleaseApi("${ProjectLinks.GHPROXY_LATEST_RELEASE_API}?_t=$cacheBuster") },
-            Triple("gh-proxy.com", false) { probeWebRedirect("https://gh-proxy.com/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}") },
-            Triple("gh-proxy.com", false) { probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_LATEST_RELEASE_API}?_t=$cacheBuster") }
+        val probeSpecs = listOf<Triple<String, Boolean, ((okhttp3.Call) -> Unit) -> UpdateCheckResult?>>(
+            Triple("github.com", true) { reg -> probeWebRedirect(ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL, requireGitHubOfficialHost = true, onCallCreated = reg) },
+            Triple("github.com", true) { reg -> probeReleaseApi("${ProjectLinks.GITHUB_LATEST_RELEASE_API}?_t=$cacheBuster", requireGitHubOfficialHost = true, onCallCreated = reg) },
+            Triple("ghfast.top", false) { reg -> probeWebRedirect("https://ghfast.top/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}", onCallCreated = reg) },
+            Triple("ghfast.top", false) { reg -> probeReleaseApi("${ProjectLinks.GHPROXY_LATEST_RELEASE_API}?_t=$cacheBuster", onCallCreated = reg) },
+            Triple("gh-proxy.com", false) { reg -> probeWebRedirect("https://gh-proxy.com/${ProjectLinks.GITHUB_LATEST_RELEASE_WEB_URL}", onCallCreated = reg) },
+            Triple("gh-proxy.com", false) { reg -> probeReleaseApi("${ProjectLinks.GHPROXY_MIRROR_LATEST_RELEASE_API}?_t=$cacheBuster", onCallCreated = reg) }
         )
 
         val jobs = probeSpecs.map { (providerId, isAuthoritative, block) ->
             async(Dispatchers.IO) {
-                val res = runCatching { block() }.getOrNull()
+                val activeCallRef = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+                val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
+                    activeCallRef.getAndSet(null)?.cancel()
+                }
+                val res = try {
+                    runCatching {
+                        block { call ->
+                            activeCallRef.set(call)
+                            if (coroutineContext[kotlinx.coroutines.Job]?.isActive == false) {
+                                call.cancel()
+                            }
+                        }
+                    }.getOrNull()
+                } finally {
+                    activeCallRef.set(null)
+                    cancelHandle?.dispose()
+                }
                 channel.trySend(
                     UpdateProbeOutcome(
                         providerId = providerId,

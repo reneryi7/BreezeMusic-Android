@@ -101,16 +101,9 @@ object AudioCacheManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // 音频流独立调度器 + 复用共享连接池：避免大音频分片回源争抢核心 API/切歌连接槽位，且切歌/Seek 可瞬间取消底层 Call
-    private val streamDispatcher = okhttp3.Dispatcher().apply {
-        maxRequests = 16
-        maxRequestsPerHost = 6
-    }
-
-    // 复用单例无重定向安全音频流客户端，消除每次打开/拖动进度条重复创建 OkHttpClient 与拦截器链的开销
+    // 复用单例无重定向安全音频流客户端（全部采用同步 call.execute()，直接共享全局连接池与调度器，移除空置 streamDispatcher）
     private val streamHttpClient: okhttp3.OkHttpClient by lazy {
         com.concept.music.data.kugou.NetworkClientProvider.baseClient.newBuilder()
-            .dispatcher(streamDispatcher)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -208,6 +201,12 @@ object AudioCacheManager {
     @Volatile
     private var deferredRefreshJob: Job? = null
 
+    @Volatile
+    private var cacheStatsDirty: Boolean = true
+
+    @Volatile
+    private var cacheLimitLoaded: Boolean = false
+
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes = _cacheSizeBytes.asStateFlow()
 
@@ -276,6 +275,20 @@ object AudioCacheManager {
      * 判断指定业务缓存键对应的音频流是否已在本地 SimpleCache 中完整落盘：
      * 仅在已知完整内容长度且已缓存字节覆盖全长时返回 true，供冷启动自动续播跳过网络 URL 解析实现毫秒级直播。
      */
+    /**
+     * 仅在 `simpleCache` 已初始化时执行零磁盘建库开销的内存索引查询，供主线程动态降级 `WAKE_MODE_LOCAL` 使用。
+     */
+    fun isFullyCachedFast(cacheKey: String): Boolean {
+        if (cacheKey.isBlank()) return false
+        val cache = simpleCache ?: return false
+        return runCatching {
+            val contentLength = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                cache.getContentMetadata(cacheKey)
+            )
+            contentLength > 0L && cache.getCachedBytes(cacheKey, 0L, contentLength) >= contentLength
+        }.getOrDefault(false)
+    }
+
     fun isFullyCached(context: Context, cacheKey: String): Boolean {
         if (cacheKey.isBlank()) return false
         return runCatching {
@@ -734,20 +747,35 @@ object AudioCacheManager {
                 .setPosition(0L)
                 .setLength(maxBytes)
                 .build()
+            val parentJob = coroutineContext[Job]
+            val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { ds.close() }
+                }
+            }
             try {
+                if (parentJob != null && !parentJob.isActive) {
+                    throw kotlinx.coroutines.CancellationException("precacheAudioStream cancelled before open")
+                }
                 ds.open(spec)
                 val buf = ByteArray(16 * 1024)
                 var totalRead = 0L
-                while (totalRead < maxBytes) {
+                while (totalRead < maxBytes && (parentJob == null || parentJob.isActive)) {
                     val toRead = minOf(buf.size.toLong(), maxBytes - totalRead).toInt()
                     val n = ds.read(buf, 0, toRead)
                     if (n == androidx.media3.common.C.RESULT_END_OF_INPUT || n <= 0) break
                     totalRead += n
                 }
+                if (parentJob != null && !parentJob.isActive) {
+                    throw kotlinx.coroutines.CancellationException("precacheAudioStream cancelled during read")
+                }
                 totalRead > 0L
             } finally {
+                cancelHandle?.dispose()
                 runCatching { ds.close() }
             }
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }.getOrDefault(false)
     }
 
@@ -779,7 +807,7 @@ object AudioCacheManager {
         val audioMaxBytes = _cacheLimit.value.maxBytes
 
         val imgDir = File(appCtx.cacheDir, IMAGE_CACHE_DIR_NAME)
-        val imageDiskBytes = calculateDirSize(imgDir).coerceAtLeast(0L)
+        val imageDiskBytes = resolveCoilDiskCacheSize(appCtx, imgDir).coerceAtLeast(0L)
         val imageMemoryBytes = runCatching {
             appCtx.imageLoader.memoryCache?.size?.toLong() ?: 0L
         }.getOrDefault(0L).coerceAtLeast(0L)
@@ -805,6 +833,7 @@ object AudioCacheManager {
         val safeOtherTempBytes = otherTempBytes.coerceAtLeast(0L)
 
         lastCacheStatsComputedAtMs = System.currentTimeMillis()
+        cacheStatsDirty = false
         return DetailedCacheStats(
             audioCacheBytes = audioBytes,
             audioCachedKeysCount = audioTrackCount,
@@ -830,18 +859,54 @@ object AudioCacheManager {
         )
     }
 
+    @kotlin.OptIn(coil.annotation.ExperimentalCoilApi::class)
+    private fun resolveCoilDiskCacheSize(appCtx: Context, imgDir: File): Long {
+        val reported = runCatching { appCtx.imageLoader.diskCache?.size }.getOrNull()
+        if (reported != null && reported >= 0L) {
+            return reported
+        }
+        return calculateDirSize(imgDir)
+    }
+
     /**
-     * 起播稳态后错峰调度全维度缓存统计（自带防抖合并，彻底避免冷启动头 1~3 秒全盘扫盘争抢音频流磁盘 I/O）。
+     * 起播稳态后错峰调度全维度缓存统计（自带防抖合并与按需懒刷新）：
+     * - 仅当存在活跃 UI 订阅者（如设置/存储页正在展示）且超出 30s TTL 时执行扫描；
+     * - 后台/熄屏或未打开设置页时仅标记 `cacheStatsDirty = true`，彻底消除每切一首歌全盘 `walkTopDown` 扫盘功耗。
      */
     fun scheduleDeferredCacheSizeRefresh(context: Context, delayMs: Long = 3_000L) {
         val appCtx = context.applicationContext
+        cacheStatsDirty = true
+        val hasUiObserver = _detailedStats.subscriptionCount.value > 0 ||
+            _cacheSizeBytes.subscriptionCount.value > 0
+        if (!hasUiObserver) {
+            if (!cacheLimitLoaded) {
+                cacheLimitLoaded = true
+                scope.launch { runCatching { loadSavedCacheLimit(appCtx) } }
+            }
+            return
+        }
+        if (!SystemLyricBridge.isScreenInteractive(appCtx)) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (lastCacheStatsComputedAtMs > 0L && now - lastCacheStatsComputedAtMs < CACHE_STATS_TTL_MS) {
+            return
+        }
         deferredRefreshJob?.cancel()
         deferredRefreshJob = scope.launch {
             val safeDelay = delayMs.coerceAtLeast(0L)
             if (safeDelay > 0L) {
                 delay(safeDelay)
             }
-            runCatching { loadSavedCacheLimit(appCtx) }
+            val stillObserved = _detailedStats.subscriptionCount.value > 0 ||
+                _cacheSizeBytes.subscriptionCount.value > 0
+            if (!stillObserved || !SystemLyricBridge.isScreenInteractive(appCtx)) {
+                return@launch
+            }
+            runCatching {
+                loadSavedCacheLimit(appCtx)
+                cacheLimitLoaded = true
+            }
             val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
             _detailedStats.value = stats
             _cacheSizeBytes.value = stats.totalBytes
@@ -850,14 +915,20 @@ object AudioCacheManager {
 
     fun refreshCacheSize(context: Context, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && lastCacheStatsComputedAtMs > 0L && now - lastCacheStatsComputedAtMs < CACHE_STATS_TTL_MS) {
+        if (!force && !cacheStatsDirty && lastCacheStatsComputedAtMs > 0L && now - lastCacheStatsComputedAtMs < CACHE_STATS_TTL_MS) {
+            return
+        }
+        if (!force && lastCacheStatsComputedAtMs > 0L && now - lastCacheStatsComputedAtMs < 5_000L) {
             return
         }
         val appCtx = context.applicationContext
         deferredRefreshJob?.cancel()
         deferredRefreshJob = null
         scope.launch {
-            runCatching { loadSavedCacheLimit(appCtx) }
+            runCatching {
+                loadSavedCacheLimit(appCtx)
+                cacheLimitLoaded = true
+            }
             val stats = runCatching { computeDetailedStats(appCtx) }.getOrDefault(DetailedCacheStats())
             _detailedStats.value = stats
             _cacheSizeBytes.value = stats.totalBytes

@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -55,14 +57,51 @@ object BreezeWidgetManager {
     private data class CachedProviderWidgetIds(
         val allIds: Set<Int>,
         val hasNonSquareIds: Boolean,
+        val targetsByProvider: List<Triple<BreezeWidgetSizeClass, Class<*>, IntArray>>,
         val fetchedNanoTime: Long
     )
 
     @Volatile
     private var cachedProviderWidgetIds: CachedProviderWidgetIds? = null
 
+    private val widgetOptionsCache = ConcurrentHashMap<Int, Bundle>()
+    private val lightweightFallbackWidgetIds = ConcurrentHashMap.newKeySet<Int>()
+
+    @Volatile
+    private var isAppFullscreenForeground: Boolean = false
+
+    @Volatile
+    private var pendingLyricRefreshOnBackground: Boolean = false
+
     fun invalidateWidgetIdsCache() {
         cachedProviderWidgetIds = null
+    }
+
+    fun clearOptionsCache() {
+        widgetOptionsCache.clear()
+    }
+
+    /**
+     * 同步宿主 App 是否处于非分屏全屏前台态：
+     * 全屏前台期间桌面小组件完全被遮挡，挂起高频歌词换行 Binder IPC；退后台瞬间立即补推当前句。
+     */
+    fun setAppFullscreenForeground(context: Context, fullscreenForeground: Boolean) {
+        val prev = isAppFullscreenForeground
+        isAppFullscreenForeground = fullscreenForeground
+        if (prev && !fullscreenForeground && pendingLyricRefreshOnBackground) {
+            pendingLyricRefreshOnBackground = false
+            val appCtx = context.applicationContext ?: context
+            if (isScreenInteractive(appCtx) && hasActiveLyricWidget(appCtx)) {
+                pushPartialLyricTransition(appCtx, cachedSnapshot.get())
+            }
+        }
+    }
+
+    private fun obtainWidgetOptions(manager: AppWidgetManager, appWidgetId: Int): Bundle? {
+        widgetOptionsCache[appWidgetId]?.let { return it }
+        return runCatching { manager.getAppWidgetOptions(appWidgetId) }.getOrNull()?.also { bundle ->
+            widgetOptionsCache[appWidgetId] = Bundle(bundle)
+        }
     }
 
     private fun obtainProviderWidgetIds(context: Context, forceRefresh: Boolean = false): CachedProviderWidgetIds {
@@ -78,10 +117,12 @@ object BreezeWidgetManager {
             val appCtx = context.applicationContext
             val manager = AppWidgetManager.getInstance(appCtx)
             var nonSquare = false
+            val targets = ArrayList<Triple<BreezeWidgetSizeClass, Class<*>, IntArray>>(providerSpecs.size)
             val all = buildSet {
                 providerSpecs.forEach { (sizeClass, cls) ->
                     val ids = manager.getAppWidgetIds(ComponentName(appCtx, cls))
                     if (ids != null && ids.isNotEmpty()) {
+                        targets.add(Triple(sizeClass, cls, ids))
                         ids.forEach { add(it) }
                         if (sizeClass != BreezeWidgetSizeClass.SQUARE_2X2) {
                             nonSquare = true
@@ -92,12 +133,14 @@ object BreezeWidgetManager {
             CachedProviderWidgetIds(
                 allIds = all,
                 hasNonSquareIds = nonSquare,
+                targetsByProvider = targets,
                 fetchedNanoTime = nowNs
             ).also { cachedProviderWidgetIds = it }
         }.getOrElse {
             CachedProviderWidgetIds(
                 allIds = emptySet(),
                 hasNonSquareIds = false,
+                targetsByProvider = emptyList(),
                 fetchedNanoTime = nowNs
             )
         }
@@ -128,7 +171,11 @@ object BreezeWidgetManager {
         (stageFlipperSlots.compute(appWidgetId) { _, cur -> ((cur ?: 0) + 1) and 1 } ?: 0) and 1
 
     internal fun onWidgetsDeleted(context: Context, appWidgetIds: IntArray) {
-        appWidgetIds.forEach { stageFlipperSlots.remove(it) }
+        appWidgetIds.forEach { id ->
+            stageFlipperSlots.remove(id)
+            widgetOptionsCache.remove(id)
+            lightweightFallbackWidgetIds.remove(id)
+        }
         BreezeWidgetConfigureActivity.clearConfiguredWidgetIds(context, appWidgetIds)
         invalidateWidgetIdsCache()
     }
@@ -137,6 +184,7 @@ object BreezeWidgetManager {
         if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) {
             stageFlipperSlots.clear()
         }
+        widgetOptionsCache.clear()
         invalidateWidgetIdsCache()
     }
 
@@ -458,17 +506,29 @@ object BreezeWidgetManager {
         }
         if (next == prev) return
 
-        val onlyLyricsChanged = next.title == prev.title &&
-            next.artist == prev.artist &&
-            next.isPlaying == prev.isPlaying &&
-            next.isFavorite == prev.isFavorite &&
-            next.playMode == prev.playMode &&
-            (next.prevLyric != prev.prevLyric || next.currentLyric != prev.currentLyric || next.nextLyric != prev.nextLyric)
+        val playChanged = next.isPlaying != prev.isPlaying
+        val favChanged = next.isFavorite != prev.isFavorite
+        val modeChanged = next.playMode != prev.playMode
+        val textChanged = next.title != prev.title || next.artist != prev.artist
+        val lyricsChanged = next.prevLyric != prev.prevLyric ||
+            next.currentLyric != prev.currentLyric ||
+            next.nextLyric != prev.nextLyric
+        val onlyLyricsChanged = !textChanged && !playChanged && !favChanged && !modeChanged && lyricsChanged
+        val onlyControlsChanged = !textChanged && !lyricsChanged && (playChanged || favChanged || modeChanged)
 
         if (!hasWidgets) return
         if (onlyLyricsChanged) {
             // 句间歌词高频滚动仅更新内存快照并执行轻量局部推送，免除每 2~3 秒全量重写 SharedPreferences XML 的磁盘 IO
             pushPartialLyricTransition(appCtx, next)
+        } else if (onlyControlsChanged) {
+            scope.launch { persistSnapshot(appCtx, next) }
+            pushPartialControlsUpdate(
+                appCtx = appCtx,
+                snap = next,
+                playChanged = playChanged,
+                favChanged = favChanged,
+                modeChanged = modeChanged
+            )
         } else {
             scope.launch { persistSnapshot(appCtx, next) }
             scheduleRefreshAll(appCtx, debounceMs = 60L)
@@ -499,6 +559,67 @@ object BreezeWidgetManager {
         )
     }
 
+    private fun pushPartialControlsUpdate(
+        appCtx: Context,
+        snap: BreezeWidgetPlaybackSnapshot,
+        playChanged: Boolean,
+        favChanged: Boolean,
+        modeChanged: Boolean
+    ) {
+        if (!isScreenInteractive(appCtx)) {
+            pendingRefreshWhileScreenOff = true
+            return
+        }
+        val cachedIds = obtainProviderWidgetIds(appCtx, forceRefresh = false)
+        if (cachedIds.targetsByProvider.isEmpty()) return
+        scope.launch {
+            val allOk = runCatching {
+                BreezeWidgetPrefs.init(appCtx)
+                val config = BreezeWidgetPrefs.config.value
+                val isAppDark = ThemeManager.isDarkTheme(appCtx)
+                val isSystemDark = isSystemNightMode(appCtx)
+                val needStacked = playChanged && config.style == BreezeWidgetStyle.WATERCOLOR_STACK
+                val (cachedArt, fullyReady) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStackedNextCovers = needStacked)
+                if (playChanged && !fullyReady && snap.coverUrl.isNotBlank()) {
+                    // 封面尚未进入内存缓存时回退标准合并刷新，保证舞台封面与微光完整
+                    return@runCatching false
+                }
+                val palette = resolveBreezeWidgetPalette(
+                    config = config,
+                    isAppDark = isAppDark,
+                    coverSeedColor = cachedArt.extractedPalette?.dominantAccent,
+                    coverSecondaryColor = cachedArt.extractedPalette?.secondaryAccent,
+                    coverTertiaryColor = cachedArt.extractedPalette?.tertiaryAccent,
+                    isSystemDark = isSystemDark
+                )
+                val manager = AppWidgetManager.getInstance(appCtx)
+                cachedIds.targetsByProvider.forEach { (sizeClass, _, ids) ->
+                    ids.forEach { id ->
+                        val deltaViews = BreezeWidgetRemoteViewsBuilder.buildPartialControlsUpdate(
+                            context = appCtx,
+                            sizeClass = sizeClass,
+                            config = config,
+                            snapshot = snap,
+                            palette = palette,
+                            artwork = if (playChanged) cachedArt else null,
+                            playChanged = playChanged,
+                            favChanged = favChanged,
+                            modeChanged = modeChanged,
+                            omitBackgroundBitmap = id in lightweightFallbackWidgetIds
+                        )
+                        if (deltaViews != null) {
+                            manager.partiallyUpdateAppWidget(id, deltaViews)
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+            if (!allOk) {
+                scheduleRefreshAll(appCtx, debounceMs = 40L)
+            }
+        }
+    }
+
     private fun pushPartialLyricTransition(
         appCtx: Context,
         snap: BreezeWidgetPlaybackSnapshot
@@ -507,7 +628,13 @@ object BreezeWidgetManager {
             pendingRefreshWhileScreenOff = true
             return
         }
+        if (isAppFullscreenForeground) {
+            pendingLyricRefreshOnBackground = true
+            return
+        }
         if (!hasActiveLyricWidget(appCtx)) return
+        val cachedTargets = obtainProviderWidgetIds(appCtx, forceRefresh = false).targetsByProvider
+        if (cachedTargets.isEmpty()) return
         lyricFlipJob?.cancel()
         lyricFlipJob = scope.launch {
             runCatching {
@@ -526,15 +653,11 @@ object BreezeWidgetManager {
                     isSystemDark = isSystemDark
                 )
                 val manager = AppWidgetManager.getInstance(appCtx)
-                providerSpecs.forEach { (sizeClass, cls) ->
+                cachedTargets.forEach { (sizeClass, _, ids) ->
                     if (sizeClass == BreezeWidgetSizeClass.SQUARE_2X2) return@forEach
-                    val ids = runCatching {
-                        manager.getAppWidgetIds(ComponentName(appCtx, cls))
-                    }.getOrNull() ?: return@forEach
-                    if (ids.isEmpty()) return@forEach
                     ids.forEach { id ->
                         runCatching {
-                            val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+                            val options = obtainWidgetOptions(manager, id)
                             val nextSlot = if (sizeClass == BreezeWidgetSizeClass.STAGE_4X4) {
                                 nextStageFlipperSlot(id)
                             } else {
@@ -561,7 +684,8 @@ object BreezeWidgetManager {
 
     /**
      * 仅同步内存播放位置快照，零定时 IPC 全卡重绘：
-     * 新版桌面小组件全面去除阶梯跳变进度条与外环，彻底避免播放期周期性整卡重刷与耗电。
+     * 新版桌面小组件全面去除阶梯跳变进度条与外环（showProgressBar == false），短路高频 `copy()` 堆分配，
+     * 仅在 `isPlaying` 或有效 `durationMs` 发生真实变更时更新内存快照。
      */
     fun updateProgressThrottled(
         context: Context,
@@ -569,17 +693,25 @@ object BreezeWidgetManager {
         durationMs: Long,
         isPlaying: Boolean
     ) {
+        val cur = cachedSnapshot.get()
+        val clampedDur = durationMs.coerceAtLeast(0L)
+        val durChanged = clampedDur > 0L && clampedDur != cur.durationMs
+        if (cur.isPlaying == isPlaying && !durChanged) return
         val appCtx = context.applicationContext
         if (!hasAnyActiveWidgets(appCtx)) return
         ensureSnapshotLoaded(appCtx)
         val clampedPos = positionMs.coerceAtLeast(0L)
-        val clampedDur = durationMs.coerceAtLeast(0L)
         cachedSnapshot.updateAndGet { prev ->
-            prev.copy(
-                positionMs = clampedPos,
-                durationMs = if (clampedDur > 0L) clampedDur else prev.durationMs,
-                isPlaying = isPlaying
-            )
+            val nextDur = if (clampedDur > 0L) clampedDur else prev.durationMs
+            if (prev.isPlaying == isPlaying && prev.durationMs == nextDur) {
+                prev
+            } else {
+                prev.copy(
+                    positionMs = clampedPos,
+                    durationMs = nextDur,
+                    isPlaying = isPlaying
+                )
+            }
         }
     }
 
@@ -651,6 +783,15 @@ object BreezeWidgetManager {
         scheduleRefreshAll(appCtx, debounceMs = 20L, bypassScreenCheck = true)
     }
 
+    /**
+     * 尊重熄屏挂起机制的后台刷新入口（熄屏时仅置位 `pendingRefreshWhileScreenOff`，待亮屏合并补刷）。
+     */
+    fun requestRefreshRespectingScreen(context: Context) {
+        val appCtx = context.applicationContext
+        if (!hasAnyActiveWidgets(appCtx)) return
+        scheduleRefreshAll(appCtx, debounceMs = 120L, bypassScreenCheck = false)
+    }
+
     fun requestUpdateProvider(
         context: Context,
         sizeClass: BreezeWidgetSizeClass,
@@ -672,7 +813,7 @@ object BreezeWidgetManager {
     ) {
         if (appWidgetIds.isEmpty()) return
         val appCtx = context.applicationContext
-        renderAndPushWidgets(appCtx, listOf(Triple(sizeClass, providerClass, appWidgetIds)))
+        renderAndPushWidgets(appCtx, listOf(Triple(sizeClass, providerClass, appWidgetIds)), coalesceArtworkMs = 0L)
         PlaybackService.refreshWidgetLyricTickerIfActive()
     }
 
@@ -696,6 +837,9 @@ object BreezeWidgetManager {
         appWidgetId: Int,
         options: Bundle? = null
     ) {
+        if (options != null) {
+            widgetOptionsCache[appWidgetId] = Bundle(options)
+        }
         renderAndPushSingleWidget(context.applicationContext, sizeClass, providerClass, appWidgetId, options)
     }
 
@@ -819,26 +963,22 @@ object BreezeWidgetManager {
         scheduledRefreshJob?.cancel()
         scheduledRefreshJob = scope.launch {
             if (debounceMs > 0L) delay(debounceMs)
-            val manager = AppWidgetManager.getInstance(appCtx)
-            val targets = providerSpecs.mapNotNull { (sizeClass, cls) ->
-                val ids = runCatching {
-                    manager.getAppWidgetIds(ComponentName(appCtx, cls))
-                }.getOrNull()
-                if (ids != null && ids.isNotEmpty()) Triple(sizeClass, cls, ids) else null
-            }
+            val targets = obtainProviderWidgetIds(appCtx, forceRefresh = false).targetsByProvider
             if (targets.isEmpty()) return@launch
-            renderAndPushWidgets(appCtx, targets)
+            renderAndPushWidgets(appCtx, targets, coalesceArtworkMs = 120L)
         }
     }
 
     /**
-     * 两阶段秒绘推送：
-     * - 阶段一（< 12ms，零网络等待）：若内存无封面缓存，先用缓存/占位瞬间推给桌面，彻底消除 ColorOS 添加卡顿；
-     * - 阶段二（异步 IO）：拉取真实专辑封面并提取 24-bin 配色后静默刷新为完整形态。
+     * 两阶段秒绘推送（带 120ms 切歌封面短合并窗口）：
+     * - 首次添加/系统 onUpdate（`coalesceArtworkMs = 0L`）：保持 0ms 瞬推占位 + 异步补图，杜绝 ColorOS 添加卡顿；
+     * - 常规切歌刷新（`coalesceArtworkMs = 120L`）：先给 120ms 短窗口等待磁盘/Coil 缓存命中，命中时合并为**单次**全量 IPC 推送；
+     *   超时未命中再立即推占位图并等待真实封面异步补齐。
      */
     private suspend fun renderAndPushWidgets(
         appCtx: Context,
-        targets: List<Triple<BreezeWidgetSizeClass, Class<*>, IntArray>>
+        targets: List<Triple<BreezeWidgetSizeClass, Class<*>, IntArray>>,
+        coalesceArtworkMs: Long = 120L
     ) {
         runCatching {
             ensureSnapshotLoaded(appCtx)
@@ -850,21 +990,57 @@ object BreezeWidgetManager {
             val manager = AppWidgetManager.getInstance(appCtx)
 
             val (cachedArt, fullyReady) = BreezeWidgetArtPipeline.peekCachedArtwork(snap, needStacked)
-            pushTargetsWithArtwork(appCtx, manager, targets, config, snap, isAppDark, cachedArt)
+            if (fullyReady) {
+                pushTargetsWithArtwork(appCtx, manager, targets, config, snap, isAppDark, cachedArt)
+                return@runCatching
+            }
 
-            if (!fullyReady) {
-                val loadedArtwork = BreezeWidgetArtPipeline.loadArtwork(
-                    context = appCtx,
-                    snapshot = snap,
-                    needStackedNextCovers = needStacked
-                )
-                if (loadedArtwork.primaryCover != null || loadedArtwork.nextCover1 != null || loadedArtwork.nextCover2 != null) {
-                    val latestSnap = cachedSnapshot.get()
-                    if (latestSnap.songId == snap.songId && latestSnap.coverUrl == snap.coverUrl) {
-                        pushTargetsWithArtwork(
-                            appCtx, manager, targets, config, latestSnap, isAppDark, loadedArtwork
+            if (coalesceArtworkMs > 0L) {
+                coroutineScope {
+                    val artDeferred = async {
+                        BreezeWidgetArtPipeline.loadArtwork(
+                            context = appCtx,
+                            snapshot = snap,
+                            needStackedNextCovers = needStacked
                         )
                     }
+                    val quickArt = kotlinx.coroutines.withTimeoutOrNull(coalesceArtworkMs) {
+                        artDeferred.await()
+                    }
+                    if (quickArt != null) {
+                        val latestSnap = cachedSnapshot.get()
+                        if (latestSnap.songId == snap.songId && latestSnap.coverUrl == snap.coverUrl) {
+                            pushTargetsWithArtwork(appCtx, manager, targets, config, latestSnap, isAppDark, quickArt)
+                        }
+                        return@coroutineScope
+                    }
+                    pushTargetsWithArtwork(appCtx, manager, targets, config, snap, isAppDark, cachedArt)
+                    val loadedArtwork = artDeferred.await()
+                    if (loadedArtwork.primaryCover != null || loadedArtwork.nextCover1 != null || loadedArtwork.nextCover2 != null) {
+                        val latestSnap = cachedSnapshot.get()
+                        if (latestSnap.songId == snap.songId && latestSnap.coverUrl == snap.coverUrl) {
+                            pushTargetsWithArtwork(
+                                appCtx, manager, targets, config, latestSnap, isAppDark, loadedArtwork
+                            )
+                        }
+                    }
+                }
+                return@runCatching
+            }
+
+            pushTargetsWithArtwork(appCtx, manager, targets, config, snap, isAppDark, cachedArt)
+
+            val loadedArtwork = BreezeWidgetArtPipeline.loadArtwork(
+                context = appCtx,
+                snapshot = snap,
+                needStackedNextCovers = needStacked
+            )
+            if (loadedArtwork.primaryCover != null || loadedArtwork.nextCover1 != null || loadedArtwork.nextCover2 != null) {
+                val latestSnap = cachedSnapshot.get()
+                if (latestSnap.songId == snap.songId && latestSnap.coverUrl == snap.coverUrl) {
+                    pushTargetsWithArtwork(
+                        appCtx, manager, targets, config, latestSnap, isAppDark, loadedArtwork
+                    )
                 }
             }
         }
@@ -890,7 +1066,7 @@ object BreezeWidgetManager {
         )
         targets.forEach { (sizeClass, cls, ids) ->
             ids.forEach { id ->
-                val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+                val options = obtainWidgetOptions(manager, id)
                 pushSingleWidgetWithFallback(
                     appCtx = appCtx,
                     manager = manager,
@@ -938,8 +1114,10 @@ object BreezeWidgetManager {
                 stageLyricSlotIndex = stageSlot
             )
             manager.updateAppWidget(appWidgetId, remoteViews)
+            lightweightFallbackWidgetIds.remove(appWidgetId)
         }
         if (primaryPush.isFailure) {
+            lightweightFallbackWidgetIds.add(appWidgetId)
             // 捕获 TransactionTooLargeException 或 OEM Binder 内存限制，自动降级为无背景大图轻量版本，绝不中断其余小组件刷新
             runCatching {
                 val fallbackViews = BreezeWidgetRemoteViewsBuilder.buildLightweightFallback(

@@ -64,6 +64,7 @@ import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -82,8 +83,15 @@ fun Modifier.conceptSoftPopupShadow(
     progressProvider: () -> Float = { 1f }
 ): Modifier = this.drawWithCache {
     val radiusPx = cornerRadius.toPx()
-    // Android 12+ (API 31+) 使用 BlurMaskFilter；API <= 30 老设备跳过 CPU BlurMaskFilter + ClipOp.Difference 软光栅，
-    // 直接在卡片底层绘制零开销多层同心圆角柔影（卡片本身不透明，无需 ClipOp.Difference 挖空）
+    val minDim = minOf(size.width, size.height)
+    val isCircle = minDim > 0f &&
+        abs(size.width - size.height) <= 1f &&
+        radiusPx >= minDim * 0.49f
+    val isCompactCircle = isCircle && minDim <= 56.dp.toPx()
+
+    // Android 12+ (API 31+) 使用 BlurMaskFilter；API <= 30 老设备跳过 CPU BlurMaskFilter + ClipOp.Difference 软光栅：
+    // - 圆形元素改用单次缓存 GPU Brush.radialGradient，彻底消除三层硬边阶梯环与纵向重心下偏；
+    // - 圆角矩形元素改用对称四层圆角扩散柔影（外扩半径与 cornerRadius 同步增量，卡片本身不透明无需挖空）。
     val useHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val cardPath = if (useHardwareBlur) {
         Path().apply {
@@ -95,20 +103,99 @@ fun Modifier.conceptSoftPopupShadow(
             )
         }
     } else null
-    val fallbackStep1Px = 11.dp.toPx()
-    val fallbackStep2Px = 6.dp.toPx()
-    val fallbackStep3Px = 2.5.dp.toPx()
 
-    val contactBlurPx = (if (isDark) 5.dp else 4.dp).toPx().coerceAtLeast(1f)
-    val contactOffsetY = (if (isDark) 2.dp else 1.dp).toPx()
+    val contactBlurPx = (
+        when {
+            isCompactCircle -> if (isDark) 4.dp else 3.dp
+            isDark -> 5.dp
+            else -> 4.dp
+        }
+    ).toPx().coerceAtLeast(1f)
+    val contactOffsetY = (
+        when {
+            isCompactCircle -> if (isDark) 1.5.dp else 1.dp
+            isDark -> 2.dp
+            else -> 1.dp
+        }
+    ).toPx()
     val contactBaseColor = if (isDark) Color.Black else Color(0xFF0F172A)
     val contactBaseAlpha = (if (isDark) 0.28f else 0.06f) * ambientAlphaMultiplier
 
-    val ambientBlurPx = (if (isDark) 20.dp else 18.dp).toPx().coerceAtLeast(1f)
-    val ambientOffsetY = (if (isDark) 8.dp else 7.dp).toPx()
-    val ambientSpreadPx = (if (isDark) -1.dp else -2.dp).toPx()
+    val ambientBlurPx = (
+        when {
+            isCompactCircle -> if (isDark) 13.dp else 11.dp
+            isDark -> 20.dp
+            else -> 18.dp
+        }
+    ).toPx().coerceAtLeast(1f)
+    val ambientOffsetY = (
+        when {
+            isCompactCircle -> if (isDark) 2.5.dp else 2.dp
+            isDark -> 8.dp
+            else -> 7.dp
+        }
+    ).toPx()
+    val ambientSpreadPx = if (isCompactCircle) {
+        0f
+    } else {
+        (if (isDark) -1.dp else -2.dp).toPx()
+    }
     val ambientBaseColor = if (isDark) Color.Black else Color(0xFF0F172A)
     val ambientBaseAlpha = (if (isDark) 0.36f else 0.11f) * ambientAlphaMultiplier
+
+    val fallbackPad1Px = 8.dp.toPx()
+    val fallbackPad2Px = 5.dp.toPx()
+    val fallbackPad3Px = 2.5.dp.toPx()
+    val fallbackPad4Px = 1.dp.toPx()
+    val fallbackOffsetY1 = (if (isDark) 3.5.dp else 3.dp).toPx()
+    val fallbackOffsetY2 = (if (isDark) 2.5.dp else 2.dp).toPx()
+    val fallbackOffsetY3 = 1.5.dp.toPx()
+
+    val circleShadowCenter = if (!useHardwareBlur && isCircle) {
+        val circleOffsetY = (
+            if (isCompactCircle) {
+                if (isDark) 1.5.dp else 1.dp
+            } else {
+                if (isDark) 2.5.dp else 2.dp
+            }
+        ).toPx()
+        Offset(size.width * 0.5f, size.height * 0.5f + circleOffsetY)
+    } else {
+        Offset.Zero
+    }
+    val circleShadowOuterRadius = if (!useHardwareBlur && isCircle) {
+        val baseRadius = minDim * 0.5f
+        val expandPx = (
+            if (isCompactCircle) {
+                if (isDark) 11.dp else 9.dp
+            } else {
+                if (isDark) 14.dp else 11.dp
+            }
+        ).toPx()
+        baseRadius + expandPx
+    } else {
+        0f
+    }
+    val circleShadowBrush = if (!useHardwareBlur && isCircle && circleShadowOuterRadius > 0f) {
+        val baseRadius = minDim * 0.5f
+        val edgeStop = (baseRadius / circleShadowOuterRadius).coerceIn(0.1f, 0.9f)
+        val tail = 1f - edgeStop
+        val peakAlpha = ((if (isDark) 0.44f else 0.15f) * ambientAlphaMultiplier).coerceIn(0f, 1f)
+        Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to ambientBaseColor.copy(alpha = peakAlpha),
+                edgeStop to ambientBaseColor.copy(alpha = peakAlpha),
+                (edgeStop + tail * 0.24f) to ambientBaseColor.copy(alpha = peakAlpha * 0.56f),
+                (edgeStop + tail * 0.50f) to ambientBaseColor.copy(alpha = peakAlpha * 0.22f),
+                (edgeStop + tail * 0.76f) to ambientBaseColor.copy(alpha = peakAlpha * 0.06f),
+                1f to Color.Transparent
+            ),
+            center = circleShadowCenter,
+            radius = circleShadowOuterRadius
+        )
+    } else {
+        null
+    }
 
     val contactPaint = if (useHardwareBlur) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -174,25 +261,39 @@ fun Modifier.conceptSoftPopupShadow(
                 }
                 canvas.restore()
             }
+        } else if (circleShadowBrush != null) {
+            // API <= 30 圆形元素：单次 GPU 径向渐变柔影（零 BlurMaskFilter、零硬环、几何严格居中）
+            drawCircle(
+                brush = circleShadowBrush,
+                radius = circleShadowOuterRadius,
+                center = circleShadowCenter,
+                alpha = shadowFactor
+            )
         } else {
-            // API <= 30 零 SW Path Mask 硬件圆角扩散柔影（无 ClipOp.Difference / 无 BlurMaskFilter）
+            // API <= 30 圆角矩形元素：对称四层硬件圆角扩散柔影（无 ClipOp.Difference / 无 BlurMaskFilter）
             drawRoundRect(
-                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.24f * shadowFactor).coerceIn(0f, 1f)),
-                topLeft = Offset(-fallbackStep1Px * 0.55f, ambientOffsetY * 0.50f - fallbackStep1Px * 0.25f),
-                size = Size(size.width + fallbackStep1Px * 1.1f, size.height + fallbackStep1Px * 1.0f),
-                cornerRadius = CornerRadius(radiusPx + fallbackStep1Px * 0.35f, radiusPx + fallbackStep1Px * 0.35f)
+                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.16f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackPad1Px, fallbackOffsetY1 - fallbackPad1Px),
+                size = Size(size.width + fallbackPad1Px * 2f, size.height + fallbackPad1Px * 2f),
+                cornerRadius = CornerRadius(radiusPx + fallbackPad1Px, radiusPx + fallbackPad1Px)
             )
             drawRoundRect(
-                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.44f * shadowFactor).coerceIn(0f, 1f)),
-                topLeft = Offset(-fallbackStep2Px * 0.55f, ambientOffsetY * 0.45f - fallbackStep2Px * 0.25f),
-                size = Size(size.width + fallbackStep2Px * 1.1f, size.height + fallbackStep2Px * 1.0f),
-                cornerRadius = CornerRadius(radiusPx + fallbackStep2Px * 0.35f, radiusPx + fallbackStep2Px * 0.35f)
+                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.26f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackPad2Px, fallbackOffsetY2 - fallbackPad2Px),
+                size = Size(size.width + fallbackPad2Px * 2f, size.height + fallbackPad2Px * 2f),
+                cornerRadius = CornerRadius(radiusPx + fallbackPad2Px, radiusPx + fallbackPad2Px)
             )
             drawRoundRect(
-                color = contactBaseColor.copy(alpha = (contactBaseAlpha * 0.65f * shadowFactor).coerceIn(0f, 1f)),
-                topLeft = Offset(-fallbackStep3Px * 0.4f, contactOffsetY),
-                size = Size(size.width + fallbackStep3Px * 0.8f, size.height + fallbackStep3Px * 0.6f),
-                cornerRadius = CornerRadius(radiusPx + fallbackStep3Px * 0.3f, radiusPx + fallbackStep3Px * 0.3f)
+                color = ambientBaseColor.copy(alpha = (ambientBaseAlpha * 0.36f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackPad3Px, fallbackOffsetY3 - fallbackPad3Px),
+                size = Size(size.width + fallbackPad3Px * 2f, size.height + fallbackPad3Px * 2f),
+                cornerRadius = CornerRadius(radiusPx + fallbackPad3Px, radiusPx + fallbackPad3Px)
+            )
+            drawRoundRect(
+                color = contactBaseColor.copy(alpha = (contactBaseAlpha * 0.55f * shadowFactor).coerceIn(0f, 1f)),
+                topLeft = Offset(-fallbackPad4Px, contactOffsetY - fallbackPad4Px),
+                size = Size(size.width + fallbackPad4Px * 2f, size.height + fallbackPad4Px * 2f),
+                cornerRadius = CornerRadius(radiusPx + fallbackPad4Px, radiusPx + fallbackPad4Px)
             )
         }
 

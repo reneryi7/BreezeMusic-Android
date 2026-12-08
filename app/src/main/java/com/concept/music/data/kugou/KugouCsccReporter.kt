@@ -45,12 +45,18 @@ object KugouCsccReporter {
     // Lite 客户端公钥
     private const val PUBLIC_KEY_LITE = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB"
 
-    private val client = NetworkClientProvider.baseClient.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        NetworkClientProvider.backgroundClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private const val MIX_ID_NEGATIVE_CACHE_TTL_MS = 10L * 60_000L
+    private data class CachedMixSongId(val id: Long, val cachedAtMs: Long)
+    private val mixSongIdCache = com.concept.music.util.BoundedLruCache<String, CachedMixSongId>(256)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val serialDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -181,13 +187,21 @@ object KugouCsccReporter {
         val parsedId = song.id.toLongOrNull()
         if (parsedId != null && parsedId > 0L) return@withContext parsedId
 
-        // 若为 Hash，向酷狗快速反查真实 audio_id（遵循离线网络隔离与参数化查询校验）
+        // 若为 Hash，先查有界内存缓存（含短期负缓存）再向酷狗反查真实 audio_id，避免重复射频唤醒
         val cleanHash = song.hash.trim()
         if (cleanHash.isNotEmpty() &&
             HEX_HASH_REGEX.matches(cleanHash) &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)
         ) {
-            return@withContext suspendRunCatching {
+            val cacheKey = cleanHash.uppercase(java.util.Locale.ROOT)
+            val nowMs = System.currentTimeMillis()
+            mixSongIdCache[cacheKey]?.let { entry ->
+                if (entry.id > 0L || (nowMs - entry.cachedAtMs) in 0L..MIX_ID_NEGATIVE_CACHE_TTL_MS) {
+                    return@withContext entry.id
+                }
+                mixSongIdCache.remove(cacheKey)
+            }
+            val resolved = suspendRunCatching {
                 val url = "https://m.kugou.com/app/i/getSongInfo.php".toHttpUrl().newBuilder()
                     .addQueryParameter("cmd", "playInfo")
                     .addQueryParameter("hash", cleanHash)
@@ -202,7 +216,12 @@ object KugouCsccReporter {
                         ?: json?.longVal("songid")
                         ?: 0L
                 }
-            }.getOrDefault(0L)
+            }.getOrNull()
+            if (resolved != null) {
+                mixSongIdCache[cacheKey] = CachedMixSongId(resolved.coerceAtLeast(0L), System.currentTimeMillis())
+                return@withContext resolved.coerceAtLeast(0L)
+            }
+            return@withContext 0L
         }
         0L
     }
@@ -373,20 +392,24 @@ object KugouCsccReporter {
             val settled10048 = postPacketWithRetry(accountContext, device, userId, 10048) { nowMs, _ ->
                 "type_id=4&action=play&fo3=3878,4320,4326,5747,5749,7229,7289,7863&duration=$durationMs&svar3=0&svar2=0&fo=我的音乐/主态/自建歌单/RU&sty=手动&state=完整播放&mixsongid=$mixSongId&source=46&ivar3=0&type=1&fs=1.0&ivar1=1&mid=${device.mid}&uuid=${device.guid}&ss1=1&ss2=1&sys=14&mod=${device.dev}&channelid=18&ip=0.0.0.0&net=1&ver=$CSCC_VERSION&gitversion=7aa8a76&time=$nowMs&userid=$userId&ss3=${md5(UUID.randomUUID().toString())}"
             }
+            // 核心 10048 重试后仍失败（弱网/断网/会话拒绝）时立即短路，避免继续串行发送 30025/12904 引发最坏 18 次 HTTP 请求风暴
+            if (!settled10048) {
+                return@withContext false
+            }
 
             // 2. 对齐 KuGouMusicApi (user_listen_report.js)：上报 30025 单曲听歌明细与 12904 听歌时长心跳
             val detailState = if (state == "完整播放") "播放完成" else "切换歌曲"
             suspendRunCatching {
                 if (!VipManager.accounts.isCurrent(accountContext)) return@suspendRunCatching
-                postPacketWithRetry(accountContext, device, userId, 30025) { nowMs, _ ->
+                val ok30025 = postPacketWithRetry(accountContext, device, userId, 30025) { nowMs, _ ->
                     "type_id=30025&time=$nowMs&mid=${device.mid}&uuid=${device.guid}&Check=0&net=1&ver=$CSCC_VERSION&channelid=18&mod=${device.dev}&sys=14&userid=$userId&gitversion=8767fd9&ip=0.0.0.0&action=play&ivar1=1&ivar3=0&svar1=音频&svar2=0&svar3=0&svar6=正式播放&svar8=-1&svar9=否&svar10=未知&svar12=否&svar16=默认音质&svar20=音乐&svar21=否&svar22=无&svar24=2&svar28=-999&svar34=手动切歌&svar38=原始&svar39=关&svar40=0&svar41=主包&svar42=1&svar43=0&svar44=1&svar47=无效果&svar60=普通歌曲&svar61=关闭&svar66=0&svar81=否&svar86=0&svar93=0&svar102=${nowMs - durationMs}&svar103=$nowMs&svar106=1&svar128=否&svar133=已登录&svar138=长按&bvar1=$durationSec&bvar2=1&bvar5=$durationSec&bvar9=$durationSec&duration=$durationMs&mxid=$mixSongId&source=2&sty=手动&state=$detailState&play_Check=1&fo=搜索/搜索结果页&fo3=3149,3366,4455,6377&fs=1.0&ss1=1&ss2=1&ss3=${md5(UUID.randomUUID().toString())}"
                 }
-                if (!VipManager.accounts.isCurrent(accountContext)) return@suspendRunCatching
+                if (!ok30025 || !VipManager.accounts.isCurrent(accountContext)) return@suspendRunCatching
                 postPacketWithRetry(accountContext, device, userId, 12904) { nowMs, nowSec ->
                     "type_id=12904&time=$nowMs&mid=${device.mid}&uuid=${device.guid}&Check=0&net=1&ver=$CSCC_VERSION&channelid=18&mod=${device.dev}&sys=14&userid=$userId&gitversion=8767fd9&ip=0.0.0.0&ivar1=$durationSec&ivar2=1&ivar4=0&ivar5=${nowSec - durationSec}&ivar6=$nowSec&ivar7=$durationSec&ivar9=1&svar1=音频&svar3=音乐&svar4=概念版&svar5=手动播放&svar7=否&svar8=前台&svar9=主应用&svar10=扬声器&svar14=否&svar19=未知&mxid=$mixSongId&source=2&fo=搜索/搜索结果页&fo3=3149,3366,4455,6377&ss1=1&ss2=1&ss3=${md5(UUID.randomUUID().toString())}"
                 }
             }
-            settled10048
+            true
         }
     }
 

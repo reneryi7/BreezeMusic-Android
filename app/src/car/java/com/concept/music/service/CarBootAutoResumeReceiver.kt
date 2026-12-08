@@ -1,9 +1,11 @@
 package com.concept.music.service
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -123,7 +125,20 @@ class CarBootAutoResumeReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean("auto_play_on_startup", true)
-        if (!enabled) return
+        if (!enabled) {
+            runCatching {
+                val pm = appCtx.packageManager
+                val cn = ComponentName(appCtx, CarBootAutoResumeReceiver::class.java)
+                if (pm.getComponentEnabledSetting(cn) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setComponentEnabledSetting(
+                        cn,
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
+                }
+            }
+            return
+        }
         runCatching { AppPermissionManager.init(appCtx) }
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) return
 

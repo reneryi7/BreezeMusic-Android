@@ -1,15 +1,12 @@
 package com.concept.music.ui.home
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -31,7 +28,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
@@ -48,6 +44,7 @@ import com.concept.music.data.kugou.formatChineseHistoryDisplayTitle
 import com.concept.music.data.model.DailyHistoryEntry
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.ConceptAnchoredPopup
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.smoothFastScrollToItem
@@ -500,44 +497,25 @@ fun DailyRecommendScreen(
                     }
                 )
 
-                AnimatedVisibility(
+                FloatingLocateCurrentSongButton(
                     visible = playingDailySongIndex >= 0,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f)
-                ) {
-                    FilledIconButton(
-                        onClick = {
-                            if (playingDailySongIndex >= 0) {
-                                dailyScope.launch {
-                                    val targetLazyIndex = when {
-                                        dailyAdaptive.useTwoPaneDetailLayout ->
-                                            (1 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
-                                        dailyAdaptive.useTwoColumnSongOrCardGrid ->
-                                            (2 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
-                                        else ->
-                                            (2 + playingDailySongIndex - 2).coerceAtLeast(0)
-                                    }
-                                    dailyListState.smoothFastScrollToItem(targetLazyIndex)
+                    accentColor = ConceptCoralAccent,
+                    onClick = {
+                        if (playingDailySongIndex >= 0) {
+                            dailyScope.launch {
+                                val targetLazyIndex = when {
+                                    dailyAdaptive.useTwoPaneDetailLayout ->
+                                        (1 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
+                                    dailyAdaptive.useTwoColumnSongOrCardGrid ->
+                                        (2 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
+                                    else ->
+                                        (2 + playingDailySongIndex - 2).coerceAtLeast(0)
                                 }
+                                dailyListState.smoothFastScrollToItem(targetLazyIndex)
                             }
-                        },
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = ConceptCoralAccent,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(42.dp)
-                            .shadow(8.dp, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MyLocation,
-                            contentDescription = "定位当前播放歌曲",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        }
                     }
-                }
+                )
             }
             }
         }

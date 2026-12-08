@@ -345,6 +345,22 @@ open class PersonalTasteProfileRepository(
     private fun userKey(userId: String?): String =
         "taste_${userId?.trim()?.takeIf { it.isNotBlank() } ?: "guest"}"
 
+    /**
+     * 仅释放非当前活跃且无待落盘脏数据的账号画像内存副本（绝不删除磁盘文件）。
+     */
+    fun trimMemoryCaches(activeUserId: String?) {
+        val activeKey = userKey(activeUserId)
+        synchronized(persistLock) {
+            val iter = memoryProfiles.keys.iterator()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                if (k != activeKey && k !in dirtyKeys && pendingPersistJobs[k]?.isActive != true) {
+                    iter.remove()
+                }
+            }
+        }
+    }
+
     private fun fileFor(key: String): File? {
         val dir = storeDir ?: return null
         if (!dir.exists()) runCatching { dir.mkdirs() }

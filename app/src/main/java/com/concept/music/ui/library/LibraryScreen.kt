@@ -1,5 +1,7 @@
 package com.concept.music.ui.library
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -452,7 +454,7 @@ fun LibraryScreen(
 
             // 4. 概念胶囊工作台 · Focus Pod（独立订阅 FocusPodManager.state，避免 1Hz 专注倒计时重组整个我的页）
             item(key = "lib_focus_pod", contentType = "lib_focus_pod") {
-                val focusPodState by FocusPodManager.state.collectAsState()
+                val focusPodState by FocusPodManager.state.collectAsStateWithLifecycle()
                 val podActive = focusPodState.isRunning || focusPodState.activeTracks.isNotEmpty()
                 val podAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
                 val podBrush = if (isDark) {

@@ -2,6 +2,7 @@ package com.concept.music.ui.car
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -39,9 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
+import com.concept.music.ui.components.normalizeKugouThumbUrl
 import com.concept.music.ui.theme.*
 import com.concept.music.ui.viewmodel.HomeViewModel
 import com.concept.music.ui.viewmodel.PlayMode
@@ -657,11 +660,18 @@ internal fun CarDownsampledCoverThumb(
         contentAlignment = Alignment.Center
     ) {
         if (url.isNotBlank()) {
-            val req = remember(url, sizePx) {
+            val normalizedUrl = remember(url, sizePx) {
+                normalizeKugouThumbUrl(url, if (sizePx <= 180) "150" else "240")
+            }
+            val req = remember(normalizedUrl, sizePx) {
+                val cacheKey = "${normalizedUrl}#sq_${sizePx}"
                 ImageRequest.Builder(context)
-                    .data(url)
+                    .data(normalizedUrl)
                     .size(sizePx, sizePx)
-                    .allowHardware(false)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey(cacheKey)
+                    .diskCacheKey(normalizedUrl)
+                    .allowHardware(Build.VERSION.SDK_INT < 34)
                     .build()
             }
             AsyncImage(

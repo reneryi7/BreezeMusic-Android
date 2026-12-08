@@ -1,12 +1,7 @@
 package com.concept.music.ui.home
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.smoothFastScrollToItem
@@ -783,47 +779,28 @@ fun RankDetailScreen(
                     }
                 )
 
-                AnimatedVisibility(
+                val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
+                val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
+                FloatingLocateCurrentSongButton(
                     visible = playingRankSongIndex >= 0,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f)
-                ) {
-                    val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
-                    val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
-                    FilledIconButton(
-                        onClick = {
-                            if (playingRankSongIndex >= 0) {
-                                coroutineScope.launch {
-                                    val targetRowIndex = if (isTwoColumnGrid) {
-                                        playingRankSongIndex / 2
-                                    } else {
-                                        playingRankSongIndex
-                                    }
-                                    val maxLazyIndex = (rankListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    val targetLazyIndex = (headerCount + targetRowIndex - 1)
-                                        .coerceAtLeast(0)
-                                        .let { idx -> if (maxLazyIndex > 0) idx.coerceAtMost(maxLazyIndex) else idx }
-                                    rankListState.smoothFastScrollToItem(targetLazyIndex)
+                    accentColor = accentColor,
+                    onClick = {
+                        if (playingRankSongIndex >= 0) {
+                            coroutineScope.launch {
+                                val targetRowIndex = if (isTwoColumnGrid) {
+                                    playingRankSongIndex / 2
+                                } else {
+                                    playingRankSongIndex
                                 }
+                                val maxLazyIndex = (rankListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                val targetLazyIndex = (headerCount + targetRowIndex - 1)
+                                    .coerceAtLeast(0)
+                                    .let { idx -> if (maxLazyIndex > 0) idx.coerceAtMost(maxLazyIndex) else idx }
+                                rankListState.smoothFastScrollToItem(targetLazyIndex)
                             }
-                        },
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = accentColor,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(42.dp)
-                            .shadow(8.dp, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MyLocation,
-                            contentDescription = "定位当前播放歌曲",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        }
                     }
-                }
+                )
             }
             }
         }

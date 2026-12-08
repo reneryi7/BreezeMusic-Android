@@ -55,20 +55,63 @@ object SystemLyricBridge {
     @Volatile
     private var screenStateReceiver: android.content.BroadcastReceiver? = null
     @Volatile
+    private var externalScreenMonitorActive: Boolean = false
+    @Volatile
     internal var isScreenInteractiveCached: Boolean = true
         private set
 
+    internal fun setExternalScreenMonitorActive(context: Context?, active: Boolean) {
+        synchronized(this) {
+            externalScreenMonitorActive = active
+            if (active && screenStateReceiverRegistered && screenStateReceiver != null) {
+                val ctx = context?.applicationContext ?: appContext
+                if (ctx != null) {
+                    runCatching { ctx.unregisterReceiver(screenStateReceiver) }
+                }
+                screenStateReceiver = null
+                screenStateReceiverRegistered = false
+            }
+        }
+    }
+
+    @Volatile
+    internal var onScreenInteractiveChangedCallback: ((Boolean) -> Unit)? = null
+
+    private inline fun runOnMainDirectOrPost(crossinline action: () -> Unit) {
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper != null && Looper.myLooper() == mainLooper) {
+            action()
+        } else {
+            mainHandler.post { action() }
+        }
+    }
+
     internal fun onScreenInteractiveStateChanged(interactive: Boolean) {
+        val prev = isScreenInteractiveCached
         isScreenInteractiveCached = interactive
-        if (interactive && _state.value.floatingCapsuleEnabled && overlayView == null && currentSongSnapshot != null) {
-            syncSystemOverlayWindow()
+        if (interactive) {
+            val st = _state.value
+            if (st.floatingCapsuleEnabled) {
+                if (overlayView == null && currentSongSnapshot != null) {
+                    syncSystemOverlayWindow()
+                }
+                refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
+            }
+        } else {
+            val v = overlayView
+            if (v != null) {
+                runOnMainDirectOrPost { v.cancelScheduledFrameTick() }
+            }
+        }
+        if (prev != interactive) {
+            onScreenInteractiveChangedCallback?.invoke(interactive)
         }
     }
 
     private fun ensureScreenStateMonitorRegistered(context: Context) {
-        if (screenStateReceiverRegistered || screenStateReceiver != null) return
+        if (externalScreenMonitorActive || screenStateReceiverRegistered || screenStateReceiver != null) return
         synchronized(this) {
-            if (screenStateReceiverRegistered || screenStateReceiver != null) return
+            if (externalScreenMonitorActive || screenStateReceiverRegistered || screenStateReceiver != null) return
             val ctx = context.applicationContext ?: context
             isScreenInteractiveCached = runCatching {
                 val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -129,10 +172,17 @@ object SystemLyricBridge {
     private var overlayView: NativeDesktopLyricView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
+    private const val COVER_EXTRACT_FAIL_COOLDOWN_MS = 60_000L
     private val coverExtractScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var coverExtractJob: Job? = null
     @Volatile
     private var lastExtractedCoverUrl: String = ""
+    @Volatile
+    private var inFlightCoverUrl: String = ""
+    @Volatile
+    private var failedCoverUrl: String = ""
+    @Volatile
+    private var failedCoverAtMs: Long = 0L
 
     private val _state = MutableStateFlow(SystemLyricState())
     val state = _state.asStateFlow()
@@ -358,7 +408,7 @@ object SystemLyricBridge {
      */
     internal fun isScreenInteractive(context: Context? = appContext): Boolean {
         val ctx = context ?: return isScreenInteractiveCached
-        if (!screenStateReceiverRegistered) {
+        if (!externalScreenMonitorActive && !screenStateReceiverRegistered) {
             ensureScreenStateMonitorRegistered(ctx)
         }
         return isScreenInteractiveCached
@@ -434,7 +484,7 @@ object SystemLyricBridge {
         // 仅在悬浮窗已挂载或关键播放态切换时刷新，彻底消除无权限时每 160ms 高频跨进程 canDrawOverlays() Binder IPC
         val mountedView = overlayView
         if (mountedView != null) {
-            mainHandler.post {
+            runOnMainDirectOrPost {
                 if (currentSongSnapshot == null) {
                     syncSystemOverlayWindow()
                 } else {
@@ -442,7 +492,7 @@ object SystemLyricBridge {
                 }
             }
         } else if (playStateChanged && isPlaying && currentSongSnapshot != null) {
-            mainHandler.post {
+            runOnMainDirectOrPost {
                 syncSystemOverlayWindow()
             }
         }
@@ -480,16 +530,17 @@ object SystemLyricBridge {
         if (onNext != null) onNextCallback = onNext
         if (onCyclePlayMode != null) onCyclePlayModeCallback = onCyclePlayMode
 
-        if (songChanged || lastExtractedCoverUrl != song?.coverUrl?.trim().orEmpty()) {
-            refreshDynamicCoverColorsIfNeeded(song)
-        }
-
         val st = _state.value
         if (st.floatingCapsuleEnabled) {
             if (isScreenInteractive()) {
+                if (st.desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER &&
+                    (songChanged || lastExtractedCoverUrl != song?.coverUrl?.trim().orEmpty())
+                ) {
+                    refreshDynamicCoverColorsIfNeeded(song)
+                }
                 val mounted = overlayView != null
                 if (mounted || songChanged || song == null) {
-                    mainHandler.post {
+                    runOnMainDirectOrPost {
                         if (song == null || (songChanged && overlayView == null)) {
                             syncSystemOverlayWindow()
                         }
@@ -530,8 +581,8 @@ object SystemLyricBridge {
                 cur
             }
         }
-        if (changed) {
-            mainHandler.post {
+        if (changed && overlayView != null) {
+            runOnMainDirectOrPost {
                 overlayView?.postInvalidateOnAnimation()
             }
         }
@@ -540,15 +591,36 @@ object SystemLyricBridge {
     private fun refreshDynamicCoverColorsIfNeeded(song: Song?) {
         val coverUrl = song?.coverUrl?.trim().orEmpty()
         if (coverUrl.isBlank()) {
+            inFlightCoverUrl = ""
+            failedCoverUrl = ""
+            failedCoverAtMs = 0L
+            coverExtractJob?.cancel()
+            coverExtractJob = null
             if (lastExtractedCoverUrl.isNotEmpty()) {
                 lastExtractedCoverUrl = ""
                 updateDynamicCoverColors(0xFF3898FFL, 0xFF00E5FFL, coverUrl = "")
             }
             return
         }
-        if (coverUrl == lastExtractedCoverUrl) return
+        val st = _state.value
+        if (!st.floatingCapsuleEnabled ||
+            !isScreenInteractive() ||
+            st.desktopColorScheme != DesktopLyricColorScheme.DYNAMIC_COVER
+        ) {
+            return
+        }
+        if (coverUrl == lastExtractedCoverUrl || coverUrl == inFlightCoverUrl) return
+        if (coverUrl == failedCoverUrl &&
+            (System.currentTimeMillis() - failedCoverAtMs) in 0L..COVER_EXTRACT_FAIL_COOLDOWN_MS
+        ) {
+            return
+        }
         // 1. 优先命中内存调色板缓存，零延迟同步（仅在曲目封面切换时计算一次色阶）
-        coverPaletteMemoryCache[coverUrl]?.let { cached ->
+        val normalizedThumb = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "150").ifBlank { coverUrl }
+        val cachedPalette = coverPaletteMemoryCache[normalizedThumb] ?: coverPaletteMemoryCache[coverUrl]
+        cachedPalette?.let { cached ->
+            failedCoverUrl = ""
+            failedCoverAtMs = 0L
             val pHex = cached.dominantAccent.readableOnDarkSurface(minLuminance = 0.46f).toArgb().toLong() and 0xFFFFFFFFL
             val sHex = cached.secondaryAccent.readableOnDarkSurface(minLuminance = 0.50f).toArgb().toLong() and 0xFFFFFFFFL
             updateDynamicCoverColors(pHex, sHex, coverUrl = coverUrl)
@@ -556,11 +628,32 @@ object SystemLyricBridge {
         }
         val ctx = appContext ?: return
         coverExtractJob?.cancel()
+        inFlightCoverUrl = coverUrl
         coverExtractJob = coverExtractScope.launch {
-            val palette = extractCoverMeshColors(ctx, coverUrl) ?: return@launch
+            var completedNormally = false
+            val extractedPalette: com.concept.music.ui.components.CoverExtractedPalette? = try {
+                extractCoverMeshColors(ctx, coverUrl).also {
+                    completedNormally = true
+                }
+            } finally {
+                if (inFlightCoverUrl == coverUrl) {
+                    inFlightCoverUrl = ""
+                }
+            }
+            if (extractedPalette == null) {
+                if (completedNormally) {
+                    failedCoverUrl = coverUrl
+                    failedCoverAtMs = System.currentTimeMillis()
+                }
+                return@launch
+            }
+            if (failedCoverUrl == coverUrl) {
+                failedCoverUrl = ""
+                failedCoverAtMs = 0L
+            }
             if (currentSongSnapshot?.coverUrl?.trim() == coverUrl) {
-                val pHex = palette.dominantAccent.readableOnDarkSurface(minLuminance = 0.46f).toArgb().toLong() and 0xFFFFFFFFL
-                val sHex = palette.secondaryAccent.readableOnDarkSurface(minLuminance = 0.50f).toArgb().toLong() and 0xFFFFFFFFL
+                val pHex = extractedPalette.dominantAccent.readableOnDarkSurface(minLuminance = 0.46f).toArgb().toLong() and 0xFFFFFFFFL
+                val sHex = extractedPalette.secondaryAccent.readableOnDarkSurface(minLuminance = 0.50f).toArgb().toLong() and 0xFFFFFFFFL
                 updateDynamicCoverColors(pHex, sHex, coverUrl = coverUrl)
             }
         }
@@ -617,9 +710,11 @@ object SystemLyricBridge {
             }?.apply()
         }
         refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
-        mainHandler.post {
-            overlayView?.requestLayout()
-            overlayView?.invalidate()
+        if (overlayView != null) {
+            runOnMainDirectOrPost {
+                overlayView?.requestLayout()
+                overlayView?.invalidate()
+            }
         }
     }
 
@@ -646,6 +741,9 @@ object SystemLyricBridge {
             ?.putBoolean("floating_capsule_locked", savedLocked)
             ?.apply()
         syncSystemOverlayWindow()
+        if (savedEnabled) {
+            refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
+        }
         onDesktopLyricNotificationStateChanged?.invoke()
         PlaybackService.refreshMediaNotificationCustomLayout()
     }
@@ -670,7 +768,12 @@ object SystemLyricBridge {
         if (syncToApp) {
             onDesktopColorChangedCallback?.invoke(scheme.toHighlightTheme())
         }
-        mainHandler.post { overlayView?.invalidate() }
+        if (scheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
+            refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
+        }
+        if (overlayView != null) {
+            runOnMainDirectOrPost { overlayView?.invalidate() }
+        }
     }
 
     fun setDesktopFontSize(sizeSp: Float, syncToApp: Boolean = true) {

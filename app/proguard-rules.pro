@@ -41,6 +41,11 @@
 # Keep Media3 FFmpeg audio extension renderer instantiated via reflection by DefaultRenderersFactory
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 
+# Keep Compose 1.6.x LocalLifecycleOwner accessor looked up via reflection by lifecycle-runtime-compose 2.8.x (b/336842920)
+-keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt {
+    public static androidx.compose.runtime.ProvidableCompositionLocal getLocalLifecycleOwner();
+}
+
 # Strip debug/verbose/info logs in release builds to prevent leaking user IDs, tokens, or playback traces
 -assumenosideeffects class android.util.Log {
     public static int v(...);

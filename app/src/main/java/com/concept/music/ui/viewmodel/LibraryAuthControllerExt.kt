@@ -7,12 +7,14 @@ import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 private val isAndroidArtRuntime: Boolean =
     System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
 
 internal fun LibraryViewModel.onForegroundImpl(active: Boolean) {
     foreground = active
+    foregroundFlow.value = active
     if (active && !loginVisible && accountJob?.isActive != true && claimJob?.isActive != true) refreshAccount()
 }
 internal fun LibraryViewModel.refreshAccountImpl() {
@@ -175,7 +177,11 @@ internal fun LibraryViewModel.createQrImpl() {
                     loginMutable.value = login.value.copy(qr = null, qrStatus = "二维码已过期，请重新生成")
                     break
                 }
-                if (!foreground) { delay(300); continue }
+                if (!foreground) {
+                    val waitMs = (qr.expiresAt - System.currentTimeMillis()).coerceAtLeast(1L)
+                    withTimeoutOrNull(waitMs) { foregroundFlow.first { it } }
+                    continue
+                }
                 try {
                     val result = auth.checkQr(qr.key)
                     consecutivePollErrors = 0
@@ -244,7 +250,11 @@ internal fun LibraryViewModel.createQqQrImpl() {
                     loginMutable.value = login.value.copy(qqQrImageUrl = null, qqQrStatus = "二维码已过期，请重新生成")
                     break
                 }
-                if (!foreground) { delay(300); continue }
+                if (!foreground) {
+                    val waitMs = (current.expiresAt - System.currentTimeMillis()).coerceAtLeast(1L)
+                    withTimeoutOrNull(waitMs) { foregroundFlow.first { it } }
+                    continue
+                }
                 val pollResult = try {
                     val res = auth.pollQqQr(current)
                     consecutivePollErrors = 0

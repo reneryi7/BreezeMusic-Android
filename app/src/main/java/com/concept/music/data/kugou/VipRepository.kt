@@ -42,10 +42,12 @@ class VipRepository(private val transport: KugouTransport, private val accounts:
     }
     suspend fun refresh(context: AccountContext) {
         try {
+            val wasVip = mutable.value.snapshot.isVip
             val vip = snapshot(context)
             accounts.ensureCurrent(context)
             mutable.update { it.copy(snapshot = vip, fresh = true, error = null) }
-            if (vip.isVip) onVipActivated()
+            // 仅在非 VIP -> VIP 状态跃迁时清空 20min 播放链接缓存，避免常规刷新误清已解析的无损链接
+            if (!wasVip && vip.isVip) onVipActivated()
             val history = suspendRunCatching { records(context) }.getOrNull()
             accounts.ensureCurrent(context)
             if (history != null) {

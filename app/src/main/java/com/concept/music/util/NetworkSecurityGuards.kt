@@ -102,7 +102,10 @@ internal object NetworkSecurityGuards {
      * 幂等注册系统默认网络变化回调：在 Wi-Fi / 蜂窝 / VPN 切换或链路 DNS 属性更新时主动清空公网 DNS 缓存，
      * 防止切网后继续复用旧网络解析出的不可达或过期地址。
      */
-    fun registerNetworkChangeDnsInvalidation(context: Context) {
+    fun registerNetworkChangeDnsInvalidation(
+        context: Context,
+        onNetworkLost: (() -> Unit)? = null
+    ) {
         if (!networkDnsInvalidationRegistered.compareAndSet(false, true)) return
         val appContext = context.applicationContext ?: context
         val connectivityManager = runCatching {
@@ -119,6 +122,7 @@ internal object NetworkSecurityGuards {
 
             override fun onLost(network: Network) {
                 clearPublicDnsCache()
+                onNetworkLost?.let { runCatching { it() } }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -529,7 +533,8 @@ internal object NetworkSecurityGuards {
         initialUrl: String,
         headers: Map<String, String> = emptyMap(),
         requireGitHubOfficialHost: Boolean = false,
-        maxRedirects: Int = 4
+        maxRedirects: Int = 4,
+        onCallCreated: ((Call) -> Unit)? = null
     ): Response {
         val noRedirectClient = obtainSafeHopsClient(baseClient, allowEntryLoopbackForTest = false)
         var currentUrl = initialUrl.trim()
@@ -542,7 +547,9 @@ internal object NetworkSecurityGuards {
             for ((k, v) in currentHeaders) {
                 reqBuilder.header(k, v)
             }
-            val resp = noRedirectClient.newCall(reqBuilder.build()).execute()
+            val call = noRedirectClient.newCall(reqBuilder.build())
+            onCallCreated?.invoke(call)
+            val resp = call.execute()
             if (resp.code in setOf(301, 302, 303, 307, 308)) {
                 val loc = resp.header("Location")?.trim().orEmpty()
                 if (loc.isEmpty()) return resp

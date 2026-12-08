@@ -6,17 +6,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -28,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -58,6 +51,7 @@ import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.CoverSquareCropDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.HdArtworkPreviewDialog
 import com.concept.music.ui.components.HdArtworkSaver
@@ -1190,38 +1184,19 @@ fun PlaylistDetailScreen(
                     }
                 )
 
-                AnimatedVisibility(
+                FloatingLocateCurrentSongButton(
                     visible = !isInlineReorderMode && !isMultiSelectMode && playingSongIndex >= 0,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f)
-                ) {
-                    FilledIconButton(
-                        onClick = {
-                            if (playingSongIndex >= 0) {
-                                coroutineScope.launch {
-                                    val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
-                                    val targetLazyIndex = (headerOffset + playingSongIndex - 2).coerceAtLeast(0)
-                                    listState.smoothFastScrollToItem(targetLazyIndex)
-                                }
+                    accentColor = ConceptPrimary,
+                    onClick = {
+                        if (playingSongIndex >= 0) {
+                            coroutineScope.launch {
+                                val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
+                                val targetLazyIndex = (headerOffset + playingSongIndex - 2).coerceAtLeast(0)
+                                listState.smoothFastScrollToItem(targetLazyIndex)
                             }
-                        },
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = ConceptPrimary,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(42.dp)
-                            .shadow(8.dp, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MyLocation,
-                            contentDescription = "定位当前播放歌曲",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        }
                     }
-                }
+                )
             }
 
             if (showPlaylistCoverPreview && (effectivePlaylistCoverUrl.isNotBlank() || canEditCover)) {

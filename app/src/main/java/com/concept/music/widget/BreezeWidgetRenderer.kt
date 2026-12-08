@@ -34,6 +34,24 @@ internal enum class BreezeWidgetControlIcon {
  */
 internal object BreezeWidgetRenderer {
 
+    private val renderedBitmapCacheLock = Any()
+    private val cardBackgroundCache = object : LinkedHashMap<String, Bitmap>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 4
+    }
+    private val controlButtonCache = object : LinkedHashMap<String, Bitmap>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 24
+    }
+
+    fun clearMemoryCaches() {
+        synchronized(renderedBitmapCacheLock) {
+            cardBackgroundCache.clear()
+            controlButtonCache.clear()
+        }
+        synchronized(blurCacheLock) {
+            blurBackdropCache.clear()
+        }
+    }
+
     /**
      * 绘制小组件全幅背景底图（严格控制像素规模，防止 RemoteViews Binder 内存超限）。
      * - clipToSystemOutline = true（Android 12+ 桌面宿主）：满铺直角底图交由宿主 @android:id/background +
@@ -57,6 +75,22 @@ internal object BreezeWidgetRenderer {
             BreezeWidgetConfig.MIN_BG_ALPHA,
             BreezeWidgetConfig.MAX_BG_ALPHA
         )
+        val coverSig = if (style == BreezeWidgetStyle.AURORA_COVER && coverBitmap != null && !coverBitmap.isRecycled) {
+            "${System.identityHashCode(coverBitmap)}_${coverBitmap.generationId}"
+        } else {
+            "none"
+        }
+        val bgCacheKey = buildString(96) {
+            append(w).append('x').append(h).append(':')
+            append((cornerRadiusPx * 10f).roundToInt()).append(':')
+            append(style.ordinal).append(':')
+            append((alphaFactor * 100f).roundToInt()).append(':')
+            append(if (isStage4x4) 1 else 0).append(if (clipToSystemOutline) 1 else 0).append(':')
+            append(palette.hashCode()).append(':').append(coverSig)
+        }
+        synchronized(renderedBitmapCacheLock) {
+            cardBackgroundCache[bgCacheKey]?.takeIf { !it.isRecycled }?.let { return it }
+        }
         val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
@@ -131,6 +165,9 @@ internal object BreezeWidgetRenderer {
         }
 
         canvas.restore()
+        synchronized(renderedBitmapCacheLock) {
+            cardBackgroundCache[bgCacheKey] = output
+        }
         return output
     }
 
@@ -417,13 +454,29 @@ internal object BreezeWidgetRenderer {
         sizePx: Int,
         isPlaying: Boolean,
         palette: BreezeWidgetPalette
-    ): Bitmap = renderPlayButtonImpl(sizePx, isPlaying, palette)
+    ): Bitmap {
+        val key = "play:$sizePx:${if (isPlaying) 1 else 0}:${palette.hashCode()}"
+        synchronized(renderedBitmapCacheLock) {
+            controlButtonCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        return renderPlayButtonImpl(sizePx, isPlaying, palette).also { bmp ->
+            synchronized(renderedBitmapCacheLock) { controlButtonCache[key] = bmp }
+        }
+    }
 
     fun renderControlButton(
         icon: BreezeWidgetControlIcon,
         sizePx: Int,
         palette: BreezeWidgetPalette
-    ): Bitmap = renderControlButtonImpl(icon, sizePx, palette)
+    ): Bitmap {
+        val key = "ctrl:${icon.ordinal}:$sizePx:${palette.hashCode()}"
+        synchronized(renderedBitmapCacheLock) {
+            controlButtonCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        return renderControlButtonImpl(icon, sizePx, palette).also { bmp ->
+            synchronized(renderedBitmapCacheLock) { controlButtonCache[key] = bmp }
+        }
+    }
 
     fun renderQualityBadge(
         badgeText: String,

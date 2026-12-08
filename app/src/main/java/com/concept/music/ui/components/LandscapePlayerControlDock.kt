@@ -123,25 +123,44 @@ internal fun LandscapeBottomControlDock(
     }
 
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
-    var livePosMs by remember(song.id) { mutableLongStateOf(sampleLandscapePos()) }
+    val livePosMsState = remember(song.id) { mutableLongStateOf(sampleLandscapePos()) }
 
-    LaunchedEffect(song.id, isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar, rawPositionMs) {
+    // 仅在非活跃轮询期或外部显著跳变（如外部 Seek/切句对齐）时同步，避免 rawPositionMs 作为主轮询 key 导致每次换句取消重启协程
+    LaunchedEffect(rawPositionMs) {
+        if (!isInteractingWithBar && !(isPlaying && isScreenVisible && isRenderActive)) {
+            livePosMsState.longValue = sampleLandscapePos()
+        }
+    }
+    LaunchedEffect(song.id, isPlaying, isScreenVisible, isRenderActive, isInteractingWithBar) {
         if (!isInteractingWithBar) {
-            livePosMs = sampleLandscapePos()
+            livePosMsState.longValue = sampleLandscapePos()
         }
         if (isPlaying && isScreenVisible && isRenderActive && !isInteractingWithBar) {
             while (isActive) {
-                livePosMs = sampleLandscapePos()
+                livePosMsState.longValue = sampleLandscapePos()
                 kotlinx.coroutines.delay(66L)
             }
         }
     }
 
-    val currentFraction = if (durationMs > 0) {
-        (livePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val targetFraction = if (isInteractingWithBar) dragFraction else currentFraction
-    val displayCurrentMs = if (isInteractingWithBar) (dragFraction * durationMs).toLong() else livePosMs
+    // 零 15Hz 整栏重组：进度比例通过 fractionProvider 延迟到 Canvas Draw-Phase 读取；时间文本按整秒派生并隔离至叶节点
+    val progressFractionProvider: () -> Float = remember(durationMs) {
+        {
+            if (isInteractingWithBar) {
+                dragFraction
+            } else if (durationMs > 0L) {
+                (livePosMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        }
+    }
+    val displayTimeSecState = remember(durationMs) {
+        derivedStateOf {
+            val ms = if (isInteractingWithBar) (dragFraction * durationMs).toLong() else livePosMsState.longValue
+            (ms.coerceAtLeast(0L) / 1000L)
+        }
+    }
 
     val favScaleState = animateFloatAsState(
         targetValue = if (isFavorite) 1.16f else 1.0f,
@@ -298,20 +317,20 @@ internal fun LandscapeBottomControlDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = formatPlayerDuration(displayCurrentMs),
+                LandscapeSecondsTimeLabel(
+                    secondsState = displayTimeSecState,
                     color = if (isInteractingWithBar) readableAccentPrimary else Color.White.copy(alpha = 0.62f),
                     fontSize = 12.sp,
-                    fontWeight = if (isInteractingWithBar) FontWeight.Bold else FontWeight.Medium,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                    fontWeight = if (isInteractingWithBar) FontWeight.Bold else FontWeight.Medium
                 )
 
                 Box(modifier = Modifier.weight(1f)) {
                     CometTailProgressBar(
-                        fraction = targetFraction,
+                        fraction = 0f,
+                        fractionProvider = progressFractionProvider,
                         isPlaying = isPlaying,
                         isInteracting = isInteractingWithBar,
-                        currentTimeText = formatPlayerDuration(displayCurrentMs),
+                        currentTimeText = if (isInteractingWithBar) formatPlayerDuration((dragFraction * durationMs).toLong()) else "",
                         totalTimeText = formatPlayerDuration(durationMs),
                         climaxStartFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
                             (climaxStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -333,7 +352,7 @@ internal fun LandscapeBottomControlDock(
                             val targetMs = (dragFraction * latestDurationMs).toLong().coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                             settledSeekTargetMs = targetMs
                             settledSeekTimestampMs = android.os.SystemClock.elapsedRealtime()
-                            livePosMs = targetMs
+                            livePosMsState.longValue = targetMs
                             latestOnSeekTo(targetMs)
                             isInteractingWithBar = false
                         },
@@ -479,20 +498,20 @@ internal fun LandscapeBottomControlDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = formatPlayerDuration(displayCurrentMs),
+                LandscapeSecondsTimeLabel(
+                    secondsState = displayTimeSecState,
                     color = if (isInteractingWithBar) readableAccentPrimary else Color.White.copy(alpha = 0.56f),
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                    fontWeight = FontWeight.SemiBold
                 )
 
                 Box(modifier = Modifier.weight(1f)) {
                     CometTailProgressBar(
-                        fraction = targetFraction,
+                        fraction = 0f,
+                        fractionProvider = progressFractionProvider,
                         isPlaying = isPlaying,
                         isInteracting = isInteractingWithBar,
-                        currentTimeText = formatPlayerDuration(displayCurrentMs),
+                        currentTimeText = if (isInteractingWithBar) formatPlayerDuration((dragFraction * durationMs).toLong()) else "",
                         totalTimeText = formatPlayerDuration(durationMs),
                         climaxStartFrac = if (durationMs > 0L && climaxEndMs > climaxStartMs) {
                             (climaxStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -514,7 +533,7 @@ internal fun LandscapeBottomControlDock(
                             val targetMs = (dragFraction * latestDurationMs).toLong().coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                             settledSeekTargetMs = targetMs
                             settledSeekTimestampMs = android.os.SystemClock.elapsedRealtime()
-                            livePosMs = targetMs
+                            livePosMsState.longValue = targetMs
                             latestOnSeekTo(targetMs)
                             isInteractingWithBar = false
                         },
@@ -805,6 +824,23 @@ internal fun LandscapeBackgroundPrismCanvasIcon(
             center = Offset(w * 0.36f, h * 0.36f)
         )
     }
+}
+
+@Composable
+private fun LandscapeSecondsTimeLabel(
+    secondsState: State<Long>,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    fontWeight: FontWeight
+) {
+    val sec = secondsState.value
+    Text(
+        text = formatPlayerDuration(sec * 1000L),
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    )
 }
 
 internal fun formatPlayerDuration(ms: Long): String {

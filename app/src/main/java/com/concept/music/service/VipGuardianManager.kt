@@ -20,10 +20,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,7 +71,9 @@ object VipGuardianManager {
             prefs = p
             val accountAutoClaim = runCatching { VipManager.accounts.state.value.current?.autoClaim }.getOrNull()
             val enabled = accountAutoClaim ?: p.getBoolean("guardian_enabled", true)
-            if (accountAutoClaim != null) {
+            if (accountAutoClaim != null &&
+                (!p.contains("guardian_enabled") || p.getBoolean("guardian_enabled", true) != accountAutoClaim)
+            ) {
                 p.edit().putBoolean("guardian_enabled", accountAutoClaim).apply()
             }
             val lastDay = p.getString("last_run_day", "") ?: ""
@@ -89,7 +96,14 @@ object VipGuardianManager {
 
         val permAllowed = AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
         if (effectiveEnabled && permAllowed) {
-            schedulePeriodicJob(appCtx)
+            val accState = runCatching { VipManager.accounts.state.value }.getOrNull()
+            val immediateAcc = accState?.current
+            if (immediateAcc != null && immediateAcc.autoClaim) {
+                schedulePeriodicJob(appCtx, claimedToday = immediateAcc.completedDay == today())
+            } else if (accState != null && accState.auth != AuthState.RESTORING) {
+                // 未登录账号或已关闭自动领取时取消常驻 Job，避免每 6 小时冷启整个进程
+                cancelScheduledPeriodicJob(appCtx)
+            }
             if (scheduleStartupCheck) {
                 startupAutoClaimJob?.cancel()
                 startupAutoClaimJob = scope.launch {
@@ -97,20 +111,23 @@ object VipGuardianManager {
                     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
                         return@launch
                     }
-                    var waitAttempts = 0
-                    while (waitAttempts < 10 &&
-                        runCatching { VipManager.accounts.state.value.auth == AuthState.RESTORING }.getOrDefault(false)
-                    ) {
-                        delay(500L)
-                        waitAttempts++
+                    if (runCatching { VipManager.accounts.state.value.auth == AuthState.RESTORING }.getOrDefault(false)) {
+                        withTimeoutOrNull(5_000L) {
+                            VipManager.accounts.state.first { it.auth != AuthState.RESTORING }
+                        }
                     }
                     if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
                         return@launch
                     }
                     val currentAcc = runCatching { VipManager.accounts.state.value.current }.getOrNull()
                     val currentDay = today()
-                    if (currentAcc != null && currentAcc.autoClaim && currentAcc.completedDay != currentDay) {
+                    if (currentAcc == null || !currentAcc.autoClaim) {
+                        cancelScheduledPeriodicJob(appCtx)
+                    } else if (currentAcc.completedDay != currentDay) {
+                        schedulePeriodicJob(appCtx, claimedToday = false)
                         triggerGuardianNow(appCtx, isManual = false)
+                    } else {
+                        schedulePeriodicJob(appCtx, claimedToday = true)
                     }
                 }
             }
@@ -164,13 +181,44 @@ object VipGuardianManager {
                 lastResultSummary = summary
             )
         }
+        val ctx = appContext
+        if (ctx != null && _state.value.enabled &&
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
+        ) {
+            schedulePeriodicJob(ctx, claimedToday = day == today(), forceReschedule = true)
+        }
+    }
+
+    fun onAccountStateChanged(context: Context? = null) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
+            cancelScheduledPeriodicJob(ctx)
+            return
+        }
+        val acc = runCatching { VipManager.accounts.state.value.current }.getOrNull()
+        if (acc != null && acc.autoClaim && _state.value.enabled) {
+            schedulePeriodicJob(ctx, claimedToday = acc.completedDay == today(), forceReschedule = true)
+        } else {
+            cancelScheduledPeriodicJob(ctx)
+        }
     }
 
     fun syncAutoClaimPreference(enabled: Boolean) {
         _state.update { it.copy(enabled = enabled) }
-        prefs?.edit()?.putBoolean("guardian_enabled", enabled)?.apply()
+        val p = prefs
+        if (p != null && (!p.contains("guardian_enabled") || p.getBoolean("guardian_enabled", true) != enabled)) {
+            p.edit().putBoolean("guardian_enabled", enabled).apply()
+        }
         if (!enabled) {
             cancelPendingAutoGuardian()
+        } else {
+            val ctx = appContext
+            if (ctx != null && AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
+                val acc = runCatching { VipManager.accounts.state.value.current }.getOrNull()
+                if (acc != null) {
+                    schedulePeriodicJob(ctx, claimedToday = acc.completedDay == today())
+                }
+            }
         }
     }
 
@@ -189,16 +237,59 @@ object VipGuardianManager {
         }
     }
 
-    fun schedulePeriodicJob(context: Context) {
+    private fun computeMillisUntilNextDailyWindow(): Long {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now = ZonedDateTime.now(zone)
+        val nextDayTarget = LocalDate.now(zone).plusDays(1).atTime(0, 20).atZone(zone)
+        val delta = nextDayTarget.toInstant().toEpochMilli() - now.toInstant().toEpochMilli()
+        return delta.coerceIn(60L * 60L * 1000L, 26L * 60L * 60L * 1000L)
+    }
+
+    internal fun shouldReplacePendingGuardianJob(
+        isPeriodic: Boolean,
+        requiresBatteryNotLow: Boolean,
+        forceReschedule: Boolean
+    ): Boolean = forceReschedule || isPeriodic || !requiresBatteryNotLow
+
+    fun schedulePeriodicJob(
+        context: Context,
+        claimedToday: Boolean = false,
+        forceReschedule: Boolean = false
+    ) {
         if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) return
+        val hasAccount = runCatching { VipManager.accounts.state.value.current != null }.getOrDefault(false)
+        val isRestoring = runCatching { VipManager.accounts.state.value.auth == AuthState.RESTORING }.getOrDefault(false)
+        if (!hasAccount && !isRestoring) {
+            cancelScheduledPeriodicJob(context)
+            return
+        }
         runCatching {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-            val existing = scheduler.allPendingJobs.any { it.id == JOB_ID_VIP_GUARDIAN }
-            if (existing) return
+            val existing = scheduler.getPendingJob(JOB_ID_VIP_GUARDIAN)
+            val isLegacyJob = existing != null && (existing.isPeriodic || !existing.isRequireBatteryNotLow)
+            if (existing != null &&
+                !shouldReplacePendingGuardianJob(
+                    isPeriodic = existing.isPeriodic,
+                    requiresBatteryNotLow = existing.isRequireBatteryNotLow,
+                    forceReschedule = forceReschedule
+                )
+            ) {
+                return
+            }
+            // 旧版本升级留存的 6h PERIODIC 或未设 batteryNotLow 任务需先 cancel，确保 Android 完整切换为一次性 MIN_LATENCY 任务
+            if (isLegacyJob) {
+                scheduler.cancel(JOB_ID_VIP_GUARDIAN)
+            }
             val component = ComponentName(context, VipGuardianJobService::class.java)
+            val minLatencyMs = if (claimedToday) {
+                computeMillisUntilNextDailyWindow()
+            } else {
+                6L * 60L * 60L * 1000L
+            }
             val builder = JobInfo.Builder(JOB_ID_VIP_GUARDIAN, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(6 * 60 * 60 * 1000L)
+                .setRequiresBatteryNotLow(true)
+                .setMinimumLatency(minLatencyMs)
             runCatching { builder.setPersisted(true) }
             scheduler.schedule(builder.build())
         }
@@ -226,37 +317,56 @@ object VipGuardianManager {
                 val nowStr = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
                 val currentDay = today()
                 var finalSummary = "已取消"
+                var didVipStatusChange = false
+                var claimedTodayNow = false
+                var shouldCancelJobAfterRun = false
                 try {
                     finalSummary = try {
                         if (!isManual && !AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
+                            shouldCancelJobAfterRun = true
                             "后台守护权限已关闭"
                         } else {
                             VipManager.initialize(appCtx)
                             val accountCtx = VipManager.accounts.context()
                             if (accountCtx == null) {
+                                shouldCancelJobAfterRun = true
                                 "未登录账号"
                             } else if (!isManual && !(VipManager.accounts.state.value.current?.autoClaim ?: _state.value.enabled)) {
+                                shouldCancelJobAfterRun = true
                                 "自动领取已关闭"
                             } else {
-                                var busyWait = 0
-                                while (busyWait < 6 && VipManager.vip.state.value.busy) {
-                                    delay(1000L)
-                                    busyWait++
+                                if (VipManager.vip.state.value.busy) {
+                                    withTimeoutOrNull(6_000L) {
+                                        VipManager.vip.state.first { !it.busy }
+                                    }
                                 }
                                 if (!isManual && !AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)) {
+                                    shouldCancelJobAfterRun = true
                                     "后台守护权限已关闭"
                                 } else {
                                     val refreshedAcc = VipManager.accounts.state.value.current
                                     if (!isManual && refreshedAcc?.completedDay == currentDay && VipManager.vip.state.value.snapshot.isVip) {
-                                        prefs?.edit()?.putString("last_run_day", currentDay)?.apply()
+                                        claimedTodayNow = true
+                                        if (prefs?.getString("last_run_day", "") != currentDay) {
+                                            prefs?.edit()?.putString("last_run_day", currentDay)?.apply()
+                                        }
                                         "今日概念版 VIP 已激活"
                                     } else if (VipManager.vip.state.value.busy) {
                                         "正在同步 VIP 权益"
                                     } else {
                                         val claimRes = VipManager.vip.claim(accountCtx, automatic = !isManual)
                                         when (claimRes.outcome) {
-                                            ClaimOutcome.SUCCESS, ClaimOutcome.ALREADY_DONE -> {
+                                            ClaimOutcome.SUCCESS -> {
+                                                didVipStatusChange = true
+                                                claimedTodayNow = true
                                                 prefs?.edit()?.putString("last_run_day", currentDay)?.apply()
+                                                "今日概念版 VIP 已激活"
+                                            }
+                                            ClaimOutcome.ALREADY_DONE -> {
+                                                claimedTodayNow = true
+                                                if (prefs?.getString("last_run_day", "") != currentDay) {
+                                                    prefs?.edit()?.putString("last_run_day", currentDay)?.apply()
+                                                }
                                                 "今日概念版 VIP 已激活"
                                             }
                                             else -> claimRes.message
@@ -272,21 +382,41 @@ object VipGuardianManager {
                         "暂缓：${e.message ?: "网络波动"}"
                     }
 
-                    val updatedDay = if (finalSummary.contains("已激活")) currentDay else _state.value.lastRunDay
-                    prefs?.edit()
-                        ?.putString("last_run_time", nowStr)
-                        ?.putString("last_summary", finalSummary)
-                        ?.apply()
+                    val prevState = _state.value
+                    val updatedDay = if (finalSummary.contains("已激活")) currentDay else prevState.lastRunDay
+                    val unchangedNoOp = !isManual && !didVipStatusChange &&
+                        prevState.lastRunDay == updatedDay &&
+                        prevState.lastResultSummary == finalSummary
+                    if (!unchangedNoOp) {
+                        prefs?.edit()
+                            ?.putString("last_run_time", nowStr)
+                            ?.putString("last_summary", finalSummary)
+                            ?.apply()
+                    }
 
                     _state.update {
                         it.copy(
                             running = false,
                             lastRunDay = updatedDay,
-                            lastRunTimeFormatted = nowStr,
+                            lastRunTimeFormatted = if (unchangedNoOp) it.lastRunTimeFormatted else nowStr,
                             lastResultSummary = finalSummary
                         )
                     }
-                    runCatching { ConceptMusicWidgetUpdater.requestUpdate(appCtx) }
+                    // 仅在 VIP 权益实际新领取成功时按熄屏感知方式刷新小组件，绝不在凌晨熄屏/无变更时强刷全部小组件
+                    if (didVipStatusChange) {
+                        runCatching {
+                            com.concept.music.widget.BreezeWidgetManager.requestRefreshRespectingScreen(appCtx)
+                        }
+                    }
+                    if (!isManual) {
+                        if (shouldCancelJobAfterRun) {
+                            cancelScheduledPeriodicJob(appCtx)
+                        } else if (_state.value.enabled &&
+                            AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
+                        ) {
+                            schedulePeriodicJob(appCtx, claimedToday = claimedTodayNow, forceReschedule = true)
+                        }
+                    }
                     if (onComplete != null && callbackDispatched.compareAndSet(false, true)) {
                         withContext(Dispatchers.Main) {
                             onComplete(finalSummary)

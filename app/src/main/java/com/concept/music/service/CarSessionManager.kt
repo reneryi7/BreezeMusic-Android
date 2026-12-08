@@ -449,6 +449,16 @@ object CarSessionManager {
             ?: return emptyList()
         val rawOutputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
             ?: return emptyList()
+        // 先前置过滤是否存在蓝牙或车载 BUS 输出设备；无连接时直接短路，避免插拔有线耳机等事件触发全量 bondedDevices Binder IPC
+        val btOutputs = rawOutputs.filter { dev ->
+            dev.isSink && (
+                PlaybackService.isBluetoothAudioDeviceType(dev.type) ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dev.type == AudioDeviceInfo.TYPE_BUS)
+                )
+        }
+        if (btOutputs.isEmpty()) {
+            return emptyList()
+        }
 
         val canUseBtApi = AppPermissionManager.isPermissionEnabled(AppPermissionType.BLUETOOTH_CAR_INTERCONNECT) &&
             AppPermissionManager.hasBluetoothConnectSystemPermission(context)
@@ -468,11 +478,7 @@ object CarSessionManager {
         }
 
         val result = LinkedHashMap<String, ConnectedBluetoothAudioSink>()
-        for (dev in rawOutputs) {
-            if (!dev.isSink) continue
-            val isBtType = PlaybackService.isBluetoothAudioDeviceType(dev.type) ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dev.type == AudioDeviceInfo.TYPE_BUS)
-            if (!isBtType) continue
+        for (dev in btOutputs) {
 
             val rawProdName = runCatching { dev.productName?.toString()?.trim() }.getOrNull().orEmpty()
             val rawAddress = if (canUseBtApi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -708,21 +714,32 @@ object CarSessionManager {
         clearManualPreview: Boolean,
         nextPrompt: PendingCarPromptCandidate? = null
     ): PendingCarDispatch {
-        val wasActive = _state.value.isCarModeActive
+        val cur = _state.value
+        val wasActive = cur.isCarModeActive
         val restored = consumePendingEverydaySnapshotLocked()
+        val nextManualPreview = if (clearManualPreview) false else cur.manualPreviewActive
+        if (!wasActive &&
+            restored == null &&
+            cur.activeConnectionSource == CarConnectionSource.NONE &&
+            cur.activeCarDeviceName.isEmpty() &&
+            cur.manualPreviewActive == nextManualPreview &&
+            cur.pendingPromptCandidate == nextPrompt
+        ) {
+            return PendingCarDispatch()
+        }
 
         _state.update {
             it.copy(
                 isCarModeActive = false,
                 activeConnectionSource = CarConnectionSource.NONE,
                 activeCarDeviceName = "",
-                manualPreviewActive = if (clearManualPreview) false else it.manualPreviewActive,
+                manualPreviewActive = nextManualPreview,
                 pendingPromptCandidate = nextPrompt
             )
         }
         return PendingCarDispatch(
-            clearCarCabinOverlay = true,
-            steeringWheelZeroLatency = false,
+            clearCarCabinOverlay = wasActive,
+            steeringWheelZeroLatency = if (wasActive) false else null,
             restoreEverydaySnapshot = restored?.restoreEverydaySnapshot,
             applyAudioFocusMode = restored?.applyAudioFocusMode,
             carModeChangedTo = if (wasActive) false else null

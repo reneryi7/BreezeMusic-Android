@@ -1,6 +1,10 @@
 package com.concept.music.ui.viewmodel
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import com.concept.music.BuildConfig
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackParameters
 import com.concept.music.data.kugou.deleteComment
@@ -227,7 +231,12 @@ internal fun MusicPlayerViewModel.setLyricKeepScreenOnImpl(enabled: Boolean) {
 }
 
 internal fun MusicPlayerViewModel.setCrossfadeSecondsImpl(seconds: Int) {
-    mutableState.update { it.copy(crossfadeSeconds = seconds.coerceIn(0, 8)) }
+    val clamped = seconds.coerceIn(0, 8)
+    mutableState.update { it.copy(crossfadeSeconds = clamped) }
+    PlaybackService.updateAudioOffloadEnvelopeHints(
+        crossfadeSeconds = clamped,
+        climaxModeEnabled = mutableState.value.climaxModeEnabled
+    )
     persistPlaybackStateAsync()
 }
 
@@ -374,9 +383,30 @@ internal fun MusicPlayerViewModel.setBluetoothLyricOffsetMsImpl(offsetMs: Long) 
     persistPlaybackStateAsync()
 }
 
+internal fun syncCarBootAutoResumeReceiverComponent(context: Context?, enabled: Boolean) {
+    if (!BuildConfig.IS_CAR_FLAVOR || context == null) return
+    runCatching {
+        val appCtx = context.applicationContext ?: context
+        val pm = appCtx.packageManager ?: return
+        val component = ComponentName(appCtx, "com.concept.music.service.CarBootAutoResumeReceiver")
+        val targetState = if (enabled) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        if (pm.getComponentEnabledSetting(component) != targetState) {
+            pm.setComponentEnabledSetting(component, targetState, PackageManager.DONT_KILL_APP)
+        }
+    }
+}
+
 internal fun MusicPlayerViewModel.setAutoPlayOnStartupImpl(enabled: Boolean) {
     mutableState.update { it.copy(autoPlayOnStartup = enabled) }
     persistPlaybackStateAsync()
+    syncCarBootAutoResumeReceiverComponent(
+        runCatching { getApplication<Application>() }.getOrNull(),
+        enabled
+    )
 }
 
 internal fun MusicPlayerViewModel.setPersonalFmAutoAppendEnabledImpl(enabled: Boolean) {
@@ -614,6 +644,10 @@ internal fun MusicPlayerViewModel.setClimaxModeImpl(enabled: Boolean) {
             climaxUnlockedForCurrentSong = false
         )
     }
+    PlaybackService.updateAudioOffloadEnvelopeHints(
+        crossfadeSeconds = mutableState.value.crossfadeSeconds,
+        climaxModeEnabled = enabled
+    )
     persistPlaybackStateAsync()
 
     val song = currentSong ?: return

@@ -1,5 +1,7 @@
 package com.concept.music.ui.car
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -75,7 +77,7 @@ internal fun CarSourceGlassDrawer(
     onPlayNextSong: (Song) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val playerState by playerViewModel.uiState.collectAsState()
+    val playerState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val drawerWidthFraction = layoutSpec.drawerWidthFraction
 
     Box(

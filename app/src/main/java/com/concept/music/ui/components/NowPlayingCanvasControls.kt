@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -260,8 +262,6 @@ internal fun CometTailProgressBar(
         cometPulseState = remember { mutableFloatStateOf(1.0f) }
         stardustPhaseState = remember { mutableFloatStateOf(0f) }
     }
-    val outerTeardropPath = remember { Path() }
-    val innerTeardropPath = remember { Path() }
     val progressGradientColors = remember(accentPrimary, accentSecondary) {
         listOf(
             accentPrimary.copy(alpha = 0.38f),
@@ -269,34 +269,89 @@ internal fun CometTailProgressBar(
             lerp(accentPrimary, accentSecondary, 0.75f)
         )
     }
-    val outerTailStops = remember(accentPrimary, accentSecondary) {
-        arrayOf(
-            0.00f to Color.Transparent,
-            0.38f to accentPrimary.copy(alpha = 0.12f),
-            0.76f to accentSecondary.copy(alpha = 0.34f),
-            0.94f to Color.White.copy(alpha = 0.46f),
-            1.00f to Color.White.copy(alpha = 0.25f)
-        )
-    }
-    val innerTailStops = remember(accentPrimary, accentSecondary) {
-        arrayOf(
-            0.00f to Color.Transparent,
-            0.42f to accentPrimary.copy(alpha = 0.45f),
-            0.82f to lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f),
-            1.00f to Color.White
-        )
-    }
-    val headHaloStops = remember(accentPrimary, accentSecondary) {
-        arrayOf(
-            0.00f to Color.White,
-            0.26f to Color.White.copy(alpha = 0.92f),
-            0.52f to lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f),
-            0.78f to accentPrimary.copy(alpha = 0.24f),
-            1.00f to Color.Transparent
-        )
-    }
-    val headCoreColors = remember(accentSecondary) {
-        listOf(Color.White, Color.White, lerp(accentSecondary, Color.White, 0.65f))
+    // 预编译单位空间原生 Shader + 复用 Matrix/Paint/Path/RectF，消除 API 31+ 120Hz 每帧 5 次 JNI Shader 分配（~600次/秒 -> 0次/秒）
+    val cometNativeCache = remember(accentPrimary, accentSecondary) {
+        object {
+            val matrix = android.graphics.Matrix()
+            val rectF = android.graphics.RectF()
+            val outerPath = android.graphics.Path()
+            val innerPath = android.graphics.Path()
+            val progressShader = android.graphics.LinearGradient(
+                0f, 0f, 1f, 0f,
+                intArrayOf(
+                    accentPrimary.copy(alpha = 0.38f).toArgb(),
+                    accentPrimary.copy(alpha = 0.85f).toArgb(),
+                    lerp(accentPrimary, accentSecondary, 0.75f).toArgb()
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            val progressPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                shader = progressShader
+            }
+            val outerTailShader = android.graphics.LinearGradient(
+                0f, 0f, 1f, 0f,
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.12f).toArgb(),
+                    accentSecondary.copy(alpha = 0.34f).toArgb(),
+                    Color.White.copy(alpha = 0.46f).toArgb(),
+                    Color.White.copy(alpha = 0.25f).toArgb()
+                ),
+                floatArrayOf(0.00f, 0.38f, 0.76f, 0.94f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            val outerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                shader = outerTailShader
+            }
+            val innerTailShader = android.graphics.LinearGradient(
+                0f, 0f, 1f, 0f,
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.45f).toArgb(),
+                    lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f).toArgb(),
+                    android.graphics.Color.WHITE
+                ),
+                floatArrayOf(0.00f, 0.42f, 0.82f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            val innerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                shader = innerTailShader
+            }
+            val headHaloShader = android.graphics.RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    android.graphics.Color.WHITE,
+                    Color.White.copy(alpha = 0.92f).toArgb(),
+                    lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f).toArgb(),
+                    accentPrimary.copy(alpha = 0.24f).toArgb(),
+                    android.graphics.Color.TRANSPARENT
+                ),
+                floatArrayOf(0.00f, 0.26f, 0.52f, 0.78f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            val headHaloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                shader = headHaloShader
+            }
+            val headCoreShader = android.graphics.RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    android.graphics.Color.WHITE,
+                    android.graphics.Color.WHITE,
+                    lerp(accentSecondary, Color.White, 0.65f).toArgb()
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            val headCorePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                shader = headCoreShader
+            }
+        }
     }
 
     Box(
@@ -426,92 +481,77 @@ internal fun CometTailProgressBar(
             val pulseFactor = (if (isPlaying) cometPulseState.value else 1f).coerceIn(0.88f, 1.16f)
             val currentStardustPhase = stardustPhaseState.value
 
+            val nc = drawContext.canvas.nativeCanvas
+            val sm = cometNativeCache.matrix
+            val rf = cometNativeCache.rectF
             if (headX > 1f) {
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = progressGradientColors,
-                        startX = 0f,
-                        endX = headX
-                    ),
-                    topLeft = Offset(0f, topY),
-                    size = Size(headX, barH),
-                    cornerRadius = barRadius
-                )
+                sm.setScale(headX.coerceAtLeast(1f), 1f)
+                cometNativeCache.progressShader.setLocalMatrix(sm)
+                rf.set(0f, topY, headX, topY + barH)
+                nc.drawRoundRect(rf, barRadius.x, barRadius.y, cometNativeCache.progressPaint)
             }
 
-            // 自然水滴包络式彗星拖尾 (Seamless Teardrop Comet Wake，复用 Path 零分配)
+            // 自然水滴包络式彗星拖尾 (Seamless Teardrop Comet Wake，复用原生 Path/RectF/Shader 零每帧分配)
             val maxTailLen = min(headX, 118.dp.toPx())
             if (maxTailLen > 4f) {
                 val tailStartX = (headX - maxTailLen).coerceAtLeast(0f)
                 val outerCapR = (thumbRadius * 1.38f * pulseFactor).coerceAtLeast(barH * 0.9f)
                 val innerCapR = (thumbRadius * 0.82f).coerceAtLeast(barH * 0.55f)
 
-                outerTeardropPath.reset()
-                outerTeardropPath.moveTo(tailStartX, centerY)
-                outerTeardropPath.cubicTo(
+                val oPath = cometNativeCache.outerPath
+                oPath.rewind()
+                oPath.moveTo(tailStartX, centerY)
+                oPath.cubicTo(
                     tailStartX + maxTailLen * 0.45f, centerY - outerCapR * 0.15f,
                     tailStartX + maxTailLen * 0.82f, centerY - outerCapR,
                     headX, centerY - outerCapR
                 )
-                outerTeardropPath.arcTo(
-                    rect = androidx.compose.ui.geometry.Rect(
-                        left = headX - outerCapR,
-                        top = centerY - outerCapR,
-                        right = headX + outerCapR,
-                        bottom = centerY + outerCapR
-                    ),
-                    startAngleDegrees = -90f,
-                    sweepAngleDegrees = 180f,
-                    forceMoveTo = false
+                rf.set(
+                    headX - outerCapR,
+                    centerY - outerCapR,
+                    headX + outerCapR,
+                    centerY + outerCapR
                 )
-                outerTeardropPath.cubicTo(
+                oPath.arcTo(rf, -90f, 180f, false)
+                oPath.cubicTo(
                     tailStartX + maxTailLen * 0.82f, centerY + outerCapR,
                     tailStartX + maxTailLen * 0.45f, centerY + outerCapR * 0.15f,
                     tailStartX, centerY
                 )
-                outerTeardropPath.close()
-                drawPath(
-                    path = outerTeardropPath,
-                    brush = Brush.horizontalGradient(
-                        colorStops = outerTailStops,
-                        startX = tailStartX,
-                        endX = (headX + outerCapR).coerceAtLeast(tailStartX + 2f)
-                    )
-                )
+                oPath.close()
+                val outerSpan = ((headX + outerCapR) - tailStartX).coerceAtLeast(2f)
+                sm.setScale(outerSpan, 1f)
+                sm.postTranslate(tailStartX, 0f)
+                cometNativeCache.outerTailShader.setLocalMatrix(sm)
+                nc.drawPath(oPath, cometNativeCache.outerTailPaint)
 
                 val coreStart = tailStartX + maxTailLen * 0.20f
-                innerTeardropPath.reset()
-                innerTeardropPath.moveTo(coreStart, centerY)
-                innerTeardropPath.cubicTo(
+                val iPath = cometNativeCache.innerPath
+                iPath.rewind()
+                iPath.moveTo(coreStart, centerY)
+                iPath.cubicTo(
                     tailStartX + maxTailLen * 0.58f, centerY - innerCapR * 0.22f,
                     tailStartX + maxTailLen * 0.86f, centerY - innerCapR,
                     headX, centerY - innerCapR
                 )
-                innerTeardropPath.arcTo(
-                    rect = androidx.compose.ui.geometry.Rect(
-                        left = headX - innerCapR,
-                        top = centerY - innerCapR,
-                        right = headX + innerCapR,
-                        bottom = centerY + innerCapR
-                    ),
-                    startAngleDegrees = -90f,
-                    sweepAngleDegrees = 180f,
-                    forceMoveTo = false
+                rf.set(
+                    headX - innerCapR,
+                    centerY - innerCapR,
+                    headX + innerCapR,
+                    centerY + innerCapR
                 )
-                innerTeardropPath.cubicTo(
+                iPath.arcTo(rf, -90f, 180f, false)
+                iPath.cubicTo(
                     tailStartX + maxTailLen * 0.86f, centerY + innerCapR,
                     tailStartX + maxTailLen * 0.58f, centerY + innerCapR * 0.22f,
                     coreStart, centerY
                 )
-                innerTeardropPath.close()
-                drawPath(
-                    path = innerTeardropPath,
-                    brush = Brush.horizontalGradient(
-                        colorStops = innerTailStops,
-                        startX = coreStart,
-                        endX = (headX + innerCapR).coerceAtLeast(coreStart + 2f)
-                    )
-                )
+                iPath.close()
+                val innerSpan = ((headX + innerCapR) - coreStart).coerceAtLeast(2f)
+                sm.setScale(innerSpan, 1f)
+                sm.postTranslate(coreStart, 0f)
+                cometNativeCache.innerTailShader.setLocalMatrix(sm)
+                nc.drawPath(iPath, cometNativeCache.innerTailPaint)
 
                 for (i in 0 until 5) {
                     val pNorm = (currentStardustPhase + i * 0.20f) % 1f
@@ -530,27 +570,18 @@ internal fun CometTailProgressBar(
                 }
             }
 
-            // 彗星晶核头部：多层同心柔光晕 + 融合炽白核心
-            val haloRadius = (if (compact) 9.5.dp else 13.5.dp).toPx() * currentThumbScale * pulseFactor
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = headHaloStops,
-                    center = headCenter,
-                    radius = haloRadius
-                ),
-                radius = haloRadius,
-                center = headCenter
-            )
+            // 彗星晶核头部：多层同心柔光晕 + 融合炽白核心（单位空间 RadialGradient + LocalMatrix 零分配）
+            val haloRadius = ((if (compact) 9.5.dp else 13.5.dp).toPx() * currentThumbScale * pulseFactor).coerceAtLeast(1f)
+            sm.setScale(haloRadius, haloRadius)
+            sm.postTranslate(headCenter.x, headCenter.y)
+            cometNativeCache.headHaloShader.setLocalMatrix(sm)
+            nc.drawCircle(headCenter.x, headCenter.y, haloRadius, cometNativeCache.headHaloPaint)
 
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = headCoreColors,
-                    center = headCenter,
-                    radius = thumbRadius
-                ),
-                radius = thumbRadius,
-                center = headCenter
-            )
+            val safeThumbR = thumbRadius.coerceAtLeast(1f)
+            sm.setScale(safeThumbR, safeThumbR)
+            sm.postTranslate(headCenter.x, headCenter.y)
+            cometNativeCache.headCoreShader.setLocalMatrix(sm)
+            nc.drawCircle(headCenter.x, headCenter.y, safeThumbR, cometNativeCache.headCorePaint)
         }
     }
 }

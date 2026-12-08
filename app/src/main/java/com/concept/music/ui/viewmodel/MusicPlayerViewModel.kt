@@ -16,6 +16,7 @@ import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
+import com.concept.music.data.vip.ListeningGradeManager
 import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AmbientSoundManager
 import com.concept.music.service.AppPermissionManager
@@ -302,15 +303,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     internal var lastSerializedQueueRef: List<Song>? = null
     @Volatile
-    internal var lastSerializedQueueJson: String = "[]"
+    internal var lastWrittenQueueFingerprint: String? = null
     @Volatile
     internal var lastSerializedRecentQueuesRef: List<SavedPlayQueue>? = null
     @Volatile
-    internal var lastSerializedRecentQueuesJson: String = "[]"
-    @Volatile
-    internal var lastWrittenQueueJson: String? = null
-    @Volatile
-    internal var lastWrittenRecentJson: String? = null
+    internal var lastWrittenRecentFingerprint: String? = null
     @Volatile
     internal var lastWrittenQueueUserKey: String? = null
     @Volatile
@@ -352,7 +349,24 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun onAppForegroundChanged(inForeground: Boolean) {
         val changed = isAppInForeground != inForeground
         isAppInForeground = inForeground
+        com.concept.music.service.ServiceSleepTimerController.isAppForegroundForUi = inForeground
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            com.concept.music.service.FocusPodManager.isAppForegroundForUi = inForeground
+        }
+        if (!inForeground && changed) {
+            if (mutableState.value.isPlaying) {
+                lastPersistPosTimestamp = safeElapsedRealtime()
+                persistPositionOnlyAsync()
+            }
+            runCatching { VipManager.history.flushPendingPersist() }
+            runCatching { VipManager.listenStats.flushPendingPersist() }
+            return
+        }
         if (inForeground && changed) {
+            com.concept.music.service.ServiceSleepTimerController.wakeUpForVisibleSync()
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                com.concept.music.service.FocusPodManager.wakeUpForVisibleSync()
+            }
             if (playerOverride == null && (controller == null || controller?.isConnected != true)) {
                 connectMediaController(resetAttempts = true)
             }
@@ -364,8 +378,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 updateLyricIndex(curPos)
                 SystemLyricBridge.onEffectiveLyricOffsetUpdated(curPos)
             }
+            ListeningGradeManager.onAppForegroundResumed()
             syncPlayer()
             if (mutableState.value.isPlaying || resolveJob?.isActive == true) {
+                // 切回前台时立即重启进度循环，打破可能正在进行的熄屏/后台长休眠
+                progressJob?.cancel()
+                progressJob = null
                 startProgressUpdates()
             }
         }
@@ -594,6 +612,25 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         restorePersistedPlaybackState()
+        ListeningGradeManager.isAppForegroundAndInteractiveProvider = {
+            isAppInForeground && SystemLyricBridge.isScreenInteractiveCached
+        }
+        SystemLyricBridge.onScreenInteractiveChangedCallback = { interactive ->
+            if (interactive) {
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (isAppInForeground) {
+                        ListeningGradeManager.onAppForegroundResumed()
+                    }
+                    if (mutableState.value.isPlaying || activePlayer?.isPlaying == true) {
+                        syncPlayer()
+                        // 亮屏瞬间立即打断熄屏长休眠，恢复正常前台/桌面歌词刷新节拍
+                        progressJob?.cancel()
+                        progressJob = null
+                        startProgressUpdates()
+                    }
+                }
+            }
+        }
         com.concept.music.service.CarSessionManager.onApplyAudioFocusModeCallback = { mode ->
             viewModelScope.launch(Dispatchers.Main) {
                 applyTransientCarAudioFocusMode(mode)
@@ -880,6 +917,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         lastCloudHandoffAtMs = 0L
                         lastWidgetSongId = ""
                         VipManager.music.onAccountChanged()
+                        com.concept.music.service.VipGuardianManager.onAccountStateChanged(context)
                         mutableState.value = PlayerUiState()
                         mutablePositionFlow.value = PlaybackPositionSnapshot()
                         restorePersistedPlaybackState()
@@ -1173,6 +1211,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         list.forEach { queued -> songsByMediaId[mediaId(queued)] = queued }
+        if (songsByMediaId.size > maxOf(list.size * 2, 1024)) {
+            val activeIds = HashSet<String>(list.size + 2)
+            list.forEach { activeIds.add(mediaId(it)) }
+            mutableState.value.currentSong?.let { activeIds.add(mediaId(it)) }
+            val iter = songsByMediaId.keys.iterator()
+            while (iter.hasNext()) {
+                if (iter.next() !in activeIds) iter.remove()
+            }
+        }
 
         updatePositionSnapshot(
             positionMs = seekToPositionMs,
@@ -1372,6 +1419,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val resolvedQuality = resolvedSong.actualPlayQuality ?: playQuality
                 val mediaId = item.mediaId
                 list.forEach { queued -> songsByMediaId[mediaId(queued)] = queued }
+        if (songsByMediaId.size > maxOf(list.size * 2, 1024)) {
+            val activeIds = HashSet<String>(list.size + 2)
+            list.forEach { activeIds.add(mediaId(it)) }
+            mutableState.value.currentSong?.let { activeIds.add(mediaId(it)) }
+            val iter = songsByMediaId.keys.iterator()
+            while (iter.hasNext()) {
+                if (iter.next() !in activeIds) iter.remove()
+            }
+        }
                 songsByMediaId[mediaId] = resolvedSong
 
                 val targetSeekMs = if (seekToPositionMs > 0L) {
@@ -2217,7 +2273,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         if (song != null && isAudiblyPlaying && csccSegmentOpen) {
             val remainTrackForCheckpoint = if (dur > 0L) (dur - pos) else Long.MAX_VALUE
-            if (currentEffectivePlayedMs() >= 60_000L && remainTrackForCheckpoint >= 20_000L) {
+            // 官方 CSCC 10048 以 start/end 携带真实 duration 毫秒数计账（且单段上限 <= 300s）：
+            // 将曲中检查点从 60s 放宽至 180s（常规 3~3.5 分钟歌曲合并为起播+播完单次上报，长曲/串烧每 3 分钟防丢结算），
+            // 暂停/切歌/循环/退出仍即时结算，大幅降低蜂窝射频 RRC 尾态驻留功耗。
+            if (currentEffectivePlayedMs() >= 180_000L && remainTrackForCheckpoint >= 30_000L) {
                 settleCurrentPlaybackSegment(
                     state = "完整播放",
                     clearActiveSong = false,
@@ -2401,9 +2460,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         inForeground: Boolean = isAppInForeground,
         desktopLyricEnabled: Boolean = SystemLyricBridge.state.value.floatingCapsuleEnabled,
         needFineVolumeEnvelope: Boolean = false,
-        playerSheetExpanded: Boolean = isPlayerSheetExpanded
+        playerSheetExpanded: Boolean = isPlayerSheetExpanded,
+        isScreenInteractive: Boolean = true,
+        nextScreenOffEventDelayMs: Long = Long.MAX_VALUE
     ): Long {
         if (!isPlaying) return -1L
+        if (!isScreenInteractive) {
+            // 熄屏期间 UI 与桌面歌词均不可见：仅在活跃淡入淡出/高潮尾段保持 400ms 平滑音量包络，
+            // 其余时段精确休眠至下一业务节点（最长 30s），亮屏瞬间通过 onScreenInteractiveChangedCallback 立即唤醒
+            return if (needFineVolumeEnvelope) {
+                400L
+            } else {
+                nextScreenOffEventDelayMs.coerceIn(1_000L, 30_000L)
+            }
+        }
         return when {
             inForeground && (playerSheetExpanded || desktopLyricEnabled) -> 120L
             inForeground && needFineVolumeEnvelope -> 240L
@@ -2412,6 +2482,46 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             needFineVolumeEnvelope -> 400L
             else -> 1000L
         }
+    }
+
+    internal fun computeNextAudioEnvelopeDelayMs(
+        state: PlayerUiState,
+        positionMs: Long,
+        durationMs: Long,
+        playbackSpeed: Float
+    ): Pair<Boolean, Long> {
+        val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
+        val song = state.currentSong
+        var inFineWindow = false
+        var minRemainWallMs = Long.MAX_VALUE
+
+        if (state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong && song != null) {
+            val remainClimax = song.effectiveClimaxEndMs - positionMs
+            if (remainClimax <= 4_000L) {
+                inFineWindow = true
+            } else {
+                minRemainWallMs = minOf(minRemainWallMs, ((remainClimax - 3_500L) / safeSpeed).toLong())
+            }
+        }
+
+        if (state.sleepPendingStopAtTrackEnd && state.sleepTimerRemainingSec <= 0L && durationMs > 5_000L) {
+            val remainTrack = durationMs - positionMs
+            if (remainTrack <= 6_500L) {
+                inFineWindow = true
+            } else {
+                minRemainWallMs = minOf(minRemainWallMs, ((remainTrack - 6_000L) / safeSpeed).toLong())
+            }
+        } else if (state.crossfadeSeconds > 0 && !state.climaxModeEnabled && durationMs > 12_000L) {
+            val fadeWindowMs = state.crossfadeSeconds * 1000L
+            val remainTrack = durationMs - positionMs
+            if ((state.crossfadeSeconds >= 2 && positionMs < 2_200L) || remainTrack <= fadeWindowMs + 2_000L) {
+                inFineWindow = true
+            } else {
+                minRemainWallMs = minOf(minRemainWallMs, ((remainTrack - fadeWindowMs - 1_500L) / safeSpeed).toLong())
+            }
+        }
+
+        return inFineWindow to minRemainWallMs.coerceAtLeast(250L)
     }
 
     internal fun startProgressUpdates() {
@@ -2430,23 +2540,43 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     break
                 }
 
+                val now = safeElapsedRealtime()
                 if (st.isPlaying) {
-                    val now = safeElapsedRealtime()
-                    if (now - lastPersistPosTimestamp >= 18_000L) {
+                    // 定期进度落盘从 18s 放宽至 60s（暂停/切歌/退后台/Seek/onCleared 均即时保存，续播精度无损）
+                    if (now - lastPersistPosTimestamp >= 60_000L) {
                         lastPersistPosTimestamp = now
                         persistPositionOnlyAsync()
                     }
                 }
 
-                val needFineVolumeEnvelope = st.climaxModeEnabled ||
-                    st.crossfadeSeconds > 0 ||
-                    (st.sleepPendingStopAtTrackEnd && st.sleepTimerRemainingSec <= 5L)
+                val posSnap = mutablePositionFlow.value
+                val (needFineVolumeEnvelope, nextEnvelopeMs) = computeNextAudioEnvelopeDelayMs(
+                    state = st,
+                    positionMs = posSnap.positionMs,
+                    durationMs = posSnap.durationMs.takeIf { it > 0L } ?: st.durationMs,
+                    playbackSpeed = st.playbackSpeed
+                )
+                val screenInteractive = SystemLyricBridge.isScreenInteractive(getApplication())
+                val nextScreenOffEventDelayMs = if (screenInteractive) {
+                    Long.MAX_VALUE
+                } else {
+                    val effectivePlayed = currentEffectivePlayedMs(now)
+                    val remainCsccMs = if (csccSegmentOpen && st.currentSong?.isLocalSong == false) {
+                        (180_000L - effectivePlayed).coerceAtLeast(1_000L)
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                    val remainPersistMs = (60_000L - (now - lastPersistPosTimestamp)).coerceAtLeast(1_000L)
+                    minOf(nextEnvelopeMs, remainCsccMs, remainPersistMs)
+                }
                 val delayMs = computeOptimalProgressPollIntervalMs(
                     isPlaying = true,
                     inForeground = isAppInForeground,
                     desktopLyricEnabled = SystemLyricBridge.state.value.floatingCapsuleEnabled,
                     needFineVolumeEnvelope = needFineVolumeEnvelope,
-                    playerSheetExpanded = isPlayerSheetExpanded
+                    playerSheetExpanded = isPlayerSheetExpanded,
+                    isScreenInteractive = screenInteractive,
+                    nextScreenOffEventDelayMs = nextScreenOffEventDelayMs
                 ).coerceAtLeast(120L)
 
                 delay(delayMs)
@@ -2458,6 +2588,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         settingsPersistDebounceJob?.cancel()
         queuePersistDebounceJob?.cancel()
         persistPlaybackStateAsync(immediate = true)
+        runCatching { VipManager.history.flushPendingPersist() }
+        runCatching { VipManager.listenStats.flushPendingPersist() }
         settleCurrentPlaybackSegment(
             state = "手动停止",
             clearActiveSong = true,
@@ -2497,6 +2629,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         SystemLyricBridge.onCyclePlayModeCallback = null
         SystemLyricBridge.onDesktopColorChangedCallback = null
         SystemLyricBridge.onDesktopFontSizeChangedCallback = null
+        SystemLyricBridge.onScreenInteractiveChangedCallback = null
+        ListeningGradeManager.isAppForegroundAndInteractiveProvider = {
+            SystemLyricBridge.isScreenInteractiveCached
+        }
+        // ViewModel 脱离后，若后台仍在播歌且开启了桌面歌词，无缝交棒给 PlaybackService 独立 ticker
+        PlaybackService.refreshDesktopLyricTickerIfActive()
         activePlayer?.removeListener(listener)
         controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         controllerFuture = null

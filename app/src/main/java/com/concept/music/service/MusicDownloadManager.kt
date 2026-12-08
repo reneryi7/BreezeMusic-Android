@@ -851,6 +851,79 @@ object MusicDownloadManager {
             try {
                 updateTask(taskId) { it.copy(status = DownloadTaskStatus.RESOLVING, progress = 0.05f) }
 
+            // 0. 若开启跳过已存在文件且请求音质对应的目标扩展名文件已在本地存在（>128KB），提前短路免发多轮元信息与链接解析请求
+            val earlyAppDataDir = runCatching { context.applicationInfo?.dataDir }.getOrNull()
+            val earlySafeAudioDirPath = SecurityGuards.sanitizeSafeExportDirectoryPath(
+                rawPath = currentCfg.downloadDirectoryPath,
+                defaultPath = DEFAULT_AUDIO_DOWNLOAD_PATH,
+                appDataDirPath = earlyAppDataDir
+            )
+            val earlySafeLyricDirPath = SecurityGuards.sanitizeSafeExportDirectoryPath(
+                rawPath = currentCfg.lyricDirectoryPath,
+                defaultPath = DEFAULT_LYRIC_DOWNLOAD_PATH,
+                appDataDirPath = earlyAppDataDir
+            )
+            if (currentCfg.skipExistingFiles &&
+                initialTask.song.title.isNotBlank() &&
+                initialTask.song.artist.isNotBlank()
+            ) {
+                val expectedQuality = if (initialTask.song.isCloudSong) {
+                    initialTask.song.actualPlayQuality ?: initialTask.song.highestQuality
+                } else {
+                    initialTask.requestedQuality
+                }
+                val expectedExt = deduceAudioFileExtension(
+                    url = "",
+                    actualQuality = expectedQuality,
+                    preferredExt = initialTask.song.cloudExtName
+                )
+                val earlyBaseName = buildSafeBaseFileName(initialTask.song.artist, initialTask.song.title)
+                val earlyFileName = "$earlyBaseName$expectedExt"
+                val earlyAudioFile = SecurityGuards.resolveSafeChildFile(File(earlySafeAudioDirPath), earlyFileName)
+                if (earlyAudioFile.exists() && earlyAudioFile.length() > 128 * 1024L) {
+                    var savedLrcPath = ""
+                    if (currentCfg.saveStandaloneLrcFile) {
+                        val existingLrc = SecurityGuards.resolveSafeChildFile(File(earlySafeLyricDirPath), "$earlyBaseName.lrc")
+                        if (existingLrc.exists() && existingLrc.length() > 0L) {
+                            savedLrcPath = existingLrc.absolutePath
+                        } else {
+                            val lrcText = suspendRunCatching {
+                                VipManager.lyric.getLrcTextForExport(initialTask.song, includeTranslation = currentCfg.includeTranslationInLyric)
+                            }.getOrDefault("")
+                            if (lrcText.isNotBlank()) {
+                                savedLrcPath = withTargetPathLock(earlySafeLyricDirPath, "$earlyBaseName.lrc") {
+                                    saveStandaloneLrcFile(
+                                        context = context,
+                                        lyricDirPath = earlySafeLyricDirPath,
+                                        safeBaseName = earlyBaseName,
+                                        lrcText = lrcText,
+                                        taskId = taskId
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    updateTask(taskId) {
+                        it.copy(
+                            actualQuality = expectedQuality,
+                            status = DownloadTaskStatus.SKIPPED_EXISTING,
+                            progress = 1f,
+                            fileName = earlyFileName,
+                            savedAudioPath = earlyAudioFile.absolutePath,
+                            savedLrcPath = savedLrcPath,
+                            embeddedCover = currentCfg.embedHdCover,
+                            embeddedLyric = currentCfg.embedLyrics,
+                            embeddedMetadata = true
+                        )
+                    }
+                    persistTasksHistory()
+                    if (!silentToasts) {
+                        showToastOnMain(context, "本地已存在：《${initialTask.song.title}》(${expectedQuality.label})", Toast.LENGTH_SHORT)
+                    }
+                    return@withPermit DownloadTaskStatus.SKIPPED_EXISTING
+                }
+            }
+
             // 1. 补全歌曲音质规格与真实专辑详情（云盘曲目严格保护原始 Hash 与 kvId 不被覆盖，仅补全缺失封面/专辑/歌词元数据）
             val privilegeHint = suspendRunCatching {
                 VipManager.music.enrichSongsPrivilegeLite(listOf(initialTask.song)).firstOrNull()

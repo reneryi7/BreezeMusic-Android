@@ -485,6 +485,30 @@ class MusicApiRepository(
         albumNameCache.clear()
         albumPublishDateCache.clear()
         albumCompanyCache.clear()
+        albumLanguageCache.clear()
+        collectedPlaylistMetaCache.clear()
+        commentResolvedResourceCache.clear()
+        synchronized(songCommentCountLock) {
+            songCommentCountCache.clear()
+        }
+        commentSpecialChildIdCache.clear()
+        commentMixSongIdCache.clear()
+        trimFmChannelCachesLocked(maxChannels = 12)
+    }
+
+    internal fun trimFmChannelCachesLocked(maxChannels: Int = 24) {
+        if (fmChannelInitialSongsMap.size > maxChannels) {
+            val overflow = fmChannelInitialSongsMap.size - maxChannels
+            fmChannelInitialSongsMap.keys.take(overflow).forEach { fmChannelInitialSongsMap.remove(it) }
+        }
+        if (seenFmChannelHashes.size > maxChannels) {
+            val overflow = seenFmChannelHashes.size - maxChannels
+            seenFmChannelHashes.keys.take(overflow).forEach { seenFmChannelHashes.remove(it) }
+        }
+        if (fmChannelPlaylistIdCache.size > maxChannels) {
+            val overflow = fmChannelPlaylistIdCache.size - maxChannels
+            fmChannelPlaylistIdCache.keys.take(overflow).forEach { fmChannelPlaylistIdCache.remove(it) }
+        }
     }
 
     fun clearPlaybackCache(hash: String? = null) {

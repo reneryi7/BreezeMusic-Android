@@ -198,4 +198,40 @@ object VipManager {
         }
         this.device = device
     }
+
+    /**
+     * 供 `ConceptMusicApp.onTrimMemory` / `onLowMemory` 统一调用的纯内存裁剪入口：
+     * - 绝不强制初始化尚未构建的懒仓库，也绝不删除任何磁盘缓存或用户持久化文件；
+     * - `fullTrim = false`（如 `TRIM_MEMORY_UI_HIDDEN`）：仅释放非当前账号的内存统计/历史/画像副本；
+     * - `fullTrim = true`（前台低内存或后台中/重度压力）：额外释放可从磁盘秒级恢复的 SWR 歌单/标签/歌词/元数据内存副本。
+     */
+    fun trimMemoryCaches(fullTrim: Boolean, isPlaybackActive: Boolean) {
+        if (!::accounts.isInitialized) return
+        val activeUid = runCatching { accounts.state.value.currentId }.getOrNull()
+        runCatching {
+            if (::history.isInitialized) {
+                history.trimMemoryCaches(activeUserId = activeUid, keepActiveUser = !fullTrim || isPlaybackActive)
+            }
+        }
+        runCatching {
+            _listenStats?.trimMemoryCaches(activeUserId = activeUid, evictActiveIfClean = fullTrim && !isPlaybackActive)
+        }
+        runCatching {
+            _tasteProfile?.trimMemoryCaches(activeUserId = activeUid)
+        }
+        if (fullTrim) {
+            runCatching { _discoverCache?.trimMemoryCaches() }
+            runCatching { _songTagCache?.trimMemoryCaches() }
+            runCatching {
+                if (::lyric.isInitialized) {
+                    lyric.trimMemoryCaches(keepCacheKey = null)
+                }
+            }
+            runCatching {
+                if (::music.isInitialized) {
+                    music.clearRuntimeMetadataCache()
+                }
+            }
+        }
+    }
 }

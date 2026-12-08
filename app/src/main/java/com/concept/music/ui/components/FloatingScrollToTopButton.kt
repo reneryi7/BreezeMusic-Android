@@ -1,15 +1,18 @@
 package com.concept.music.ui.components
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,7 +84,8 @@ fun FloatingScrollToTopButton(
                     isDark = isDark,
                     ambientAlphaMultiplier = 0.92f,
                     progressProvider = progressProvider
-                )
+                ),
+            contentAlignment = Alignment.Center
         ) {
             FilledIconButton(
                 onClick = onClick,
@@ -91,7 +95,7 @@ fun FloatingScrollToTopButton(
                     contentColor = accentColor
                 ),
                 modifier = Modifier
-                    .size(42.dp)
+                    .fillMaxSize()
                     .graphicsLayer {
                         alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
                     }
@@ -101,6 +105,62 @@ fun FloatingScrollToTopButton(
                     contentDescription = "返回顶部",
                     tint = accentColor,
                     modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 悬浮于长列表右下角的极简「定位当前播放歌曲」圆形按钮：
+ * 与 [FloatingScrollToTopButton] 复用同一套 `ConceptSoftFloatingVisibility` 与 `conceptSoftPopupShadow`，
+ * 规避 Android 11 (API 30) 等旧机型 `Modifier.shadow(8.dp, CircleShape)` 引发的多边形阴影与裁切偏移伪影。
+ */
+@Composable
+fun FloatingLocateCurrentSongButton(
+    visible: Boolean,
+    onClick: () -> Unit,
+    accentColor: Color = ConceptPrimary,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+
+    ConceptSoftFloatingVisibility(
+        visible = visible,
+        modifier = modifier,
+        slideOffsetYDp = 16.dp,
+        initialScale = 0.84f,
+        exitDurationMs = 150
+    ) { progressProvider ->
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .conceptSoftPopupShadow(
+                    cornerRadius = 21.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = 0.92f,
+                    progressProvider = progressProvider
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            FilledIconButton(
+                onClick = onClick,
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = accentColor,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "定位当前播放歌曲",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

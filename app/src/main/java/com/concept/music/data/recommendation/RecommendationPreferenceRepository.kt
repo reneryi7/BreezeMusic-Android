@@ -315,7 +315,9 @@ open class RecommendationPreferenceRepository(
                         beforeRec.blacklistedSongs.map { it.key.lowercase(Locale.ROOT) }.toSet() ||
                     nextRec.blacklistedSingers.map { it.key }.toSet() !=
                         beforeRec.blacklistedSingers.map { it.key }.toSet()
-                saveRecordLocked(userId, nextRec, isLoggedIn = true)
+                if (changed || beforeRec.syncedFromCloudAtMs <= 0L) {
+                    saveRecordLocked(userId, nextRec, isLoggedIn = true)
+                }
                 true to changed
             }
         } finally {

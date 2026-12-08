@@ -119,6 +119,7 @@ internal fun RedesignedDedicatedLyricPage(
     dynamicCoverAccent: Color = ConceptPrimary,
     dynamicCoverSecondary: Color = ConceptCyanAccent,
     isRenderActive: Boolean = true,
+    useSolidBlackEdgeFade: Boolean = false,
     onLineClick: (Int) -> Unit,
     onReturnToCover: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -293,7 +294,31 @@ internal fun RedesignedDedicatedLyricPage(
                 // 在平板端将歌词列表约束在中央原位置（widthIn(max = 560.dp)），使左右两侧空白区域完全暴露给外层 Box，点击左右空白即可返回封面页；
                 // 同时在列表内部点击非歌词文字空白处也支持返回封面页；
                 // API <= 30 老设备跳过全屏 8.2MB CompositingStrategy.Offscreen + DstIn 离屏 FBO（歌词行已自带按距离渐变透明度），彻底消除 Adreno GMEM 刷盘掉帧
-                val lyricEdgeFadeMod = if (Build.VERSION.SDK_INT > 30) {
+                val lyricEdgeFadeMod = if (useSolidBlackEdgeFade) {
+                    // 纯黑 OLED 背景直接叠加实黑渐变羽化，跳过 8~12MB 120Hz Offscreen FBO，像素输出 100% 一致
+                    Modifier.drawWithCache {
+                        val fadeH = (size.height * 0.12f).coerceIn(28.dp.toPx(), 72.dp.toPx())
+                        val baseBg = Color(0xFF04060A)
+                        val topFadeBrush = Brush.verticalGradient(
+                            0.0f to baseBg,
+                            1.0f to Color.Transparent,
+                            startY = 0f,
+                            endY = fadeH
+                        )
+                        val bottomStartY = (size.height - fadeH).coerceAtLeast(0f)
+                        val bottomFadeBrush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            1.0f to baseBg,
+                            startY = bottomStartY,
+                            endY = size.height
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush = topFadeBrush, size = Size(size.width, fadeH))
+                            drawRect(brush = bottomFadeBrush, topLeft = Offset(0f, bottomStartY), size = Size(size.width, fadeH))
+                        }
+                    }
+                } else if (Build.VERSION.SDK_INT > 30) {
                     Modifier
                         .graphicsLayer {
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen

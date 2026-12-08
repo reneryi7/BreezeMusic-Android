@@ -133,10 +133,12 @@ internal data class DesktopLyricRenderRow(
     @Transient internal var cachedEllipsizedText: String = ""
     @Transient internal var cachedEllipsizedTextW: Float = 0f
 
-    val joinedWordsText: String = if (words.isNotEmpty()) {
-        words.joinToString("") { it.text }
-    } else {
-        text
+    val joinedWordsText: String by lazy(LazyThreadSafetyMode.NONE) {
+        if (words.isNotEmpty()) {
+            words.joinToString("") { it.text }
+        } else {
+            text
+        }
     }
 }
 

@@ -49,8 +49,10 @@ class ListenSessionTracker(
         const val MIN_SHORT_TRACK_PLAY_MS = 2_000L
 
         const val PRE_COMMIT_MIN_TICK_DELAY_MS = 1_000L
-        const val PRE_COMMIT_MAX_TICK_DELAY_MS = 10_000L
-        const val POST_COMMIT_FLUSH_INTERVAL_MS = 30_000L
+        // 达标前按剩余门槛精确唤醒（PlaybackService 已在启停/切歌/变速/STATE_READY 全事件重调度，无需 10s 轮询截断）
+        const val PRE_COMMIT_MAX_TICK_DELAY_MS = MAX_THRESHOLD_MS
+        // 达标后延长增量回补间隔至 120s（暂停/切歌/播完/停服仍即时结算，零时长丢失，大幅削减全库写盘）
+        const val POST_COMMIT_FLUSH_INTERVAL_MS = 120_000L
         const val INTENT_WINDOW_MS = 15_000L
         const val DEFAULT_MAX_SINGLE_TICK_DELTA_MS = 15L * 60_000L
         private const val MAX_REGISTERED_SONGS = 256
@@ -866,5 +868,8 @@ object ListenStatsCoordinator {
     fun onAccountChanged(previousUserId: String?, newUserId: String?) =
         tracker.onAccountChanged(previousUserId, newUserId)
 
-    fun onServiceDestroyed() = tracker.onServiceDestroyed()
+    fun onServiceDestroyed() {
+        tracker.onServiceDestroyed()
+        runCatching { VipManager.listenStats.flushPendingPersist() }
+    }
 }

@@ -164,7 +164,19 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                             state.candidates.forEach { candidate ->
                                 OutlinedCard(onClick = { if (!state.busy) viewModel.phoneLogin(candidate.userId) }, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        if (candidate.avatarUrl.isNotEmpty()) AsyncImage(candidate.avatarUrl, "头像", Modifier.size(40.dp))
+                                        if (candidate.avatarUrl.isNotEmpty()) {
+                                            val avatarCtx = androidx.compose.ui.platform.LocalContext.current
+                                            val avatarReq = remember(candidate.avatarUrl, avatarCtx) {
+                                                val norm = com.concept.music.ui.components.normalizeKugouThumbUrl(candidate.avatarUrl, "150")
+                                                coil.request.ImageRequest.Builder(avatarCtx)
+                                                    .data(norm)
+                                                    .size(160, 160)
+                                                    .precision(coil.size.Precision.INEXACT)
+                                                    .diskCacheKey(norm)
+                                                    .build()
+                                            }
+                                            AsyncImage(avatarReq, "头像", Modifier.size(40.dp))
+                                        }
                                         Column { Text(candidate.nickname); Text("酷狗 ID：${candidate.userId}") }
                                     }
                                 }

@@ -41,8 +41,10 @@ object SecurityGuards {
     fun clearPublicDnsCache() =
         NetworkSecurityGuards.clearPublicDnsCache()
 
-    fun registerNetworkChangeDnsInvalidation(context: Context) =
-        NetworkSecurityGuards.registerNetworkChangeDnsInvalidation(context)
+    fun registerNetworkChangeDnsInvalidation(
+        context: Context,
+        onNetworkLost: (() -> Unit)? = null
+    ) = NetworkSecurityGuards.registerNetworkChangeDnsInvalidation(context, onNetworkLost)
 
     fun isNonPublicInetAddress(address: InetAddress): Boolean =
         NetworkSecurityGuards.isNonPublicInetAddress(address)
@@ -103,13 +105,15 @@ object SecurityGuards {
         initialUrl: String,
         headers: Map<String, String> = emptyMap(),
         requireGitHubOfficialHost: Boolean = false,
-        maxRedirects: Int = 4
+        maxRedirects: Int = 4,
+        onCallCreated: ((Call) -> Unit)? = null
     ): Response = NetworkSecurityGuards.executeSafeHttpsUpdateGet(
         baseClient = baseClient,
         initialUrl = initialUrl,
         headers = headers,
         requireGitHubOfficialHost = requireGitHubOfficialHost,
-        maxRedirects = maxRedirects
+        maxRedirects = maxRedirects,
+        onCallCreated = onCallCreated
     )
 
     fun encodeSafeNavSegment(raw: String?, fallback: String = "0"): String =

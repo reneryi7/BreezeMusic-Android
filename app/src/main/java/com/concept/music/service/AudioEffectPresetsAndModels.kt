@@ -119,15 +119,25 @@ object AudioRhythmTelemetry {
 
     @Volatile var telemetrySamplingEnabled: Boolean = false
 
+    @Volatile var onTelemetryActiveChanged: ((Boolean) -> Unit)? = null
+
     fun acquireConsumer() {
-        if (activeConsumerCount.incrementAndGet() > 0) {
+        if (activeConsumerCount.incrementAndGet() == 1) {
             telemetrySamplingEnabled = true
+            onTelemetryActiveChanged?.invoke(true)
+        } else if (!telemetrySamplingEnabled) {
+            telemetrySamplingEnabled = true
+            onTelemetryActiveChanged?.invoke(true)
         }
     }
 
     fun releaseConsumer() {
         val remaining = activeConsumerCount.updateAndGet { if (it > 0) it - 1 else 0 }
-        telemetrySamplingEnabled = remaining > 0
+        val nextEnabled = remaining > 0
+        if (telemetrySamplingEnabled != nextEnabled) {
+            telemetrySamplingEnabled = nextEnabled
+            onTelemetryActiveChanged?.invoke(nextEnabled)
+        }
     }
 
     @Volatile var bassEnergy: Float = 0f

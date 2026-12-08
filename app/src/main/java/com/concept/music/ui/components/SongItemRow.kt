@@ -376,7 +376,7 @@ fun PlayingAudioWaveIndicator(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
     // 联动真实播放引擎状态：暂停态自动静止为静态音律柱（0fps 零空转），仅真正发声播放时才启动无限波形动画

@@ -1,5 +1,7 @@
 package com.concept.music.ui.car
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.app.Activity
 import android.view.WindowManager
 import android.widget.Toast
@@ -69,11 +71,11 @@ fun CarCockpitRoot(
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val layoutSpec = rememberCarCockpitLayoutSpec()
 
-    val playerState by musicPlayerViewModel.uiState.collectAsState()
-    val renderCaps by CarPerformanceManager.capabilities.collectAsState()
-    val carState by CarSessionManager.state.collectAsState()
-    val likedSongs by libraryViewModel.likedSongs.collectAsState()
-    val pendingVerification by libraryViewModel.pendingVerification.collectAsState()
+    val playerState by musicPlayerViewModel.uiState.collectAsStateWithLifecycle()
+    val renderCaps by CarPerformanceManager.capabilities.collectAsStateWithLifecycle()
+    val carState by CarSessionManager.state.collectAsStateWithLifecycle()
+    val likedSongs by libraryViewModel.likedSongs.collectAsStateWithLifecycle()
+    val pendingVerification by libraryViewModel.pendingVerification.collectAsStateWithLifecycle()
 
     var activeDrawer by remember { mutableStateOf<CarDrawerType?>(null) }
     var showCabinAcoustic by remember { mutableStateOf(false) }
@@ -251,6 +253,13 @@ fun CarCockpitRoot(
     ) {
         // 底层全屏无限演化流光背景（按 CarPerformanceProfile 自动节流 FPS / 省电静态化，夜间护眼或全屏浮层遮挡时自动停渲）
         val isCarBgRenderActive = !isNightEyeCareMode && !showQrLogin && !showMinimalSettings && !showCabinAcoustic
+        KeepHighRefreshRateWhile(
+            active = playerState.isPlaying &&
+                isCarBgRenderActive &&
+                activeDrawer == null &&
+                renderCaps.enableAnimatedBackground &&
+                renderCaps.backgroundMaxFps >= 60
+        )
         if (!isNightEyeCareMode) {
             NowPlayingSelectableBackground(
                 coverUrl = activeCoverUrl,
@@ -270,16 +279,20 @@ fun CarCockpitRoot(
         }
 
         // 主驾驶舞台（自动适配带鱼屏 / 16:9 横屏 / DiLink 旋转竖屏 / 1/3 导航分屏）
+        val smoothPositionProvider = remember(musicPlayerViewModel) {
+            { musicPlayerViewModel.currentSmoothPositionMs() }
+        }
         CarCockpitStage(
             layoutSpec = layoutSpec,
             renderCaps = renderCaps,
             playerState = playerState,
-            smoothPositionProvider = { musicPlayerViewModel.currentSmoothPositionMs() },
+            smoothPositionProvider = smoothPositionProvider,
             isFavorite = isCurrentFavorite,
             cabinMode = carState.cabinAcousticMode,
             accentPrimary = accentPrimary,
             accentSecondary = accentSecondary,
             isDrawerOpen = activeDrawer != null,
+            isOccludedByFullOverlay = !isCarBgRenderActive,
             activeDrawer = activeDrawer,
             isNightEyeCareMode = isNightEyeCareMode,
             onToggleNightEyeCare = { isNightEyeCareMode = !isNightEyeCareMode },

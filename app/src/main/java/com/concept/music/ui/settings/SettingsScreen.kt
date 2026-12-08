@@ -1,5 +1,7 @@
 package com.concept.music.ui.settings
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -255,11 +257,11 @@ fun SettingsScreen(
     val motionOrientationPermissionEnabled = uiState.motionOrientationPermissionEnabled
     val personalFmAutoAppendEnabled = uiState.personalFmAutoAppendEnabled
 
-    val cacheSizeBytes by AudioCacheManager.cacheSizeBytes.collectAsState()
-    val detailedCacheStats by AudioCacheManager.detailedStats.collectAsState()
-    val carInterconnectState by com.concept.music.service.CarSessionManager.state.collectAsState()
-    val cacheLimit by AudioCacheManager.cacheLimit.collectAsState()
-    val downloadConfig by MusicDownloadManager.config.collectAsState()
+    val cacheSizeBytes by AudioCacheManager.cacheSizeBytes.collectAsStateWithLifecycle()
+    val detailedCacheStats by AudioCacheManager.detailedStats.collectAsStateWithLifecycle()
+    val carInterconnectState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
+    val cacheLimit by AudioCacheManager.cacheLimit.collectAsStateWithLifecycle()
+    val downloadConfig by MusicDownloadManager.config.collectAsStateWithLifecycle()
     val localDefaultTab by com.concept.music.data.vip.VipManager.localMusic.defaultTab.collectAsState()
     val localOnlineLyricFallback by com.concept.music.data.vip.VipManager.localMusic.onlineLyricFallbackEnabled.collectAsState()
     val appVersionInfo = remember(context) { com.concept.music.ui.components.resolveAppVersionInfo(context) }
@@ -511,7 +513,7 @@ fun SettingsScreen(
                         // 局部隔离睡眠定时每秒倒计时订阅，杜绝整个 SettingsScreen 每秒重组
                         val liveSleepSec by remember(viewModel) {
                             viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
-                        }.collectAsState(initial = viewModel.uiState.value.sleepTimerRemainingSec)
+                        }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
                         val isSleepActiveLocal = liveSleepSec > 0L || sleepPendingStopAtTrackEnd
                         val speedPitchStatus = when {
                             liveSleepSec > 0L -> "剩余 ${liveSleepSec / 60}分${liveSleepSec % 60}秒"
@@ -922,7 +924,7 @@ fun SettingsScreen(
                                         }
                                         Slider(
                                             value = crossfadeSeconds.toFloat(),
-                                            onValueChange = { viewModel.setCrossfadeSeconds(it.toInt()) },
+                                            onValueChange = { viewModel.setCrossfadeSeconds(kotlin.math.round(it).toInt()) },
                                             valueRange = 0f..6f,
                                             steps = 5,
                                             colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
@@ -1403,10 +1405,10 @@ fun SettingsScreen(
                                     // 独立局部订阅每秒倒计时与所选预设，避免外层 SettingsScreen 重组
                                     val sleepTimerRemainingSec by remember(viewModel) {
                                         viewModel.uiState.map { it.sleepTimerRemainingSec }.distinctUntilChanged()
-                                    }.collectAsState(initial = viewModel.uiState.value.sleepTimerRemainingSec)
+                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerRemainingSec)
                                     val sleepTimerSelectedPresetMinutes by remember(viewModel) {
                                         viewModel.uiState.map { it.sleepTimerSelectedPresetMinutes }.distinctUntilChanged()
-                                    }.collectAsState(initial = viewModel.uiState.value.sleepTimerSelectedPresetMinutes)
+                                    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.sleepTimerSelectedPresetMinutes)
                                     val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
                                     val sleepStatusText = when {
                                         sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"

@@ -107,7 +107,7 @@ fun MiniPlayerBar(
     val subTextColor = MaterialTheme.colorScheme.onSurfaceVariant
     val goldColor = if (isDark) VipGold else Color(0xFFC47F00)
 
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val reducedMotion = LocalReducedMotionEnabled.current
     val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     // 仅在真正出声（!isLoading）时驱动黑胶旋转，缓冲连接阶段保持静止配合外圈流光弧明确传达「加载缓冲中」
@@ -122,7 +122,8 @@ fun MiniPlayerBar(
         )
     }
 
-    // 全设备满帧原生 VSYNC 驱动黑胶连续旋转（GPU 纯矩阵 rotationZ 零光栅化开销，起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
+    // 30fps 柔和相位旋转（GPU 纯矩阵 rotationZ，16s/圈 = 22.5°/s，36dp 迷你封面约 0.75°/帧 ≈ 0.69px/帧，
+    // 仅节流本圆盘角度更新协程，绝不影响页面 120Hz 滚动/转场/全屏播放页；保留起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
     LaunchedEffect(effectiveMiniPlaying, isPlaying, isLifecycleStarted, isVisibleOnScreen, reducedMotion) {
         if (effectiveMiniPlaying) {
             // 从静止起转时先执行 480ms 二次加速（末速度精准匹配 360°/16s = 22.5°/s，C1 角速度连续零顿挫）
@@ -133,11 +134,21 @@ fun MiniPlayerBar(
                     animationSpec = tween(durationMillis = 480, easing = Easing { f -> f * f })
                 )
             }
+            val throttleSleepMs = 26L // 精准对齐 60/120Hz VSYNC → 33.3ms (30fps)，避免发现/我的页静置播放时 120Hz Choreographer 空唤醒
+            var lastNanos = 0L
             while (isActive) {
-                rotationAnim.animateTo(
-                    targetValue = rotationAnim.value + 360f,
-                    animationSpec = tween(durationMillis = 16000, easing = LinearEasing)
-                )
+                val deltaDeg = withFrameNanos { frameNanos ->
+                    val deg = if (lastNanos != 0L) {
+                        val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.12f)
+                        deltaSec * (360f / 16f)
+                    } else 0f
+                    lastNanos = frameNanos
+                    deg
+                }
+                if (deltaDeg > 0f) {
+                    rotationAnim.snapTo((rotationAnim.value + deltaDeg) % 360f)
+                }
+                kotlinx.coroutines.delay(throttleSleepMs)
             }
         } else if (wasMiniVinylPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
@@ -477,19 +488,30 @@ private fun MiniPlayerPlayProgressButton(
     positionProvider: () -> Long,
     onTogglePlay: () -> Unit
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val reducedMotion = LocalReducedMotionEnabled.current
-    // 延迟至 drawBehind 阶段读取进度状态，播放中 5Hz 采样零重组开销
-    val sampledPositionMsState = remember { mutableLongStateOf(positionProvider()) }
-    LaunchedEffect(songId, initialPositionMs) {
-        sampledPositionMsState.longValue = positionProvider()
+    // 延迟至 drawBehind 阶段读取已量化 2° 步长的进度角（仅角度实际跳变时写入，避免 5Hz 重复绘制失效，像素 100% 一致）
+    fun computeQuantizedSweepDeg(posMs: Long): Int {
+        if (durationMs <= 0L) return 0
+        val fraction = (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        if (fraction <= 0.005f) return 0
+        return (kotlin.math.round(fraction * 180f).toInt() * 2).coerceIn(2, 360)
     }
-    LaunchedEffect(songId, isPlaying, isLoading, isLifecycleStarted, isVisibleOnScreen, positionProvider) {
-        sampledPositionMsState.longValue = positionProvider()
+    val quantizedSweepDegState = remember { mutableIntStateOf(computeQuantizedSweepDeg(positionProvider())) }
+    LaunchedEffect(songId, initialPositionMs, durationMs) {
+        val next = computeQuantizedSweepDeg(positionProvider())
+        if (quantizedSweepDegState.intValue != next) quantizedSweepDegState.intValue = next
+    }
+    LaunchedEffect(songId, isPlaying, isLoading, isLifecycleStarted, isVisibleOnScreen, durationMs, positionProvider) {
+        val initDeg = computeQuantizedSweepDeg(positionProvider())
+        if (quantizedSweepDegState.intValue != initDeg) quantizedSweepDegState.intValue = initDeg
         val pollMs = 200L
         if (isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen) {
             while (isActive) {
-                sampledPositionMsState.longValue = positionProvider()
+                val nextDeg = computeQuantizedSweepDeg(positionProvider())
+                if (quantizedSweepDegState.intValue != nextDeg) {
+                    quantizedSweepDegState.intValue = nextDeg
+                }
                 kotlinx.coroutines.delay(pollMs)
             }
         }
@@ -570,17 +592,14 @@ private fun MiniPlayerPlayProgressButton(
                             style = trackStroke
                         )
                         val haloAlpha = loadingHaloAlphaState.value.coerceIn(0f, 1f)
-                        val progressFraction = if (durationMs > 0L) {
-                            (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
+                        val quantizedSweepDeg = quantizedSweepDegState.intValue
                         // 真实断点进度弧全程常驻不消失（量化至 2° 步长减少 SW Path Mask 碎片，缓冲期柔和降亮）
-                        if (progressFraction > 0.005f) {
+                        if (quantizedSweepDeg > 0) {
                             val baseProgressAlpha = (1f - 0.56f * haloAlpha).coerceIn(0.40f, 1f)
-                            val quantizedSweep = (kotlin.math.round(progressFraction * 180f) * 2f).coerceIn(2f, 360f)
                             drawArc(
                                 brush = sweepBrush,
                                 startAngle = -90f,
-                                sweepAngle = quantizedSweep,
+                                sweepAngle = quantizedSweepDeg.toFloat(),
                                 useCenter = false,
                                 style = arcStroke,
                                 alpha = baseProgressAlpha

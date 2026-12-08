@@ -117,10 +117,11 @@ class LocalPlaylistRepository(
         const val LOCAL_PLAYLIST_ID_PREFIX = "local_pl_"
         private const val STORE_FILE_NAME = "local_playlists_store_v1.json"
 
-        // 单线程串行后台 IO 执行器：所有磁盘序列化与原子落盘按提交顺序串行执行，避免持 lock 在主线程阻塞卡顿
-        private val persistExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "BreezeLocalPlaylistIo").apply { isDaemon = true }
-        }
+        // 复用 Dispatchers.IO.limitedParallelism(1) 串行协程域替代常驻 OS 单线程，零空闲线程栈开销且严格保序
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        private val persistScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+        )
         private val pendingWriteByPath = ConcurrentHashMap<String, CompletableFuture<Unit>>()
 
         private fun canonicalPathKey(file: File): String =
@@ -267,7 +268,7 @@ class LocalPlaylistRepository(
         val writeDone = CompletableFuture<Unit>()
         pendingWriteByPath[pathKey] = writeDone
         try {
-            persistExecutor.execute {
+            persistScope.launch {
                 try {
                     runCatching {
                         AtomicFilePersistence.writeJsonAtomically(file) { writer ->

@@ -37,6 +37,8 @@ internal data class CoverExtractedPalette(
 )
 
 internal val coverPaletteMemoryCache = BoundedLruCache<String, CoverExtractedPalette>(96)
+private const val COVER_PALETTE_FAILURE_TTL_MS = 60_000L
+private val failedCoverPaletteCache = BoundedLruCache<String, Long>(128)
 private val coverPaletteCoalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private val inFlightCoverPalettes = ConcurrentHashMap<String, Deferred<CoverExtractedPalette?>>()
 
@@ -272,15 +274,20 @@ internal suspend fun extractCoverMeshColors(
     val normalizedThumbUrl = normalizeKugouThumbUrl(coverUrl, "150").ifBlank { coverUrl }
     coverPaletteMemoryCache[coverUrl]?.let { return it }
     coverPaletteMemoryCache[normalizedThumbUrl]?.let {
-        coverPaletteMemoryCache[coverUrl] = it
         return it
+    }
+    val nowMs = System.currentTimeMillis()
+    failedCoverPaletteCache[normalizedThumbUrl]?.let { failedAt ->
+        if (nowMs - failedAt in 0L..COVER_PALETTE_FAILURE_TTL_MS) {
+            return null
+        }
+        failedCoverPaletteCache.remove(normalizedThumbUrl)
     }
     val appCtx = context.applicationContext ?: context
     lateinit var created: Deferred<CoverExtractedPalette?>
     created = coverPaletteCoalesceScope.async(start = CoroutineStart.LAZY) {
         try {
             coverPaletteMemoryCache[normalizedThumbUrl]?.let {
-                coverPaletteMemoryCache[coverUrl] = it
                 return@async it
             }
             val managedLocal = com.concept.music.data.repository.PlaylistCoverOverrideRepository
@@ -289,21 +296,29 @@ internal suspend fun extractCoverMeshColors(
                 .data(managedLocal ?: normalizedThumbUrl)
                 .size(48, 48)
                 .precision(coil.size.Precision.EXACT)
-                .memoryCacheKey("${normalizedThumbUrl}#palette_48")
+                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
                 .diskCacheKey(normalizedThumbUrl)
                 .allowHardware(false)
                 .crossfade(false)
                 .build()
             val result = appCtx.imageLoader.execute(request)
             val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                ?: return@async null
-            extractCoverMeshColorsFromBitmap(bitmap)?.also { palette ->
-                coverPaletteMemoryCache[normalizedThumbUrl] = palette
-                coverPaletteMemoryCache[coverUrl] = palette
+            if (bitmap == null) {
+                failedCoverPaletteCache[normalizedThumbUrl] = System.currentTimeMillis()
+                return@async null
             }
+            val extracted = extractCoverMeshColorsFromBitmap(bitmap)
+            if (extracted != null) {
+                failedCoverPaletteCache.remove(normalizedThumbUrl)
+                coverPaletteMemoryCache[normalizedThumbUrl] = extracted
+            } else {
+                failedCoverPaletteCache[normalizedThumbUrl] = System.currentTimeMillis()
+            }
+            extracted
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
+            failedCoverPaletteCache[normalizedThumbUrl] = System.currentTimeMillis()
             null
         } finally {
             inFlightCoverPalettes.remove(normalizedThumbUrl, created)

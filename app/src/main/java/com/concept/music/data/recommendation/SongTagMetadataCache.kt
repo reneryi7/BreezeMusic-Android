@@ -183,6 +183,17 @@ class SongTagMetadataCache(
     @Volatile
     private var loadedFromDisk = false
 
+    /**
+     * 仅在无在途防抖写盘时释放内存 LRU 标签索引（绝不删除磁盘文件，下次访问按需懒加载）。
+     */
+    fun trimMemoryCaches() {
+        synchronized(persistLock) {
+            if (persistDebounceJob?.isActive == true) return
+            lruMap.clear()
+            loadedFromDisk = false
+        }
+    }
+
     private fun ensureLoaded() {
         if (loadedFromDisk) return
         synchronized<Unit>(this) {

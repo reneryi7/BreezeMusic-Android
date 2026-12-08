@@ -27,6 +27,20 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private val defaultKugouImageUploadClient by lazy {
+    NetworkClientProvider.baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+}
+
+private val noProxyKugouImageUploadClient by lazy {
+    defaultKugouImageUploadClient.newBuilder()
+        .proxy(java.net.Proxy.NO_PROXY)
+        .build()
+}
+
 private fun parseStrictJsonObject(raw: String): JsonObject? {
     val trimmed = raw.trim()
     if (trimmed.length < 2 || !trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
@@ -340,16 +354,11 @@ suspend fun MusicApiRepository.uploadPlaylistCustomCover(
         )
     }
 
-    val uploadClient = NetworkClientProvider.baseClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .apply {
-            if (!uploadEndpointOverride.isNullOrBlank()) {
-                proxy(java.net.Proxy.NO_PROXY)
-            }
-        }
-        .build()
+    val uploadClient = if (uploadEndpointOverride.isNullOrBlank()) {
+        defaultKugouImageUploadClient
+    } else {
+        noProxyKugouImageUploadClient
+    }
 
     for (endpoint in candidateEndpoints) {
         val uploadedName = suspendRunCatching {

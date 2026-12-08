@@ -452,7 +452,8 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     config = config,
                     snapshot = snapshot,
                     palette = palette,
-                    compactStageHeight = compactStageHeight
+                    compactStageHeight = compactStageHeight,
+                    includeAccentBar = false
                 )
                 views.setDisplayedChild(R.id.widget_lyric_flipper, nextSlot)
                 views
@@ -486,6 +487,166 @@ internal object BreezeWidgetRemoteViewsBuilder {
         }
     }
 
+    /**
+     * 轻量局部控钮刷新 RemoteViews（专供播放/暂停、收藏、循环模式单态切换走 `partiallyUpdateAppWidget`）：
+     * - 仅替换发生变更的图标位图（播放态切换同步更新 `artworkStage` 保持 100% 原始微光视觉），免除 ~500KB 背景底图与文本/PendingIntent 重建传输。
+     */
+    fun buildPartialControlsUpdate(
+        context: Context,
+        sizeClass: BreezeWidgetSizeClass,
+        config: BreezeWidgetConfig,
+        snapshot: BreezeWidgetPlaybackSnapshot,
+        palette: BreezeWidgetPalette,
+        artwork: WidgetLoadedArtwork?,
+        playChanged: Boolean,
+        favChanged: Boolean,
+        modeChanged: Boolean,
+        omitBackgroundBitmap: Boolean = false
+    ): RemoteViews? {
+        val layoutRes = when (sizeClass) {
+            BreezeWidgetSizeClass.CAPSULE_4X1 -> if (playChanged) R.layout.widget_breeze_compact else return null
+            BreezeWidgetSizeClass.SQUARE_2X2 -> if (playChanged || favChanged) R.layout.widget_breeze_square else return null
+            BreezeWidgetSizeClass.CARD_4X2 -> if (playChanged || favChanged) R.layout.widget_concept_music else return null
+            BreezeWidgetSizeClass.STAGE_4X4 -> if (playChanged || favChanged || modeChanged) R.layout.widget_breeze_stage else return null
+        }
+        val effectivePalette = if (omitBackgroundBitmap && !palette.isDarkSurface) {
+            resolveBreezeWidgetPalette(
+                config = config.copy(themeMode = BreezeWidgetThemeMode.DARK_ABYSS),
+                isAppDark = true,
+                coverSeedColor = artwork?.extractedPalette?.dominantAccent,
+                coverSecondaryColor = artwork?.extractedPalette?.secondaryAccent,
+                coverTertiaryColor = artwork?.extractedPalette?.tertiaryAccent,
+                isSystemDark = true
+            )
+        } else {
+            palette
+        }
+        val views = RemoteViews(context.packageName, layoutRes)
+        val useLegacyCompactPayload = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && sizeClass == BreezeWidgetSizeClass.STAGE_4X4
+        val favIcon = if (snapshot.isFavorite) {
+            BreezeWidgetControlIcon.FAVORITE_ON
+        } else {
+            BreezeWidgetControlIcon.FAVORITE_OFF
+        }
+
+        if (playChanged && artwork != null) {
+            val stageBitmap = when {
+                omitBackgroundBitmap -> BreezeWidgetRenderer.renderSquareOrStageArtwork(
+                    widthPx = if (sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1) 120 else 168,
+                    heightPx = if (sizeClass == BreezeWidgetSizeClass.CAPSULE_4X1) 120 else 140,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying,
+                    alignLeft = sizeClass != BreezeWidgetSizeClass.STAGE_4X4
+                )
+                useLegacyCompactPayload -> BreezeWidgetRenderer.renderSquareOrStageArtwork(
+                    widthPx = 200,
+                    heightPx = 160,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying,
+                    alignLeft = false
+                )
+                else -> BreezeWidgetRenderer.renderArtworkStage(
+                    sizeClass = sizeClass,
+                    style = config.style,
+                    primaryCover = artwork.primaryCover,
+                    nextCover1 = artwork.nextCover1,
+                    nextCover2 = artwork.nextCover2,
+                    palette = effectivePalette,
+                    isPlaying = snapshot.isPlaying
+                )
+            }
+            views.setImageViewBitmap(R.id.widget_artwork_stage, stageBitmap)
+        }
+
+        when (sizeClass) {
+            BreezeWidgetSizeClass.CAPSULE_4X1 -> {
+                if (playChanged) {
+                    val playSize = if (omitBackgroundBitmap) 76 else 108
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_play,
+                        BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
+                    )
+                }
+            }
+            BreezeWidgetSizeClass.SQUARE_2X2 -> {
+                if (playChanged) {
+                    val playSize = if (omitBackgroundBitmap) 80 else 114
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_play,
+                        BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
+                    )
+                }
+                if (favChanged) {
+                    val favSize = if (omitBackgroundBitmap) 64 else 84
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_favorite,
+                        BreezeWidgetRenderer.renderControlButton(favIcon, favSize, effectivePalette)
+                    )
+                }
+            }
+            BreezeWidgetSizeClass.CARD_4X2 -> {
+                if (playChanged) {
+                    val playSize = if (omitBackgroundBitmap) 84 else 120
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_play,
+                        BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
+                    )
+                }
+                if (favChanged) {
+                    val auxSize = if (omitBackgroundBitmap) 66 else 92
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_favorite,
+                        BreezeWidgetRenderer.renderControlButton(favIcon, auxSize, effectivePalette)
+                    )
+                }
+            }
+            BreezeWidgetSizeClass.STAGE_4X4 -> {
+                val modeFavSize = when {
+                    omitBackgroundBitmap -> 60
+                    useLegacyCompactPayload -> 66
+                    else -> 96
+                }
+                if (playChanged) {
+                    val playSize = when {
+                        omitBackgroundBitmap -> 80
+                        useLegacyCompactPayload -> 92
+                        else -> 136
+                    }
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_play,
+                        BreezeWidgetRenderer.renderPlayButton(playSize, snapshot.isPlaying, effectivePalette)
+                    )
+                }
+                if (favChanged) {
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_favorite,
+                        BreezeWidgetRenderer.renderControlButton(favIcon, modeFavSize, effectivePalette)
+                    )
+                }
+                if (modeChanged) {
+                    val modeIcon = when (snapshot.playMode) {
+                        PlayMode.REPEAT_ALL -> BreezeWidgetControlIcon.PLAY_MODE_LIST
+                        PlayMode.REPEAT_ONE -> BreezeWidgetControlIcon.PLAY_MODE_SINGLE
+                        PlayMode.SHUFFLE -> BreezeWidgetControlIcon.PLAY_MODE_SHUFFLE
+                    }
+                    views.setImageViewBitmap(
+                        R.id.widget_btn_play_mode,
+                        BreezeWidgetRenderer.renderControlButton(modeIcon, modeFavSize, effectivePalette)
+                    )
+                }
+            }
+        }
+        return views
+    }
+
     private fun resolveDisplayLyric(snapshot: BreezeWidgetPlaybackSnapshot): String = when {
         snapshot.currentLyric.isNotBlank() -> snapshot.currentLyric
         !snapshot.hasActiveSong -> BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_LYRIC
@@ -498,7 +659,8 @@ internal object BreezeWidgetRemoteViewsBuilder {
         config: BreezeWidgetConfig,
         snapshot: BreezeWidgetPlaybackSnapshot,
         palette: BreezeWidgetPalette,
-        compactStageHeight: Boolean
+        compactStageHeight: Boolean,
+        includeAccentBar: Boolean = true
     ) {
         val prevId = if (slot == 0) R.id.widget_lyric_prev_0 else R.id.widget_lyric_prev_1
         val activeRowId = if (slot == 0) R.id.widget_lyric_active_row_0 else R.id.widget_lyric_active_row_1
@@ -516,12 +678,14 @@ internal object BreezeWidgetRemoteViewsBuilder {
         views.setViewVisibility(activeRowId, if (showCur) View.VISIBLE else View.GONE)
         views.setViewVisibility(nextId, if (showNext) View.VISIBLE else View.GONE)
 
+        if (includeAccentBar && showLyricsBlock) {
+            views.setImageViewBitmap(barId, BreezeWidgetRenderer.renderLyricAccentBar(palette))
+        }
         if (showPrev) {
             views.setTextViewText(prevId, snapshot.prevLyric)
             views.setTextColor(prevId, palette.lyricDimTextArgb)
         }
         if (showCur) {
-            views.setImageViewBitmap(barId, BreezeWidgetRenderer.renderLyricAccentBar(palette))
             views.setTextViewText(curId, displayLyric)
             views.setTextColor(curId, palette.lyricActiveTextArgb)
         }

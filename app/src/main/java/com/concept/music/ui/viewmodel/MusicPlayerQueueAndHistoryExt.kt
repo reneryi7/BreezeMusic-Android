@@ -271,7 +271,10 @@ internal fun MusicPlayerViewModel.settleCurrentPlaybackSegmentImpl(
     lastAccumulateTickMs = 0L
     lastRecordTimestamp = 0L
     if (notifySongCompleted && targetSong != null) {
-        ListeningGradeManager.onSongCompleted(targetSong)
+        val alreadyUploadedAtStart = targetSong.id.isNotBlank() &&
+            targetSong.id == lastCloudHandoffSongId &&
+            lastCloudHandoffAtMs > 0L
+        ListeningGradeManager.onSongCompleted(targetSong, skipHistoryUpload = alreadyUploadedAtStart)
     }
     if (clearActiveSong) {
         activePlayingSong = null
@@ -637,6 +640,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
 
     val savedClimaxMode = prefs.getBoolean("climax_mode_enabled", false)
     val savedCrossfade = prefs.getInt("crossfade_seconds", 2).coerceIn(0, 8)
+    com.concept.music.service.PlaybackService.updateAudioOffloadEnvelopeHints(savedCrossfade, savedClimaxMode)
     val savedVolNorm = prefs.getBoolean("volume_normalization", true)
     com.concept.music.service.AudioEffectManager.setVolumeNormalizationEnabled(savedVolNorm)
     val savedWifiOnly = prefs.getBoolean("wifi_only_lossless", false)
@@ -974,15 +978,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         }
 
         if (restoredSong != null) {
-            if (playerOverride == null && !restoredSong.isLocalSong) {
-                val effectiveWarmQuality = resolveNetworkAwarePreferredQuality(savedQuality)
-                val warmList = buildList {
-                    add(restoredSong)
-                    val nextIdx = (savedIndex + 1) % sanitizedQueue.size.coerceAtLeast(1)
-                    sanitizedQueue.getOrNull(nextIdx)?.let { if (it.id != restoredSong.id && !it.isLocalSong) add(it) }
-                }
-                runCatching { VipManager.music.prewarmSongsPlayback(warmList, effectiveWarmQuality, maxCount = 2) }
-            }
+            // 非自动播放冷启动不再无条件预解析 2 首在线曲目播放链接，避免用户仅浏览/搜索/设置时触发无效网络与射频尾态
             pushWidgetSongSnapshot(
                 song = restoredSong,
                 queue = sanitizedQueue,
@@ -1230,34 +1226,44 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
         }
     }
 
-    // 大体积队列 + 最近 5 组历史队列序列化防抖合并（连续切歌期间合并为 1 次落盘，退出/单测立即落盘）
+    // 计算轻量双 64-bit FNV-1a + 长度内容指纹，替代常驻堆内的数 MB 队列 UTF-16 JSON 字符串
+    fun computePayloadFingerprint(json: String): String {
+        var h1 = -3750763034362895579L // 0xcbf29ce484222325
+        var h2 = 0x9e3779b97f4a7c15uL.toLong()
+        val prime = 1099511628211L
+        for (i in 0 until json.length) {
+            val ch = json[i].code.toLong()
+            h1 = (h1 xor ch) * prime
+            h2 = (h2 xor (ch + i.toLong())) * 0x100000001b3L
+        }
+        return "${json.length}:$h1:$h2"
+    }
+
+    // 大体积队列 + 最近 5 组历史队列序列化防抖合并（连续切歌期间合并为 1 次落盘，写盘后即释放完整 JSON 字符串）
     fun enqueueQueueFilesPersist(snap: PlayerUiState, scopeKey: String) {
         PlaybackCoordinator.persistAsync(prefs) {
-            val queueJson = if (snap.playlistQueue === lastSerializedQueueRef && lastSerializedQueueJson.isNotBlank()) {
-                lastSerializedQueueJson
-            } else {
-                val cleanQueue = snap.playlistQueue.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") }
-                gson.toJson(cleanQueue).also {
-                    lastSerializedQueueRef = snap.playlistQueue
-                    lastSerializedQueueJson = it
+            val scopeChanged = scopeKey != lastWrittenQueueUserKey
+            val queueRefChanged = snap.playlistQueue !== lastSerializedQueueRef || lastWrittenQueueFingerprint == null
+            val recentRefChanged = snap.recentQueues !== lastSerializedRecentQueuesRef || lastWrittenRecentFingerprint == null
+            if (!scopeChanged && !queueRefChanged && !recentRefChanged) return@persistAsync
+
+            val cleanQueue = snap.playlistQueue.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") }
+            val queueJson = gson.toJson(cleanQueue)
+            val queueFp = computePayloadFingerprint(queueJson)
+            lastSerializedQueueRef = snap.playlistQueue
+
+            val recentJson = gson.toJson(
+                snap.recentQueues.take(5).map { rq ->
+                    val hasDirtyUrl = rq.songs.any { !it.isLocalSong && it.playUrl.isNotEmpty() }
+                    if (!hasDirtyUrl) rq else rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") })
                 }
-            }
-            val recentJson = if (snap.recentQueues === lastSerializedRecentQueuesRef && lastSerializedRecentQueuesJson.isNotBlank()) {
-                lastSerializedRecentQueuesJson
-            } else {
-                gson.toJson(
-                    snap.recentQueues.take(5).map { rq ->
-                        val hasDirtyUrl = rq.songs.any { !it.isLocalSong && it.playUrl.isNotEmpty() }
-                        if (!hasDirtyUrl) rq else rq.copy(songs = rq.songs.map { s -> if (s.isLocalSong || s.playUrl.isEmpty()) s else s.copy(playUrl = "") })
-                    }
-                ).also {
-                    lastSerializedRecentQueuesRef = snap.recentQueues
-                    lastSerializedRecentQueuesJson = it
-                }
-            }
-            val queuePayloadsChanged = queueJson != lastWrittenQueueJson ||
-                recentJson != lastWrittenRecentJson ||
-                scopeKey != lastWrittenQueueUserKey
+            )
+            val recentFp = computePayloadFingerprint(recentJson)
+            lastSerializedRecentQueuesRef = snap.recentQueues
+
+            val queuePayloadsChanged = queueFp != lastWrittenQueueFingerprint ||
+                recentFp != lastWrittenRecentFingerprint ||
+                scopeChanged
             if (queuePayloadsChanged) {
                 PlaybackCoordinator.writePersistedQueuePayloadsInIo(
                     context = appCtx,
@@ -1266,8 +1272,8 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
                     queueJson = queueJson,
                     recentJson = recentJson
                 )
-                lastWrittenQueueJson = queueJson
-                lastWrittenRecentJson = recentJson
+                lastWrittenQueueFingerprint = queueFp
+                lastWrittenRecentFingerprint = recentFp
                 lastWrittenQueueUserKey = scopeKey
             }
         }

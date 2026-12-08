@@ -19,7 +19,11 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Clock
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -28,15 +32,39 @@ import kotlin.coroutines.resumeWithException
  */
 object NetworkClientProvider {
     val sharedConnectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
+
+    private val networkThreadSeq = AtomicInteger(1)
+    // 全局统一 OkHttp 弹性线程池：由 sharedDispatcher / backgroundDispatcher / imageDispatcher 共享，
+    // 在严格保留各自 maxRequests / maxRequestsPerHost 并发配额隔离的同时消除 3 套冗余空闲 OS 线程栈
+    val sharedNetworkExecutor: ExecutorService = ThreadPoolExecutor(
+        0,
+        Int.MAX_VALUE,
+        60L,
+        TimeUnit.SECONDS,
+        SynchronousQueue()
+    ) { runnable ->
+        Thread(runnable, "BreezeNet-${networkThreadSeq.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }
+
     // 交互/起播高优先级调度器：严格保持单主机 8 并发防网关 429 限流，并借助独立后台调度器保障起播与首屏 0ms 直通
-    val sharedDispatcher = Dispatcher().apply {
+    val sharedDispatcher = Dispatcher(sharedNetworkExecutor).apply {
         maxRequests = 64
         maxRequestsPerHost = 8
     }
     // 后台低优先级调度器：隔离元数据补全、评论、历史日推与上报请求，共享同一 TLS ConnectionPool 零重握手开销
-    val backgroundDispatcher = Dispatcher().apply {
+    val backgroundDispatcher = Dispatcher(sharedNetworkExecutor).apply {
         maxRequests = 16
         maxRequestsPerHost = 4
+    }
+
+    fun evictIdleConnectionsAsync() {
+        runCatching {
+            sharedNetworkExecutor.execute {
+                runCatching { sharedConnectionPool.evictAll() }
+            }
+        }
     }
 
     private val SENSITIVE_QUERY_KEYS = setOf(
@@ -186,6 +214,19 @@ object NetworkClientProvider {
             .writeTimeout(60, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * 离线大体积音频流下载专用派生客户端：
+     * 共享全局连接池与安全策略，显式清零 `callTimeout(0)`（保留连接与单次读超时），
+     * 彻底修复大体积 FLAC / Hi-Res 下载超过 25s 默认总超时被强制中止并删盘重下的浪费问题。
+     */
+    val mediaDownloadClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
 

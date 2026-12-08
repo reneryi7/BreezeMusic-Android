@@ -231,9 +231,27 @@ object FocusPodManager {
                 val startMs = nowElapsedMs()
                 val endMs = startMs + durationSec * 1000L
                 var recordedMinutes = 0L
+                var lastPersistedMinutes = 0L
+                var cachedDay = today()
+                var nextMidnightWallMs = computeNextChinaMidnightWallMs()
 
                 while (isActive && podSessionSeq.get() == myPodSession && _state.value.remainingSeconds > 0L) {
-                    delay(1_000L)
+                    val uiVisible = isAppForegroundForUi &&
+                        SystemLyricBridge.isScreenInteractiveCached &&
+                        _state.subscriptionCount.value > 0
+                    val currentNow = nowElapsedMs()
+                    val currentRemMs = (endMs - currentNow).coerceAtLeast(0L)
+                    val stepDelayMs = if (uiVisible || currentRemMs <= 2_000L) {
+                        1_000L
+                    } else {
+                        val msToMidnight = (nextMidnightWallMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
+                        minOf(currentRemMs, msToMidnight, 60_000L).coerceAtLeast(1_000L)
+                    }
+                    if (stepDelayMs <= 1_000L) {
+                        delay(stepDelayMs)
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(stepDelayMs) { timerWakeSignal.receive() }
+                    }
                     if (!isActive || podSessionSeq.get() != myPodSession) return@launch
                     val now = nowElapsedMs()
                     val nextRem = if (now > startMs) {
@@ -246,14 +264,20 @@ object FocusPodManager {
                     if (deltaMinutes > 0) {
                         recordedMinutes = elapsedMinutes
                     }
-                    val tickDay = today()
+                    val nowWall = System.currentTimeMillis()
+                    if (nowWall >= nextMidnightWallMs) {
+                        cachedDay = today()
+                        nextMidnightWallMs = computeNextChinaMidnightWallMs(nowWall)
+                    }
+                    val tickDay = cachedDay
                     val rolledOverOnTick = checkAndAdvanceStatsDay(tickDay)
                     var statsToPersist: Pair<Int, Int>? = null
+                    val shouldBatchPersist = rolledOverOnTick || (recordedMinutes - lastPersistedMinutes) >= 5L
                     _state.update { cur ->
                         val basePods = if (rolledOverOnTick) 0 else cur.completedPodsToday
                         val baseMins = if (rolledOverOnTick) 0 else cur.totalFocusMinutesToday
                         val newMins = baseMins + deltaMinutes
-                        if (rolledOverOnTick || deltaMinutes > 0) {
+                        if (shouldBatchPersist && (rolledOverOnTick || deltaMinutes > 0)) {
                             statsToPersist = basePods to newMins
                         }
                         cur.copy(
@@ -262,9 +286,13 @@ object FocusPodManager {
                             totalFocusMinutesToday = newMins
                         )
                     }
-                    // 写盘副作用移出 _state.update lambda，避免 CAS 重试导致重复写盘或状态竞态
+                    // 写盘副作用移出 _state.update lambda；运行期每 5 分钟或跨午夜批量落盘（停止/结束时即时补刷）
                     statsToPersist?.let { (pods, mins) ->
+                        lastPersistedMinutes = recordedMinutes
+                        hasUnsavedMinuteDelta = false
                         saveStats(pods = pods, mins = mins, statsDay = tickDay)
+                    } ?: run {
+                        if (deltaMinutes > 0) hasUnsavedMinuteDelta = true
                     }
                 }
 
@@ -285,6 +313,7 @@ object FocusPodManager {
                     )
                 }
                 finishStatsToPersist?.let { (pods, mins) ->
+                    hasUnsavedMinuteDelta = false
                     saveStats(pods = pods, mins = mins, statsDay = finishDay)
                 }
                 synchronized(podLock) {
@@ -297,13 +326,43 @@ object FocusPodManager {
         }
     }
 
+    private val timerWakeSignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    @Volatile
+    internal var isAppForegroundForUi: Boolean = true
+    @Volatile
+    private var hasUnsavedMinuteDelta: Boolean = false
+
+    fun wakeUpForVisibleSync() {
+        if (timerJob?.isActive == true) {
+            timerWakeSignal.trySend(Unit)
+        }
+    }
+
+    private fun computeNextChinaMidnightWallMs(nowWallMs: Long = System.currentTimeMillis()): Long {
+        return runCatching {
+            val zone = java.time.ZoneId.of("Asia/Shanghai")
+            val instant = java.time.Instant.ofEpochMilli(nowWallMs)
+            val nextDate = instant.atZone(zone).toLocalDate().plusDays(1)
+            nextDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        }.getOrElse { nowWallMs + 60_000L }
+    }
+
     fun stopFocusPod() {
         synchronized(podLock) {
             podSessionSeq.incrementAndGet()
             timerJob?.cancel()
             timerJob = null
         }
-        val preset = _state.value.selectedPreset
+        val curSnap = _state.value
+        if (hasUnsavedMinuteDelta) {
+            hasUnsavedMinuteDelta = false
+            saveStats(
+                pods = curSnap.completedPodsToday,
+                mins = curSnap.totalFocusMinutesToday,
+                statsDay = today()
+            )
+        }
+        val preset = curSnap.selectedPreset
         _state.update {
             it.copy(
                 isRunning = false,

@@ -152,7 +152,7 @@ private fun FmSleeveVinylStage(
 ) {
     val isDark = LocalIsDarkTheme.current
     val reducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsLifecycleStarted()
+    val isLifecycleStarted = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val isCoveredByOverlay = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
 
     var displayedCoverUrl by remember { mutableStateOf(coverUrl) }
@@ -180,21 +180,24 @@ private fun FmSleeveVinylStage(
         isSwapping = false
     }
 
-    // 全设备满帧原生 VSYNC 连续相位旋转积分器（9.5s/圈 = 37.8947°/s），暂停、退后台、全屏浮层遮挡或减弱动态效果时自动停转零耗电
+    // 30fps 柔和相位旋转积分器（9.5s/圈 = 37.8947°/s，76dp 卡片半露黑胶约 1.26°/帧 ≈ 0.8px/帧，丝滑无顿挫且较 120Hz 降唤醒 4×）；
+    // 暂停、退后台、熄屏/窗口不可见、全屏浮层遮挡或减弱动态效果时自动停转零耗电
     val isLegacyGpu = android.os.Build.VERSION.SDK_INT <= 30
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
     val shouldSpinFmVinyl = isPlaying && !isSwapping && !reducedMotion && isLifecycleStarted && !isCoveredByOverlay
     LaunchedEffect(shouldSpinFmVinyl) {
         if (!shouldSpinFmVinyl) return@LaunchedEffect
+        val throttleSleepMs = 26L // 精准对齐 60/120Hz VSYNC → 33.3ms (30fps)，避免 120Hz Choreographer 无效空唤醒
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
-                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.12f)
                     vinylRotationDeg = (vinylRotationDeg + deltaSec * (360f / 9.5f)) % 360f
                 }
                 lastNanos = frameNanos
             }
+            delay(throttleSleepMs)
         }
     }
 

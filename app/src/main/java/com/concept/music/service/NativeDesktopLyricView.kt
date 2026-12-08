@@ -168,8 +168,127 @@ internal class NativeDesktopLyricView(
     private val glassRect = RectF()
     private val tempRect = RectF()
     private val tempPath = Path()
-    private val hitRegions = mutableListOf<Pair<RectF, () -> Unit>>()
+    private class HitRegionSlot(
+        val rect: RectF = RectF(),
+        var action: Int = HIT_NONE,
+        var colorScheme: DesktopLyricColorScheme? = null
+    )
+
+    companion object {
+        private const val HIT_NONE = 0
+        private const val HIT_LOCK = 1
+        private const val HIT_PLAY_MODE = 2
+        private const val HIT_PREV = 3
+        private const val HIT_PLAY_PAUSE = 4
+        private const val HIT_NEXT = 5
+        private const val HIT_SETTINGS = 6
+        private const val HIT_CLOSE = 7
+        private const val HIT_COLOR_SCHEME = 8
+        private const val HIT_FONT_MINUS = 9
+        private const val HIT_FONT_PLUS = 10
+    }
+
+    private val hitRegionPool = Array(18) { HitRegionSlot() }
+    private var hitRegionCount = 0
     private var fontSliderTrackRect = RectF()
+    private var cachedFontSizeLabelInt: Int = -1
+    private var cachedFontSizeLabelText: String = ""
+
+    private fun recordHitRegion(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        action: Int,
+        colorScheme: DesktopLyricColorScheme? = null
+    ) {
+        if (hitRegionCount >= hitRegionPool.size) return
+        val slot = hitRegionPool[hitRegionCount++]
+        slot.rect.set(left, top, right, bottom)
+        slot.action = action
+        slot.colorScheme = colorScheme
+    }
+
+    private fun dispatchHitAction(slot: HitRegionSlot) {
+        when (slot.action) {
+            HIT_LOCK -> {
+                setSettingsPanelVisible(false)
+                setHudVisible(false)
+                SystemLyricBridge.setFloatingCapsuleLocked(true)
+                Toast.makeText(context, "桌面歌词已锁定，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
+            }
+            HIT_PLAY_MODE -> {
+                val callback = SystemLyricBridge.onCyclePlayModeCallback
+                val effectiveMode = if (callback != null) {
+                    val nextMode = when (SystemLyricBridge.playModeSnapshot) {
+                        PlayMode.REPEAT_ALL -> PlayMode.REPEAT_ONE
+                        PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
+                        PlayMode.SHUFFLE -> PlayMode.REPEAT_ALL
+                    }
+                    SystemLyricBridge.playModeSnapshot = nextMode
+                    callback.invoke()
+                    nextMode
+                } else {
+                    PlaybackCoordinator.handleCyclePlayModeFromWidget(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                    SystemLyricBridge.playModeSnapshot
+                }
+                val modeLabel = when (effectiveMode) {
+                    PlayMode.REPEAT_ALL -> "列表循环"
+                    PlayMode.REPEAT_ONE -> "单曲循环"
+                    PlayMode.SHUFFLE -> "随机播放"
+                }
+                Toast.makeText(context, "播放顺序：$modeLabel", Toast.LENGTH_SHORT).show()
+                invalidate()
+            }
+            HIT_PREV -> {
+                val callback = SystemLyricBridge.onPreviousCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    PlaybackCoordinator.handleSkipToPrevious(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                }
+            }
+            HIT_PLAY_PAUSE -> {
+                val callback = SystemLyricBridge.onTogglePlayCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    val activePlayer = PlaybackService.activePlayerOrNull()
+                    val handled = PlaybackCoordinator.handleTogglePlay(context.applicationContext, activePlayer)
+                    if (handled && activePlayer != null && activePlayer.mediaItemCount > 0) {
+                        SystemLyricBridge.isPlayingSnapshot = activePlayer.playWhenReady
+                    }
+                }
+                invalidate()
+            }
+            HIT_NEXT -> {
+                val callback = SystemLyricBridge.onNextCallback
+                if (callback != null) {
+                    callback.invoke()
+                } else {
+                    PlaybackCoordinator.handleSkipToNext(
+                        context.applicationContext,
+                        PlaybackService.activePlayerOrNull()
+                    )
+                }
+            }
+            HIT_SETTINGS -> setSettingsPanelVisible(!showSettingsPanel)
+            HIT_CLOSE -> {
+                setSettingsPanelVisible(false)
+                setHudVisible(false)
+                SystemLyricBridge.setFloatingCapsuleEnabled(false)
+            }
+            HIT_COLOR_SCHEME -> slot.colorScheme?.let { SystemLyricBridge.setDesktopColorScheme(it) }
+            HIT_FONT_MINUS -> SystemLyricBridge.setDesktopFontSize(SystemLyricBridge.state.value.desktopFontSize - 1f)
+            HIT_FONT_PLUS -> SystemLyricBridge.setDesktopFontSize(SystemLyricBridge.state.value.desktopFontSize + 1f)
+        }
+    }
 
     // 固定几何尺寸参数：顶部控制栏预留高度恒定不变，确保点击唤醒控件时歌词绝不下移
     private val topHudHeightPx: Float
@@ -225,6 +344,10 @@ internal class NativeDesktopLyricView(
         postInvalidateOnAnimation()
     }
 
+    internal fun cancelScheduledFrameTick() {
+        removeCallbacks(frameTickRunnable)
+    }
+
     override fun onDetachedFromWindow() {
         removeCallbacks(frameTickRunnable)
         hudAnimator.cancel()
@@ -253,7 +376,7 @@ internal class NativeDesktopLyricView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        hitRegions.clear()
+        hitRegionCount = 0
         fontSliderTrackRect.setEmpty()
 
         val st = SystemLyricBridge.state.value
@@ -462,19 +585,62 @@ internal class NativeDesktopLyricView(
             canvas.restore()
         }
 
-        // 仅在屏幕亮起、视图可见且当前行具备逐字/行级流光或间奏呼吸动画时按 60fps 刷新，静态行与熄屏态严格 0fps 休眠
-        val hasAnimatedKaraokeRow = layoutPlan.rows.any {
-            it.isActiveKaraoke && (it.words.isNotEmpty() || it.lineDurationMs > 0L)
-        }
+        // 仅在屏幕亮起、视图可见且当前处于真实逐字/行级扫光窗口或间奏呼吸期时对齐 VSYNC 刷新；
+        // 静态间隙（未开唱前 / 句间停顿无呼吸点 / 末句唱完）精确休眠或停帧，消除无意义 60fps 空绘
         removeCallbacks(frameTickRunnable)
         if (SystemLyricBridge.isPlayingSnapshot &&
             isAttachedToWindow &&
             isShown &&
             windowVisibility == VISIBLE &&
-            SystemLyricBridge.isScreenInteractive(context) &&
-            (hasAnimatedKaraokeRow || interludeProgress >= 0f)
+            SystemLyricBridge.isScreenInteractive(context)
         ) {
-            postDelayed(frameTickRunnable, 16L)
+            if (interludeProgress >= 0f) {
+                postInvalidateOnAnimation()
+            } else {
+                var needsActiveVsync = false
+                var earliestFutureStartMs = Long.MAX_VALUE
+                for (row in layoutPlan.rows) {
+                    if (!row.isActiveKaraoke) continue
+                    val rowStart: Long
+                    val rowEnd: Long
+                    if (row.words.isNotEmpty()) {
+                        rowStart = row.words.first().startTimeMs
+                        val lastW = row.words.last()
+                        rowEnd = lastW.startTimeMs + lastW.durationMs.coerceAtLeast(1L)
+                    } else if (row.lineDurationMs > 0L) {
+                        rowStart = row.lineStartTimeMs
+                        rowEnd = row.lineStartTimeMs + row.lineDurationMs
+                    } else {
+                        continue
+                    }
+                    if (livePosMs in (rowStart - 24L)..(rowEnd + 48L)) {
+                        needsActiveVsync = true
+                        break
+                    } else if (livePosMs < rowStart - 24L && rowStart < earliestFutureStartMs) {
+                        earliestFutureStartMs = rowStart
+                    }
+                }
+                if (needsActiveVsync) {
+                    postInvalidateOnAnimation()
+                } else {
+                    val speed = SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
+                    if (earliestFutureStartMs in (livePosMs + 1L) until Long.MAX_VALUE) {
+                        val waitMs = (((earliestFutureStartMs - livePosMs - 16L) / speed).toLong()).coerceIn(16L, 1_500L)
+                        postDelayed(frameTickRunnable, waitMs)
+                    } else if (lyricData.hasInterludeCandidateAt(safeIdx)) {
+                        // 等待进入句尾间奏呼吸点起点（避免 60fps 空转）
+                        val curLineEnd = currentLine?.let { l ->
+                            if (l.words.isNotEmpty()) l.effectiveEndTimeMs
+                            else if (lyricData.isKrc && l.durationMs > 0L) l.startTimeMs + l.durationMs
+                            else -1L
+                        } ?: -1L
+                        if (curLineEnd > livePosMs) {
+                            val waitMs = (((curLineEnd - livePosMs) / speed).toLong()).coerceIn(24L, 1_500L)
+                            postDelayed(frameTickRunnable, waitMs)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -711,60 +877,20 @@ internal class NativeDesktopLyricView(
         // 1. 锁定按钮（左上角第 1 个：圆润饱满挂锁，无边框）
         drawPlumpLockIcon(canvas, lockCx, cy, 18f * d, goldColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(lockCx - hitR, cy - hitR, lockCx + hitR, cy + hitR) to {
-                setSettingsPanelVisible(false)
-                setHudVisible(false)
-                SystemLyricBridge.setFloatingCapsuleLocked(true)
-                Toast.makeText(context, "桌面歌词已锁定，可在通知栏或流体云中解锁", Toast.LENGTH_SHORT).show()
-            })
+            recordHitRegion(lockCx - hitR, cy - hitR, lockCx + hitR, cy + hitR, HIT_LOCK)
         }
 
         // 2. 播放顺序按钮（左上角第 2 个：列表循环 / 单曲循环 / 随机播放，圆润双弧箭头，无边框）
         val modeColor = if (SystemLyricBridge.playModeSnapshot == PlayMode.REPEAT_ALL) whiteColor else activeColor
         drawPlumpPlayModeIcon(canvas, modeCx, cy, 19f * d, SystemLyricBridge.playModeSnapshot, modeColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(modeCx - hitR, cy - hitR, modeCx + hitR, cy + hitR) to {
-                val callback = SystemLyricBridge.onCyclePlayModeCallback
-                val effectiveMode = if (callback != null) {
-                    val nextMode = when (SystemLyricBridge.playModeSnapshot) {
-                        PlayMode.REPEAT_ALL -> PlayMode.REPEAT_ONE
-                        PlayMode.REPEAT_ONE -> PlayMode.SHUFFLE
-                        PlayMode.SHUFFLE -> PlayMode.REPEAT_ALL
-                    }
-                    SystemLyricBridge.playModeSnapshot = nextMode
-                    callback.invoke()
-                    nextMode
-                } else {
-                    PlaybackCoordinator.handleCyclePlayModeFromWidget(
-                        context.applicationContext,
-                        PlaybackService.activePlayerOrNull()
-                    )
-                    SystemLyricBridge.playModeSnapshot
-                }
-                val modeLabel = when (effectiveMode) {
-                    PlayMode.REPEAT_ALL -> "列表循环"
-                    PlayMode.REPEAT_ONE -> "单曲循环"
-                    PlayMode.SHUFFLE -> "随机播放"
-                }
-                Toast.makeText(context, "播放顺序：$modeLabel", Toast.LENGTH_SHORT).show()
-                invalidate()
-            })
+            recordHitRegion(modeCx - hitR, cy - hitR, modeCx + hitR, cy + hitR, HIT_PLAY_MODE)
         }
 
         // 3. 上一首（居中左：圆润大圆角三角 + 圆角竖柱，无边框）
         drawPlumpSkipIcon(canvas, prevCx, cy, 19f * d, isNext = false, color = whiteColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(prevCx - hitR, cy - hitR, prevCx + hitR, cy + hitR) to {
-                val callback = SystemLyricBridge.onPreviousCallback
-                if (callback != null) {
-                    callback.invoke()
-                } else {
-                    PlaybackCoordinator.handleSkipToPrevious(
-                        context.applicationContext,
-                        PlaybackService.activePlayerOrNull()
-                    )
-                }
-            })
+            recordHitRegion(prevCx - hitR, cy - hitR, prevCx + hitR, cy + hitR, HIT_PREV)
         }
 
         // 4. 暂停/播放（正中：饱满圆润大号播放三角 / 双圆角胶囊暂停柱，无边框）
@@ -777,54 +903,26 @@ internal class NativeDesktopLyricView(
             color = activeColor
         )
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(playCx - hitR * 1.15f, cy - hitR, playCx + hitR * 1.15f, cy + hitR) to {
-                val callback = SystemLyricBridge.onTogglePlayCallback
-                if (callback != null) {
-                    callback.invoke()
-                } else {
-                    val activePlayer = PlaybackService.activePlayerOrNull()
-                    val handled = PlaybackCoordinator.handleTogglePlay(context.applicationContext, activePlayer)
-                    if (handled && activePlayer != null && activePlayer.mediaItemCount > 0) {
-                        SystemLyricBridge.isPlayingSnapshot = activePlayer.playWhenReady
-                    }
-                }
-                invalidate()
-            })
+            recordHitRegion(playCx - hitR * 1.15f, cy - hitR, playCx + hitR * 1.15f, cy + hitR, HIT_PLAY_PAUSE)
         }
 
         // 5. 下一首（居中右：圆润大圆角三角 + 圆角竖柱，无边框）
         drawPlumpSkipIcon(canvas, nextCx, cy, 19f * d, isNext = true, color = whiteColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(nextCx - hitR, cy - hitR, nextCx + hitR, cy + hitR) to {
-                val callback = SystemLyricBridge.onNextCallback
-                if (callback != null) {
-                    callback.invoke()
-                } else {
-                    PlaybackCoordinator.handleSkipToNext(
-                        context.applicationContext,
-                        PlaybackService.activePlayerOrNull()
-                    )
-                }
-            })
+            recordHitRegion(nextCx - hitR, cy - hitR, nextCx + hitR, cy + hitR, HIT_NEXT)
         }
 
         // 6. 设置（右上角左：圆润饱满双轨圆头滑块图标，展开设置时高亮主题色，无边框）
         val settingsColor = if (showSettingsPanel) activeColor else whiteColor
         drawPlumpSettingsIcon(canvas, settingsCx, cy, 19f * d, settingsColor, activeColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(settingsCx - hitR, cy - hitR, settingsCx + hitR, cy + hitR) to {
-                setSettingsPanelVisible(!showSettingsPanel)
-            })
+            recordHitRegion(settingsCx - hitR, cy - hitR, settingsCx + hitR, cy + hitR, HIT_SETTINGS)
         }
 
         // 7. 关闭 X（右上角右：圆润饱满粗圆头交叉图标，无边框）
         drawPlumpCloseIcon(canvas, closeCx, cy, 16f * d, whiteColor)
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(closeCx - hitR, cy - hitR, closeCx + hitR, cy + hitR) to {
-                setSettingsPanelVisible(false)
-                setHudVisible(false)
-                SystemLyricBridge.setFloatingCapsuleEnabled(false)
-            })
+            recordHitRegion(closeCx - hitR, cy - hitR, closeCx + hitR, cy + hitR, HIT_CLOSE)
         }
     }
 
@@ -1077,10 +1175,10 @@ internal class NativeDesktopLyricView(
             }
 
             if (alpha > 0.5f) {
-                val hit = RectF(scx - 16f * d, row1Cy - 15f * d, scx + 16f * d, row1Cy + 15f * d)
-                hitRegions.add(hit to {
-                    SystemLyricBridge.setDesktopColorScheme(item)
-                })
+                recordHitRegion(
+                    scx - 16f * d, row1Cy - 15f * d, scx + 16f * d, row1Cy + 15f * d,
+                    HIT_COLOR_SCHEME, item
+                )
             }
         }
 
@@ -1090,7 +1188,12 @@ internal class NativeDesktopLyricView(
 
         val minusCx = padX + 54f * d
         val plusCx = contentRight - 14f * d
-        val sizeValueText = "${state.desktopFontSize.roundToInt()}sp"
+        val sizeInt = state.desktopFontSize.roundToInt()
+        if (sizeInt != cachedFontSizeLabelInt) {
+            cachedFontSizeLabelInt = sizeInt
+            cachedFontSizeLabelText = "${sizeInt}sp"
+        }
+        val sizeValueText = cachedFontSizeLabelText
         labelPaint.color = (alphaInt shl 24) or (accentColor and 0x00FFFFFF)
         val valTextW = labelPaint.measureText(sizeValueText)
         val valTextX = plusCx - 24f * d - valTextW
@@ -1127,12 +1230,8 @@ internal class NativeDesktopLyricView(
         canvas.drawCircle(activeRight, row2Cy, 3.5f * d, swatchPaint)
 
         if (alpha > 0.5f) {
-            hitRegions.add(RectF(minusCx - 18f * d, row2Cy - 16f * d, minusCx + 14f * d, row2Cy + 16f * d) to {
-                SystemLyricBridge.setDesktopFontSize(state.desktopFontSize - 1f)
-            })
-            hitRegions.add(RectF(plusCx - 14f * d, row2Cy - 16f * d, plusCx + 18f * d, row2Cy + 16f * d) to {
-                SystemLyricBridge.setDesktopFontSize(state.desktopFontSize + 1f)
-            })
+            recordHitRegion(minusCx - 18f * d, row2Cy - 16f * d, minusCx + 14f * d, row2Cy + 16f * d, HIT_FONT_MINUS)
+            recordHitRegion(plusCx - 14f * d, row2Cy - 16f * d, plusCx + 18f * d, row2Cy + 16f * d, HIT_FONT_PLUS)
         }
     }
 
@@ -1142,6 +1241,7 @@ internal class NativeDesktopLyricView(
         val frac = ((touchX - fontSliderTrackRect.left) / w).coerceIn(0f, 1f)
         val rawSize = 15f + frac * (26f - 15f)
         val stepped = (rawSize * 2f).roundToInt() / 2f
+        if (abs(stepped - SystemLyricBridge.state.value.desktopFontSize) < 0.05f) return
         SystemLyricBridge.setDesktopFontSize(stepped)
     }
 
@@ -1192,10 +1292,12 @@ internal class NativeDesktopLyricView(
                     val x = event.x
                     val y = event.y
                     if (showHud) {
-                        val matched = hitRegions.firstOrNull { (rect, _) -> rect.contains(x, y) }
-                        if (matched != null) {
-                            matched.second.invoke()
-                            return true
+                        for (i in 0 until hitRegionCount) {
+                            val slot = hitRegionPool[i]
+                            if (slot.rect.contains(x, y)) {
+                                dispatchHitAction(slot)
+                                return true
+                            }
                         }
                     }
                     setHudVisible(!showHud)

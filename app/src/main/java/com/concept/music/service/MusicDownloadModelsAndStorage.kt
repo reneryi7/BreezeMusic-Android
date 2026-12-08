@@ -105,7 +105,7 @@ internal fun MusicDownloadManager.downloadAudioStreamToFileImpl(
     var completedNormally = false
     try {
         SecurityGuards.executeSafeExternalMediaGet(
-            baseClient = NetworkClientProvider.baseClient,
+            baseClient = NetworkClientProvider.mediaDownloadClient,
             initialUrl = url,
             headers = mapOf(
                 "User-Agent" to "Android15-1070-11440-46-0-DiscoveryDRADProtocol-wifi",

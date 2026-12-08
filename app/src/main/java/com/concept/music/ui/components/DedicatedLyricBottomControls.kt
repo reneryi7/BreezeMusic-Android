@@ -23,9 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -160,32 +161,53 @@ internal fun LyricPageMinimalBottomBar(
         }
     }
 
-    var sampledPositionMs by remember { mutableLongStateOf(sampleWithSeekHold()) }
+    val sampledPositionMsState = remember { mutableLongStateOf(sampleWithSeekHold()) }
 
     LaunchedEffect(currentPositionMs) {
-        if (!isDragging) {
-            sampledPositionMs = sampleWithSeekHold()
+        if (!isDragging && !(isPlaying && isRenderActive)) {
+            sampledPositionMsState.longValue = sampleWithSeekHold()
         }
     }
     val isScreenVisible = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     LaunchedEffect(isPlaying, isScreenVisible, isRenderActive, isDragging, positionProvider) {
         if (isPlaying && isScreenVisible && isRenderActive && !isDragging) {
             while (isActive) {
-                sampledPositionMs = sampleWithSeekHold()
+                sampledPositionMsState.longValue = sampleWithSeekHold()
                 kotlinx.coroutines.delay(66L)
             }
         } else if (!isDragging) {
-            sampledPositionMs = sampleWithSeekHold()
+            sampledPositionMsState.longValue = sampleWithSeekHold()
         }
     }
 
-    val livePositionMs = sampledPositionMs
-    val currentFraction = if (durationMs > 0L) {
-        (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    val effectiveFraction = if (isDragging) dragFraction else currentFraction
-    val displayTimeMs = if (isDragging) (dragFraction * durationMs).toLong() else livePositionMs
+    val displayTimeSecState = remember(durationMs) {
+        derivedStateOf {
+            val ms = if (isDragging) (dragFraction * durationMs).toLong() else sampledPositionMsState.longValue
+            ms.coerceAtLeast(0L) / 1000L
+        }
+    }
+    val activeTrackNativeCache = remember(accentColor) {
+        val shader = android.graphics.LinearGradient(
+            0f,
+            0f,
+            1f,
+            0f,
+            intArrayOf(
+                accentColor.copy(alpha = 0.45f).toArgb(),
+                accentColor.toArgb(),
+                android.graphics.Color.WHITE
+            ),
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        val matrix = android.graphics.Matrix()
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+            this.shader = shader
+        }
+        Triple(shader, matrix, paint)
+    }
+    val activeTrackRect = remember { android.graphics.RectF() }
 
     val railHeightDp by animateDpAsState(
         targetValue = if (isDragging) 7.dp else 3.5.dp,
@@ -258,12 +280,10 @@ internal fun LyricPageMinimalBottomBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = formatDuration(displayTimeMs),
+                LyricBarSecondsTimeLabel(
+                    secondsState = displayTimeSecState,
                     color = if (isDragging) accentColor.readableOnDarkSurface(0.46f) else Color.White.copy(alpha = 0.56f),
-                    fontSize = 10.5.sp,
-                    fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                    fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium
                 )
                 Text(
                     text = formatDuration(durationMs),
@@ -292,7 +312,7 @@ internal fun LyricPageMinimalBottomBar(
                             val targetMs = (dragFraction * latestDurationMs).toLong().coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                             settledSeekTargetMs = targetMs
                             settledSeekTimestampMs = android.os.SystemClock.elapsedRealtime()
-                            sampledPositionMs = targetMs
+                            sampledPositionMsState.longValue = targetMs
                             latestOnSeekTo(targetMs)
                             isDragging = false
                         },
@@ -321,21 +341,25 @@ internal fun LyricPageMinimalBottomBar(
                         cornerRadius = r
                     )
 
+                    val effectiveFraction = if (isDragging) {
+                        dragFraction
+                    } else if (durationMs > 0L) {
+                        (sampledPositionMsState.longValue.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                     val activeW = (w * effectiveFraction.coerceIn(0f, 1f)).coerceIn(0f, w)
                     if (activeW > 1f) {
-                        drawRoundRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.45f),
-                                    accentColor,
-                                    Color.White
-                                ),
-                                startX = 0f,
-                                endX = activeW.coerceAtLeast(1f)
-                            ),
-                            topLeft = Offset(0f, cy - railH / 2f),
-                            size = Size(activeW, railH),
-                            cornerRadius = r
+                        val (shader, matrix, paint) = activeTrackNativeCache
+                        matrix.setScale(activeW.coerceAtLeast(1f), 1f)
+                        shader.setLocalMatrix(matrix)
+                        val radiusPx = railH / 2f
+                        activeTrackRect.set(0f, cy - radiusPx, activeW, cy + radiusPx)
+                        drawContext.canvas.nativeCanvas.drawRoundRect(
+                            activeTrackRect,
+                            radiusPx,
+                            radiusPx,
+                            paint
                         )
                     }
 
@@ -352,6 +376,22 @@ internal fun LyricPageMinimalBottomBar(
             }
         }
     }
+}
+
+@Composable
+private fun LyricBarSecondsTimeLabel(
+    secondsState: State<Long>,
+    color: Color,
+    fontWeight: FontWeight
+) {
+    val sec = secondsState.value
+    Text(
+        text = formatDuration(sec * 1000L),
+        color = color,
+        fontSize = 10.5.sp,
+        fontWeight = fontWeight,
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    )
 }
 
 internal fun formatDuration(ms: Long): String {

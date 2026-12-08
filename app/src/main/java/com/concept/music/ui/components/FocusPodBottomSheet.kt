@@ -1,5 +1,7 @@
 package com.concept.music.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -61,8 +63,8 @@ fun FocusPodBottomSheet(
     LaunchedEffect(Unit) {
         FocusPodManager.init(context)
     }
-    val state by FocusPodManager.state.collectAsState()
-    val ambientState by AmbientSoundManager.state.collectAsState()
+    val state by FocusPodManager.state.collectAsStateWithLifecycle()
+    val ambientState by AmbientSoundManager.state.collectAsStateWithLifecycle()
     var selectedSection by remember { mutableIntStateOf(0) }
 
     val podAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent

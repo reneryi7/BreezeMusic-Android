@@ -41,6 +41,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
     companion object {
         private val deferredCoreInitDone = AtomicBoolean(false)
         private val deferredVipGuardianInitDone = AtomicBoolean(false)
+        private val foregroundPrewarmStarted = AtomicBoolean(false)
 
         /**
          * 幂等按需初始化错峰次级服务：
@@ -91,11 +92,56 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
         val appCtx = applicationContext
+        // P1-7：严格区分「无界面后台唤醒」（VipGuardianJobService / 小组件广播 / 开机续播）与「前台冷启」：
+        // - 无界面后台唤醒仅保留轻量网络回调与按需初始化，跳过舞台背景位图烘焙、4 域名 DNS 预解析、Coil journal 预热、迷你条封面下载与 SimpleCache 扫盘；
+        // - 前台启动在首个 Activity onActivityPreCreated (API 29+) / onActivityCreated 立即触发后台 IO 并发预热，T=0ms 首帧速度 100% 不变。
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            private var resumedCount = 0
+
+            override fun onActivityPreCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                triggerForegroundColdStartPrewarmOnce(appCtx)
+            }
+
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                triggerForegroundColdStartPrewarmOnce(appCtx)
+            }
+
+            override fun onActivityStarted(activity: android.app.Activity) = Unit
+
+            override fun onActivityResumed(activity: android.app.Activity) {
+                resumedCount++
+                val isMultiWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching { activity.isInMultiWindowMode }.getOrDefault(false)
+                } else false
+                com.concept.music.widget.BreezeWidgetManager.setAppFullscreenForeground(appCtx, !isMultiWindow)
+            }
+
+            override fun onActivityPaused(activity: android.app.Activity) {
+                resumedCount = (resumedCount - 1).coerceAtLeast(0)
+                if (resumedCount == 0) {
+                    com.concept.music.widget.BreezeWidgetManager.setAppFullscreenForeground(appCtx, false)
+                }
+            }
+
+            override fun onActivityStopped(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        })
+    }
+
+    private fun triggerForegroundColdStartPrewarmOnce(appCtx: android.content.Context) {
+        if (!foregroundPrewarmStarted.compareAndSet(false, true)) return
         // 将 ConnectivityManager 网络回调注册、SharedPreferences 加载、音效参数预热、核心域名 DNS 预解析、
         // 舞台背景 GPU 位图烘焙、SimpleCache 索引初始化与冷启动续播曲目预解析全部下沉至后台 IO 并发执行，
         // 彻底避免主线程 Binder IPC 与 awaitLoadedLocked() 锁等待，并与 Activity 首帧及 Service 绑定完全重叠
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            launch { runCatching { com.concept.music.util.SecurityGuards.registerNetworkChangeDnsInvalidation(appCtx) } }
+            launch {
+                runCatching {
+                    com.concept.music.util.SecurityGuards.registerNetworkChangeDnsInvalidation(appCtx) {
+                        NetworkClientProvider.evictIdleConnectionsAsync()
+                    }
+                }
+            }
             launch { runCatching { com.concept.music.ui.theme.prewarmConceptStageBackground(appCtx) } }
             // 第一优先级并行预热音效配置，确保自动续播窗口落地时 DSP 参数 100% 就绪零热切换杂音
             launch { runCatching { com.concept.music.service.AudioEffectManager.init(appCtx) } }
@@ -120,9 +166,6 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
             }
             // T=0ms 第一时间并发发起冷启动续播曲目预解析与迷你条封面预热，使网络解析与 Activity 首帧/Service 绑定 100% 重叠
             launch { runCatching { prewarmStartupResumeTrack(appCtx, playerPrefs, autoPlayOnStartup = autoPlayOnStartup) } }
-            if (!autoPlayOnStartup) {
-                com.concept.music.service.AudioCacheManager.scheduleDeferredCacheSizeRefresh(appCtx, delayMs = 6_000L)
-            }
             // 非首声次级服务与磁盘配置错峰初始化，将冷启动头 650ms 100% 让给首页首帧绘制、本地缓存水合与起播音频链路
             launch {
                 delay(650L)
@@ -254,32 +297,44 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         if (BuildConfig.IS_CAR_FLAVOR) {
             runCatching { CarPerformanceManager.refreshHardwareAndThermal(this) }
         }
+        val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
-            if (!com.concept.music.service.PlaybackService.isAppPlaybackActive) {
+            runCatching { VipManager.trimMemoryCaches(fullTrim = false, isPlaybackActive = isPlaybackActive) }
+            if (!isPlaybackActive) {
                 runCatching { VipManager.music.trimNonEssentialRuntimeCaches() }
             }
         }
         // 修复 TRIM_MEMORY_UI_HIDDEN(20) > TRIM_MEMORY_RUNNING_LOW(10) 常量大小陷阱：
-        // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片与元数据缓存，真正保留切后台播放态豁免。
+        // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片、SWR 内存副本、小组件位图缓存与空闲 TLS 连接池，真正保留切后台播放态豁免。
         if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {
             runCatching { imageLoader.memoryCache?.clear() }
-            runCatching { VipManager.music.clearRuntimeMetadataCache() }
+            runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
+            runCatching { com.concept.music.widget.BreezeWidgetArtPipeline.clearMemoryCaches() }
+            runCatching { com.concept.music.widget.BreezeWidgetRenderer.clearMemoryCaches() }
+            runCatching { com.concept.music.widget.BreezeWidgetManager.clearOptionsCache() }
+            NetworkClientProvider.evictIdleConnectionsAsync()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
         runCatching { imageLoader.memoryCache?.clear() }
-        runCatching { VipManager.music.clearRuntimeMetadataCache() }
+        runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
+        runCatching { com.concept.music.widget.BreezeWidgetArtPipeline.clearMemoryCaches() }
+        runCatching { com.concept.music.widget.BreezeWidgetRenderer.clearMemoryCaches() }
+        runCatching { com.concept.music.widget.BreezeWidgetManager.clearOptionsCache() }
+        NetworkClientProvider.evictIdleConnectionsAsync()
     }
 
     override fun newImageLoader(): ImageLoader {
         val isCar = BuildConfig.IS_CAR_FLAVOR
         val carCaps = if (isCar) CarPerformanceManager.capabilities.value else null
         val isLegacyTierDevice = Build.VERSION.SDK_INT <= Build.VERSION_CODES.R
-        val imageDispatcher = Dispatcher().apply {
+        // 复用全局单一 OkHttp 弹性线程池，同时保持图片专属并发配额隔离
+        val imageDispatcher = Dispatcher(NetworkClientProvider.sharedNetworkExecutor).apply {
             maxRequests = when {
                 isCar -> 14
                 isLegacyTierDevice -> 18

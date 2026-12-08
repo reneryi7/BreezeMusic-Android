@@ -221,6 +221,7 @@ class LibraryViewModel(
     internal var activeQqQrSession: QqQrSession? = null
     internal var loginVisible = false
     internal var foreground = false
+    internal val foregroundFlow = MutableStateFlow(false)
     internal var loginVersion = 0L
     internal val autoAttempts = mutableMapOf<String, Long>()
 

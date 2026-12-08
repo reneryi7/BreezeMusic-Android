@@ -715,7 +715,31 @@ internal fun LandscapePlayerPage(
                         }
                     }
 
-                    val landscapeEdgeFadeMod = if (Build.VERSION.SDK_INT > 30) {
+                    val landscapeEdgeFadeMod = if (playerBackgroundStyle == com.concept.music.ui.viewmodel.PlayerBackgroundStyle.DEEP_OLED) {
+                        // 纯黑 OLED 背景直接叠加实黑渐变羽化，免去 8~12MB 120Hz Offscreen FBO，视觉 100% 一致
+                        Modifier.drawWithCache {
+                            val fadeH = (size.height * 0.14f).coerceIn(24.dp.toPx(), 64.dp.toPx())
+                            val baseBg = Color(0xFF04060A)
+                            val topFadeBrush = Brush.verticalGradient(
+                                0.0f to baseBg,
+                                1.0f to Color.Transparent,
+                                startY = 0f,
+                                endY = fadeH
+                            )
+                            val bottomStartY = (size.height - fadeH).coerceAtLeast(0f)
+                            val bottomFadeBrush = Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                1.0f to baseBg,
+                                startY = bottomStartY,
+                                endY = size.height
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = topFadeBrush, size = Size(size.width, fadeH))
+                                drawRect(brush = bottomFadeBrush, topLeft = Offset(0f, bottomStartY), size = Size(size.width, fadeH))
+                            }
+                        }
+                    } else if (Build.VERSION.SDK_INT > 30) {
                         Modifier
                             .graphicsLayer {
                                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen

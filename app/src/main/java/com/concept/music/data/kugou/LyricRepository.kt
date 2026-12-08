@@ -35,6 +35,23 @@ class LyricRepository(
         }
     }
 
+    /**
+     * 仅释放内存中的逐字歌词对象（不删磁盘缓存），可选保留当前正在播放的曲目键以保证零卡顿。
+     */
+    fun trimMemoryCaches(keepCacheKey: String? = null) {
+        synchronized(cache) {
+            if (keepCacheKey.isNullOrBlank()) {
+                cache.clear()
+            } else {
+                val kept = cache[keepCacheKey]
+                cache.clear()
+                if (kept != null) {
+                    cache[keepCacheKey] = kept
+                }
+            }
+        }
+    }
+
     private fun safeDiskFileFor(cacheKey: String): File? {
         val dir = diskCacheDir ?: return null
         if (cacheKey.isBlank()) return null
@@ -55,7 +72,11 @@ class LyricRepository(
                 file.bufferedReader(Charsets.UTF_8).use { reader ->
                     KugouSigner.gson.fromJson(reader, LyricData::class.java)
                 }?.takeIf { it.lines.isNotEmpty() }?.also {
-                    runCatching { file.setLastModified(System.currentTimeMillis()) }
+                    // 仅当文件 mtime 距今超过 24 小时才刷新，避免每次切歌命中本地歌词都写闪存 inode
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - file.lastModified() > 24L * 3600_000L) {
+                        runCatching { file.setLastModified(nowMs) }
+                    }
                 }
             }.getOrNull()
         }
@@ -229,47 +250,61 @@ class LyricRepository(
             val needExtraLayers = bestData == null ||
                 (!isPredominantlyChinese(bestData) && (!bestData.hasTranslation || !bestData.hasPhonetic))
             if (needExtraLayers && candidates.size > 1) {
-                // 并发拉取候选 KRC，将外语/粤语双语及罗马音歌词加载耗时从最多 5x 串行 RTT 压缩为 1x RTT
+                // 分批并发拉取候选 KRC（先 2 路，命中完整翻译+音译即早停，否则再拉剩余最多 3 路），削减冗余外语歌词流量与 RTT
                 val altCandidates = candidates.subList(1, candidates.size.coerceAtMost(maxCandidatesToCheck))
-                val altResults = kotlinx.coroutines.coroutineScope {
-                    altCandidates.map { alt ->
-                        async {
-                            downloadLyric(alt.id, alt.accesskey, fmt = "krc")
-                        }
-                    }.map { it.await() }
-                }
-                for (altData in altResults) {
-                    if (altData == null) continue
-                    val altScore = scoreLyricData(altData)
-                    if (altScore > bestScore) {
-                        bestData = altData
-                        bestScore = altScore
-                        if (altData.hasTranslation && altData.hasPhonetic) break
-                    } else if (bestData != null && altData.lines.size == bestData.lines.size) {
-                        val needTrans = !bestData.hasTranslation && altData.hasTranslation
-                        val needPhonetic = !bestData.hasPhonetic && altData.hasPhonetic
-                        if (needTrans || needPhonetic) {
-                            val mergedLines = bestData.lines.mapIndexed { idx, line ->
-                                val other = altData.lines.getOrNull(idx)
-                                line.copy(
-                                    translation = line.translation ?: other?.translation,
-                                    phonetic = line.phonetic ?: other?.phonetic
-                                )
+                fun absorbAltBatch(batch: List<LyricData?>): Boolean {
+                    for (altData in batch) {
+                        if (altData == null) continue
+                        val altScore = scoreLyricData(altData)
+                        if (altScore > bestScore) {
+                            bestData = altData
+                            bestScore = altScore
+                            if (altData.hasTranslation && altData.hasPhonetic) return true
+                        } else if (bestData != null && altData.lines.size == bestData!!.lines.size) {
+                            val currentBest = bestData!!
+                            val needTrans = !currentBest.hasTranslation && altData.hasTranslation
+                            val needPhonetic = !currentBest.hasPhonetic && altData.hasPhonetic
+                            if (needTrans || needPhonetic) {
+                                val mergedLines = currentBest.lines.mapIndexed { idx, line ->
+                                    val other = altData.lines.getOrNull(idx)
+                                    line.copy(
+                                        translation = line.translation ?: other?.translation,
+                                        phonetic = line.phonetic ?: other?.phonetic
+                                    )
+                                }
+                                bestData = currentBest.copy(lines = mergedLines)
+                                bestScore = scoreLyricData(bestData)
+                                if (bestData!!.hasTranslation && bestData!!.hasPhonetic) return true
                             }
-                            bestData = bestData.copy(lines = mergedLines)
-                            bestScore = scoreLyricData(bestData)
-                            if (bestData.hasTranslation && bestData.hasPhonetic) break
                         }
                     }
+                    return false
+                }
+                val firstBatch = altCandidates.take(2)
+                val firstResults = kotlinx.coroutines.coroutineScope {
+                    firstBatch.map { alt ->
+                        async { downloadLyric(alt.id, alt.accesskey, fmt = "krc") }
+                    }.map { it.await() }
+                }
+                val satisfiedEarly = absorbAltBatch(firstResults)
+                if (!satisfiedEarly && altCandidates.size > 2) {
+                    val secondBatch = altCandidates.drop(2)
+                    val secondResults = kotlinx.coroutines.coroutineScope {
+                        secondBatch.map { alt ->
+                            async { downloadLyric(alt.id, alt.accesskey, fmt = "krc") }
+                        }.map { it.await() }
+                    }
+                    absorbAltBatch(secondResults)
                 }
             }
 
-            if (bestData != null && bestData.lines.isNotEmpty()) {
+            val finalBestData = bestData
+            if (finalBestData != null && finalBestData.lines.isNotEmpty()) {
                 if (cacheKey.isNotBlank()) {
-                    synchronized(cache) { cache[cacheKey] = bestData }
-                    if (!song.isLocalSong) writeDiskLyricAsync(cacheKey, bestData)
+                    synchronized(cache) { cache[cacheKey] = finalBestData }
+                    if (!song.isLocalSong) writeDiskLyricAsync(cacheKey, finalBestData)
                 }
-                return@withContext bestData
+                return@withContext finalBestData
             }
 
             // 3. KRC 不可用时降级 LRC（仅非空歌词才写入 LRU 缓存，杜绝网络抖动或取消协程导致空歌词永久投毒）

@@ -375,10 +375,10 @@ object CarAvrcpLyricFormatter {
     }
 
     /**
-     * 计算距离下一次蓝牙歌词文本发生变化的精确毫秒数（息屏零轮询自适应调度）：
-     * - 仅在下一句开唱边界或长间奏起点唤醒一次主线程；
-     * - 钳制在 `[40ms, 4500ms]`，消除原先 260ms 过高下限在边界附近引入的最高 +250ms 人为推送滞后，
-     *   兼顾拖动进度条后的自校准与息屏超低功耗。
+     * 计算距离下一次蓝牙/锁屏歌词文本发生变化的精确毫秒数（息屏零轮询自适应调度）：
+     * - 无歌词（纯音乐/未加载）或已处于末句且无后续变化时返回 `-1L`，彻底停止周期唤醒；
+     * - 仅在下一句开唱边界或长间奏起点唤醒一次主线程（钳制在 `[40ms, 30000ms]`），
+     *   消除原先 3s/4.5s 周期空唤醒与 260ms 过高下限滞后。
      */
     fun computeNextWakeupDelayMs(
         lyricData: LyricData,
@@ -386,7 +386,7 @@ object CarAvrcpLyricFormatter {
         playbackSpeed: Float = 1.0f
     ): Long {
         val lines = lyricData.lines
-        if (lines.isEmpty()) return 3_000L
+        if (lines.isEmpty()) return -1L
         val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
         val idx = lyricData.getLineIndexAt(adjustedPositionMs)
 
@@ -405,12 +405,12 @@ object CarAvrcpLyricFormatter {
             when {
                 hasLongInterlude && adjustedPositionMs < vocalEndMs -> vocalEndMs
                 nextLine != null -> nextLine.startTimeMs
-                else -> adjustedPositionMs + 4_500L
+                else -> return -1L
             }
         }
 
         val rawDeltaMs = ((nextTargetContentMs - adjustedPositionMs) / safeSpeed).toLong() + 15L
-        return rawDeltaMs.coerceIn(40L, 4_500L)
+        return rawDeltaMs.coerceIn(40L, 30_000L)
     }
 
     /**

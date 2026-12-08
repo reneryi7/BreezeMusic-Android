@@ -9,7 +9,9 @@ import com.concept.music.util.AtomicFilePersistence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -255,12 +257,29 @@ open class LocalListenStatsRepository(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val memoryStores = ConcurrentHashMap<String, LocalListenStatsStore>()
     private val memoryTrackIndexes = ConcurrentHashMap<String, TrackLookupIndex>()
+    private val pendingDurationPersistJobs = ConcurrentHashMap<String, Job>()
+    private val pendingDurationDirtyKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val _statsVersion = MutableStateFlow(0L)
     val statsVersion: StateFlow<Long> = _statsVersion.asStateFlow()
 
     private fun userStoreKey(userId: String?): String =
         "stats_${userId?.trim()?.takeIf { it.isNotBlank() } ?: "guest"}"
+
+    /**
+     * 释放非活跃账号（或在严重内存压力且无待落盘脏数据时释放闲置账号）的内存统计库与 8 路查找索引，不删除磁盘文件。
+     */
+    @Synchronized
+    fun trimMemoryCaches(activeUserId: String?, evictActiveIfClean: Boolean = false) {
+        val activeKey = userStoreKey(activeUserId)
+        val keys = memoryStores.keys.toList()
+        for (k in keys) {
+            if (k == activeKey && !evictActiveIfClean) continue
+            if (k in pendingDurationDirtyKeys) continue
+            memoryStores.remove(k)
+            memoryTrackIndexes.remove(k)
+        }
+    }
 
     private fun storeFileFor(key: String): File? {
         val dir = storeDir ?: return null
@@ -485,13 +504,64 @@ open class LocalListenStatsRepository(
             events = ArrayList(store.events)
         )
 
-    private fun persistStoreSnapshotAsync(key: String, snapshot: LocalListenStatsStore) {
+    private fun persistStoreSnapshotAsync(
+        key: String,
+        snapshot: LocalListenStatsStore,
+        syncToDisk: Boolean = true
+    ) {
         if (storeDir == null) return
+        pendingDurationPersistJobs.remove(key)?.cancel()
+        pendingDurationDirtyKeys.remove(key)
         ioScope.launch {
             runCatching {
                 val target = storeFileFor(key) ?: return@launch
-                AtomicFilePersistence.writeJsonAtomically(target) { writer ->
+                AtomicFilePersistence.writeJsonAtomically(target, syncToDisk = syncToDisk) { writer ->
                     KugouSigner.gson.toJson(snapshot, writer)
+                }
+            }
+        }
+    }
+
+    /**
+     * 增量时长回补防抖落盘：合并高频暂停/缓冲/周期 tick，且不调用阻塞型 fsync 屏障
+     * （新播计次 recordPlay / 清空 / 迁移仍立即原子落盘并 fsync）。
+     */
+    private fun scheduleDebouncedDurationPersistLocked(key: String) {
+        if (storeDir == null) return
+        pendingDurationDirtyKeys.add(key)
+        if (pendingDurationPersistJobs[key]?.isActive == true) return
+        val job = ioScope.launch {
+            delay(4_000L)
+            val snapshot = synchronized(this@LocalListenStatsRepository) {
+                pendingDurationPersistJobs.remove(key)
+                if (!pendingDurationDirtyKeys.remove(key)) return@synchronized null
+                memoryStores[key]?.let { snapshotStore(it) }
+            } ?: return@launch
+            runCatching {
+                val target = storeFileFor(key) ?: return@launch
+                AtomicFilePersistence.writeJsonAtomically(target, syncToDisk = false) { writer ->
+                    KugouSigner.gson.toJson(snapshot, writer)
+                }
+            }
+        }
+        pendingDurationPersistJobs[key] = job
+    }
+
+    @Synchronized
+    fun flushPendingPersist() {
+        if (storeDir == null || pendingDurationDirtyKeys.isEmpty()) return
+        val keys = pendingDurationDirtyKeys.toList()
+        keys.forEach { key ->
+            pendingDurationPersistJobs.remove(key)?.cancel()
+            pendingDurationDirtyKeys.remove(key)
+            val store = memoryStores[key] ?: return@forEach
+            val snapshot = snapshotStore(store)
+            ioScope.launch {
+                runCatching {
+                    val target = storeFileFor(key) ?: return@launch
+                    AtomicFilePersistence.writeJsonAtomically(target, syncToDisk = false) { writer ->
+                        KugouSigner.gson.toJson(snapshot, writer)
+                    }
                 }
             }
         }
@@ -594,7 +664,7 @@ open class LocalListenStatsRepository(
             )
         }
 
-        persistStoreSnapshotAsync(key, snapshotStore(store))
+        scheduleDebouncedDurationPersistLocked(key)
         _statsVersion.value = _statsVersion.value + 1L
         return true
     }

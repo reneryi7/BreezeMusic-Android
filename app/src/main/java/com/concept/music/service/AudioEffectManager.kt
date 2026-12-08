@@ -44,6 +44,30 @@ object AudioEffectManager {
      */
     val dspConfigVersion = AtomicLong(1L)
 
+    @Volatile
+    var onDspBypassStateChanged: (() -> Unit)? = null
+
+    /**
+     * 判断当前音效/调音台/座舱叠加层是否处于 100% 纯净直通态（零 EQ、零响度均衡、零声道偏移、零座舱 DSP），
+     * 供 `PlaybackService` 动态决策熄屏 Media3 Audio Offload 硬件低功耗下沉资格。
+     */
+    fun isPureBypassState(
+        st: AudioEffectState = _state.value,
+        overlay: CarCabinDspOverlay = carCabinOverlay
+    ): Boolean {
+        val balance = if (st.channelBalance.isFinite()) st.channelBalance.coerceIn(-1f, 1f) else 0f
+        val dspActive = st.isEnabled && st.currentPreset != EffectPreset.OFF && !st.isAbBypassActive
+        val carCabinActive = overlay.active && !st.isAbBypassActive
+        val eqLoudnessComp = st.equalLoudnessCompensation && !st.isAbBypassActive
+        val volNorm = st.volumeNormalizationEnabled && !st.isAbBypassActive
+        return abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !volNorm
+    }
+
+    private fun bumpDspConfigVersion() {
+        dspConfigVersion.incrementAndGet()
+        onDspBypassStateChanged?.invoke()
+    }
+
     /**
      * 起播 / 切歌 / 恢复播放防爆音样本级平滑淡入信号：
      * 由 `MusicPlayerViewModel` 或 `PlaybackCoordinator` 在起播前递增，`ConceptMasteringAudioProcessor`
@@ -697,7 +721,7 @@ object AudioEffectManager {
 
     fun setAbBypassActive(bypass: Boolean) {
         _state.update { it.copy(isAbBypassActive = bypass) }
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
     }
 
     fun applyAudiophileTargetCurve(target: AudiophileTargetCurve) {
@@ -984,7 +1008,7 @@ object AudioEffectManager {
     fun setChannelBalance(balance: Float) {
         val b = if (balance.isFinite()) balance.coerceIn(-1f, 1f) else 0f
         _state.update { it.copy(channelBalance = b) }
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
         saveToPrefs()
     }
 
@@ -1003,7 +1027,7 @@ object AudioEffectManager {
     fun setVolumeNormalizationEnabled(enabled: Boolean) {
         volumeNormModifiedBeforeInit = true
         _state.update { it.copy(volumeNormalizationEnabled = enabled) }
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
         saveToPrefs()
     }
 
@@ -1022,19 +1046,19 @@ object AudioEffectManager {
             }
         }
         if (changed) {
-            dspConfigVersion.incrementAndGet()
+            bumpDspConfigVersion()
         }
     }
 
     fun applyCarCabinOverlay(overlay: CarCabinDspOverlay) {
         carCabinOverlay = overlay
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
     }
 
     fun clearCarCabinOverlay() {
         if (carCabinOverlay.active || carCabinOverlay.mode != CarCabinAcousticMode.DIRECT_BYPASS) {
             carCabinOverlay = CarCabinDspOverlay.Disabled
-            dspConfigVersion.incrementAndGet()
+            bumpDspConfigVersion()
         }
     }
 
@@ -1042,7 +1066,7 @@ object AudioEffectManager {
         carCabinOverlay = CarCabinDspOverlay.Disabled
         volumeNormModifiedBeforeInit = false
         _state.update { AudioEffectState() }
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
     }
 
     /**
@@ -1211,7 +1235,7 @@ object AudioEffectManager {
     }
 
     private fun applyCurrentState() {
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
         val s = _state.value
         if (!s.isEnabled || s.currentPreset == EffectPreset.OFF) {
             releaseEffects()
@@ -1411,7 +1435,7 @@ object AudioEffectManager {
                 syncingOnlineEffects = cur.syncingOnlineEffects
             )
         }
-        dspConfigVersion.incrementAndGet()
+        bumpDspConfigVersion()
     }
 
     @Volatile

@@ -1,5 +1,7 @@
 package com.concept.music.ui.navigation
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -100,8 +102,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
     var multiArtistPickerSong by overlayState.multiArtistPickerSongState
     var globalPlaylistSortIsCreatedByMe by overlayState.globalPlaylistSortIsCreatedByMeState
 
-        // 独立轻量预热当前正在播放曲目的高清封面与主色调色板，保证点击迷你条展开全屏播放页零闪烁、零异步取色延迟
-        ActiveSongCoverAndPalettePrewarmEffect(currentSong = currentSong)
+        // 独立轻量预热当前正在播放曲目的高清封面与主色调色板，仅在前台亮屏可见时运行，保证零闪烁且杜绝后台/熄屏切歌浪费流量与解码功耗
+        ActiveSongCoverAndPalettePrewarmEffect(
+            currentSong = currentSong,
+            musicPlayerViewModel = musicPlayerViewModel
+        )
 
         // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉（局部隔离 uiState 订阅，避免歌词换句重组整个全局浮层宿主）
         if (showGlobalQueueSheet && !showNowPlaying) {
@@ -332,7 +337,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 
         if (actionSheetSong != null) {
             val targetSong = actionSheetSong!!
-            val likedSongs by libraryViewModel.likedSongs.collectAsState()
+            val likedSongs by libraryViewModel.likedSongs.collectAsStateWithLifecycle()
             val isTargetLiked = libraryViewModel.isSongLiked(targetSong, likedSongs)
             SongActionBottomSheet(
                 song = targetSong,
@@ -679,8 +684,8 @@ internal fun IsolatedMiniPlayerBarHost(
             .distinctUntilChanged()
     }
     val initialState = viewModel.uiState.value
-    val slice by sliceFlow.collectAsState(
-        initial = MiniBarUiSlice(
+    val slice by sliceFlow.collectAsStateWithLifecycle(
+        initialValue = MiniBarUiSlice(
             currentSong = initialState.currentSong,
             isPlaying = initialState.isPlaying,
             isLoading = initialState.loading && initialState.isPlaying,
@@ -771,11 +776,17 @@ internal fun CoverPrewarmEffect(homeViewModel: HomeViewModel) {
 }
 
 @Composable
-private fun ActiveSongCoverAndPalettePrewarmEffect(currentSong: Song?) {
+private fun ActiveSongCoverAndPalettePrewarmEffect(
+    currentSong: Song?,
+    musicPlayerViewModel: MusicPlayerViewModel
+) {
     val context = LocalContext.current
+    val isScreenActive = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val coverUrl = currentSong?.coverUrl.orEmpty()
-    LaunchedEffect(coverUrl) {
-        if (coverUrl.isBlank()) return@LaunchedEffect
+    val needsBlurThumb = musicPlayerViewModel.uiState.value.playerBackgroundStyle ==
+        com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR
+    LaunchedEffect(coverUrl, isScreenActive, needsBlurThumb) {
+        if (!isScreenActive || coverUrl.isBlank()) return@LaunchedEffect
         // 让出切歌与冷启动首帧 180ms 黄金窗口，优先保证音频解码与主线程 UI 帧率
         kotlinx.coroutines.delay(180L)
         withContext(Dispatchers.IO) {
@@ -798,23 +809,25 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(currentSong: Song?) {
                     )
                 }
             }
-            kotlinx.coroutines.delay(120L)
-            val thumb400 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "400")
-            if (thumb400.isNotEmpty()) {
-                val managedLocal400 = com.concept.music.data.repository.PlaylistCoverOverrideRepository
-                    .resolveVerifiedManagedCoverFile(context, thumb400)
-                runCatching {
-                    imageLoader.enqueue(
-                        coil.request.ImageRequest.Builder(context)
-                            .data(managedLocal400 ?: thumb400)
-                            .size(400, 400)
-                            .precision(coil.size.Precision.INEXACT)
-                            .memoryCacheKey("${thumb400}_s400")
-                            .diskCacheKey(thumb400)
-                            .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
-                            .crossfade(false)
-                            .build()
-                    )
+            if (needsBlurThumb) {
+                kotlinx.coroutines.delay(120L)
+                val thumb400 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "400")
+                if (thumb400.isNotEmpty()) {
+                    val managedLocal400 = com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                        .resolveVerifiedManagedCoverFile(context, thumb400)
+                    runCatching {
+                        imageLoader.enqueue(
+                            coil.request.ImageRequest.Builder(context)
+                                .data(managedLocal400 ?: thumb400)
+                                .size(400, 400)
+                                .precision(coil.size.Precision.INEXACT)
+                                .memoryCacheKey("${thumb400}_s400")
+                                .diskCacheKey(thumb400)
+                                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                                .crossfade(false)
+                                .build()
+                        )
+                    }
                 }
             }
             // 同步将封面动态色板预热至 coverPaletteMemoryCache，确保展开 NowPlayingSheet 首帧零色偏
@@ -846,9 +859,9 @@ private fun IsolatedNowPlayingHost(
         musicPlayerViewModel.ensureRecentQueuesLoaded()
         libraryViewModel.ensureLibraryHydrated()
     }
-    val playerUiState by musicPlayerViewModel.uiState.collectAsState()
+    val playerUiState by musicPlayerViewModel.uiState.collectAsStateWithLifecycle()
     val currentSong = playerUiState.currentSong ?: return
-    val likedSongs by libraryViewModel.likedSongs.collectAsState()
+    val likedSongs by libraryViewModel.likedSongs.collectAsStateWithLifecycle()
     val isCurrentSongLiked = remember(currentSong.id, currentSong.hash, likedSongs) {
         libraryViewModel.isSongLiked(currentSong, likedSongs)
     }
@@ -977,10 +990,10 @@ private fun IsolatedDesktopLyricHost(
     onOpenPlayer: () -> Unit
 ) {
     if (!visible) return
-    val bridgeState by SystemLyricBridge.state.collectAsState()
+    val bridgeState by SystemLyricBridge.state.collectAsStateWithLifecycle()
     // 当桌面歌词总开关关闭或已由系统级跨应用悬浮窗接管时，跳过应用内悬浮歌词树与高频状态订阅
     if (!bridgeState.floatingCapsuleEnabled || bridgeState.systemOverlayActive) return
-    val playerUiState by viewModel.uiState.collectAsState()
+    val playerUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lyricOffsetMs = playerUiState.effectiveLyricOffsetMs
     val positionProvider = remember(viewModel, lyricOffsetMs) {
         { (viewModel.currentSmoothPositionMs() + lyricOffsetMs).coerceAtLeast(0L) }

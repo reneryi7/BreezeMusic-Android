@@ -51,6 +51,11 @@ internal object BreezeWidgetArtPipeline {
         }
     )
 
+    fun clearMemoryCaches() {
+        bitmapCache.evictAll()
+        extractedPaletteMap.clear()
+    }
+
     /**
      * 0ms 纯内存缓存窥探（供点击添加小组件与弹窗预览零阻塞首帧直出，彻底消除 ColorOS 插件页卡顿）
      */

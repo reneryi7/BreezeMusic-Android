@@ -8,11 +8,13 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Process
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,9 +62,12 @@ data class AmbientMixerState(
 }
 
 object AmbientSoundManager {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // 阻塞 AudioTrack.write() 下沉至 IO 线程池，避免长期占满 Dispatchers.Default CPU 计算核
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private const val WRITE_CHUNK_SAMPLES = 4096 // 24kHz mono 16-bit = 8192B ≈ 170.7ms/写，唤醒降低 4×
     private val engineLock = Any()
     private val engineGeneration = AtomicLong(0L)
+    private val focusWakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
 
@@ -70,7 +75,13 @@ object AmbientSoundManager {
     private var synthJob: Job? = null
 
     @Volatile
+    private var savePrefsDebounceJob: Job? = null
+
+    @Volatile
     private var activeTrack: AudioTrack? = null
+
+    @Volatile
+    private var hasStandaloneAudioFocus: Boolean = false
 
     @Volatile
     private var isMusicCurrentlyPlaying: Boolean = false
@@ -98,9 +109,12 @@ object AmbientSoundManager {
                     focusPaused = false
                     focusDucked = false
                     requestStandaloneAudioFocusIfNeeded(false)
+                    focusWakeSignal.trySend(Unit)
                 } else {
                     focusPaused = true
                     focusDucked = false
+                    hasStandaloneAudioFocus = false
+                    focusWakeSignal.trySend(Unit)
                     setMasterEnabled(false)
                 }
             }
@@ -114,6 +128,7 @@ object AmbientSoundManager {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 focusPaused = false
                 focusDucked = false
+                focusWakeSignal.trySend(Unit)
             }
         }
     }
@@ -174,6 +189,7 @@ object AmbientSoundManager {
     fun setSyncWithMusic(sync: Boolean) {
         _state.update { it.copy(syncWithMusic = sync) }
         savePrefs()
+        focusWakeSignal.trySend(Unit)
         evaluateEngineLoop()
     }
 
@@ -192,7 +208,7 @@ object AmbientSoundManager {
                 updated
             }
         }
-        savePrefs()
+        scheduleDebouncedSavePrefs()
         evaluateEngineLoop()
     }
 
@@ -238,6 +254,7 @@ object AmbientSoundManager {
         synchronized(engineLock) {
             val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             if (standalone) {
+                if (hasStandaloneAudioFocus) return
                 focusPaused = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -251,14 +268,18 @@ object AmbientSoundManager {
                         .setOnAudioFocusChangeListener(focusChangeListener)
                         .build()
                         .also { audioFocusRequest = it }
-                    runCatching { am.requestAudioFocus(req) }
+                    val res = runCatching { am.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+                    hasStandaloneAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 }
+                focusWakeSignal.trySend(Unit)
             } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (hasStandaloneAudioFocus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     audioFocusRequest?.let { req -> runCatching { am.abandonAudioFocusRequest(req) } }
                 }
+                hasStandaloneAudioFocus = false
                 focusPaused = false
                 focusDucked = false
+                focusWakeSignal.trySend(Unit)
             }
         }
     }
@@ -293,9 +314,11 @@ object AmbientSoundManager {
             runCatching { tr.stop() }
         }
         oldJob?.cancel()
+        focusWakeSignal.trySend(Unit)
     }
 
     private fun buildAudioTrack(sampleRate: Int, minBuf: Int): AudioTrack? {
+        val targetBufBytes = maxOf(minBuf * 2, WRITE_CHUNK_SAMPLES * 2 * 2)
         val candidate = runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -311,8 +334,13 @@ object AmbientSoundManager {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuf * 2)
+                .setBufferSizeInBytes(targetBufBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
+                    }
+                }
                 .build()
         }.getOrNull() ?: return null
         if (candidate.state != AudioTrack.STATE_INITIALIZED) {
@@ -338,6 +366,9 @@ object AmbientSoundManager {
             var track: AudioTrack? = null
             var deadObjectRetried = false
             var abortedByError = false
+            var pausedForFocus = false
+            val prevThreadPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
 
             try {
                 val initialTrack = buildAudioTrack(sampleRate, minBuf)
@@ -355,7 +386,7 @@ object AmbientSoundManager {
                     }
                     if (registered) {
                         initialTrack.play()
-                        val buffer = ShortArray(1024)
+                        val buffer = ShortArray(WRITE_CHUNK_SAMPLES)
 
                         var b0 = 0f
                         var b1 = 0f
@@ -381,8 +412,17 @@ object AmbientSoundManager {
                                 break
                             }
                             if (focusPaused && !s.syncWithMusic) {
-                                delay(200L)
+                                if (!pausedForFocus) {
+                                    pausedForFocus = true
+                                    track?.let { tr -> runCatching { tr.pause() } }
+                                }
+                                // 纯事件挂起等待焦点恢复，彻底释放 AudioFlinger 输出通路并消除 200ms (5Hz) 忙等
+                                focusWakeSignal.receive()
                                 continue
+                            }
+                            if (pausedForFocus) {
+                                pausedForFocus = false
+                                track?.let { tr -> runCatching { tr.play() } }
                             }
 
                             val duckScale = if (focusDucked) 0.25f else 1.0f
@@ -531,6 +571,9 @@ object AmbientSoundManager {
                     abortedByError = true
                 }
             } finally {
+                if (prevThreadPriority != null) {
+                    runCatching { Process.setThreadPriority(prevThreadPriority) }
+                }
                 val trackToRelease = track
                 trackToRelease?.let { tr ->
                     runCatching { tr.pause() }
@@ -559,7 +602,18 @@ object AmbientSoundManager {
         }
     }
 
+    private fun scheduleDebouncedSavePrefs(delayMs: Long = 250L) {
+        if (prefs == null) return
+        savePrefsDebounceJob?.cancel()
+        savePrefsDebounceJob = scope.launch {
+            delay(delayMs)
+            savePrefs()
+        }
+    }
+
     private fun savePrefs() {
+        savePrefsDebounceJob?.cancel()
+        savePrefsDebounceJob = null
         val p = prefs ?: return
         val s = _state.value
         p.edit()

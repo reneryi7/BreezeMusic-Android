@@ -166,6 +166,7 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                             includeDefaultParams = true,
                             idempotent = true
                         )
+                        val returnedIds = HashSet<String>(chunk.size)
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
                             val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
@@ -176,10 +177,24 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                             val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
                             val lang = (obj.text("language") ?: "").trim()
                             if (aid.isNotBlank() && aid != "0") {
-                                if (aName.isNotBlank()) albumNameCache[aid] = aName
-                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
+                                returnedIds.add(aid)
+                                // 对服务端返回空专辑名/发行日写入空串负缓存（不覆盖已有非空缓存），防止紧接着触发第二次重复 /kmr/v2/albums
+                                if (aName.isNotBlank() || !albumNameCache.containsKey(aid)) {
+                                    albumNameCache[aid] = aName
+                                }
+                                if (pub.isNotBlank() || !albumPublishDateCache.containsKey(aid)) {
+                                    albumPublishDateCache[aid] = pub
+                                }
                                 if (comp.isNotBlank()) albumCompanyCache[aid] = comp
                                 if (lang.isNotBlank()) albumLanguageCache[aid] = lang
+                            }
+                        }
+                        if (arr != null) {
+                            chunk.forEach { aid ->
+                                if (aid !in returnedIds) {
+                                    albumNameCache.getOrPut(aid) { "" }
+                                    albumPublishDateCache.getOrPut(aid) { "" }
+                                }
                             }
                         }
                     }
@@ -678,6 +693,7 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
                             includeDefaultParams = true,
                             idempotent = true
                         )
+                        val returnedIds = HashSet<String>(chunk.size)
                         val arr = resp.data.arr("data") ?: resp.body.arr("data")
                         arr?.filter { it.isJsonObject }?.map { it.asJsonObject }?.forEach { obj ->
                             val aid = (obj.text("album_id") ?: obj.text("albumid") ?: "").trim()
@@ -688,10 +704,24 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
                             val comp = (obj.text("publish_company") ?: obj.text("company") ?: "").trim()
                             val lang = (obj.text("language") ?: "").trim()
                             if (aid.isNotBlank() && aid != "0") {
-                                if (aName.isNotBlank()) albumNameCache[aid] = aName
-                                if (pub.isNotBlank()) albumPublishDateCache[aid] = pub
+                                returnedIds.add(aid)
+                                // 对服务端返回空专辑名/发行日写入空串负缓存（不覆盖已有非空缓存），防止紧接着触发第二次重复 /kmr/v2/albums
+                                if (aName.isNotBlank() || !albumNameCache.containsKey(aid)) {
+                                    albumNameCache[aid] = aName
+                                }
+                                if (pub.isNotBlank() || !albumPublishDateCache.containsKey(aid)) {
+                                    albumPublishDateCache[aid] = pub
+                                }
                                 if (comp.isNotBlank()) albumCompanyCache[aid] = comp
                                 if (lang.isNotBlank()) albumLanguageCache[aid] = lang
+                            }
+                        }
+                        if (arr != null) {
+                            chunk.forEach { aid ->
+                                if (aid !in returnedIds) {
+                                    albumNameCache.getOrPut(aid) { "" }
+                                    albumPublishDateCache.getOrPut(aid) { "" }
+                                }
                             }
                         }
                     }
@@ -740,13 +770,13 @@ internal suspend fun MusicApiRepository.enrichSongsAlbumNamesBatchImpl(songs: Li
         }.trim()
         val curAlb = cleanResolvedAlbumName(s.album)
         val resolvedAlb = curAlb.ifBlank {
-            (if (resolvedAid.isNotBlank()) albumNameCache[resolvedAid] else null)
-                ?: (if (entityId > 0L) albumNameCache["aaid_$entityId"] else null)
+            (if (resolvedAid.isNotBlank()) albumNameCache[resolvedAid]?.takeIf { it.isNotBlank() } else null)
+                ?: (if (entityId > 0L) albumNameCache["aaid_$entityId"]?.takeIf { it.isNotBlank() } else null)
                 ?: ""
         }
         val resolvedPub = s.publishDate.ifBlank {
-            (if (resolvedAid.isNotBlank()) albumPublishDateCache[resolvedAid] else null)
-                ?: (if (entityId > 0L) albumPublishDateCache["aaid_$entityId"] else null)
+            (if (resolvedAid.isNotBlank()) albumPublishDateCache[resolvedAid]?.takeIf { it.isNotBlank() } else null)
+                ?: (if (entityId > 0L) albumPublishDateCache["aaid_$entityId"]?.takeIf { it.isNotBlank() } else null)
                 ?: ""
         }
         if (resolvedAlb != s.album || resolvedAid != s.albumId || resolvedPub != s.publishDate) {

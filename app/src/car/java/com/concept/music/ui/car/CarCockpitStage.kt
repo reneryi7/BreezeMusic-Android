@@ -62,6 +62,7 @@ import com.concept.music.ui.components.CometTailProgressBar
 import com.concept.music.ui.components.MasterVinylTurntableView
 import com.concept.music.ui.components.StaticRoundedSquareCoverView
 import com.concept.music.ui.components.formatDuration
+import com.concept.music.ui.components.rememberRoundedCoverMotionState
 import com.concept.music.ui.theme.*
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.PlayerUiState
@@ -96,6 +97,7 @@ internal fun CarCockpitStage(
     accentPrimary: Color,
     accentSecondary: Color,
     isDrawerOpen: Boolean,
+    isOccludedByFullOverlay: Boolean = false,
     activeDrawer: CarDrawerType?,
     isNightEyeCareMode: Boolean,
     onToggleNightEyeCare: () -> Unit,
@@ -162,6 +164,7 @@ internal fun CarCockpitStage(
                     accentPrimary = accentPrimary,
                     accentSecondary = accentSecondary,
                     isDrawerOpen = isDrawerOpen,
+                    isOccludedByFullOverlay = isOccludedByFullOverlay,
                     activeDrawer = activeDrawer,
                     onToggleNightEyeCare = onToggleNightEyeCare,
                     onTogglePlay = onTogglePlay,
@@ -196,6 +199,7 @@ private fun CarCockpitActiveMainStage(
     accentPrimary: Color,
     accentSecondary: Color,
     isDrawerOpen: Boolean,
+    isOccludedByFullOverlay: Boolean = false,
     activeDrawer: CarDrawerType?,
     onToggleNightEyeCare: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -215,28 +219,44 @@ private fun CarCockpitActiveMainStage(
 ) {
 
     val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
-    val isStageRenderActive = isScreenActiveAndVisible && !isDrawerOpen
+    val isStageRenderActive = isScreenActiveAndVisible && !isDrawerOpen && !isOccludedByFullOverlay
     val carReducedMotion = LocalReducedMotionEnabled.current
     var vinylRotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playerState.isPlaying, playerState.loading, playerState.coverStyle, isScreenActiveAndVisible, renderCaps.enableAnimatedBackground, carReducedMotion) {
+    LaunchedEffect(
+        playerState.isPlaying,
+        playerState.loading,
+        playerState.coverStyle,
+        isStageRenderActive,
+        renderCaps.enableAnimatedBackground,
+        renderCaps.backgroundMaxFps,
+        carReducedMotion
+    ) {
         if (playerState.isPlaying &&
             !playerState.loading &&
             playerState.coverStyle == CoverStyle.VINYL &&
-            isScreenActiveAndVisible &&
+            isStageRenderActive &&
             renderCaps.enableAnimatedBackground &&
             !carReducedMotion
         ) {
             var lastNanos = 0L
-            val rawIntervalNanos = if (renderCaps.backgroundMaxFps > 0) (1_000_000_000L / renderCaps.backgroundMaxFps) else 33_333_333L
+            val maxFps = renderCaps.backgroundMaxFps
+            val throttleSleepMs = if (maxFps in 1..55) ((1000L / maxFps) - 2L).coerceAtLeast(1L) else 0L
+            val rawIntervalNanos = if (maxFps > 0) (1_000_000_000L / maxFps) else 33_333_333L
             val minIntervalNanos = (rawIntervalNanos - 2_000_000L).coerceAtLeast(0L)
+            val maxDtSec = if (throttleSleepMs > 0L) 0.12f else 0.10f
             var lastTick = 0L
             while (isActive) {
                 withFrameNanos { nanos ->
-                    if (minIntervalNanos > 0L && lastTick > 0L && (nanos - lastTick) < minIntervalNanos) return@withFrameNanos
+                    if (throttleSleepMs == 0L && minIntervalNanos > 0L && lastTick > 0L && (nanos - lastTick) < minIntervalNanos) {
+                        return@withFrameNanos
+                    }
                     lastTick = nanos
-                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.002f, 0.1f)
+                    val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.002f, maxDtSec)
                     lastNanos = nanos
                     vinylRotationDeg = (vinylRotationDeg + dt * 20f) % 360f
+                }
+                if (throttleSleepMs > 0L) {
+                    delay(throttleSleepMs)
                 }
             }
         }
@@ -691,11 +711,19 @@ private fun CarDriverLeftZone(
                             scale = vinylScale
                         )
                     } else {
+                        val coverMotionActive = playerState.isPlaying && !playerState.loading && renderCaps.enableAnimatedBackground
+                        val roundedCoverMotionState = rememberRoundedCoverMotionState(
+                            isPlaying = coverMotionActive,
+                            songKey = song.coverUrl,
+                            activeAndVisible = isRenderActive,
+                            maxFps = renderCaps.backgroundMaxFps
+                        )
                         StaticRoundedSquareCoverView(
                             coverUrl = song.coverUrl,
-                            isPlaying = playerState.isPlaying && !playerState.loading && renderCaps.enableAnimatedBackground,
+                            isPlaying = coverMotionActive,
                             accentColor = accentPrimary,
                             secondaryAccentColor = accentSecondary,
+                            motionState = roundedCoverMotionState,
                             coverSize = coverSide,
                             cornerRadius = if (coverSide < 120.dp) 18.dp else 28.dp
                         )
@@ -759,6 +787,8 @@ private fun CarDriverLeftZone(
             CarIsolatedProgressBar(
                 durationMs = playerState.durationMs,
                 isPlaying = playerState.isPlaying,
+                isRenderActive = isRenderActive,
+                animateEffect = isRenderActive && renderCaps.enableAnimatedBackground,
                 smoothPositionProvider = smoothPositionProvider,
                 accentPrimary = accentPrimary,
                 accentSecondary = accentSecondary,
@@ -979,22 +1009,25 @@ internal fun CarPlayButtonWithBufferingHalo(
 private fun CarIsolatedProgressBar(
     durationMs: Long,
     isPlaying: Boolean,
+    isRenderActive: Boolean = true,
+    animateEffect: Boolean = true,
     smoothPositionProvider: () -> Long,
     accentPrimary: Color,
     accentSecondary: Color,
     onSeekTo: (Long) -> Unit
 ) {
     val isScreenVisible = rememberIsScreenActiveAndVisible()
-    var displayPosMs by remember { mutableLongStateOf(smoothPositionProvider()) }
+    val effectiveRenderActive = isRenderActive && isScreenVisible
+    val displayPosMsState = remember { mutableLongStateOf(smoothPositionProvider()) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isPlaying, isScreenVisible, durationMs) {
-        displayPosMs = smoothPositionProvider()
-        if (isPlaying && isScreenVisible) {
+    LaunchedEffect(isPlaying, effectiveRenderActive, durationMs, smoothPositionProvider) {
+        displayPosMsState.longValue = smoothPositionProvider()
+        if (isPlaying && effectiveRenderActive) {
             while (isActive) {
                 if (!isDragging) {
-                    displayPosMs = smoothPositionProvider()
+                    displayPosMsState.longValue = smoothPositionProvider()
                 }
                 delay(250L)
             }
@@ -1002,14 +1035,28 @@ private fun CarIsolatedProgressBar(
     }
 
     val safeDur = durationMs.coerceAtLeast(1L)
-    val fraction = if (isDragging) dragFraction else (displayPosMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
-    val shownMs = if (isDragging) (dragFraction * safeDur).toLong() else displayPosMs
+    val fractionProvider = remember(safeDur) {
+        {
+            if (isDragging) {
+                dragFraction
+            } else {
+                (displayPosMsState.longValue.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val shownSec by remember(safeDur) {
+        derivedStateOf {
+            val ms = if (isDragging) (dragFraction * safeDur).toLong() else displayPosMsState.longValue
+            ms.coerceAtLeast(0L) / 1000L
+        }
+    }
 
     CometTailProgressBar(
-        fraction = fraction,
-        isPlaying = isPlaying && isScreenVisible,
+        fraction = 0f,
+        fractionProvider = fractionProvider,
+        isPlaying = isPlaying && effectiveRenderActive,
         isInteracting = isDragging,
-        currentTimeText = formatDuration(shownMs),
+        currentTimeText = formatDuration(shownSec * 1000L),
         totalTimeText = formatDuration(durationMs),
         climaxStartFrac = 0f,
         climaxEndFrac = 0f,
@@ -1017,6 +1064,7 @@ private fun CarIsolatedProgressBar(
         accentPrimary = accentPrimary,
         accentSecondary = accentSecondary,
         compact = false,
+        animateEffect = animateEffect && isScreenVisible,
         onDragStart = { f ->
             isDragging = true
             dragFraction = f.coerceIn(0f, 1f)
@@ -1027,7 +1075,7 @@ private fun CarIsolatedProgressBar(
         onDragEnd = {
             val targetMs = (dragFraction * durationMs).toLong().coerceIn(0L, durationMs.coerceAtLeast(0L))
             isDragging = false
-            displayPosMs = targetMs
+            displayPosMsState.longValue = targetMs
             onSeekTo(targetMs)
         }
     )
@@ -1290,16 +1338,63 @@ private fun CarActiveKaraokeLineText(
         return
     }
 
-    var currentAdjustedMs by remember(line.startTimeMs) {
-        mutableLongStateOf(smoothPositionProvider() + lyricOffsetMs)
+    fun computeWordStateSignature(adjustedMs: Long): Long {
+        var hash = 1125899906842597L
+        for (word in words) {
+            val endMs = word.startTimeMs + word.durationMs.coerceAtLeast(1L)
+            val state = when {
+                adjustedMs >= endMs -> 2L
+                adjustedMs >= word.startTimeMs -> 1L
+                else -> 0L
+            }
+            hash = hash * 31L + state
+        }
+        return hash
     }
 
-    LaunchedEffect(line.startTimeMs, isPlaying, effectiveRenderActive, lyricOffsetMs) {
-        currentAdjustedMs = smoothPositionProvider() + lyricOffsetMs
+    fun computeNextWordBoundaryDelayMs(adjustedMs: Long): Long {
+        var nearest = Long.MAX_VALUE
+        for (word in words) {
+            val start = word.startTimeMs
+            val end = start + word.durationMs.coerceAtLeast(1L)
+            if (start > adjustedMs && start < nearest) nearest = start
+            if (end > adjustedMs && end < nearest) nearest = end
+        }
+        return if (nearest == Long.MAX_VALUE) {
+            1_000L
+        } else {
+            (nearest - adjustedMs + 8L).coerceIn(18L, 2_000L)
+        }
+    }
+
+    val initialAdjustedMs = remember(line.startTimeMs, lyricOffsetMs) {
+        smoothPositionProvider() + lyricOffsetMs
+    }
+    var wordStateSig by remember(line.startTimeMs, words) {
+        mutableLongStateOf(computeWordStateSignature(initialAdjustedMs))
+    }
+    var renderAdjustedMs by remember(line.startTimeMs, words) {
+        mutableLongStateOf(initialAdjustedMs)
+    }
+
+    // 离散三态着色按下一字起止边界精确休眠，仅当字态签名变化时触发 AnnotatedString 重建与 Text 重排
+    LaunchedEffect(line.startTimeMs, words, isPlaying, effectiveRenderActive, lyricOffsetMs, smoothPositionProvider) {
+        val nowMs = smoothPositionProvider() + lyricOffsetMs
+        val initSig = computeWordStateSignature(nowMs)
+        if (initSig != wordStateSig) {
+            renderAdjustedMs = nowMs
+            wordStateSig = initSig
+        }
         if (isPlaying && effectiveRenderActive) {
+            var curMs = nowMs
             while (isActive) {
-                currentAdjustedMs = smoothPositionProvider() + lyricOffsetMs
-                delay(55L)
+                delay(computeNextWordBoundaryDelayMs(curMs))
+                curMs = smoothPositionProvider() + lyricOffsetMs
+                val nextSig = computeWordStateSignature(curMs)
+                if (nextSig != wordStateSig) {
+                    renderAdjustedMs = curMs
+                    wordStateSig = nextSig
+                }
             }
         }
     }
@@ -1308,12 +1403,13 @@ private fun CarActiveKaraokeLineText(
         accentSecondary.readableOnDarkSurface(0.58f)
     }
 
-    val annotated = remember(words, currentAdjustedMs, highlightColor) {
+    val annotated = remember(words, wordStateSig, highlightColor) {
+        val sampleMs = renderAdjustedMs
         buildAnnotatedString {
             for (word in words) {
                 val endMs = word.startTimeMs + word.durationMs.coerceAtLeast(1L)
-                val sung = currentAdjustedMs >= endMs
-                val singing = currentAdjustedMs in word.startTimeMs until endMs
+                val sung = sampleMs >= endMs
+                val singing = sampleMs in word.startTimeMs until endMs
                 val color = when {
                     sung -> Color.White
                     singing -> highlightColor

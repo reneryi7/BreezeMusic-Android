@@ -167,8 +167,8 @@ internal fun CommentImagePreviewDialog(
     val previewRequest = remember(imageUrl, context) {
         ImageRequest.Builder(context)
             .data(imageUrl)
-            .size(coil.size.Size.ORIGINAL)
-            .precision(Precision.EXACT)
+            .size(2048, 2048)
+            .precision(Precision.INEXACT)
             .scale(Scale.FIT)
             .crossfade(false)
             .build()

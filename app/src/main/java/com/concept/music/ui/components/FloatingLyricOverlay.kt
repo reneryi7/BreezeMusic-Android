@@ -51,6 +51,7 @@ import com.concept.music.service.SystemLyricBridge
 import com.concept.music.service.resolveDesktopLyricLayoutPlan
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
+import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.viewmodel.PlayMode
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
@@ -461,18 +462,38 @@ private fun DesktopUnifiedAnimatedLyricRow(
     unplayedColor: Color,
     textShadow: Shadow
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
     val latestPositionProvider by rememberUpdatedState(positionProvider)
     val sampledPosMsState = remember(row, isPlaying) {
         mutableLongStateOf(if (row.isActiveKaraoke) latestPositionProvider() else -1L)
     }
-    LaunchedEffect(row, isPlaying, isLifecycleStarted) {
+    LaunchedEffect(row, isPlaying, isScreenVisible) {
         if (row.isActiveKaraoke) {
-            sampledPosMsState.longValue = latestPositionProvider()
-            if (isPlaying && isLifecycleStarted && row.words.isNotEmpty()) {
+            val initPos = latestPositionProvider()
+            sampledPosMsState.longValue = initPos
+            if (isPlaying && isScreenVisible && row.words.isNotEmpty()) {
+                val firstStartMs = row.words.first().startTimeMs
+                val lastWord = row.words.last()
+                val lastEndMs = lastWord.startTimeMs + lastWord.durationMs.coerceAtLeast(1L)
                 while (isActive) {
-                    withFrameMillis {
-                        sampledPosMsState.longValue = latestPositionProvider()
+                    val curPos = latestPositionProvider()
+                    sampledPosMsState.longValue = curPos
+                    val speed = com.concept.music.service.SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
+                    when {
+                        // 长句折 3 行的后半子行或首字未开唱前：按精确边界休眠，避免双路 120Hz 空转
+                        curPos < firstStartMs - 24L -> {
+                            val sleepMs = (((firstStartMs - curPos - 16L) / speed).toLong()).coerceIn(16L, 2_000L)
+                            kotlinx.coroutines.delay(sleepMs)
+                        }
+                        // 当前子行已唱完（如 3 行折行的上半子行或末句尾音后）：低频校验防回拖，零 120Hz 空转
+                        curPos > lastEndMs + 80L -> {
+                            kotlinx.coroutines.delay(250L)
+                        }
+                        else -> {
+                            withFrameMillis {
+                                sampledPosMsState.longValue = latestPositionProvider()
+                            }
+                        }
                     }
                 }
             }
@@ -674,9 +695,22 @@ private fun DesktopInterludeBreathingIndicator(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val isLifecycleStarted = rememberIsLifecycleStarted()
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
     val hasCandidate = remember(lyricData, currentLyricIndex) {
         lyricData.hasInterludeCandidateAt(currentLyricIndex)
+    }
+    val interludeStartMs = remember(lyricData, currentLyricIndex, hasCandidate) {
+        if (!hasCandidate) -1L
+        else if (currentLyricIndex < 0) 0L
+        else {
+            val line = lyricData.lines.getOrNull(currentLyricIndex)
+            when {
+                line == null -> -1L
+                line.words.isNotEmpty() -> line.effectiveEndTimeMs
+                lyricData.isKrc && line.durationMs > 0L -> line.startTimeMs + line.durationMs
+                else -> -1L
+            }
+        }
     }
     var sampledPosMs by remember(lyricData, currentLyricIndex, isPlaying) {
         mutableLongStateOf(positionProvider())
@@ -686,19 +720,36 @@ private fun DesktopInterludeBreathingIndicator(
             hasCandidate && lyricData.getInterludeProgressAt(positionProvider(), currentLyricIndex) >= 0f
         )
     }
-    LaunchedEffect(lyricData, currentLyricIndex, hasCandidate, isPlaying, isLifecycleStarted) {
+    LaunchedEffect(lyricData, currentLyricIndex, hasCandidate, isPlaying, isScreenVisible) {
         val initPos = positionProvider()
         sampledPosMs = initPos
         isVisibleInterlude = hasCandidate && lyricData.getInterludeProgressAt(initPos, currentLyricIndex) >= 0f
-        if (isPlaying && isLifecycleStarted && hasCandidate) {
+        if (isPlaying && isScreenVisible && hasCandidate) {
             while (isActive) {
-                withFrameMillis {
-                    val pos = positionProvider()
-                    sampledPosMs = pos
-                    val visible = lyricData.getInterludeProgressAt(pos, currentLyricIndex) >= 0f
-                    if (visible != isVisibleInterlude) {
-                        isVisibleInterlude = visible
+                val pos = positionProvider()
+                sampledPosMs = pos
+                val visible = lyricData.getInterludeProgressAt(pos, currentLyricIndex) >= 0f
+                if (visible != isVisibleInterlude) {
+                    isVisibleInterlude = visible
+                }
+                if (visible) {
+                    withFrameMillis {
+                        val framePos = positionProvider()
+                        sampledPosMs = framePos
+                        val nowVisible = lyricData.getInterludeProgressAt(framePos, currentLyricIndex) >= 0f
+                        if (nowVisible != isVisibleInterlude) {
+                            isVisibleInterlude = nowVisible
+                        }
                     }
+                } else {
+                    // 尚未进入间奏：按距间奏起点的精确剩余时间休眠，彻底消除整句演唱期的 120Hz 空转
+                    val speed = com.concept.music.service.SystemLyricBridge.playbackSpeedSnapshot.coerceIn(0.5f, 2.0f)
+                    val waitMs = if (interludeStartMs > pos + 32L) {
+                        (((interludeStartMs - pos - 16L) / speed).toLong()).coerceIn(32L, 2_000L)
+                    } else {
+                        180L
+                    }
+                    kotlinx.coroutines.delay(waitMs)
                 }
             }
         }

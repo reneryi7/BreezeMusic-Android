@@ -1,5 +1,7 @@
 package com.concept.music.ui.car
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -71,15 +73,15 @@ internal fun CarMinimalSettingsOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val playerState by playerViewModel.uiState.collectAsState()
-    val accountState by libraryViewModel.accountState.collectAsState()
-    val vipState by libraryViewModel.vipState.collectAsState()
-    val themeMode by ThemeManager.themeMode.collectAsState()
-    val perfMode by CarPerformanceManager.mode.collectAsState()
-    val renderCaps by CarPerformanceManager.capabilities.collectAsState()
-    val carState by CarSessionManager.state.collectAsState()
-    val cacheStats by AudioCacheManager.detailedStats.collectAsState()
-    val cacheLimit by AudioCacheManager.cacheLimit.collectAsState()
+    val playerState by playerViewModel.uiState.collectAsStateWithLifecycle()
+    val accountState by libraryViewModel.accountState.collectAsStateWithLifecycle()
+    val vipState by libraryViewModel.vipState.collectAsStateWithLifecycle()
+    val themeMode by ThemeManager.themeMode.collectAsStateWithLifecycle()
+    val perfMode by CarPerformanceManager.mode.collectAsStateWithLifecycle()
+    val renderCaps by CarPerformanceManager.capabilities.collectAsStateWithLifecycle()
+    val carState by CarSessionManager.state.collectAsStateWithLifecycle()
+    val cacheStats by AudioCacheManager.detailedStats.collectAsStateWithLifecycle()
+    val cacheLimit by AudioCacheManager.cacheLimit.collectAsStateWithLifecycle()
 
     var updateState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
     var clearingCache by remember { mutableStateOf(false) }
@@ -726,7 +728,7 @@ internal fun CarQrLoginOverlay(
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
-    val loginState by libraryViewModel.login.collectAsState()
+    val loginState by libraryViewModel.login.collectAsStateWithLifecycle()
 
     DisposableEffect(context, hostView) {
         val window = (context as? Activity)?.window

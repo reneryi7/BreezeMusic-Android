@@ -117,6 +117,9 @@ object ListeningGradeManager {
             csccCloudSyncJob?.cancel()
             csccCloudSyncJob = null
             consecutiveReportFailures = 0
+            lastAutoSyncAttemptMs = 0L
+            autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
+            hasPendingCloudGradeReconcile = false
             currentUserId = newUserId
             loadUserDataLocked(newUserId)
         }
@@ -174,23 +177,42 @@ object ListeningGradeManager {
         if (userId.isBlank()) return
         val sp = prefs ?: return
         synchronized(stateLock) {
+            if (immediate) {
+                val gen = ++saveGeneration
+                saveJob?.cancel()
+                saveJob = null
+                pendingDebouncedSnapshot = null
+                val snapshot = SaveSnapshot(
+                    userId = userId,
+                    officialSec = officialSnapshot,
+                    rawDsec = rawDsecSnapshot,
+                    pendingDiffSec = diffSnapshot,
+                    generation = gen
+                )
+                writeSnapshotToPrefsLocked(sp, snapshot)
+                return
+            }
+            val delayMs = debounceDelayMs.coerceAtLeast(0L)
+            // 已有同代防抖协程在途时直接原地更新快照，彻底消除播放期每秒 cancel/launch 协程抖动
+            if (saveJob?.isActive == true && pendingDebouncedSnapshot?.userId == userId) {
+                pendingDebouncedSnapshot = SaveSnapshot(
+                    userId = userId,
+                    officialSec = officialSnapshot,
+                    rawDsec = rawDsecSnapshot,
+                    pendingDiffSec = diffSnapshot,
+                    generation = saveGeneration
+                )
+                return
+            }
             val gen = ++saveGeneration
             saveJob?.cancel()
-            saveJob = null
-            val snapshot = SaveSnapshot(
+            pendingDebouncedSnapshot = SaveSnapshot(
                 userId = userId,
                 officialSec = officialSnapshot,
                 rawDsec = rawDsecSnapshot,
                 pendingDiffSec = diffSnapshot,
                 generation = gen
             )
-            if (immediate) {
-                pendingDebouncedSnapshot = null
-                writeSnapshotToPrefsLocked(sp, snapshot)
-                return
-            }
-            pendingDebouncedSnapshot = snapshot
-            val delayMs = debounceDelayMs.coerceAtLeast(0L)
             saveJob = scope.launch {
                 if (delayMs > 0L) {
                     delay(delayMs)
@@ -243,7 +265,39 @@ object ListeningGradeManager {
 
     private var consecutiveReportFailures: Int = 0
     private const val MAX_CHUNK_SECONDS = 300L
+    private const val AUTO_SYNC_PENDING_THRESHOLD_SEC = 180L
+    private const val MIN_AUTO_SYNC_COOLDOWN_MS = 60_000L
+    private const val MAX_AUTO_SYNC_COOLDOWN_MS = 300_000L
+    private var lastAutoSyncAttemptMs: Long = 0L
+    private var autoSyncCooldownMs: Long = MIN_AUTO_SYNC_COOLDOWN_MS
+    @Volatile
+    private var hasPendingCloudGradeReconcile: Boolean = false
+    @Volatile
+    internal var isAppForegroundAndInteractiveProvider: () -> Boolean = {
+        com.concept.music.service.SystemLyricBridge.isScreenInteractiveCached
+    }
     private var csccCloudSyncJob: Job? = null
+
+    private fun safeNowElapsedMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+            .takeIf { it > 0L } ?: System.currentTimeMillis()
+
+    fun onAppForegroundResumed() {
+        if (!hasPendingCloudGradeReconcile) return
+        val uid = synchronized(stateLock) { currentUserId }
+        if (uid.isNullOrEmpty()) {
+            hasPendingCloudGradeReconcile = false
+            return
+        }
+        hasPendingCloudGradeReconcile = false
+        synchronized(stateLock) {
+            csccCloudSyncJob?.cancel()
+            csccCloudSyncJob = scope.launch {
+                delay(1_500L)
+                suspendRunCatching { syncGrade(forceRefresh = true) }
+            }
+        }
+    }
 
     fun recordPlaybackSeconds(seconds: Long, song: Song? = null) {
         if (song == null || seconds <= 0L) return
@@ -260,7 +314,14 @@ object ListeningGradeManager {
                     if (currentTotalSec != old.totalListenSeconds) old.withUpdatedSeconds(currentTotalSec) else old
                 }
             }
-            shouldSync = pendingDiffSec >= 60L
+            val nowElapsed = safeNowElapsedMs()
+            val cooldownElapsed = lastAutoSyncAttemptMs == 0L || (nowElapsed - lastAutoSyncAttemptMs) >= autoSyncCooldownMs
+            shouldSync = pendingDiffSec >= AUTO_SYNC_PENDING_THRESHOLD_SEC &&
+                !_isSyncing.value &&
+                cooldownElapsed
+            if (shouldSync) {
+                lastAutoSyncAttemptMs = nowElapsed
+            }
         }
         if (shouldSync) {
             scope.launch {
@@ -271,28 +332,50 @@ object ListeningGradeManager {
 
     /**
      * 当 KugouCsccReporter 成功向 d.kugou.com 上报 10048 end 结算报文后调用：
-     * 酷狗流式计算后台约在 10~15 秒内将 duration 毫秒数计入 /v4/get_grade_info 的 d_sec，
-     * 因此在此触发立即同步 + 12 秒后二次权威对账同步。
+     * 酷狗流式计算后台约在 10~15 秒内将 duration 毫秒数计入 /v4/get_grade_info 的 d_sec；
+     * - 前台亮屏态：合并为 12 秒后单次权威对账（移除过早的 +2.5s 冗余唤醒）；
+     * - 后台/熄屏态：仅置位待对账标记，待用户回到前台亮屏时一次性同步，消除蜂窝 RRC 尾态驻留。
      */
     fun scheduleCloudSyncAfterCscc(reportedSec: Long) {
         if (reportedSec <= 0L) return
+        if (!isAppForegroundAndInteractiveProvider()) {
+            hasPendingCloudGradeReconcile = true
+            return
+        }
+        hasPendingCloudGradeReconcile = false
         synchronized(stateLock) {
             csccCloudSyncJob?.cancel()
             csccCloudSyncJob = scope.launch {
-                delay(2_500L)
-                suspendRunCatching { syncGrade(forceRefresh = true) }
-                delay(10_000L)
+                delay(12_000L)
+                if (!isAppForegroundAndInteractiveProvider()) {
+                    hasPendingCloudGradeReconcile = true
+                    return@launch
+                }
                 suspendRunCatching { syncGrade(forceRefresh = true) }
             }
         }
     }
 
-    fun onSongCompleted(song: Song? = null) {
+    fun onSongCompleted(song: Song? = null, skipHistoryUpload: Boolean = false) {
         if (song != null) {
             scope.launch {
-                suspendRunCatching { VipManager.music.uploadPlayHistory(song) }
-                val hasPending = synchronized(stateLock) { pendingDiffSec > 0L }
-                if (hasPending) {
+                if (!skipHistoryUpload && !song.isLocalSong && !song.isCloudSong) {
+                    suspendRunCatching { VipManager.music.uploadPlayHistory(song) }
+                }
+                val shouldSyncNow = synchronized(stateLock) {
+                    if (pendingDiffSec <= 0L) {
+                        false
+                    } else if (!isAppForegroundAndInteractiveProvider()) {
+                        hasPendingCloudGradeReconcile = true
+                        false
+                    } else {
+                        val nowElapsed = safeNowElapsedMs()
+                        val ready = lastAutoSyncAttemptMs == 0L || (nowElapsed - lastAutoSyncAttemptMs) >= autoSyncCooldownMs
+                        if (ready) lastAutoSyncAttemptMs = nowElapsed
+                        ready
+                    }
+                }
+                if (shouldSyncNow) {
                     syncGrade(forceRefresh = false)
                 }
             }
@@ -312,6 +395,8 @@ object ListeningGradeManager {
                 return@withLock Result.failure(CancellationException("账号已切换"))
             }
             _isSyncing.value = true
+            var stateDirtyToPersist = false
+            var creditedAnyPending = false
             try {
                 val fetcher = gradeFetcherForTest
                 val serverQuery = suspendRunCatching {
@@ -326,7 +411,8 @@ object ListeningGradeManager {
                             val rawServerNow = serverQuery.rawServerDsec
                             val prevSyncedRawServerDsec = syncedRawServerDsec
                             val prevOfficialListenSec = syncedOfficialListenSec
-                            val prevExpectedTotalSec = prevOfficialListenSec + pendingDiffSec
+                            val prevPending = pendingDiffSec
+                            val prevExpectedTotalSec = prevOfficialListenSec + prevPending
 
                             if (rawServerNow > 0L && prevSyncedRawServerDsec > 0L && rawServerNow > prevSyncedRawServerDsec) {
                                 val creditedByServer = rawServerNow - prevSyncedRawServerDsec
@@ -347,6 +433,9 @@ object ListeningGradeManager {
                             if (prevOfficialListenSec > 0L && candidateSec >= prevExpectedTotalSec) {
                                 pendingDiffSec = 0L
                             }
+                            if (pendingDiffSec < prevPending) {
+                                creditedAnyPending = true
+                            }
                             syncedOfficialListenSec = candidateSec
                             if (rawServerNow > 0L) {
                                 val isMinuteTruncatedLag = rawServerNow % 60L == 0L &&
@@ -358,9 +447,18 @@ object ListeningGradeManager {
                             } else if (syncedRawServerDsec <= 0L) {
                                 syncedRawServerDsec = syncedOfficialListenSec
                             }
-                            saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
+                            stateDirtyToPersist = true
                             val optimisticSec = syncedOfficialListenSec + pendingDiffSec
                             _gradeInfo.value = serverQuery.withUpdatedSeconds(optimisticSec)
+                        }
+                    }
+                } else {
+                    synchronized(stateLock) {
+                        if (currentUserId == targetUserId) {
+                            consecutiveReportFailures = (consecutiveReportFailures + 1).coerceAtMost(4)
+                            autoSyncCooldownMs = (MIN_AUTO_SYNC_COOLDOWN_MS shl (consecutiveReportFailures - 1))
+                                .coerceAtMost(MAX_AUTO_SYNC_COOLDOWN_MS)
+                            lastAutoSyncAttemptMs = safeNowElapsedMs()
                         }
                     }
                 }
@@ -382,11 +480,11 @@ object ListeningGradeManager {
                     synchronized(stateLock) {
                         if (currentUserId == targetUserId) {
                             if (reportResult.level > 0 || reportResult.totalListenSeconds > 0L) {
-                                consecutiveReportFailures = 0
                                 val rawAfterReport = reportResult.rawServerDsec
                                 val prevSyncedRawAfterReport = syncedRawServerDsec
                                 val prevOfficialAfterReport = syncedOfficialListenSec
-                                val prevExpectedTotalAfterReport = prevOfficialAfterReport + pendingDiffSec
+                                val prevPendingAfterReport = pendingDiffSec
+                                val prevExpectedTotalAfterReport = prevOfficialAfterReport + prevPendingAfterReport
                                 if (rawAfterReport > 0L && prevSyncedRawAfterReport > 0L && rawAfterReport > prevSyncedRawAfterReport) {
                                     val credited = rawAfterReport - prevSyncedRawAfterReport
                                     pendingDiffSec = (pendingDiffSec - credited).coerceAtLeast(0L)
@@ -397,15 +495,42 @@ object ListeningGradeManager {
                                     pendingDiffSec = 0L
                                     syncedOfficialListenSec = maxOf(syncedOfficialListenSec, reportResult.totalListenSeconds)
                                 }
-                                saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
+                                if (pendingDiffSec < prevPendingAfterReport) {
+                                    creditedAnyPending = true
+                                }
+                                if (creditedAnyPending || pendingDiffSec < AUTO_SYNC_PENDING_THRESHOLD_SEC) {
+                                    consecutiveReportFailures = 0
+                                    autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
+                                } else {
+                                    // 服务端尚未入账：应用指数退避冷却（60s -> 120s -> 240s -> 300s），杜绝 1Hz 同步风暴
+                                    consecutiveReportFailures = (consecutiveReportFailures + 1).coerceAtMost(4)
+                                    autoSyncCooldownMs = (MIN_AUTO_SYNC_COOLDOWN_MS shl (consecutiveReportFailures - 1))
+                                        .coerceAtMost(MAX_AUTO_SYNC_COOLDOWN_MS)
+                                }
+                                lastAutoSyncAttemptMs = safeNowElapsedMs()
+                                stateDirtyToPersist = true
                                 val displaySec = syncedOfficialListenSec + pendingDiffSec
                                 _gradeInfo.value = reportResult.withUpdatedSeconds(displaySec)
                             } else {
-                                consecutiveReportFailures += 1
-                                if (consecutiveReportFailures >= 3) {
-                                    consecutiveReportFailures = 0
-                                }
+                                consecutiveReportFailures = (consecutiveReportFailures + 1).coerceAtMost(4)
+                                autoSyncCooldownMs = (MIN_AUTO_SYNC_COOLDOWN_MS shl (consecutiveReportFailures - 1))
+                                    .coerceAtMost(MAX_AUTO_SYNC_COOLDOWN_MS)
+                                lastAutoSyncAttemptMs = safeNowElapsedMs()
                             }
+                        }
+                    }
+                } else if (creditedAnyPending) {
+                    synchronized(stateLock) {
+                        consecutiveReportFailures = 0
+                        autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
+                        lastAutoSyncAttemptMs = safeNowElapsedMs()
+                    }
+                }
+
+                if (stateDirtyToPersist) {
+                    synchronized(stateLock) {
+                        if (currentUserId == targetUserId) {
+                            saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
                         }
                     }
                 }
@@ -414,6 +539,17 @@ object ListeningGradeManager {
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
+                synchronized(stateLock) {
+                    if (currentUserId == targetUserId) {
+                        consecutiveReportFailures = (consecutiveReportFailures + 1).coerceAtMost(4)
+                        autoSyncCooldownMs = (MIN_AUTO_SYNC_COOLDOWN_MS shl (consecutiveReportFailures - 1))
+                            .coerceAtMost(MAX_AUTO_SYNC_COOLDOWN_MS)
+                        lastAutoSyncAttemptMs = safeNowElapsedMs()
+                        if (stateDirtyToPersist) {
+                            saveUserDataForUser(targetUserId, syncedOfficialListenSec, syncedRawServerDsec, pendingDiffSec, immediate = true)
+                        }
+                    }
+                }
                 Result.failure(e)
             } finally {
                 _isSyncing.value = false
@@ -434,6 +570,9 @@ object ListeningGradeManager {
             csccCloudSyncJob?.cancel()
             csccCloudSyncJob = null
             consecutiveReportFailures = 0
+            lastAutoSyncAttemptMs = 0L
+            autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
+            hasPendingCloudGradeReconcile = false
             saveGeneration = 0L
             this.debounceDelayMs = debounceDelayMs
             gradeFetcherForTest = gradeFetcher
