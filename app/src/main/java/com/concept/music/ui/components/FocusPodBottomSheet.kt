@@ -162,20 +162,11 @@ fun FocusPodBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.size(40.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = podAccent.copy(alpha = 0.16f)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.SelfImprovement,
-                                contentDescription = null,
-                                tint = podAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                    RefinedShortcutBadge(
+                        glyph = LibraryShortcutGlyph.FOCUS_POD,
+                        accentColor = podAccent,
+                        size = 42.dp
+                    )
                     Column {
                         Text(
                             text = "心流舱",

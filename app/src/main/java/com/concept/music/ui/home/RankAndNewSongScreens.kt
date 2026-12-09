@@ -59,6 +59,8 @@ import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
+import com.concept.music.ui.theme.conceptBackdropSource
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.launch
@@ -235,8 +237,30 @@ fun RankDetailScreen(
 
     val rankListState = rememberLazyListState()
     val isRankTopBarScrolled by remember { derivedStateOf { rankListState.canScrollBackward } }
+    val showRankScrollTop by remember(filteredSongs.size) {
+        derivedStateOf {
+            rankListState.firstVisibleItemIndex > 2 ||
+                (rankListState.firstVisibleItemIndex == 2 && rankListState.firstVisibleItemScrollOffset > 100)
+        }
+    }
+    val playingRankSongIndex = remember(filteredSongs, currentSong?.id, currentSong?.hash) {
+        if (currentSong == null) -1
+        else filteredSongs.indexOfFirst {
+            it.id == currentSong.id || (currentSong.hash.isNotBlank() && currentSong.hash.equals(it.hash, ignoreCase = true))
+        }
+    }
+    val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val rankBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = rankBackdropState,
+                enabled = showRankScrollTop || playingRankSongIndex >= 0
+            )
+    ) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -321,19 +345,6 @@ fun RankDetailScreen(
             val latestFilteredRankSongs by rememberUpdatedState(filteredSongs)
             val curRankPlayingId = currentSong?.id
             val curRankPlayingHash = currentSong?.hash.orEmpty()
-            val showRankScrollTop by remember(filteredSongs.size) {
-                derivedStateOf {
-                    rankListState.firstVisibleItemIndex > 2 ||
-                        (rankListState.firstVisibleItemIndex == 2 && rankListState.firstVisibleItemScrollOffset > 100)
-                }
-            }
-            val playingRankSongIndex = remember(filteredSongs, currentSong?.id, currentSong?.hash) {
-                if (currentSong == null) -1
-                else filteredSongs.indexOfFirst {
-                    it.id == currentSong.id || (currentSong.hash.isNotBlank() && currentSong.hash.equals(it.hash, ignoreCase = true))
-                }
-            }
-            val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
             val rankSwitchAnimMod = rememberCategorySwitchGraphicModifier(
                 selectedIndex = currentQuickIndex
             )
@@ -971,50 +982,53 @@ fun RankDetailScreen(
                 }
             }
             }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 104.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FloatingScrollToTopButton(
-                    visible = showRankScrollTop,
-                    accentColor = accentColor,
-                    onClick = {
-                        coroutineScope.launch {
-                            rankListState.smoothFastScrollToItem(0)
-                        }
-                    }
-                )
-
-                val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
-                val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
-                FloatingLocateCurrentSongButton(
-                    visible = playingRankSongIndex >= 0,
-                    accentColor = accentColor,
-                    onClick = {
-                        if (playingRankSongIndex >= 0) {
-                            coroutineScope.launch {
-                                val targetRowIndex = if (isTwoColumnGrid) {
-                                    playingRankSongIndex / 2
-                                } else {
-                                    playingRankSongIndex
-                                }
-                                val maxLazyIndex = (rankListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                val targetLazyIndex = (headerCount + targetRowIndex - 1)
-                                    .coerceAtLeast(0)
-                                    .let { idx -> if (maxLazyIndex > 0) idx.coerceAtMost(maxLazyIndex) else idx }
-                                rankListState.smoothFastScrollToItem(targetLazyIndex)
-                            }
-                        }
-                    }
-                )
-            }
             }
         }
+    }
+
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 18.dp, bottom = 104.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        FloatingScrollToTopButton(
+            visible = showRankScrollTop,
+            accentColor = accentColor,
+            backdropState = rankBackdropState,
+            onClick = {
+                coroutineScope.launch {
+                    rankListState.smoothFastScrollToItem(0)
+                }
+            }
+        )
+
+        val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
+        val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
+        FloatingLocateCurrentSongButton(
+            visible = playingRankSongIndex >= 0,
+            accentColor = accentColor,
+            backdropState = rankBackdropState,
+            onClick = {
+                if (playingRankSongIndex >= 0) {
+                    coroutineScope.launch {
+                        val targetRowIndex = if (isTwoColumnGrid) {
+                            playingRankSongIndex / 2
+                        } else {
+                            playingRankSongIndex
+                        }
+                        val maxLazyIndex = (rankListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        val targetLazyIndex = (headerCount + targetRowIndex - 1)
+                            .coerceAtLeast(0)
+                            .let { idx -> if (maxLazyIndex > 0) idx.coerceAtMost(maxLazyIndex) else idx }
+                        rankListState.smoothFastScrollToItem(targetLazyIndex)
+                    }
+                }
+            }
+        )
+    }
     }
 
     if (showRankGridSheet) {

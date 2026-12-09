@@ -65,8 +65,10 @@ import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.categoryL2SwipeHost
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.rememberCategoryL2SwipeController
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -276,8 +278,23 @@ fun RadioScreen(
 
     val radioListState = rememberLazyListState()
     val isRadioTopBarScrolled by remember { derivedStateOf { radioListState.canScrollBackward } }
+    val showRadioScrollTop by remember(stationSongs.size) {
+        derivedStateOf {
+            radioListState.firstVisibleItemIndex > 2 ||
+                (radioListState.firstVisibleItemIndex == 2 && radioListState.firstVisibleItemScrollOffset > 100)
+        }
+    }
+    val radioBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = radioBackdropState,
+                enabled = showRadioScrollTop
+            )
+    ) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -367,12 +384,6 @@ fun RadioScreen(
             val latestStationSongs by rememberUpdatedState(stationSongs)
             val curRadioPlayingId = currentSong?.id
             val curRadioPlayingHash = currentSong?.hash.orEmpty()
-            val showRadioScrollTop by remember(stationSongs.size) {
-                derivedStateOf {
-                    radioListState.firstVisibleItemIndex > 2 ||
-                        (radioListState.firstVisibleItemIndex == 2 && radioListState.firstVisibleItemScrollOffset > 100)
-                }
-            }
             var prevObservedCategory by remember { mutableStateOf(selectedCategory) }
             LaunchedEffect(selectedCategory) {
                 if (selectedCategory != prevObservedCategory) {
@@ -871,22 +882,24 @@ fun RadioScreen(
                     }
                 }
             }
-
-            FloatingScrollToTopButton(
-                visible = showRadioScrollTop,
-                accentColor = currentCategoryAccent,
-                onClick = {
-                    scope.launch {
-                        radioListState.smoothFastScrollToItem(0)
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 104.dp)
-            )
             }
         }
+    }
+
+    FloatingScrollToTopButton(
+        visible = showRadioScrollTop,
+        accentColor = currentCategoryAccent,
+        backdropState = radioBackdropState,
+        onClick = {
+            scope.launch {
+                radioListState.smoothFastScrollToItem(0)
+            }
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 18.dp, bottom = 104.dp)
+    )
     }
 }
 

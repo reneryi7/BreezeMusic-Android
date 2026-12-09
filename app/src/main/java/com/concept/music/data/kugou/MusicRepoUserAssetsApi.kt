@@ -18,23 +18,32 @@ internal fun MusicApiRepository.resolveStandardClientLocalDiffSecImpl(
 ): Long = 0L
 
 // 听歌等级与时长统计（严格对齐 MakcRe/KuGouMusicApi:
-// 1. module/user_grade_info.js: /v2/get_grade_info (lite) 与 /v4/get_grade_info (standard, PR #233 bb8fefa1)
-// 2. module/user_detail.js: /v3/get_my_info
-// 3. module/user_info.js: /v1/get_my_userinfo）
+// 1. module/user_grade_info.js: /v2/get_grade_info（并发查询概念版 appid=3116 与标准版官方 App appid=1005 轨道，解决标准版与概念版 d_sec 视图不同步导致的时长滞后）
+// 2. /v4/get_grade_info (standard/lite, PR #233 bb8fefa1)
+// 3. module/user_detail.js: /v3/get_my_info
+// 4. module/user_info.js: /v1/get_my_userinfo）
 
-internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, diffSec: Long? = null): UserGradeInfo = coroutineScope {
-    val session = accounts.context()?.session
-        ?: return@coroutineScope UserGradeInfo(level = 0, score = 0, totalListenMinutes = 0, todayListenMinutes = 0, nextLevelScore = 100, progressPercent = 0f, totalListenSeconds = 0L)
+internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, diffSec: Long? = null): UserGradeInfo {
+    val accountContext = accounts.context()
+        ?: return UserGradeInfo(level = 0, score = 0, totalListenMinutes = 0, todayListenMinutes = 0, nextLevelScore = 100, progressPercent = 0f, totalListenSeconds = 0L)
 
-    suspendRunCatching {
+    suspend fun queryOnce(session: KugouSession): Pair<UserGradeInfo?, Boolean> = coroutineScope {
         val clientTime = System.currentTimeMillis() / 1000
         val clientTimeMs = System.currentTimeMillis()
         val userIdNum = session.userId.toLongOrNull() ?: 0L
         val isReport = dSec != null && diffSec != null && dSec > 0L && diffSec > 0L
         val d = device()
+        val sawInvalidSession = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        // 1. 并发查询 /v3/get_my_info (module/user_detail.js)
+        fun inspectInvalidSession(code: Int?) {
+            if (code == 20010 || code == 20018) {
+                sawInvalidSession.set(true)
+            }
+        }
+
+        // 1. 并发查询 /v3/get_my_info (module/user_detail.js，仅查询态触发)
         val myInfoLiteDef = async {
+            if (isReport) return@async null
             suspendRunCatching {
                 val pkPayload = KugouSigner.gson.toJson(json("token" to session.token, "clienttime" to clientTime))
                 val pkRsa = KugouSigner.rsa(pkPayload, useStandardKey = false).uppercase()
@@ -52,12 +61,14 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     headers = mapOf("x-router" to "usercenter.kugou.com"),
                     idempotent = true
                 )
+                inspectInvalidSession(resp.code)
                 if (resp.success) resp.data.obj("data") ?: resp.data else null
             }.getOrNull()
         }
 
-        // 2. 并发查询 /v1/get_my_userinfo (module/user_info.js，获取 r_duration 实时累计听歌时长)
+        // 2. 并发查询 /v1/get_my_userinfo (module/user_info.js，补齐默认参数与 Android 签名，获取 r_duration 累计听歌时长)
         val relationUserInfoDef = async {
+            if (isReport) return@async null
             suspend fun callRelationUserInfo(useStandardCfg: Boolean, useStdRsa: Boolean): JsonObject? = suspendRunCatching {
                 val appId = if (useStandardCfg) 1005 else KugouSigner.APP_ID
                 val clientVer = if (useStandardCfg) 20489 else KugouSigner.CLIENT_VERSION
@@ -79,32 +90,49 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     "userid" to userIdNum,
                     "key" to key
                 )
+                val bodyStr = KugouSigner.gson.toJson(bodyObj)
+                val stdSignedQuery: Map<String, String> = if (useStandardCfg) {
+                    val baseQ = linkedMapOf(
+                        "dfid" to d.dfid.ifBlank { "-" },
+                        "mid" to d.mid,
+                        "uuid" to "-",
+                        "appid" to appId.toString(),
+                        "clientver" to clientVer.toString(),
+                        "clienttime" to clientTime.toString(),
+                        "token" to session.token,
+                        "userid" to session.userId
+                    )
+                    baseQ["signature"] = KugouSigner.signatureStandard(baseQ, bodyStr)
+                    baseQ
+                } else emptyMap()
                 val gatewayResp = suspendRunCatching {
                     transport.callAdvanced(
                         path = "/v1/get_my_userinfo",
                         host = "https://gateway.kugou.com",
                         method = "POST",
                         session = session,
+                        query = stdSignedQuery,
                         body = bodyObj,
                         headers = mapOf("x-router" to "relation.user.kugou.com"),
-                        sign = false,
-                        includeDefaultParams = false,
+                        sign = !useStandardCfg,
+                        includeDefaultParams = !useStandardCfg,
                         idempotent = true
                     )
-                }.getOrNull()?.takeIf { it.success }
+                }.getOrNull()?.also { inspectInvalidSession(it.code) }?.takeIf { it.success }
                 val directResp = gatewayResp ?: suspendRunCatching {
                     transport.callAdvanced(
                         path = "/v1/get_my_userinfo",
                         host = "https://gatewayretry.kugou.com",
                         method = "POST",
                         session = session,
+                        query = stdSignedQuery,
                         body = bodyObj,
                         headers = mapOf("x-router" to "relation.user.kugou.com"),
-                        sign = false,
-                        includeDefaultParams = false,
+                        sign = !useStandardCfg,
+                        includeDefaultParams = !useStandardCfg,
                         idempotent = true
                     )
-                }.getOrNull()?.takeIf { it.success }
+                }.getOrNull()?.also { inspectInvalidSession(it.code) }?.takeIf { it.success }
                 directResp?.let { it.data.obj("data") ?: it.data }
             }.getOrNull()
 
@@ -187,6 +215,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 )
                 val st = resp.data.number("status") ?: resp.status
                 val ec = resp.data.number("error_code") ?: resp.code
+                inspectInvalidSession(ec)
                 if (st == 1 && (ec == null || ec == 0)) {
                     resp.data.obj("data") ?: resp.data
                 } else null
@@ -197,12 +226,17 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 ?: callV4Grade(useStandardApp = true, useStandardRsa = true, viaGateway = false)
         }
 
-        // 4. 查询或上报概念版 /v2/get_grade_info (module/user_grade_info.js)
-        val clientVer = 10597
-        val key = KugouSigner.md5("${KugouSigner.APP_ID}LnT6xpN3khm36zse0QzvmgTZ3waWdRSA${clientVer}$clientTime")
-
-        suspend fun callV2Grade(includeTokenInQueryP: Boolean): JsonObject? = suspendRunCatching {
-            val p = if (isReport) {
+        // 4. 并发查询/上报 /v2/get_grade_info（概念版 appid=3116 与标准版官方 App appid=1005 双轨道对齐）
+        suspend fun callV2Grade(
+            useStandardApp: Boolean,
+            reportMode: Boolean,
+            includeTokenInQueryP: Boolean = false
+        ): JsonObject? = suspendRunCatching {
+            val v2AppId = if (useStandardApp) "1005" else KugouSigner.APP_ID.toString()
+            val v2ClientVer = if (useStandardApp) 20489 else 10597
+            val v2Salt = if (useStandardApp) KugouSigner.STANDARD_SALT else "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
+            val key = KugouSigner.md5("$v2AppId$v2Salt$v2ClientVer$clientTime")
+            val p = if (reportMode) {
                 val md5 = KugouSigner.md5("${dSec}${diffSec}00")
                 val reportJson = KugouSigner.gson.toJson(
                     json(
@@ -210,7 +244,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         "md5" to md5
                     )
                 )
-                KugouSigner.rsa(reportJson).uppercase()
+                KugouSigner.rsa(reportJson, useStandardKey = useStandardApp).uppercase()
             } else if (includeTokenInQueryP) {
                 val innerJson = KugouSigner.gson.toJson(
                     json(
@@ -219,7 +253,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         "userid" to userIdNum
                     )
                 )
-                KugouSigner.rsa(innerJson).uppercase()
+                KugouSigner.rsa(innerJson, useStandardKey = useStandardApp).uppercase()
             } else {
                 val innerJson = KugouSigner.gson.toJson(
                     json(
@@ -227,10 +261,10 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                         "userid" to userIdNum
                     )
                 )
-                KugouSigner.rsa(innerJson).uppercase()
+                KugouSigner.rsa(innerJson, useStandardKey = useStandardApp).uppercase()
             }
 
-            val requestBody = if (isReport) {
+            val requestBody = if (reportMode) {
                 json(
                     "mid" to d.mid,
                     "type" to 1,
@@ -241,8 +275,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     "y_type" to 0,
                     "m_type" to 0,
                     "p" to p,
-                    "appid" to "3116",
-                    "clientver" to clientVer.toString(),
+                    "appid" to v2AppId,
+                    "clientver" to v2ClientVer.toString(),
                     "clienttime" to clientTime,
                     "key" to key
                 )
@@ -253,8 +287,8 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     "uuid" to d.guid.ifBlank { "-" },
                     "userid" to userIdNum,
                     "p" to p,
-                    "appid" to "3116",
-                    "clientver" to clientVer.toString(),
+                    "appid" to v2AppId,
+                    "clientver" to v2ClientVer.toString(),
                     "clienttime" to clientTime,
                     "key" to key
                 )
@@ -262,7 +296,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
             val v2Headers = mapOf(
                 "Content-Type" to "text/plain; charset=ISO-8859-1",
-                "User-Agent" to "Android15-1070-10597-201-0-get_user_grade_info-wifi",
+                "User-Agent" to "Android15-1070-$v2ClientVer-201-0-get_user_grade_info-wifi",
                 "KG-THash" to String.format("%07x", (System.currentTimeMillis() and 0xfffffff)),
                 "KG-Rec" to "1",
                 "KG-RC" to "1"
@@ -278,9 +312,11 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                     headers = v2Headers + ("x-router" to "userinfo.user.kugou.com"),
                     sign = false,
                     includeDefaultParams = false,
-                    idempotent = !isReport
+                    idempotent = !reportMode
                 )
-            }.getOrNull()?.takeIf {
+            }.getOrNull()?.also {
+                if (reportMode) inspectInvalidSession(it.data.number("error_code") ?: it.code)
+            }?.takeIf {
                 val st = it.data.number("status") ?: it.status
                 val ec = it.data.number("error_code") ?: it.code
                 st == 1 && (ec == null || ec == 0)
@@ -295,26 +331,41 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 headers = v2Headers + ("x-router" to "userinfo.user.kugou.com"),
                 sign = false,
                 includeDefaultParams = false,
-                idempotent = !isReport
+                idempotent = !reportMode
             )
             val status = response.data.number("status") ?: response.status
             val errorCode = response.data.number("error_code") ?: response.code
+            if (reportMode) inspectInvalidSession(errorCode)
             if (status == 1 && (errorCode == null || errorCode == 0)) {
                 response.data.obj("data") ?: response.data
             } else null
         }.getOrNull()
 
-        val gradeData = callV2Grade(includeTokenInQueryP = false)
-            ?: if (!isReport) callV2Grade(includeTokenInQueryP = true) else null
+        val v2LiteDef = async {
+            callV2Grade(useStandardApp = false, reportMode = isReport, includeTokenInQueryP = false)
+                ?: if (!isReport) callV2Grade(useStandardApp = false, reportMode = false, includeTokenInQueryP = true) else null
+        }
+        // 标准版官方 App (appid=1005) 实时 d_sec 通道：查询模式免 token 直查，彻底消除标准版官方 App 与概念版 3116 视图滞后差
+        val v2StandardDef = async {
+            if (isReport) {
+                callV2Grade(useStandardApp = true, reportMode = true)
+                    ?: callV2Grade(useStandardApp = true, reportMode = false)
+            } else {
+                callV2Grade(useStandardApp = true, reportMode = false)
+            }
+        }
+
+        val gradeLiteData = v2LiteDef.await()
+        val gradeStandardData = v2StandardDef.await()
         val v4GradeData = v4GradeDef.await()
         val myInfoLiteData = myInfoLiteDef.await()
         val relationInfoData = relationUserInfoDef.await()
 
-        if (gradeData == null && v4GradeData == null && myInfoLiteData == null && relationInfoData == null) {
-            throw IllegalStateException("All user grade and my_info endpoints failed")
+        val rawSources = listOfNotNull(gradeStandardData, gradeLiteData, v4GradeData, myInfoLiteData, relationInfoData)
+        if (rawSources.isEmpty()) {
+            return@coroutineScope null to sawInvalidSession.get()
         }
 
-        val rawSources = listOfNotNull(gradeData, v4GradeData, myInfoLiteData, relationInfoData)
         val allSources = rawSources.flatMap { src ->
             listOfNotNull(
                 src,
@@ -330,6 +381,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
                 src.number("p_grade"),
                 src.number("pGrade"),
                 src.number("user_grade"),
+                src.number("user_y_grade"),
                 src.number("grade"),
                 src.number("level")
             )
@@ -337,51 +389,52 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 
         val score = allSources.flatMap { src ->
             listOfNotNull(
-                src.text("p_current_point")?.toLongOrNull(),
-                src.text("pCurrentPoint")?.toLongOrNull(),
-                src.text("score")?.toLongOrNull(),
-                src.text("user_score")?.toLongOrNull()
+                src.longNumber("p_current_point"),
+                src.longNumber("pCurrentPoint"),
+                src.longNumber("score"),
+                src.longNumber("user_score")
             )
         }.maxOrNull() ?: 0L
 
         val nextScore = allSources.flatMap { src ->
             listOfNotNull(
-                src.text("p_next_grade_point")?.toLongOrNull(),
-                src.text("pNextGradePoint")?.toLongOrNull(),
-                src.text("next_score")?.toLongOrNull()
+                src.longNumber("p_next_grade_point"),
+                src.longNumber("pNextGradePoint"),
+                src.longNumber("next_score")
             )
         }.maxOrNull() ?: 0L
 
         val currentGradeBasePoint = allSources.flatMap { src ->
             listOfNotNull(
-                src.text("p_grade_point")?.toLongOrNull(),
-                src.text("pGradePoint")?.toLongOrNull()
+                src.longNumber("p_grade_point"),
+                src.longNumber("pGradePoint")
             )
         }.maxOrNull() ?: 0L
 
         val dSecField = allSources.flatMap { src ->
             listOfNotNull(
-                src.text("d_sec")?.toLongOrNull(),
-                src.text("dSec")?.toLongOrNull(),
-                src.text("listen_sec")?.toLongOrNull()
+                src.longNumber("d_sec"),
+                src.longNumber("dSec"),
+                src.longNumber("listen_sec")
             )
-        }.maxOrNull() ?: 0L
+        }.filter { it > 0L }.maxOrNull() ?: 0L
 
         val durationMinField = allSources.flatMap { src ->
             listOfNotNull(
-                src.text("r_duration")?.toLongOrNull(),
-                src.text("duration")?.toLongOrNull(),
-                src.text("d_min")?.toLongOrNull(),
-                src.text("listen_duration")?.toLongOrNull(),
-                src.text("user_duration")?.toLongOrNull(),
-                src.text("total_duration")?.toLongOrNull(),
-                src.text("listen_time")?.toLongOrNull()
+                src.longNumber("r_duration"),
+                src.longNumber("duration"),
+                src.longNumber("dura_With_M"),
+                src.longNumber("d_min"),
+                src.longNumber("listen_duration"),
+                src.longNumber("user_duration"),
+                src.longNumber("total_duration"),
+                src.longNumber("listen_time")?.takeIf { it in 1L until 1_000_000_000L }
             )
-        }.maxOrNull() ?: 0L
+        }.filter { it > 0L }.maxOrNull() ?: 0L
 
         val minFieldInSec = if (durationMinField > 2_000_000L) durationMinField else durationMinField * 60L
 
-        // 将本次接口返回的真实服务端 d_sec（缺省时回退分钟折算秒数）随 UserGradeInfo 一起返回，消除多账号共享全局状态
+        // 将本次接口返回的真实服务端 d_sec（跨概念版 3116 与标准版官方 App 1005 取权威最大值，缺省时回退分钟折算秒数）随 UserGradeInfo 返回
         val rawServerDsec = when {
             dSecField > 0L -> dSecField
             minFieldInSec > 0L -> minFieldInSec
@@ -393,14 +446,14 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
         val totalMin = totalSec / 60L
 
         val remainSecFromServer = allSources.firstNotNullOfOrNull { src ->
-            src.text("remain_d_sec")?.toLongOrNull()
-                ?: src.text("need_d_sec")?.toLongOrNull()
-                ?: src.text("upgrade_need_sec")?.toLongOrNull()
-                ?: src.text("upgrade_d_sec")?.toLongOrNull()
-                ?: src.text("next_grade_sec")?.toLongOrNull()?.let { nextD ->
+            src.longNumber("remain_d_sec")
+                ?: src.longNumber("need_d_sec")
+                ?: src.longNumber("upgrade_need_sec")
+                ?: src.longNumber("upgrade_d_sec")
+                ?: src.longNumber("next_grade_sec")?.let { nextD ->
                     if (nextD > totalSec) nextD - totalSec else null
                 }
-                ?: src.text("next_d_sec")?.toLongOrNull()?.let { nextD ->
+                ?: src.longNumber("next_d_sec")?.let { nextD ->
                     if (nextD > totalSec) nextD - totalSec else null
                 }
         } ?: 0L
@@ -415,7 +468,7 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
             remainSecondsFromServer = remainSecFromServer
         )
 
-        UserGradeInfo(
+        val parsed = UserGradeInfo(
             level = level,
             score = score,
             totalListenMinutes = totalMin,
@@ -427,6 +480,24 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
             nextLevelRemainMinutes = remainMins,
             rawServerDsec = rawServerDsec
         )
+        parsed to sawInvalidSession.get()
+    }
+
+    return suspendRunCatching {
+        val (firstResult, invalidSession) = queryOnce(accountContext.session)
+        val shouldRetryWithRefresh = invalidSession && (firstResult == null || (dSec != null && diffSec != null && dSec > 0L && diffSec > 0L))
+        if (shouldRetryWithRefresh) {
+            val refreshed = suspendRunCatching {
+                accounts.refreshSession(accountContext, onInvalidSession = true)
+            }.getOrNull()
+            if (refreshed != null && refreshed.token != accountContext.session.token) {
+                val (retryResult, _) = queryOnce(refreshed)
+                if (retryResult != null) {
+                    return@suspendRunCatching retryResult
+                }
+            }
+        }
+        firstResult ?: throw IllegalStateException("All user grade and my_info endpoints failed")
     }.getOrElse {
         UserGradeInfo(level = 0, score = 0L, totalListenMinutes = 0L, todayListenMinutes = 0L, nextLevelScore = 100L, progressPercent = 0f, totalListenSeconds = 0L)
     }

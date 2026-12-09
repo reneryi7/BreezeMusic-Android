@@ -45,7 +45,9 @@ import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.Dispatchers
@@ -151,9 +153,23 @@ fun AlbumDetailScreen(
 
     val listState = rememberLazyListState()
     val isAlbumTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+    val showScrollToTop by remember(filteredSongs.size) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 2 ||
+                (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+        }
+    }
+    val albumBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
+        ConceptStageBackground(
+            modifier = Modifier
+                .fillMaxSize()
+                .conceptBackdropSource(
+                    state = albumBackdropState,
+                    enabled = showScrollToTop
+                )
+        ) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -224,12 +240,6 @@ fun AlbumDetailScreen(
                 val latestFilteredAlbumSongs by rememberUpdatedState(filteredSongs)
                 val curAlbumPlayingId = currentSong?.id
                 val curAlbumPlayingHash = currentSong?.hash.orEmpty()
-                val showScrollToTop by remember(filteredSongs.size) {
-                    derivedStateOf {
-                        listState.firstVisibleItemIndex > 2 ||
-                            (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
-                    }
-                }
 
                 if (adaptiveInfo.useTwoPaneDetailLayout) {
                     // 平板横屏 / 大屏双栏模式：左栏固定专辑封面与简介看板 + 右栏独立滚动曲目列表
@@ -518,20 +528,6 @@ fun AlbumDetailScreen(
                                     )
                                 }
                             }
-
-                            FloatingScrollToTopButton(
-                                visible = showScrollToTop,
-                                accentColor = ConceptAmberAccent,
-                                onClick = {
-                                    coroutineScope.launch {
-                                        listState.smoothFastScrollToItem(0)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .navigationBarsPadding()
-                                    .padding(end = 18.dp, bottom = 104.dp)
-                            )
                         }
                     }
                 } else {
@@ -794,25 +790,27 @@ fun AlbumDetailScreen(
                                 )
                             }
                         }
-
-                        FloatingScrollToTopButton(
-                            visible = showScrollToTop,
-                            accentColor = ConceptAmberAccent,
-                            onClick = {
-                                coroutineScope.launch {
-                                    listState.smoothFastScrollToItem(0)
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .navigationBarsPadding()
-                                .padding(end = 18.dp, bottom = 104.dp)
-                        )
                     }
                 }
             }
+        }
 
-            if (showAlbumCoverPreview && effectiveCoverUrl.isNotBlank()) {
+        FloatingScrollToTopButton(
+            visible = showScrollToTop,
+            accentColor = ConceptAmberAccent,
+            backdropState = albumBackdropState,
+            onClick = {
+                coroutineScope.launch {
+                    listState.smoothFastScrollToItem(0)
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 104.dp)
+        )
+
+        if (showAlbumCoverPreview && effectiveCoverUrl.isNotBlank()) {
                 HdArtworkPreviewDialog(
                     artworkUrl = effectiveCoverUrl,
                     title = album?.name ?: "精选专辑",
@@ -824,5 +822,4 @@ fun AlbumDetailScreen(
                 )
             }
         }
-    }
 }

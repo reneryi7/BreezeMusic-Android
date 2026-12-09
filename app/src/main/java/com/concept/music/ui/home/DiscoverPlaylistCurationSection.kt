@@ -1,19 +1,13 @@
 package com.concept.music.ui.home
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,11 +34,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
@@ -83,9 +74,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -97,15 +91,15 @@ import com.concept.music.data.model.SceneCategoryItem
 import com.concept.music.data.model.SceneSubTagItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.ThemePlaylistItem
-import com.concept.music.ui.components.ConceptAnchoredPopup
-import com.concept.music.ui.components.ConceptPopupMenuItemRow
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.theme.CategoryL2SwipeController
+import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptCoralAccent
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptMotion
@@ -117,7 +111,6 @@ import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.applyDirectionalMotionBlur
 import com.concept.music.ui.theme.computeSoftCategoryBlurPx
-import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
@@ -125,17 +118,12 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
+import java.time.ZonedDateTime
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val CURATION_PLAYLIST_MODES = listOf(
-    "special" to "精选",
-    "theme" to "主题",
-    "effect" to "音效"
-)
-
-private val CURATION_SCENE_SORTS = listOf(
+internal val CURATION_SCENE_SORTS = listOf(
     "hot" to "最热",
     "rec" to "推荐",
     "new" to "最新"
@@ -145,7 +133,13 @@ private val CURATION_COVER_SCRIM_BRUSH = Brush.verticalGradient(
     listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))
 )
 
-private fun formatCurationPlayCount(count: Long): String {
+private val PREVIEW_GALLERY_SCRIM_BRUSH = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.42f to Color.Black.copy(alpha = 0.16f),
+    1.00f to Color.Black.copy(alpha = 0.78f)
+)
+
+internal fun formatCurationPlayCount(count: Long): String {
     if (count <= 0L) return ""
     return when {
         count >= 100_000_000L -> String.format(Locale.US, "%.1f亿", count / 100_000_000.0)
@@ -163,11 +157,75 @@ internal fun discoverCurationTabAccent(tab: DiscoverCurationTab): Color {
     }
 }
 
+internal fun currentChinaHour(): Int =
+    runCatching { ZonedDateTime.now(DISCOVER_CHINA_ZONE).hour }.getOrElse { 12 }
+
 /**
- * 发现页「灵感歌单」模块状态宿主（聚合精选歌单与场景热榜的完整交互状态、零冷启按需加载与同步缓存预读）
+ * 按当前时刻对场景氛围列表进行人性化重排（早晨优先唤醒/通勤，日间优先专注/学习/咖啡，
+ * 傍晚优先运动/下班/兜风，深夜优先助眠/夜晚/独处治愈），保留原列表稳定次序。
+ */
+internal fun sortSceneCategoriesForTimeOfDay(
+    categories: List<SceneCategoryItem>,
+    hour: Int = currentChinaHour()
+): List<SceneCategoryItem> {
+    if (categories.size <= 1) return categories
+    val keywords = when (hour) {
+        in 5..10 -> listOf("早", "晨", "通勤", "上班", "咖啡", "唤醒", "轻快", "跑步", "开车")
+        in 11..17 -> listOf("工作", "学习", "专注", "阅读", "午后", "咖啡", "轻音乐", "开车", "车载", "办公")
+        in 18..21 -> listOf("下班", "运动", "健身", "跑步", "通勤", "开车", "放松", "聚会", "夕阳", "夜跑")
+        else -> listOf("助眠", "眠", "夜", "深夜", "晚安", "独处", "治愈", "放松", "失眠", "emo", "寂静")
+    }
+    return categories
+        .mapIndexed { idx, item ->
+            val hay = "${item.name} ${item.subtitle}".lowercase(Locale.ROOT)
+            val hitIdx = keywords.indexOfFirst { kw -> hay.contains(kw) }
+            Triple(item, if (hitIdx >= 0) hitIdx else Int.MAX_VALUE, idx)
+        }
+        .sortedWith(compareBy<Triple<SceneCategoryItem, Int, Int>> { it.second }.thenBy { it.third })
+        .map { it.first }
+}
+
+/**
+ * 按当前时刻对主题歌单做轻柔时段置顶（不丢弃任何官方主题）。
+ */
+internal fun sortThemePlaylistsForTimeOfDay(
+    themes: List<ThemePlaylistItem>,
+    hour: Int = currentChinaHour()
+): List<ThemePlaylistItem> {
+    if (themes.size <= 1) return themes
+    val keywords = when (hour) {
+        in 5..10 -> listOf("早", "晨", "通勤", "唤醒", "元气")
+        in 11..17 -> listOf("工作", "学习", "午后", "咖啡", "专注")
+        in 18..21 -> listOf("下班", "运动", "健身", "傍晚", "放松")
+        else -> listOf("夜", "深夜", "助眠", "晚安", "独处", "治愈")
+    }
+    return themes
+        .mapIndexed { idx, item ->
+            val hay = "${item.title} ${item.subtitle} ${item.tag}".lowercase(Locale.ROOT)
+            val hitIdx = keywords.indexOfFirst { kw -> hay.contains(kw) }
+            Triple(item, if (hitIdx >= 0) hitIdx else Int.MAX_VALUE, idx)
+        }
+        .sortedWith(compareBy<Triple<ThemePlaylistItem, Int, Int>> { it.second }.thenBy { it.third })
+        .map { it.first }
+}
+
+private fun <T> sliceCyclicPreviewBatch(
+    items: List<T>,
+    batchSize: Int,
+    batchIndex: Int
+): List<T> {
+    if (items.isEmpty() || batchSize <= 0) return emptyList()
+    if (items.size <= batchSize) return items
+    val start = (batchIndex.coerceAtLeast(0) * batchSize) % items.size
+    return List(batchSize) { offset -> items[(start + offset) % items.size] }
+}
+
+/**
+ * 「灵感歌单」统一状态宿主（同时支撑发现页极简预览态 `isPreviewMode = true` 与独立页完整交互态 `isPreviewMode = false`）
  */
 @Stable
 internal class DiscoverCurationState(
+    val isPreviewMode: Boolean,
     initialTabName: String,
     initialPlaylistMode: String,
     initialTagId: Int,
@@ -181,7 +239,7 @@ internal class DiscoverCurationState(
     private val onPersistSceneSubTagId: (Int) -> Unit,
     private val onPersistSceneSort: (String) -> Unit
 ) {
-    var hasEnteredViewport by mutableStateOf(false)
+    var hasEnteredViewport by mutableStateOf(!isPreviewMode)
 
     var activeTab by mutableStateOf(DiscoverCurationTab.fromKey(initialTabName))
         private set
@@ -204,6 +262,16 @@ internal class DiscoverCurationState(
     var sceneCategories by mutableStateOf<List<SceneCategoryItem>>(emptyList())
     var sceneSubTags by mutableStateOf<List<SceneSubTagItem>>(emptyList())
     var scenePlaylists by mutableStateOf<List<PlaylistItem>>(emptyList())
+
+    // 最近选择的歌单分类标签（用于独立页分类抽屉「最近使用」快速回切）
+    var recentTagIds by mutableStateOf<List<Int>>(emptyList())
+        private set
+
+    // 发现页预览批次游标（点击刷新优先在本地缓存池丝滑换一批，轮完一圈后再触发强制联网刷新）
+    var previewPlaylistBatchIndex by mutableIntStateOf(0)
+        private set
+    var previewSceneBatchIndex by mutableIntStateOf(0)
+        private set
 
     var playlistsLoading by mutableStateOf(false)
     var scenesLoading by mutableStateOf(false)
@@ -232,22 +300,26 @@ internal class DiscoverCurationState(
         bumpContentSwitch(dir)
     }
 
-    fun selectPlaylistMode(nextMode: String) {
+    fun selectPlaylistMode(nextMode: String, directionHint: Int = 1) {
         if (nextMode == playlistMode) return
-        val prevIdx = CURATION_PLAYLIST_MODES.indexOfFirst { it.first == playlistMode }.coerceAtLeast(0)
-        val nextIdx = CURATION_PLAYLIST_MODES.indexOfFirst { it.first == nextMode }.coerceAtLeast(0)
         playlistMode = nextMode
         onPersistPlaylistMode(nextMode)
-        bumpContentSwitch(if (nextIdx >= prevIdx) 1 else -1)
+        bumpContentSwitch(directionHint)
     }
 
-    fun selectPlaylistTag(tagId: Int, orderedTagIds: List<Int>) {
-        if (tagId == selectedTagId) return
+    fun selectPlaylistTag(tagId: Int, orderedTagIds: List<Int>, recordRecent: Boolean = true) {
+        val modeChanged = playlistMode != "special"
+        if (!modeChanged && tagId == selectedTagId) return
         val prevIdx = orderedTagIds.indexOf(selectedTagId)
         val nextIdx = orderedTagIds.indexOf(tagId)
-        val dir = if (prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) -1 else 1
+        val dir = if (!modeChanged && prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) -1 else 1
+        playlistMode = "special"
         selectedTagId = tagId
+        onPersistPlaylistMode("special")
         onPersistTagId(tagId)
+        if (recordRecent && tagId > 0) {
+            recentTagIds = (listOf(tagId) + recentTagIds.filterNot { it == tagId }).take(6)
+        }
         bumpContentSwitch(dir)
     }
 
@@ -300,14 +372,56 @@ internal class DiscoverCurationState(
         if (!isCurrentTabLoading) {
             refreshSpin += 1
             when (activeTab) {
-                DiscoverCurationTab.PLAYLISTS -> playlistRefreshTick += 1
-                DiscoverCurationTab.SCENES -> sceneRefreshTick += 1
+                DiscoverCurationTab.PLAYLISTS -> {
+                    previewPlaylistBatchIndex = 0
+                    playlistRefreshTick += 1
+                }
+                DiscoverCurationTab.SCENES -> {
+                    previewSceneBatchIndex = 0
+                    sceneRefreshTick += 1
+                }
+            }
+        }
+    }
+
+    /**
+     * 发现页预览态换一批：若已缓存歌单/场景数量多于单页预览容量，则优先 0ms 轮换下一批封面并伴随轻微过渡；
+     * 轮换完整池后自动发起一次强制网络刷新。
+     */
+    fun triggerPreviewBatchRefresh(previewBatchSize: Int) {
+        if (isCurrentTabLoading) return
+        refreshSpin += 1
+        val safeBatch = previewBatchSize.coerceAtLeast(1)
+        when (activeTab) {
+            DiscoverCurationTab.PLAYLISTS -> {
+                val total = specialPlaylists.size
+                val totalBatches = if (total > safeBatch) (total + safeBatch - 1) / safeBatch else 1
+                if (totalBatches > 1 && previewPlaylistBatchIndex + 1 < totalBatches) {
+                    previewPlaylistBatchIndex += 1
+                    bumpContentSwitch(1)
+                } else {
+                    previewPlaylistBatchIndex = 0
+                    playlistRefreshTick += 1
+                }
+            }
+            DiscoverCurationTab.SCENES -> {
+                val total = sceneCategories.size
+                val totalBatches = if (total > safeBatch) (total + safeBatch - 1) / safeBatch else 1
+                if (totalBatches > 1 && previewSceneBatchIndex + 1 < totalBatches) {
+                    previewSceneBatchIndex += 1
+                    bumpContentSwitch(1)
+                } else {
+                    previewSceneBatchIndex = 0
+                    sceneRefreshTick += 1
+                }
             }
         }
     }
 
     fun triggerExternalRefreshIfLoaded() {
         if (hasEnteredViewport) {
+            previewPlaylistBatchIndex = 0
+            previewSceneBatchIndex = 0
             playlistRefreshTick += 1
             sceneRefreshTick += 1
         }
@@ -321,20 +435,28 @@ internal class DiscoverCurationState(
 
 @Composable
 internal fun rememberDiscoverCurationState(
-    viewModel: HomeViewModel
+    viewModel: HomeViewModel,
+    initialTab: DiscoverCurationTab = DiscoverCurationTab.PLAYLISTS,
+    initialSceneId: String = "",
+    isPreviewMode: Boolean = false
 ): DiscoverCurationState {
-    var savedTabName by rememberSaveable { mutableStateOf(DiscoverCurationTab.PLAYLISTS.name) }
-    var savedPlaylistMode by rememberSaveable { mutableStateOf("special") }
-    var savedTagId by rememberSaveable { mutableIntStateOf(0) }
-    var savedSceneId by rememberSaveable { mutableStateOf("") }
-    var savedSceneSubTagId by rememberSaveable { mutableIntStateOf(0) }
-    var savedSceneSort by rememberSaveable { mutableStateOf("hot") }
+    var savedTabName by rememberSaveable(initialTab.name, isPreviewMode) {
+        mutableStateOf(initialTab.name)
+    }
+    var savedPlaylistMode by rememberSaveable(isPreviewMode) { mutableStateOf("special") }
+    var savedTagId by rememberSaveable(isPreviewMode) { mutableIntStateOf(0) }
+    var savedSceneId by rememberSaveable(initialSceneId, isPreviewMode) {
+        mutableStateOf(initialSceneId)
+    }
+    var savedSceneSubTagId by rememberSaveable(isPreviewMode) { mutableIntStateOf(0) }
+    var savedSceneSort by rememberSaveable(isPreviewMode) { mutableStateOf("hot") }
 
-    val state = remember {
+    val state = remember(isPreviewMode, initialTab, initialSceneId) {
         DiscoverCurationState(
+            isPreviewMode = isPreviewMode,
             initialTabName = savedTabName,
-            initialPlaylistMode = savedPlaylistMode,
-            initialTagId = savedTagId,
+            initialPlaylistMode = if (isPreviewMode) "special" else savedPlaylistMode,
+            initialTagId = if (isPreviewMode) 0 else savedTagId,
             initialSceneId = savedSceneId,
             initialSceneSubTagId = savedSceneSubTagId,
             initialSceneSort = savedSceneSort,
@@ -345,36 +467,46 @@ internal fun rememberDiscoverCurationState(
             onPersistSceneSubTagId = { savedSceneSubTagId = it },
             onPersistSceneSort = { savedSceneSort = it }
         ).also { s ->
-            // 同步首帧预读内存中已有缓存（返回发现页或切换主 Tab 时 0ms 瞬现、零闪烁）
-            val cachedTags = viewModel.peekCachedPlaylistTags()
-            if (cachedTags.isNotEmpty()) s.playlistTags = cachedTags
+            // 同步首帧预读内存中已有缓存（进出独立页或返回发现页 0ms 瞬现、零闪烁）
             val cachedSpecial = viewModel.peekCachedTopSpecialPlaylists(s.selectedTagId, 1)
             if (cachedSpecial.isNotEmpty()) s.specialPlaylists = cachedSpecial
-            val cachedThemes = viewModel.peekCachedThemePlaylists()
-            if (cachedThemes.isNotEmpty()) s.themePlaylists = cachedThemes
-            val cachedEffects = viewModel.peekCachedSoundEffectPlaylists()
-            if (cachedEffects.isNotEmpty()) s.effectPlaylists = cachedEffects
+
             val cachedScenes = viewModel.peekCachedSceneCategories()
             if (cachedScenes.isNotEmpty()) {
-                s.sceneCategories = cachedScenes
+                val orderedScenes = sortSceneCategoriesForTimeOfDay(cachedScenes)
+                s.sceneCategories = orderedScenes
                 if (s.selectedSceneId.isBlank()) {
-                    s.adoptDefaultSceneCategory(cachedScenes.first().id)
+                    s.adoptDefaultSceneCategory(orderedScenes.first().id)
                 }
             }
-            if (s.selectedSceneId.isNotBlank()) {
-                val cachedSubTags = viewModel.peekCachedSceneSubTags(s.selectedSceneId)
-                if (cachedSubTags.isNotEmpty()) s.sceneSubTags = cachedSubTags
-                val cachedScenePls = viewModel.peekCachedScenePlaylists(s.selectedSceneId, s.sceneSortKey, s.selectedSceneSubTagId)
-                if (cachedScenePls.isNotEmpty()) s.scenePlaylists = cachedScenePls
+
+            if (!isPreviewMode) {
+                val cachedTags = viewModel.peekCachedPlaylistTags()
+                if (cachedTags.isNotEmpty()) s.playlistTags = cachedTags
+                val cachedThemes = viewModel.peekCachedThemePlaylists()
+                if (cachedThemes.isNotEmpty()) s.themePlaylists = cachedThemes
+                val cachedEffects = viewModel.peekCachedSoundEffectPlaylists()
+                if (cachedEffects.isNotEmpty()) s.effectPlaylists = cachedEffects
+                if (s.selectedSceneId.isNotBlank()) {
+                    val cachedSubTags = viewModel.peekCachedSceneSubTags(s.selectedSceneId)
+                    if (cachedSubTags.isNotEmpty()) s.sceneSubTags = cachedSubTags
+                    val cachedScenePls = viewModel.peekCachedScenePlaylists(
+                        s.selectedSceneId,
+                        s.sceneSortKey,
+                        s.selectedSceneSubTagId
+                    )
+                    if (cachedScenePls.isNotEmpty()) s.scenePlaylists = cachedScenePls
+                }
             }
         }
     }
 
-    var lastConsumedPlaylistTick by remember { mutableIntStateOf(state.playlistRefreshTick) }
-    var lastConsumedSceneTick by remember { mutableIntStateOf(state.sceneRefreshTick) }
+    var lastConsumedPlaylistTick by remember(state) { mutableIntStateOf(state.playlistRefreshTick) }
+    var lastConsumedSceneTick by remember(state) { mutableIntStateOf(state.sceneRefreshTick) }
 
-    // 1. 精选歌单按需加载（严格等到模块进入视口后才启动网络请求，冷启动零负担）
+    // 1. 「精选」通道按需加载（发现页仅加载推荐歌单，独立页按需加载标签/主题/音效/分类歌单）
     LaunchedEffect(
+        state,
         state.hasEnteredViewport,
         state.activeTab,
         state.playlistMode,
@@ -385,17 +517,19 @@ internal fun rememberDiscoverCurationState(
         val force = state.playlistRefreshTick > lastConsumedPlaylistTick
         lastConsumedPlaylistTick = state.playlistRefreshTick
 
-        if (state.playlistTags.isEmpty()) {
+        val effectiveMode = if (state.isPreviewMode) "special" else state.playlistMode
+        val effectiveTagId = if (state.isPreviewMode) 0 else state.selectedTagId
+
+        if (!state.isPreviewMode && state.playlistTags.isEmpty()) {
             val cachedTags = viewModel.peekCachedPlaylistTags()
             if (cachedTags.isNotEmpty()) {
                 state.playlistTags = cachedTags
             }
         }
 
-        // 先同步检查目标键的内存缓存，命中则 0ms 瞬时展示且零加载闪烁
-        val targetCacheHit = when (state.playlistMode) {
+        val targetCacheHit = when (effectiveMode) {
             "special" -> {
-                val cached = viewModel.peekCachedTopSpecialPlaylists(state.selectedTagId, 1)
+                val cached = viewModel.peekCachedTopSpecialPlaylists(effectiveTagId, 1)
                 if (cached.isNotEmpty()) state.specialPlaylists = cached
                 cached.isNotEmpty()
             }
@@ -411,7 +545,8 @@ internal fun rememberDiscoverCurationState(
             }
         }
 
-        val needsTagsFetch = state.playlistTags.size <= 2 || (force && state.playlistMode == "special")
+        val needsTagsFetch = !state.isPreviewMode &&
+            (state.playlistTags.size <= 2 || (force && effectiveMode == "special"))
         if (force || !targetCacheHit) {
             state.playlistsLoading = true
         }
@@ -420,10 +555,10 @@ internal fun rememberDiscoverCurationState(
                 val loadedTags = viewModel.loadPlaylistTags(forceRefresh = force)
                 if (loadedTags.isNotEmpty()) state.playlistTags = loadedTags
             }
-            when (state.playlistMode) {
+            when (effectiveMode) {
                 "special" -> {
                     val loaded = viewModel.loadTopSpecialPlaylists(
-                        categoryId = state.selectedTagId,
+                        categoryId = effectiveTagId,
                         sort = 1,
                         forceRefresh = force
                     )
@@ -443,8 +578,9 @@ internal fun rememberDiscoverCurationState(
         }
     }
 
-    // 2. 场景热榜按需加载（仅切至「场景热榜」时触发，TTL 内零重复请求）
+    // 2. 「场景」通道按需加载（发现页仅加载场景氛围封面，独立页额外加载子标签与场景歌单）
     LaunchedEffect(
+        state,
         state.hasEnteredViewport,
         state.activeTab,
         state.selectedSceneId,
@@ -460,13 +596,33 @@ internal fun rememberDiscoverCurationState(
         if (state.sceneCategories.isEmpty()) {
             val cachedCats = viewModel.peekCachedSceneCategories()
             if (cachedCats.isNotEmpty()) {
-                state.sceneCategories = cachedCats
+                val orderedCats = sortSceneCategoriesForTimeOfDay(cachedCats)
+                state.sceneCategories = orderedCats
                 if (activeId.isBlank()) {
-                    activeId = cachedCats.first().id
+                    activeId = orderedCats.first().id
                     state.adoptDefaultSceneCategory(activeId)
                 }
             }
         }
+
+        if (state.isPreviewMode) {
+            val hasCats = state.sceneCategories.isNotEmpty()
+            if (force || !hasCats) {
+                state.scenesLoading = true
+            }
+            try {
+                if (!hasCats || force) {
+                    val cats = viewModel.loadSceneCategories(forceRefresh = force)
+                    if (cats.isNotEmpty()) {
+                        state.sceneCategories = sortSceneCategoriesForTimeOfDay(cats)
+                    }
+                }
+            } finally {
+                state.scenesLoading = false
+            }
+            return@LaunchedEffect
+        }
+
         var targetSceneCacheHit = false
         if (activeId.isNotBlank()) {
             val cachedSubs = viewModel.peekCachedSceneSubTags(activeId)
@@ -485,9 +641,10 @@ internal fun rememberDiscoverCurationState(
             if (state.sceneCategories.isEmpty() || force) {
                 val cats = viewModel.loadSceneCategories(forceRefresh = force)
                 if (cats.isNotEmpty()) {
-                    state.sceneCategories = cats
+                    val orderedCats = sortSceneCategoriesForTimeOfDay(cats)
+                    state.sceneCategories = orderedCats
                     if (activeId.isBlank()) {
-                        activeId = cats.first().id
+                        activeId = orderedCats.first().id
                         state.adoptDefaultSceneCategory(activeId)
                     }
                 }
@@ -522,7 +679,7 @@ internal fun rememberDiscoverCurationState(
 }
 
 /**
- * 发现页「灵感歌单」L2 内容区丝滑方向切换 GPU 修饰符：
+ * 「灵感歌单」L2 内容区丝滑方向切换 GPU 修饰符：
  * - 临界阻尼零过冲 `ConceptMotion.categoryContentSpring` + 亚像素收敛阈值；
  * - Android 12+ 相位包络水平微虚化（峰值 `4.5dp`，进度 `>= 85%` 提前归零释放 RenderEffect）；
  * - 稳态零 RenderNode 快路径，静止浏览时 0 离屏图层开销。
@@ -600,11 +757,10 @@ internal fun rememberDiscoverCurationSwitchModifier(
 }
 
 /**
- * 发现页「灵感歌单」模块（完整承接原精选歌单 + 场景热榜，直接挂载于发现页 LazyColumn 电台下方）：
- * - L0 开放式标题栏 + 右侧流体刷新图标；
- * - L1 多彩流体分类栏（精选歌单 ↔ 场景热榜）+ 严格边界标记；
- * - 丝滑子筛选区（内联弹性滑块 + 单次测量 GPU 裁剪平滑折叠标签行 + 锚点排序菜单）；
- * - L2 真惰性虚拟化歌单画廊 / 主题卡片行 + 120Hz 临界阻尼方向过渡与横滑隔离。
+ * 发现页「灵感歌单」极简封面预览模块（位于精选场景电台正下方）：
+ * - 保留「灵感歌单」标题、右侧「刷新 + 独立页入口图标」与双 Tab（精选 ↔ 场景）；
+ * - 彻底移除「精选/主题/音效」分段栏及所有分类标签筛选条，仅展示局部精选封面画廊（手机 3×2 / 平板 4×2）；
+ * - 「精选」展示推荐歌单封面，点击直达歌单详情；「场景」按时段智能排序展示场景氛围封面，点击直达独立页对应场景。
  */
 internal fun LazyListScope.discoverCurationSectionItems(
     state: DiscoverCurationState,
@@ -612,116 +768,77 @@ internal fun LazyListScope.discoverCurationSectionItems(
     l2SwipeController: CategoryL2SwipeController,
     l2RowModifier: Modifier,
     onOpenPlaylist: (String) -> Unit,
-    onOpenTheme: (ThemePlaylistItem) -> Unit,
-    onOpenTagPicker: () -> Unit
+    onOpenStandalonePage: (tab: DiscoverCurationTab, sceneId: String) -> Unit
 ) {
-    // 1. 模块头部：L0 标题 + L1 精选歌单/场景热榜切换栏 + 子筛选控制条
+    val previewColumns = if (isLargeScreen) 4 else 3
+    val previewCount = previewColumns * 2
+
+    // 1. 模块头部：L0 标题 + 右侧「刷新 + 独立页入口」+ L1 双 Tab（精选 ↔ 场景）
     item(key = "discover_curation_header", contentType = "discover_curation_header") {
         LaunchedEffect(Unit) {
             state.hasEnteredViewport = true
         }
-        DiscoverCurationHeaderBlock(
+        DiscoverCurationPreviewHeaderBlock(
             state = state,
+            previewBatchSize = previewCount,
             l2SwipeController = l2SwipeController,
-            onOpenTagPicker = onOpenTagPicker
+            onOpenStandalonePage = { onOpenStandalonePage(state.activeTab, "") }
         )
     }
 
-    // 2. L2 真惰性内容区（每行独立 LazyItem，稳定 key + contentType，零冷启与大列表测量抖动）
-    val activeTab = state.activeTab
-    val playlistColumns = if (isLargeScreen) 3 else 2
-    val themeColumns = if (isLargeScreen) 2 else 1
-
-    when (activeTab) {
+    // 2. L2 局部纯封面画廊（固定 2 行：手机 3×2 = 6 张，平板 4×2 = 8 张，无分类筛选噪音）
+    when (state.activeTab) {
         DiscoverCurationTab.PLAYLISTS -> {
-            when (state.playlistMode) {
-                "theme" -> {
-                    val themes = state.themePlaylists
-                    when {
-                        state.playlistsLoading && themes.isEmpty() -> {
-                            item(key = "discover_curation_loading_theme", contentType = "discover_curation_placeholder") {
-                                DiscoverCurationLoadingPlaceholder(
-                                    accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
-                                    modifier = l2RowModifier
-                                )
-                            }
-                        }
-                        themes.isEmpty() -> {
-                            item(key = "discover_curation_empty_theme", contentType = "discover_curation_placeholder") {
-                                DiscoverCurationEmptyPlaceholder(
-                                    message = "暂未获取到主题歌单",
-                                    accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
-                                    onRetry = { state.triggerManualRefresh() },
-                                    modifier = l2RowModifier
-                                )
-                            }
-                        }
-                        else -> {
-                            val themeRows = themes.chunked(themeColumns)
-                            itemsIndexed(
-                                items = themeRows,
-                                key = { rowIdx, row -> "curation_theme_row_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}" },
-                                contentType = { _, _ -> "curation_theme_row" }
-                            ) { _, rowItems ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(l2RowModifier)
-                                        .padding(bottom = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    rowItems.forEach { theme ->
-                                        DiscoverThemePlaylistCard(
-                                            theme = theme,
-                                            onClick = { onOpenTheme(theme) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    repeat(themeColumns - rowItems.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
+            val previewPlaylists = sliceCyclicPreviewBatch(
+                items = state.specialPlaylists,
+                batchSize = previewCount,
+                batchIndex = state.previewPlaylistBatchIndex
+            )
+            when {
+                state.playlistsLoading && previewPlaylists.isEmpty() -> {
+                    item(key = "discover_curation_loading_preview_pl", contentType = "discover_curation_placeholder") {
+                        DiscoverCurationLoadingPlaceholder(
+                            accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
+                            compact = true,
+                            modifier = l2RowModifier
+                        )
+                    }
+                }
+                previewPlaylists.isEmpty() -> {
+                    item(key = "discover_curation_empty_preview_pl", contentType = "discover_curation_placeholder") {
+                        DiscoverCurationEmptyPlaceholder(
+                            message = "暂未获取到推荐歌单",
+                            accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
+                            onRetry = { state.triggerManualRefresh() },
+                            compact = true,
+                            modifier = l2RowModifier
+                        )
                     }
                 }
                 else -> {
-                    val playlists = if (state.playlistMode == "effect") state.effectPlaylists else state.specialPlaylists
-                    val modeTag = state.playlistMode
-                    when {
-                        state.playlistsLoading && playlists.isEmpty() -> {
-                            item(key = "discover_curation_loading_$modeTag", contentType = "discover_curation_placeholder") {
-                                DiscoverCurationLoadingPlaceholder(
-                                    accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
-                                    modifier = l2RowModifier
+                    val rows = previewPlaylists.chunked(previewColumns)
+                    itemsIndexed(
+                        items = rows,
+                        key = { rowIdx, row ->
+                            "curation_preview_pl_${state.previewPlaylistBatchIndex}_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}"
+                        },
+                        contentType = { _, _ -> "curation_preview_cover_row" }
+                    ) { _, rowItems ->
+                        Row(
+                            modifier = l2RowModifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { pl ->
+                                DiscoverPreviewPlaylistCoverCard(
+                                    playlist = pl,
+                                    onClick = { onOpenPlaylist(pl.id) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                        }
-                        playlists.isEmpty() -> {
-                            item(key = "discover_curation_empty_$modeTag", contentType = "discover_curation_placeholder") {
-                                DiscoverCurationEmptyPlaceholder(
-                                    message = if (modeTag == "effect") "暂未获取到音效歌单" else "当前分类暂无歌单",
-                                    accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS),
-                                    onRetry = { state.triggerManualRefresh() },
-                                    modifier = l2RowModifier
-                                )
-                            }
-                        }
-                        else -> {
-                            val playlistRows = playlists.chunked(playlistColumns)
-                            itemsIndexed(
-                                items = playlistRows,
-                                key = { rowIdx, row ->
-                                    "curation_pl_${modeTag}_${state.selectedTagId}_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}"
-                                },
-                                contentType = { _, _ -> "curation_playlist_row" }
-                            ) { _, rowItems ->
-                                DiscoverCurationPlaylistGridRow(
-                                    rowItems = rowItems,
-                                    columns = playlistColumns,
-                                    onOpenPlaylist = onOpenPlaylist,
-                                    modifier = l2RowModifier
-                                )
+                            repeat(previewColumns - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -729,41 +846,58 @@ internal fun LazyListScope.discoverCurationSectionItems(
             }
         }
         DiscoverCurationTab.SCENES -> {
-            val playlists = state.scenePlaylists
+            val previewScenes = sliceCyclicPreviewBatch(
+                items = state.sceneCategories,
+                batchSize = previewCount,
+                batchIndex = state.previewSceneBatchIndex
+            )
             when {
-                state.scenesLoading && playlists.isEmpty() -> {
-                    item(key = "discover_curation_loading_scenes", contentType = "discover_curation_placeholder") {
+                state.scenesLoading && previewScenes.isEmpty() -> {
+                    item(key = "discover_curation_loading_preview_scene", contentType = "discover_curation_placeholder") {
                         DiscoverCurationLoadingPlaceholder(
                             accent = discoverCurationTabAccent(DiscoverCurationTab.SCENES),
+                            compact = true,
                             modifier = l2RowModifier
                         )
                     }
                 }
-                playlists.isEmpty() -> {
-                    item(key = "discover_curation_empty_scenes", contentType = "discover_curation_placeholder") {
+                previewScenes.isEmpty() -> {
+                    item(key = "discover_curation_empty_preview_scene", contentType = "discover_curation_placeholder") {
                         DiscoverCurationEmptyPlaceholder(
-                            message = "当前场景暂无热榜歌单",
+                            message = "暂未获取到场景氛围",
                             accent = discoverCurationTabAccent(DiscoverCurationTab.SCENES),
                             onRetry = { state.triggerManualRefresh() },
+                            compact = true,
                             modifier = l2RowModifier
                         )
                     }
                 }
                 else -> {
-                    val sceneRows = playlists.chunked(playlistColumns)
+                    val rows = previewScenes.chunked(previewColumns)
                     itemsIndexed(
-                        items = sceneRows,
+                        items = rows,
                         key = { rowIdx, row ->
-                            "curation_scene_${state.selectedSceneId}_${state.selectedSceneSubTagId}_${state.sceneSortKey}_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}"
+                            "curation_preview_scene_${state.previewSceneBatchIndex}_${rowIdx}_${row.firstOrNull()?.id.orEmpty()}"
                         },
-                        contentType = { _, _ -> "curation_playlist_row" }
+                        contentType = { _, _ -> "curation_preview_cover_row" }
                     ) { _, rowItems ->
-                        DiscoverCurationPlaylistGridRow(
-                            rowItems = rowItems,
-                            columns = playlistColumns,
-                            onOpenPlaylist = onOpenPlaylist,
+                        Row(
                             modifier = l2RowModifier
-                        )
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { scene ->
+                                DiscoverPreviewSceneCoverCard(
+                                    scene = scene,
+                                    onClick = { onOpenStandalonePage(DiscoverCurationTab.SCENES, scene.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(previewColumns - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
@@ -772,12 +906,12 @@ internal fun LazyListScope.discoverCurationSectionItems(
 }
 
 @Composable
-private fun DiscoverCurationHeaderBlock(
+private fun DiscoverCurationPreviewHeaderBlock(
     state: DiscoverCurationState,
+    previewBatchSize: Int,
     l2SwipeController: CategoryL2SwipeController,
-    onOpenTagPicker: () -> Unit
+    onOpenStandalonePage: () -> Unit
 ) {
-    val isDark = LocalIsDarkTheme.current
     val haptic = LocalHapticFeedback.current
     val playlistAccent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS)
     val sceneAccent = discoverCurationTabAccent(DiscoverCurationTab.SCENES)
@@ -801,9 +935,9 @@ private fun DiscoverCurationHeaderBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp)
+            .padding(bottom = 10.dp)
     ) {
-        // L0：模块开放式标题栏（严格对齐发现页新歌速递/巅峰排行榜/精选场景电台视觉节律）
+        // L0：模块开放式标题栏 + 右侧「刷新图标 + 独立页入口图标」
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -811,7 +945,13 @@ private fun DiscoverCurationHeaderBlock(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .softClickable(onClick = onOpenStandalonePage)
+                    .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+            ) {
                 Text(
                     text = "灵感歌单",
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -832,25 +972,66 @@ private fun DiscoverCurationHeaderBlock(
                 )
             }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .softClickable(
-                        enabled = !state.isCurrentTabLoading,
-                        onClick = { state.triggerManualRefresh() }
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ConceptFluidRefreshIcon(
-                    tint = activeAccent,
-                    isRefreshing = state.isCurrentTabLoading,
-                    spinTrigger = state.refreshSpin,
-                    modifier = Modifier.size(16.5.dp)
-                )
+                // 刷新换一批
+                Surface(
+                    shape = CircleShape,
+                    color = conceptFloatingCardColor(),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .semantics {
+                            contentDescription = "换一批灵感歌单"
+                            role = Role.Button
+                        }
+                        .softCardClickable(
+                            shape = CircleShape,
+                            enabled = !state.isCurrentTabLoading,
+                            onClick = { state.triggerPreviewBatchRefresh(previewBatchSize) }
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        ConceptFluidRefreshIcon(
+                            tint = activeAccent,
+                            isRefreshing = state.isCurrentTabLoading,
+                            spinTrigger = state.refreshSpin,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // 独立页面入口（紧邻刷新按钮右侧）
+                Surface(
+                    shape = CircleShape,
+                    color = conceptFloatingCardColor(),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .semantics {
+                            contentDescription = "进入灵感歌单独立页"
+                            role = Role.Button
+                        }
+                        .softCardClickable(
+                            shape = CircleShape,
+                            onClick = onOpenStandalonePage
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowOutward,
+                            contentDescription = null,
+                            tint = activeAccent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
             }
         }
 
-        // L1：精选歌单 ↔ 场景热榜 多彩流体指示条 Tab 栏
+        // L1：精选 ↔ 场景 多彩流体指示条 Tab 栏 + L2 横滑上界锚定
         ConceptSlidingCategoryTabs(
             tabs = topTabs,
             selectedKey = state.activeTab.name,
@@ -865,231 +1046,24 @@ private fun DiscoverCurationHeaderBlock(
             fontSize = 14.sp,
             indicatorWidth = 20.dp,
             scrollable = false,
-            modifier = Modifier.padding(bottom = 2.dp)
+            modifier = Modifier
+                .padding(bottom = 2.dp)
+                .then(l2SwipeController.markL1BoundaryBottom())
         )
         HorizontalDivider(
             thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-            modifier = Modifier.padding(bottom = 10.dp)
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
         )
 
-        // 子筛选控制区（切换一级 Tab 时同步水平方向过渡，并标记 L1/L2 横滑严密边界）
-        AnimatedContent(
-            targetState = state.activeTab,
-            transitionSpec = {
-                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                conceptCategoryContentTransition(dir)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .clipToBounds()
-                .then(l2SwipeController.markL1BoundaryBottom()),
-            label = "discoverCurationSubControlsTransition"
-        ) { tab ->
-            when (tab) {
-                DiscoverCurationTab.PLAYLISTS -> {
-                    val quickTags = remember(state.playlistTags, state.selectedTagId) {
-                        val base = state.playlistTags.take(12)
-                        val active = state.playlistTags.firstOrNull { it.id == state.selectedTagId }
-                        if (active != null && base.none { it.id == active.id }) {
-                            listOfNotNull(base.firstOrNull(), active) + base.drop(1)
-                        } else {
-                            base
-                        }
-                    }
-                    val selectedTagName = remember(state.playlistTags, state.selectedTagId) {
-                        state.playlistTags.firstOrNull { it.id == state.selectedTagId }?.name.orEmpty()
-                    }
-                    val orderedQuickTagIds = remember(quickTags) { quickTags.map { it.id } }
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DiscoverCurationSlidingSegmentedBar(
-                            options = CURATION_PLAYLIST_MODES,
-                            selectedKey = state.playlistMode,
-                            accent = playlistAccent,
-                            isDark = isDark,
-                            onSelect = { nextMode -> state.selectPlaylistMode(nextMode) }
-                        )
-
-                        DiscoverSmoothCollapsibleContainer(
-                            expanded = state.playlistMode == "special" && quickTags.isNotEmpty()
-                        ) {
-                            DiscoverCurationChipRow(
-                                options = quickTags.map { it.id.toString() to it.name },
-                                selectedKey = state.selectedTagId.toString(),
-                                accent = playlistAccent,
-                                isDark = isDark,
-                                onSelect = { rawId ->
-                                    val chosenId = rawId.toIntOrNull() ?: 0
-                                    state.selectPlaylistTag(chosenId, orderedQuickTagIds)
-                                },
-                                trailingContent = if (state.playlistTags.size > 12) {
-                                    {
-                                        val shape = RoundedCornerShape(13.dp)
-                                        val isDeepTagActive = state.selectedTagId != 0 &&
-                                            selectedTagName.isNotBlank() &&
-                                            quickTags.take(5).none { it.id == state.selectedTagId }
-                                        Surface(
-                                            shape = shape,
-                                            color = playlistAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                                            shadowElevation = 0.dp,
-                                            modifier = Modifier.softCardClickable(shape = shape) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onOpenTagPicker()
-                                            }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.GridView,
-                                                    contentDescription = "全部分类",
-                                                    tint = playlistAccent,
-                                                    modifier = Modifier.size(13.5.dp)
-                                                )
-                                                Text(
-                                                    text = if (isDeepTagActive) selectedTagName else "分类",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = playlistAccent,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else null
-                            )
-                        }
-                    }
-                }
-                DiscoverCurationTab.SCENES -> {
-                    var showSortPopup by remember { mutableStateOf(false) }
-                    val activeSortLabel = remember(state.sceneSortKey) {
-                        CURATION_SCENE_SORTS.firstOrNull { it.first == state.sceneSortKey }?.second ?: "最热"
-                    }
-                    val orderedSceneIds = remember(state.sceneCategories) { state.sceneCategories.map { it.id } }
-                    val orderedSubTagIds = remember(state.sceneSubTags) { listOf(0) + state.sceneSubTags.map { it.tagId } }
-                    val sortChevronRotation by animateFloatAsState(
-                        targetValue = if (showSortPopup) 180f else 0f,
-                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                        label = "curationSceneSortChevron"
-                    )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (state.sceneCategories.isNotEmpty()) {
-                            DiscoverCurationChipRow(
-                                options = state.sceneCategories.map { it.id to it.name },
-                                selectedKey = state.selectedSceneId,
-                                accent = sceneAccent,
-                                isDark = isDark,
-                                onSelect = { nextId -> state.selectSceneCategory(nextId, orderedSceneIds) },
-                                trailingContent = {
-                                    Box {
-                                        val shape = RoundedCornerShape(13.dp)
-                                        Surface(
-                                            shape = shape,
-                                            color = sceneAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                                            shadowElevation = 0.dp,
-                                            modifier = Modifier.softCardClickable(shape = shape) {
-                                                showSortPopup = !showSortPopup
-                                            }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.5.dp, bottom = 6.5.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = activeSortLabel,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = sceneAccent,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "排序",
-                                                    tint = sceneAccent,
-                                                    modifier = Modifier
-                                                        .size(15.dp)
-                                                        .graphicsLayer { rotationZ = sortChevronRotation }
-                                                )
-                                            }
-                                        }
-                                        ConceptAnchoredPopup(
-                                            expanded = showSortPopup,
-                                            onDismissRequest = { showSortPopup = false },
-                                            width = 124.dp,
-                                            alignment = Alignment.TopEnd,
-                                            anchorOffsetY = 36.dp,
-                                            cornerRadius = 16.dp
-                                        ) { requestAnimatedDismiss ->
-                                            Column(modifier = Modifier.padding(6.dp)) {
-                                                CURATION_SCENE_SORTS.forEach { (key, label) ->
-                                                    val isCur = key == state.sceneSortKey
-                                                    ConceptPopupMenuItemRow(
-                                                        text = label,
-                                                        icon = if (isCur) Icons.Rounded.Check else null,
-                                                        tint = if (isCur) sceneAccent else MaterialTheme.colorScheme.onSurface,
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            state.selectSceneSort(key)
-                                                            requestAnimatedDismiss(null)
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-                        }
-
-                        DiscoverSmoothCollapsibleContainer(
-                            expanded = state.sceneCategories.isNotEmpty() && state.sceneSubTags.isNotEmpty()
-                        ) {
-                            DiscoverCurationChipRow(
-                                options = listOf("0" to "全部") + state.sceneSubTags.map { it.tagId.toString() to it.name },
-                                selectedKey = state.selectedSceneSubTagId.toString(),
-                                accent = sceneAccent,
-                                isDark = isDark,
-                                onSelect = { rawTagId ->
-                                    val chosen = rawTagId.toIntOrNull() ?: 0
-                                    state.selectSceneSubTag(chosen, orderedSubTagIds)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 后台刷新或切至未缓存分类时的细微顶部进度条（已有数据时保留画面零跳动）
         val showInlineProgress = when (state.activeTab) {
-            DiscoverCurationTab.PLAYLISTS -> {
-                val hasData = when (state.playlistMode) {
-                    "theme" -> state.themePlaylists.isNotEmpty()
-                    "effect" -> state.effectPlaylists.isNotEmpty()
-                    else -> state.specialPlaylists.isNotEmpty()
-                }
-                state.playlistsLoading && hasData
-            }
-            DiscoverCurationTab.SCENES -> state.scenesLoading && state.scenePlaylists.isNotEmpty()
+            DiscoverCurationTab.PLAYLISTS -> state.playlistsLoading && state.specialPlaylists.isNotEmpty()
+            DiscoverCurationTab.SCENES -> state.scenesLoading && state.sceneCategories.isNotEmpty()
         }
         DiscoverSmoothCollapsibleContainer(expanded = showInlineProgress) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp)
+                    .padding(top = 6.dp)
                     .height(2.5.dp)
                     .clip(CircleShape),
                 color = activeAccent,
@@ -1100,90 +1074,182 @@ private fun DiscoverCurationHeaderBlock(
 }
 
 /**
- * 120Hz 弹性内联三段滑块（精选 / 主题 / 音效）：
- * 对齐「猜你喜欢」抽屉的 `PersonalFmInlineModeSelector` 设计语言，
- * 采用 `graphicsLayer` 绘制期延迟读取 `translationX` + `ConceptMotion.expressiveSpring`，切换全程零重组。
+ * 发现页「精选」预览纯封面卡：1:1 无外框圆角封面 + 柔和底影，视觉极致纯净
  */
 @Composable
-private fun DiscoverCurationSlidingSegmentedBar(
-    options: List<Pair<String, String>>,
-    selectedKey: String,
-    accent: Color,
-    isDark: Boolean,
-    onSelect: (String) -> Unit,
+private fun DiscoverPreviewPlaylistCoverCard(
+    playlist: PlaylistItem,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (options.isEmpty()) return
-    val reducedMotion = LocalReducedMotionEnabled.current
-    val haptic = LocalHapticFeedback.current
-    val selectedIndex = remember(options, selectedKey) {
-        options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    val accentColor = remember(playlist.id, playlist.name) {
+        when (abs(playlist.name.hashCode()) % 4) {
+            0 -> ConceptPrimary
+            1 -> ConceptVioletAccent
+            2 -> ConceptMintAccent
+            else -> ConceptCoralAccent
+        }
     }
+    val surfaceBg = conceptElevatedSurfaceColor()
+    val fallbackBrush = remember(accentColor, surfaceBg) {
+        Brush.linearGradient(listOf(accentColor.copy(alpha = 0.28f), surfaceBg))
+    }
+    val coverModel = rememberOptimizedAsyncImageModel(
+        rawUrl = playlist.coverUrl,
+        sizePx = 280,
+        targetCdnSize = "240"
+    )
+    val shape = RoundedCornerShape(16.dp)
 
-    Surface(
-        shape = RoundedCornerShape(15.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f),
-        shadowElevation = 0.dp,
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(38.dp)
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(fallbackBrush)
+            .semantics {
+                contentDescription = playlist.name
+                role = Role.Button
+            }
+            .softCardClickable(shape = shape, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
+        if (coverModel != null) {
+            AsyncImage(
+                model = coverModel,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Low,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(3.dp)
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(PREVIEW_GALLERY_SCRIM_BRUSH)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
         ) {
-            val segmentWidth = maxWidth / options.size.coerceAtLeast(1)
-            val indicatorOffsetXState = animateDpAsState(
-                targetValue = segmentWidth * selectedIndex,
-                animationSpec = if (reducedMotion) snap<Dp>() else ConceptMotion.expressiveSpring<Dp>(),
-                label = "curationSegmentedPillOffset"
+            Text(
+                text = playlist.name,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.2.sp,
+                    lineHeight = 14.5.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        translationX = indicatorOffsetXState.value.toPx()
-                    }
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = if (isDark) 0.22f else 0.15f))
+internal fun sceneAtmosphereGradientColors(sceneName: String): List<Color> {
+    return when {
+        sceneName.contains("眠") || sceneName.contains("夜") || sceneName.contains("晚") ->
+            listOf(Color(0xFF282E5E), Color(0xFF141834))
+        sceneName.contains("运") || sceneName.contains("跑") || sceneName.contains("健身") ->
+            listOf(Color(0xFFEB5757), Color(0xFFA82B4B))
+        sceneName.contains("学") || sceneName.contains("工作") || sceneName.contains("专注") ->
+            listOf(Color(0xFF24869E), Color(0xFF15435E))
+        sceneName.contains("车") || sceneName.contains("通勤") || sceneName.contains("旅") ->
+            listOf(Color(0xFF2F6EEB), Color(0xFF1A3A8A))
+        sceneName.contains("咖啡") || sceneName.contains("午") || sceneName.contains("治愈") ->
+            listOf(Color(0xFFD48836), Color(0xFF8C4918))
+        else -> when (abs(sceneName.hashCode()) % 4) {
+            0 -> listOf(ConceptPrimary, Color(0xFF193C8C))
+            1 -> listOf(ConceptVioletAccent, Color(0xFF3E298A))
+            2 -> listOf(ConceptCyanAccent, Color(0xFF145E6E))
+            else -> listOf(ConceptAmberAccent, Color(0xFF8C4B12))
+        }
+    }
+}
+
+/**
+ * 发现页「场景」预览氛围封面卡：1:1 沉浸氛围封面 + 场景标题，点击直接进入独立页对应场景
+ */
+@Composable
+private fun DiscoverPreviewSceneCoverCard(
+    scene: SceneCategoryItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fallbackBrush = remember(scene.name) {
+        Brush.linearGradient(sceneAtmosphereGradientColors(scene.name))
+    }
+    val coverModel = rememberOptimizedAsyncImageModel(
+        rawUrl = scene.coverUrl,
+        sizePx = 280,
+        targetCdnSize = "240"
+    )
+    val shape = RoundedCornerShape(16.dp)
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(fallbackBrush)
+            .semantics {
+                contentDescription = "${scene.name}场景歌单"
+                role = Role.Button
+            }
+            .softCardClickable(shape = shape, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (coverModel != null) {
+            AsyncImage(
+                model = coverModel,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Low,
+                modifier = Modifier.fillMaxSize()
             )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Headphones,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.32f),
+                modifier = Modifier.size(34.dp)
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                options.forEach { (key, label) ->
-                    val isSelected = key == selectedKey
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 180),
-                        label = "curationSegTextColor_$key"
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(PREVIEW_GALLERY_SCRIM_BRUSH)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            Column {
+                Text(
+                    text = scene.name,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (scene.subtitle.isNotBlank()) {
+                    Text(
+                        text = scene.subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color.White.copy(alpha = 0.80f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .softClickable(pressScale = 0.94f) {
-                                if (!isSelected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(key)
-                                }
-                            }
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.6.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = textColor,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                 }
             }
         }
@@ -1191,10 +1257,10 @@ private fun DiscoverCurationSlidingSegmentedBar(
 }
 
 /**
- * 发现页轻量级横向筛选胶囊行（支持选中项自动平滑滚入视口 + 柔和色彩过渡 + 右侧固定动作槽）
+ * 轻量级横向筛选胶囊行（支持选中项自动平滑滚入视口 + 柔和色彩过渡 + 右侧固定动作槽）
  */
 @Composable
-private fun DiscoverCurationChipRow(
+internal fun DiscoverCurationChipRow(
     options: List<Pair<String, String>>,
     selectedKey: String,
     accent: Color,
@@ -1270,7 +1336,7 @@ private fun DiscoverCurationChipRow(
                 ) {
                     Text(
                         text = label,
-                        fontSize = 12.2.sp,
+                        fontSize = 12.4.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = textColor,
                         maxLines = 1,
@@ -1288,10 +1354,10 @@ private fun DiscoverCurationChipRow(
 }
 
 /**
- * 固定子约束单次测量 + GPU 裁剪平滑折叠容器（对齐 `RadioSmoothCollapsibleContainer` 规范，消除子标签显隐突跳）
+ * 固定子约束单次测量 + GPU 裁剪平滑折叠容器（消除子标签与进度条显隐突跳）
  */
 @Composable
-private fun DiscoverSmoothCollapsibleContainer(
+internal fun DiscoverSmoothCollapsibleContainer(
     expanded: Boolean,
     content: @Composable () -> Unit
 ) {
@@ -1356,10 +1422,10 @@ private fun DiscoverSmoothCollapsibleContainer(
 }
 
 /**
- * 画廊式无外框歌单卡片行（与上方精选场景电台 & 我的页 PlaylistGridItem 保持同一通透美学）
+ * 独立页画廊式无外框歌单卡片行
  */
 @Composable
-private fun DiscoverCurationPlaylistGridRow(
+internal fun DiscoverCurationPlaylistGridRow(
     rowItems: List<PlaylistItem>,
     columns: Int,
     onOpenPlaylist: (String) -> Unit,
@@ -1385,7 +1451,7 @@ private fun DiscoverCurationPlaylistGridRow(
 }
 
 @Composable
-private fun DiscoverCurationPlaylistCard(
+internal fun DiscoverCurationPlaylistCard(
     playlist: PlaylistItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1424,7 +1490,7 @@ private fun DiscoverCurationPlaylistCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(fallbackBrush),
             contentAlignment = Alignment.Center
         ) {
@@ -1441,7 +1507,7 @@ private fun DiscoverCurationPlaylistCard(
                     imageVector = Icons.Rounded.LibraryMusic,
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
 
@@ -1451,20 +1517,20 @@ private fun DiscoverCurationPlaylistCard(
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .background(CURATION_COVER_SCRIM_BRUSH)
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.Headphones,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(10.5.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(3.5.dp))
                         Text(
                             text = playCountStr,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
                             ),
@@ -1477,15 +1543,15 @@ private fun DiscoverCurationPlaylistCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = playlist.name,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 13.2.sp,
-                lineHeight = 17.5.sp
+                fontSize = 12.8.sp,
+                lineHeight = 17.sp
             ),
             maxLines = 2,
             minLines = 2,
@@ -1498,7 +1564,7 @@ private fun DiscoverCurationPlaylistCard(
             Text(
                 text = metaText,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 11.sp,
+                    fontSize = 10.8.sp,
                     fontFeatureSettings = "tnum"
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1511,7 +1577,7 @@ private fun DiscoverCurationPlaylistCard(
 }
 
 @Composable
-private fun DiscoverThemePlaylistCard(
+internal fun DiscoverThemePlaylistCard(
     theme: ThemePlaylistItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1606,26 +1672,27 @@ private fun DiscoverThemePlaylistCard(
 }
 
 @Composable
-private fun DiscoverCurationLoadingPlaceholder(
+internal fun DiscoverCurationLoadingPlaceholder(
     accent: Color,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 240.dp)
-            .padding(vertical = 52.dp),
+            .heightIn(min = if (compact) 168.dp else 240.dp)
+            .padding(vertical = if (compact) 36.dp else 52.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(
                 color = accent,
                 strokeWidth = 2.5.dp,
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "正在加载精选内容...",
+                text = "正在加载灵感内容...",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1634,18 +1701,20 @@ private fun DiscoverCurationLoadingPlaceholder(
 }
 
 @Composable
-private fun DiscoverCurationEmptyPlaceholder(
+internal fun DiscoverCurationEmptyPlaceholder(
     message: String,
     accent: Color,
     onRetry: () -> Unit,
+    actionLabel: String = "重新加载",
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 220.dp)
-            .padding(vertical = 44.dp),
+            .heightIn(min = if (compact) 160.dp else 220.dp)
+            .padding(vertical = if (compact) 28.dp else 44.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1653,7 +1722,7 @@ private fun DiscoverCurationEmptyPlaceholder(
                 imageVector = Icons.Rounded.LibraryMusic,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f),
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -1670,20 +1739,21 @@ private fun DiscoverCurationEmptyPlaceholder(
                     contentColor = accent
                 )
             ) {
-                Text("重新加载", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                Text(actionLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 /**
- * 精选歌单全部分类宫格抽屉（复用 ConceptAnimatedOverlaySheet 零 DialogWindow 临界阻尼规范）
+ * 精选歌单全部分类宫格抽屉（支持「最近使用」快捷回切 + 复用 ConceptAnimatedOverlaySheet 零 DialogWindow 规范）
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiscoverPlaylistTagPickerSheet(
     tags: List<PlaylistTagItem>,
     selectedTagId: Int,
+    recentTagIds: List<Int> = emptyList(),
     onSelectTag: (PlaylistTagItem) -> Unit,
     onDismissStart: () -> Unit,
     onDismiss: () -> Unit
@@ -1694,6 +1764,10 @@ internal fun DiscoverPlaylistTagPickerSheet(
     val useCentered = adaptive.isLargeScreenDevice && adaptive.isLandscapeWindow
     val accent = discoverCurationTabAccent(DiscoverCurationTab.PLAYLISTS)
     val sheetShape = if (useCentered) RoundedCornerShape(26.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val recentTags = remember(tags, recentTagIds) {
+        if (recentTagIds.isEmpty()) emptyList()
+        else recentTagIds.mapNotNull { id -> tags.firstOrNull { it.id == id } }
+    }
     val groupedTags = remember(tags) {
         tags.groupBy { it.category.ifBlank { "热门" } }
     }
@@ -1754,7 +1828,7 @@ internal fun DiscoverPlaylistTagPickerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "选择歌单分类",
+                        text = "全部分类",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
                     )
                     IconButton(onClick = { requestDismiss() }) {
@@ -1766,6 +1840,47 @@ internal fun DiscoverPlaylistTagPickerSheet(
                     contentPadding = PaddingValues(bottom = 20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    if (recentTags.isNotEmpty()) {
+                        item(key = "discover_tag_group_recent") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "最近使用",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    recentTags.forEach { tag ->
+                                        val selected = tag.id == selectedTagId
+                                        val chipShape = RoundedCornerShape(12.dp)
+                                        Surface(
+                                            shape = chipShape,
+                                            color = if (selected) accent.copy(alpha = if (isDark) 0.22f else 0.15f) else conceptElevatedSurfaceColor(),
+                                            shadowElevation = 0.dp,
+                                            modifier = Modifier.softCardClickable(shape = chipShape) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectTag(tag)
+                                                requestDismiss()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = tag.name,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     groupedTags.forEach { (cat, list) ->
                         item(key = "discover_tag_group_$cat") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

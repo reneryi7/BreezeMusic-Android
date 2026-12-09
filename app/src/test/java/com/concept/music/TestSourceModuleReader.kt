@@ -87,7 +87,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/home/DailyRecommendScreen.kt",
         "ui/home/PersonalFmStageCard.kt",
         "ui/home/HomeSectionCards.kt",
-        "ui/home/DiscoverPlaylistCurationSection.kt"
+        "ui/home/DiscoverPlaylistCurationSection.kt",
+        "ui/home/InspirationPlaylistScreen.kt"
     ),
     "ui/home/RankAndNewSongScreens.kt" to listOf(
         "ui/home/NewSongExpressScreen.kt",

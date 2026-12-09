@@ -3,16 +3,16 @@ package com.concept.music.data.model
 import androidx.compose.runtime.Immutable
 
 /**
- * 发现页「灵感歌单」模块一级分类 Tab：
- * - [PLAYLISTS]：精选歌单（精选 · 主题 · 音效）
- * - [SCENES]：场景热榜（场景歌单 · 官方子标签 · 排序筛选）
+ * 发现页与独立页「灵感歌单」一级分类 Tab：
+ * - [PLAYLISTS]：精选（发现页预览推荐歌单封面，独立页聚合推荐 / 主题 / 音效 / 全部分类）
+ * - [SCENES]：场景（发现页按时段展示场景氛围封面，独立页提供沉浸场景歌单与细分标签筛选）
  */
 enum class DiscoverCurationTab(
     val label: String,
     val subtitle: String
 ) {
-    PLAYLISTS("精选歌单", "精选 · 主题 · 音效"),
-    SCENES("场景热榜", "场景歌单");
+    PLAYLISTS("精选", "灵感好歌单"),
+    SCENES("场景", "此刻氛围");
 
     companion object {
         fun fromKey(raw: String?): DiscoverCurationTab {

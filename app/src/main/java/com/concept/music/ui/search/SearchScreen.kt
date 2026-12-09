@@ -42,7 +42,9 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
@@ -164,7 +166,27 @@ fun SearchScreen(
         }
     }
 
-    ConceptStageBackground(modifier = modifier.fillMaxSize()) {
+    val searchScope = rememberCoroutineScope()
+    val showSongSearchScrollTop by remember(hasSearched, selectedTab, songResults.size, songTabGroups.size) {
+        derivedStateOf {
+            hasSearched && selectedTab == SearchTab.SONG &&
+                (songTabGroups.isNotEmpty() || songResults.isNotEmpty()) && (
+                songListState.firstVisibleItemIndex > 2 ||
+                    (songListState.firstVisibleItemIndex == 2 && songListState.firstVisibleItemScrollOffset > 100)
+                )
+        }
+    }
+    val searchBackdropState = rememberConceptBackdropState()
+
+    Box(modifier = modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = searchBackdropState,
+                enabled = showSongSearchScrollTop
+            )
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -452,15 +474,8 @@ fun SearchScreen(
                                     if (effectiveGroups.isEmpty()) {
                                         EmptySearchState(message = "未找到“$displayKw”的相关单曲")
                                     } else {
-                                        val searchScope = rememberCoroutineScope()
                                         val latestSongResults by rememberUpdatedState(songResults)
                                         val latestSongResultsProvider = remember { { latestSongResults } }
-                                        val showSongSearchScrollTop by remember(effectiveGroups.size) {
-                                            derivedStateOf {
-                                                songListState.firstVisibleItemIndex > 2 ||
-                                                    (songListState.firstVisibleItemIndex == 2 && songListState.firstVisibleItemScrollOffset > 100)
-                                            }
-                                        }
                                         Box(modifier = Modifier.fillMaxSize()) {
                                             LazyColumn(
                                                 state = songListState,
@@ -541,18 +556,6 @@ fun SearchScreen(
                                                     }
                                                 }
                                             }
-                                            FloatingScrollToTopButton(
-                                                visible = showSongSearchScrollTop,
-                                                onClick = {
-                                                    searchScope.launch {
-                                                        songListState.smoothFastScrollToItem(0)
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .navigationBarsPadding()
-                                                    .padding(end = 18.dp, bottom = 104.dp)
-                                            )
                                         }
                                     }
                                 }
@@ -852,5 +855,20 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    FloatingScrollToTopButton(
+        visible = showSongSearchScrollTop,
+        backdropState = searchBackdropState,
+        onClick = {
+            searchScope.launch {
+                songListState.smoothFastScrollToItem(0)
+            }
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 18.dp, bottom = 104.dp)
+    )
     }
 }

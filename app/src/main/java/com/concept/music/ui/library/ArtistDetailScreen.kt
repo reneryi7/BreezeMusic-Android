@@ -52,10 +52,12 @@ import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.categoryL2SwipeHost
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberCategoryL2SwipeController
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.Dispatchers
@@ -481,9 +483,25 @@ fun ArtistDetailScreen(
     }
 
     val isArtistTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+    val showScrollToTop by remember(selectedTab, filteredSongs.size) {
+        derivedStateOf {
+            selectedTab == 0 && (
+                listState.firstVisibleItemIndex > 2 ||
+                    (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+                )
+        }
+    }
+    val artistBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
+        ConceptStageBackground(
+            modifier = Modifier
+                .fillMaxSize()
+                .conceptBackdropSource(
+                    state = artistBackdropState,
+                    enabled = showScrollToTop
+                )
+        ) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -548,14 +566,6 @@ fun ArtistDetailScreen(
                 val singlePaneL2ItemMod = artistL2SwipeController
                     .l2ContentVisualModifier(artistReducedMotion)
                     .then(artistTabContentAnimMod)
-                val showScrollToTop by remember(selectedTab, filteredSongs.size) {
-                    derivedStateOf {
-                        selectedTab == 0 && (
-                            listState.firstVisibleItemIndex > 2 ||
-                                (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
-                            )
-                    }
-                }
                 val artistTabItems = remember(totalSongCountDisplay, totalAlbumCountDisplay) {
                     listOf(
                         ConceptCategoryTabItem("0", "单曲", totalSongCountDisplay.toString(), ConceptPrimary),
@@ -900,19 +910,6 @@ fun ArtistDetailScreen(
                                         }
                                     }
                                 }
-
-                                FloatingScrollToTopButton(
-                                    visible = showScrollToTop,
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            listState.smoothFastScrollToItem(0)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .navigationBarsPadding()
-                                        .padding(end = 18.dp, bottom = 104.dp)
-                                )
                             }
                         }
                     }
@@ -1267,24 +1264,26 @@ fun ArtistDetailScreen(
                                 }
                             }
                         }
-
-                        FloatingScrollToTopButton(
-                            visible = showScrollToTop,
-                            onClick = {
-                                coroutineScope.launch {
-                                    listState.smoothFastScrollToItem(0)
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .navigationBarsPadding()
-                                .padding(end = 18.dp, bottom = 104.dp)
-                        )
                     }
                 }
             }
+        }
 
-            if (showArtistAvatarPreview && effectiveAvatarUrl.isNotBlank()) {
+        FloatingScrollToTopButton(
+            visible = showScrollToTop,
+            backdropState = artistBackdropState,
+            onClick = {
+                coroutineScope.launch {
+                    listState.smoothFastScrollToItem(0)
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 104.dp)
+        )
+
+        if (showArtistAvatarPreview && effectiveAvatarUrl.isNotBlank()) {
                 HdArtworkPreviewDialog(
                     artworkUrl = effectiveAvatarUrl,
                     title = artist?.name ?: "歌手",
@@ -1296,7 +1295,6 @@ fun ArtistDetailScreen(
                 )
             }
         }
-    }
 }
 
 @Composable

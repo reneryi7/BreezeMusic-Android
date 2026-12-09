@@ -1639,19 +1639,36 @@ class RecommendationEngineTest {
         assertTrue("HomeViewModel 应维护会话级零重复去重缓存并监听口味重置自动刷新", homeVmCode.contains("sessionShownFmSongKeys") && homeVmCode.contains("sessionShownFmTrackKeys") && homeVmCode.contains("resetVersion"))
 
         val curationCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").readModuleSourceText(Charsets.UTF_8)
-        assertFalse("灵感歌单模块严禁使用 .border(", curationCode.contains(".border("))
-        assertFalse("灵感歌单模块严禁使用 BorderStroke", curationCode.contains("BorderStroke"))
-        assertFalse("灵感歌单模块严禁使用带框 OutlinedTextField / OutlinedButton / FilterChip", curationCode.contains("OutlinedTextField(") || curationCode.contains("OutlinedButton(") || curationCode.contains("FilterChip("))
-        assertFalse("灵感歌单模块严禁使用原生 DropdownMenu / ModalBottomSheet", curationCode.contains("DropdownMenu(") || curationCode.contains("ModalBottomSheet("))
-        assertTrue("灵感歌单模块应接入流体分类栏、平滑过渡动效、弹性分段滑块、平滑折叠、锚点排序菜单与抽屉",
+        val standaloneInspirationCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/InspirationPlaylistScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        listOf(
+            "DiscoverPlaylistCurationSection.kt" to curationCode,
+            "InspirationPlaylistScreen.kt" to standaloneInspirationCode
+        ).forEach { (name, code) ->
+            assertFalse("$name 严禁使用 .border(", code.contains(".border("))
+            assertFalse("$name 严禁使用 BorderStroke", code.contains("BorderStroke"))
+            assertFalse("$name 严禁使用带框 OutlinedTextField / OutlinedButton / FilterChip", code.contains("OutlinedTextField(") || code.contains("OutlinedButton(") || code.contains("FilterChip("))
+            assertFalse("$name 严禁使用原生 DropdownMenu / ModalBottomSheet", code.contains("DropdownMenu(") || code.contains("ModalBottomSheet("))
+        }
+        assertTrue(
+            "发现页灵感歌单预览应保留流体分类栏、临界阻尼过渡、平滑折叠、抽屉与刷新右侧独立页入口图标",
             curationCode.contains("ConceptSlidingCategoryTabs(") &&
-                curationCode.contains("conceptCategoryContentTransition(") &&
                 curationCode.contains("ConceptMotion.categoryContentSpring(") &&
                 curationCode.contains("computeSoftCategoryBlurPx(") &&
-                curationCode.contains("DiscoverCurationSlidingSegmentedBar(") &&
                 curationCode.contains("DiscoverSmoothCollapsibleContainer(") &&
-                curationCode.contains("ConceptAnchoredPopup(") &&
-                curationCode.contains("ConceptAnimatedOverlaySheet(")
+                curationCode.contains("ConceptAnimatedOverlaySheet(") &&
+                curationCode.contains("Icons.Rounded.ArrowOutward")
+        )
+        assertTrue(
+            "灵感歌单独立页应接入流体分类栏、平滑过渡动效、锚点排序菜单、分类与主题抽屉及局部磨砂回顶按钮",
+            standaloneInspirationCode.contains("ConceptSlidingCategoryTabs(") &&
+                standaloneInspirationCode.contains("conceptCategoryContentTransition(") &&
+                standaloneInspirationCode.contains("DiscoverSmoothCollapsibleContainer(") &&
+                standaloneInspirationCode.contains("ConceptAnchoredPopup(") &&
+                standaloneInspirationCode.contains("DiscoverPlaylistTagPickerSheet(") &&
+                standaloneInspirationCode.contains("DiscoverThemePlaylistSongsSheet(") &&
+                standaloneInspirationCode.contains("FloatingScrollToTopButton(") &&
+                standaloneInspirationCode.contains("rememberConceptBackdropState()") &&
+                !standaloneInspirationCode.contains("LocalConceptBackdropState")
         )
         assertTrue("发现页应接入回顶按钮与 L2 严密横滑隔离",
             homeCode.contains("FloatingScrollToTopButton(") &&

@@ -55,6 +55,8 @@ import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
+import com.concept.music.ui.theme.conceptBackdropSource
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.launch
@@ -110,9 +112,35 @@ fun DailyRecommendScreen(
     }
 
     val dailyListState = rememberLazyListState()
+    val dailyScope = rememberCoroutineScope()
     val isDailyTopBarScrolled by remember { derivedStateOf { dailyListState.canScrollBackward } }
+    val curDailyPlayingId = currentSong?.id
+    val curDailyPlayingHash = currentSong?.hash.orEmpty()
+    val playingDailySongIndex = remember(dailySongs, curDailyPlayingId, curDailyPlayingHash) {
+        if (curDailyPlayingId == null && curDailyPlayingHash.isEmpty()) -1
+        else dailySongs.indexOfFirst { s ->
+            (curDailyPlayingId != null && s.id == curDailyPlayingId) ||
+                (curDailyPlayingHash.isNotEmpty() && s.hash.equals(curDailyPlayingHash, ignoreCase = true))
+        }
+    }
+    val showDailyScrollTop by remember(dailySongs.size) {
+        derivedStateOf {
+            dailyListState.firstVisibleItemIndex > 2 ||
+                (dailyListState.firstVisibleItemIndex == 2 && dailyListState.firstVisibleItemScrollOffset > 100)
+        }
+    }
+    val dailyAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val dailyBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = dailyBackdropState,
+                enabled = showDailyScrollTop || playingDailySongIndex >= 0
+            )
+    ) {
         Scaffold(
             topBar = {
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
@@ -169,7 +197,6 @@ fun DailyRecommendScreen(
             },
             containerColor = Color.Transparent
         ) { padding ->
-            val dailyScope = rememberCoroutineScope()
             val displayedDailySongs by rememberProgressiveSongList(
                 sourceSongs = dailySongs,
                 listState = dailyListState,
@@ -178,22 +205,6 @@ fun DailyRecommendScreen(
                 microBatchSize = 15
             )
             val latestDailySongs by rememberUpdatedState(dailySongs)
-            val curDailyPlayingId = currentSong?.id
-            val curDailyPlayingHash = currentSong?.hash.orEmpty()
-            val playingDailySongIndex = remember(dailySongs, curDailyPlayingId, curDailyPlayingHash) {
-                if (curDailyPlayingId == null && curDailyPlayingHash.isEmpty()) -1
-                else dailySongs.indexOfFirst { s ->
-                    (curDailyPlayingId != null && s.id == curDailyPlayingId) ||
-                        (curDailyPlayingHash.isNotEmpty() && s.hash.equals(curDailyPlayingHash, ignoreCase = true))
-                }
-            }
-            val showDailyScrollTop by remember(dailySongs.size) {
-                derivedStateOf {
-                    dailyListState.firstVisibleItemIndex > 2 ||
-                        (dailyListState.firstVisibleItemIndex == 2 && dailyListState.firstVisibleItemScrollOffset > 100)
-                }
-            }
-            val dailyAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -478,47 +489,50 @@ fun DailyRecommendScreen(
                 }
             }
             }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 104.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FloatingScrollToTopButton(
-                    visible = showDailyScrollTop,
-                    accentColor = ConceptCoralAccent,
-                    onClick = {
-                        dailyScope.launch {
-                            dailyListState.smoothFastScrollToItem(0)
-                        }
-                    }
-                )
-
-                FloatingLocateCurrentSongButton(
-                    visible = playingDailySongIndex >= 0,
-                    accentColor = ConceptCoralAccent,
-                    onClick = {
-                        if (playingDailySongIndex >= 0) {
-                            dailyScope.launch {
-                                val targetLazyIndex = when {
-                                    dailyAdaptive.useTwoPaneDetailLayout ->
-                                        (1 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
-                                    dailyAdaptive.useTwoColumnSongOrCardGrid ->
-                                        (2 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
-                                    else ->
-                                        (2 + playingDailySongIndex - 2).coerceAtLeast(0)
-                                }
-                                dailyListState.smoothFastScrollToItem(targetLazyIndex)
-                            }
-                        }
-                    }
-                )
-            }
             }
         }
+    }
+
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 18.dp, bottom = 104.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        FloatingScrollToTopButton(
+            visible = showDailyScrollTop,
+            accentColor = ConceptCoralAccent,
+            backdropState = dailyBackdropState,
+            onClick = {
+                dailyScope.launch {
+                    dailyListState.smoothFastScrollToItem(0)
+                }
+            }
+        )
+
+        FloatingLocateCurrentSongButton(
+            visible = playingDailySongIndex >= 0,
+            accentColor = ConceptCoralAccent,
+            backdropState = dailyBackdropState,
+            onClick = {
+                if (playingDailySongIndex >= 0) {
+                    dailyScope.launch {
+                        val targetLazyIndex = when {
+                            dailyAdaptive.useTwoPaneDetailLayout ->
+                                (1 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
+                            dailyAdaptive.useTwoColumnSongOrCardGrid ->
+                                (2 + playingDailySongIndex / 2 - 1).coerceAtLeast(0)
+                            else ->
+                                (2 + playingDailySongIndex - 2).coerceAtLeast(0)
+                        }
+                        dailyListState.smoothFastScrollToItem(targetLazyIndex)
+                    }
+                }
+            }
+        )
+    }
     }
 }
 

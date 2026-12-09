@@ -49,6 +49,8 @@ import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
+import com.concept.music.ui.theme.conceptBackdropSource
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.Job
@@ -204,9 +206,25 @@ fun NewSongExpressScreen(
         }
 
     val newSongListState = rememberLazyListState()
+    val newSongScope = rememberCoroutineScope()
     val isNewSongTopBarScrolled by remember { derivedStateOf { newSongListState.canScrollBackward } }
+    val showNewSongScrollTop by remember(songs.size) {
+        derivedStateOf {
+            newSongListState.firstVisibleItemIndex > 0 ||
+                (newSongListState.firstVisibleItemIndex == 0 && newSongListState.firstVisibleItemScrollOffset > 140)
+        }
+    }
+    val newSongBackdropState = rememberConceptBackdropState()
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = newSongBackdropState,
+                enabled = showNewSongScrollTop
+            )
+    ) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -260,7 +278,6 @@ fun NewSongExpressScreen(
         ) { innerPadding ->
             val periodKeys = remember { NEW_SONG_PERIOD_TABS.map { it.key } }
             val curPeriodIdx = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0)
-            val newSongScope = rememberCoroutineScope()
             // 歌曲已拆回真正惰性 LazyColumn items()，直接基于全量 songs 一次性分组预计算，
             // 彻底消除旧版每 96ms 追加微批次导致华语首日整块非惰性 Column 反复重算卡顿转场的顽疾
             val dateGroups = remember(songs, endDay) {
@@ -289,12 +306,6 @@ fun NewSongExpressScreen(
             val latestFullSongs by rememberUpdatedState(songs)
             val curPlayingId = currentSong?.id
             val curPlayingHash = currentSong?.hash.orEmpty()
-            val showNewSongScrollTop by remember(songs.size) {
-                derivedStateOf {
-                    newSongListState.firstVisibleItemIndex > 0 ||
-                        (newSongListState.firstVisibleItemIndex == 0 && newSongListState.firstVisibleItemScrollOffset > 140)
-                }
-            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -833,21 +844,23 @@ fun NewSongExpressScreen(
             }
                 }
             }
-
-            FloatingScrollToTopButton(
-                visible = showNewSongScrollTop,
-                accentColor = violetAccent,
-                onClick = {
-                    newSongScope.launch {
-                        newSongListState.smoothFastScrollToItem(0)
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 104.dp)
-            )
             }
         }
+    }
+
+    FloatingScrollToTopButton(
+        visible = showNewSongScrollTop,
+        accentColor = violetAccent,
+        backdropState = newSongBackdropState,
+        onClick = {
+            newSongScope.launch {
+                newSongListState.smoothFastScrollToItem(0)
+            }
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 18.dp, bottom = 104.dp)
+    )
     }
 }

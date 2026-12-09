@@ -62,6 +62,10 @@ object ListeningGradeManager {
                 false
             } else {
                 prefs = context.applicationContext.getSharedPreferences("listening_grade_prefs", Context.MODE_PRIVATE)
+                // 防止冷启动早期 onOfficialProfileSynced 先于 650ms 延迟初始化写入 currentUserId 时漏读磁盘缓存
+                currentUserId?.takeIf { it.isNotEmpty() }?.let { existingUid ->
+                    mergePersistedUserDataLocked(existingUid)
+                }
                 true
             }
         }
@@ -118,10 +122,35 @@ object ListeningGradeManager {
             csccCloudSyncJob = null
             consecutiveReportFailures = 0
             lastAutoSyncAttemptMs = 0L
+            lastCloudSyncWallMs = 0L
             autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
             hasPendingCloudGradeReconcile = false
             currentUserId = newUserId
             loadUserDataLocked(newUserId)
+        }
+    }
+
+    private fun mergePersistedUserDataLocked(userId: String) {
+        val sp = prefs ?: return
+        val cachedOfficial = sp.getLong("official_listen_sec_v5_$userId", 0L)
+        val cachedRawDsec = sp.getLong("raw_server_dsec_v5_$userId", cachedOfficial)
+        val cachedBase = if (cachedRawDsec > 0L) cachedRawDsec else cachedOfficial
+        val cachedPending = sp.getLong("pending_diff_v5_$userId", 0L).coerceIn(0L, 1_800L)
+        if (cachedBase > syncedOfficialListenSec) {
+            syncedOfficialListenSec = cachedBase
+        }
+        if (cachedRawDsec > syncedRawServerDsec) {
+            syncedRawServerDsec = cachedRawDsec
+        }
+        if (pendingDiffSec == 0L && cachedPending > 0L) {
+            pendingDiffSec = cachedPending
+        }
+        if (syncedOfficialListenSec > 0L) {
+            val totalSec = syncedOfficialListenSec + pendingDiffSec
+            _gradeInfo.update { cur ->
+                if (totalSec > cur.totalListenSeconds) cur.copy(rawServerDsec = maxOf(cur.rawServerDsec, syncedRawServerDsec)).withUpdatedSeconds(totalSec)
+                else cur
+            }
         }
     }
 
@@ -254,11 +283,13 @@ object ListeningGradeManager {
                 val updatedLevel = if (officialLevel > 0) maxOf(cur.level, officialLevel) else cur.level
                 cur.copy(level = updatedLevel).withUpdatedSeconds(totalSec)
             }
-            shouldSyncFullGrade = _gradeInfo.value.score <= 0L || syncedRawServerDsec <= rawProfileSec
+            val cloudSyncStale = lastCloudSyncWallMs == 0L ||
+                (System.currentTimeMillis() - lastCloudSyncWallMs) >= FOREGROUND_STALE_RESYNC_MS
+            shouldSyncFullGrade = _gradeInfo.value.score <= 0L || syncedRawServerDsec <= rawProfileSec || cloudSyncStale
         }
         if (shouldSyncFullGrade) {
             scope.launch {
-                syncGrade(forceRefresh = false)
+                syncGrade(forceRefresh = true)
             }
         }
     }
@@ -268,7 +299,10 @@ object ListeningGradeManager {
     private const val AUTO_SYNC_PENDING_THRESHOLD_SEC = 180L
     private const val MIN_AUTO_SYNC_COOLDOWN_MS = 60_000L
     private const val MAX_AUTO_SYNC_COOLDOWN_MS = 300_000L
+    private const val FOREGROUND_STALE_RESYNC_MS = 45_000L
     private var lastAutoSyncAttemptMs: Long = 0L
+    @Volatile
+    private var lastCloudSyncWallMs: Long = 0L
     private var autoSyncCooldownMs: Long = MIN_AUTO_SYNC_COOLDOWN_MS
     @Volatile
     private var hasPendingCloudGradeReconcile: Boolean = false
@@ -283,19 +317,41 @@ object ListeningGradeManager {
             .takeIf { it > 0L } ?: System.currentTimeMillis()
 
     fun onAppForegroundResumed() {
-        if (!hasPendingCloudGradeReconcile) return
-        val uid = synchronized(stateLock) { currentUserId }
+        val pendingReconcile = hasPendingCloudGradeReconcile
+        val uid = synchronized(stateLock) {
+            currentUserId ?: runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+        }
         if (uid.isNullOrEmpty()) {
             hasPendingCloudGradeReconcile = false
             return
         }
-        hasPendingCloudGradeReconcile = false
+        val nowWall = System.currentTimeMillis()
+        val isStale = lastCloudSyncWallMs == 0L || (nowWall - lastCloudSyncWallMs) >= FOREGROUND_STALE_RESYNC_MS
+        if (!pendingReconcile && !isStale) return
+        if (pendingReconcile) {
+            hasPendingCloudGradeReconcile = false
+        }
         synchronized(stateLock) {
             csccCloudSyncJob?.cancel()
             csccCloudSyncJob = scope.launch {
-                delay(1_500L)
+                delay(if (pendingReconcile) 1_500L else 800L)
                 suspendRunCatching { syncGrade(forceRefresh = true) }
             }
+        }
+    }
+
+    /**
+     * 供「我的」页切入或下拉刷新时按节流窗口主动拉取官方云端最新听歌时长（覆盖官方 App 侧增长）。
+     */
+    fun syncIfStale(minIntervalMs: Long = 30_000L) {
+        val uid = synchronized(stateLock) {
+            currentUserId ?: runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
+        }
+        if (uid.isNullOrEmpty() || _isSyncing.value) return
+        val nowWall = System.currentTimeMillis()
+        if (lastCloudSyncWallMs > 0L && (nowWall - lastCloudSyncWallMs) < minIntervalMs) return
+        scope.launch {
+            suspendRunCatching { syncGrade(forceRefresh = true) }
         }
     }
 
@@ -383,7 +439,18 @@ object ListeningGradeManager {
     }
 
     suspend fun syncGrade(forceRefresh: Boolean = false): Result<UserGradeInfo> = withContext(Dispatchers.IO) {
-        val targetUserId = synchronized(stateLock) { currentUserId }
+        val targetUserId = synchronized(stateLock) {
+            currentUserId ?: runCatching {
+                VipManager.accounts.state.value
+                    .takeIf { it.auth == AuthState.READY }
+                    ?.currentId
+            }.getOrNull()?.also { adoptedUid ->
+                if (adoptedUid.isNotEmpty()) {
+                    currentUserId = adoptedUid
+                    loadUserDataLocked(adoptedUid)
+                }
+            }
+        }
         if (targetUserId.isNullOrEmpty()) return@withContext Result.failure(Exception("请先登录"))
         if (_isSyncing.value && !forceRefresh) {
             return@withContext Result.success(_gradeInfo.value)
@@ -397,6 +464,8 @@ object ListeningGradeManager {
             _isSyncing.value = true
             var stateDirtyToPersist = false
             var creditedAnyPending = false
+            var serverQuerySucceeded = false
+            var reportSucceeded = false
             try {
                 val fetcher = gradeFetcherForTest
                 val serverQuery = suspendRunCatching {
@@ -406,6 +475,8 @@ object ListeningGradeManager {
                     return@withLock Result.failure(CancellationException("账号已切换"))
                 }
                 if (serverQuery != null && (serverQuery.level > 0 || serverQuery.totalListenSeconds > 0L)) {
+                    serverQuerySucceeded = true
+                    lastCloudSyncWallMs = System.currentTimeMillis()
                     synchronized(stateLock) {
                         if (currentUserId == targetUserId) {
                             val rawServerNow = serverQuery.rawServerDsec
@@ -420,11 +491,10 @@ object ListeningGradeManager {
                             }
 
                             val rawCandidateSec = serverQuery.totalListenSeconds
-                            val candidateSec = if (
-                                rawCandidateSec % 60L == 0L &&
-                                prevOfficialListenSec > rawCandidateSec &&
-                                prevOfficialListenSec / 60L == rawCandidateSec / 60L
-                            ) {
+                            // 防护：若本次仅回退到分钟级滞后接口（如 /v3/get_my_info 返回整分钟且落后于已有权威秒数），严禁倒退显示时长
+                            val isLaggingMinuteFallback = rawCandidateSec % 60L == 0L &&
+                                prevOfficialListenSec > rawCandidateSec
+                            val candidateSec = if (isLaggingMinuteFallback) {
                                 prevOfficialListenSec
                             } else {
                                 rawCandidateSec
@@ -439,8 +509,7 @@ object ListeningGradeManager {
                             syncedOfficialListenSec = candidateSec
                             if (rawServerNow > 0L) {
                                 val isMinuteTruncatedLag = rawServerNow % 60L == 0L &&
-                                    prevSyncedRawServerDsec > rawServerNow &&
-                                    (prevSyncedRawServerDsec - rawServerNow) < 60L
+                                    prevSyncedRawServerDsec > rawServerNow
                                 if (!isMinuteTruncatedLag) {
                                     syncedRawServerDsec = rawServerNow
                                 }
@@ -480,6 +549,8 @@ object ListeningGradeManager {
                     synchronized(stateLock) {
                         if (currentUserId == targetUserId) {
                             if (reportResult.level > 0 || reportResult.totalListenSeconds > 0L) {
+                                reportSucceeded = true
+                                lastCloudSyncWallMs = System.currentTimeMillis()
                                 val rawAfterReport = reportResult.rawServerDsec
                                 val prevSyncedRawAfterReport = syncedRawServerDsec
                                 val prevOfficialAfterReport = syncedOfficialListenSec
@@ -535,7 +606,11 @@ object ListeningGradeManager {
                     }
                 }
 
-                Result.success(_gradeInfo.value)
+                if (!serverQuerySucceeded && !reportSucceeded) {
+                    Result.failure(Exception("未能从云端获取最新听歌时长，请稍后重试"))
+                } else {
+                    Result.success(_gradeInfo.value)
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -571,6 +646,7 @@ object ListeningGradeManager {
             csccCloudSyncJob = null
             consecutiveReportFailures = 0
             lastAutoSyncAttemptMs = 0L
+            lastCloudSyncWallMs = 0L
             autoSyncCooldownMs = MIN_AUTO_SYNC_COOLDOWN_MS
             hasPendingCloudGradeReconcile = false
             saveGeneration = 0L

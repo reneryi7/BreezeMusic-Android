@@ -255,7 +255,7 @@ class Wave1And2OptimizationTest {
     fun discoverCuration_tabsSongRankingAndLiveSchemaParsersContract() {
         val tabs = com.concept.music.data.model.DiscoverCurationTab.entries
         assertEquals(2, tabs.size)
-        assertEquals(listOf("精选歌单", "场景热榜"), tabs.map { it.label })
+        assertEquals(listOf("精选", "场景"), tabs.map { it.label })
         assertEquals(com.concept.music.data.model.DiscoverCurationTab.PLAYLISTS, com.concept.music.data.model.DiscoverCurationTab.fromKey("playlists"))
         assertEquals(com.concept.music.data.model.DiscoverCurationTab.SCENES, com.concept.music.data.model.DiscoverCurationTab.fromKey("SCENES"))
         assertEquals(com.concept.music.data.model.DiscoverCurationTab.PLAYLISTS, com.concept.music.data.model.DiscoverCurationTab.fromKey("unknown"))
@@ -325,6 +325,70 @@ class Wave1And2OptimizationTest {
         val rankDetailSrc = File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
         assertFalse("巅峰榜单详情页严禁残留榜单广场入口", rankDetailSrc.contains("榜单广场") || rankDetailSrc.contains("onOpenRankPlaza"))
         assertTrue("巅峰榜单详情页顶栏应保留全部榜单入口", rankDetailSrc.contains("text = \"全部榜单\""))
+    }
+
+    @Test
+    fun optimizationWave_iconsFrostedFloatingButtonsAndStandaloneInspirationContract() {
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/components/RefinedFeatureIcons.kt").exists() }
+
+        // 1. 心流舱图标统一接入 RefinedShortcutBadge(FOCUS_POD)，发现页「全部榜单」改为纯 UI 图标
+        val refinedIconsSrc = File(root, "app/src/main/java/com/concept/music/ui/components/RefinedFeatureIcons.kt").readText(Charsets.UTF_8)
+        assertTrue(refinedIconsSrc.contains("FOCUS_POD"))
+        assertTrue(refinedIconsSrc.contains("fun BreezeAllChartsIcon("))
+        assertTrue(refinedIconsSrc.contains("fun AllChartsEntryIconButton("))
+
+        val libSrc = File(root, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("我的页心流舱应统一使用 RefinedShortcutBadge(FOCUS_POD)", libSrc.contains("LibraryShortcutGlyph.FOCUS_POD"))
+        assertFalse("我的页心流舱不应再残留旧版单薄 SelfImprovement 图标", libSrc.contains("Icons.Rounded.SelfImprovement"))
+
+        val focusSheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FocusPodBottomSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("心流舱抽屉标题图标应统一使用 RefinedShortcutBadge(FOCUS_POD)", focusSheetSrc.contains("LibraryShortcutGlyph.FOCUS_POD"))
+        assertFalse("心流舱抽屉不应再残留旧版单薄 SelfImprovement 图标", focusSheetSrc.contains("Icons.Rounded.SelfImprovement"))
+
+        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("发现页巅峰排行榜应使用纯 UI 图标按钮 AllChartsEntryIconButton", homeSrc.contains("AllChartsEntryIconButton("))
+        assertFalse("发现页不应再以文字展示「全部榜单」", homeSrc.contains("text = \"全部榜单\""))
+
+        // 2. 定位与返回顶部悬浮按钮统一升级为实时磨砂玻璃，各宿主页面均挂载局部 backdrop 严防自递归
+        val floatingBtnSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingScrollToTopButton.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton 均应接入 colorOsFrostedGlass",
+            floatingBtnSrc.split("colorOsFrostedGlass(").size >= 3
+        )
+        listOf(
+            "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
+            "app/src/main/java/com/concept/music/ui/home/NewSongExpressScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/InspirationPlaylistScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt"
+        ).forEach { rel ->
+            val src = File(root, rel).readText(Charsets.UTF_8)
+            assertTrue("$rel 应挂载局部 rememberConceptBackdropState()", src.contains("rememberConceptBackdropState()"))
+            assertTrue("$rel 应挂载 conceptBackdropSource(", src.contains("conceptBackdropSource("))
+            assertFalse("$rel 严禁引用全局 LocalConceptBackdropState 以防自递归", src.contains("LocalConceptBackdropState"))
+        }
+
+        // 3. 灵感歌单独立页路由与按时段场景排序验证
+        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertTrue(scaffoldSrc.contains("inspiration_playlists?tab={tab}&sceneId={sceneId}"))
+        assertTrue(scaffoldSrc.contains("currentRoute.startsWith(\"inspiration_playlists\")"))
+
+        val sampleScenes = listOf(
+            com.concept.music.data.model.SceneCategoryItem(id = "s1", name = "运动", subtitle = "燃脂节奏"),
+            com.concept.music.data.model.SceneCategoryItem(id = "s2", name = "学习", subtitle = "专注高效"),
+            com.concept.music.data.model.SceneCategoryItem(id = "s3", name = "助眠", subtitle = "深夜轻缓"),
+            com.concept.music.data.model.SceneCategoryItem(id = "s4", name = "通勤", subtitle = "早安伴行")
+        )
+        assertEquals("s4", com.concept.music.ui.home.sortSceneCategoriesForTimeOfDay(sampleScenes, hour = 8).first().id)
+        assertEquals("s2", com.concept.music.ui.home.sortSceneCategoriesForTimeOfDay(sampleScenes, hour = 14).first().id)
+        assertEquals("s1", com.concept.music.ui.home.sortSceneCategoriesForTimeOfDay(sampleScenes, hour = 19).first().id)
+        assertEquals("s3", com.concept.music.ui.home.sortSceneCategoriesForTimeOfDay(sampleScenes, hour = 23).first().id)
     }
 
     @Test

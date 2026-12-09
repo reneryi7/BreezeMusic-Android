@@ -44,8 +44,8 @@ import kotlinx.coroutines.delay
 import com.concept.music.data.model.DiscoverCurationTab
 import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.Song
-import com.concept.music.data.model.ThemePlaylistItem
 import com.concept.music.ui.viewmodel.PersonalFmDislikeUndoToken
+import com.concept.music.ui.components.AllChartsEntryIconButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.rememberProgressiveSongList
@@ -67,7 +67,9 @@ import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.rememberCategoryL2SwipeController
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.launch
@@ -103,8 +105,8 @@ fun HomeScreen(
     onOpenNewSongExpress: () -> Unit = {},
     onOpenRank: (Int) -> Unit = {},
     onOpenRadio: (String) -> Unit = {},
+    onOpenInspirationPlaylists: (tabKey: String, sceneId: String) -> Unit = { _, _ -> },
     onOpenPlaylist: (String) -> Unit = {},
-    onSearchKeyword: (String) -> Unit = {},
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     onTogglePlayPause: () -> Unit = {},
@@ -132,7 +134,10 @@ fun HomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
 
-    val curationState = rememberDiscoverCurationState(viewModel = viewModel)
+    val curationState = rememberDiscoverCurationState(
+        viewModel = viewModel,
+        isPreviewMode = true
+    )
 
     val pullRefreshState = rememberPullToRefreshState()
     LaunchedEffect(pullRefreshState.isRefreshing) {
@@ -178,12 +183,6 @@ fun HomeScreen(
     var showRankGridSheet by remember { mutableStateOf(false) }
     var selectedRankCategory by remember { mutableStateOf("全部") }
 
-    // 发现页「灵感歌单」全部分类宫格抽屉与主题歌单曲目抽屉
-    var showCurationTagPicker by remember { mutableStateOf(false) }
-    var activeThemePlaylist by remember { mutableStateOf<ThemePlaylistItem?>(null) }
-    var activeThemeSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var activeThemeLoading by remember { mutableStateOf(false) }
-
     // 猜你喜欢专属负反馈防误触撤销快照（4.5 秒后自动消失）
     var recentDislikeUndoToken by remember { mutableStateOf<PersonalFmDislikeUndoToken?>(null) }
     var recentDislikeFeedbackMsg by remember { mutableStateOf("") }
@@ -204,19 +203,17 @@ fun HomeScreen(
             showPersonalFmSheet = false
             quickFmStation = null
             showRankGridSheet = false
-            showCurationTagPicker = false
-            activeThemePlaylist = null
             isHomeSubSheetDismissing = false
         }
     }
 
-    LaunchedEffect(showPersonalFmSheet, quickFmStation, showRankGridSheet, showCurationTagPicker, activeThemePlaylist) {
-        if (showPersonalFmSheet || quickFmStation != null || showRankGridSheet || showCurationTagPicker || activeThemePlaylist != null) {
+    LaunchedEffect(showPersonalFmSheet, quickFmStation, showRankGridSheet) {
+        if (showPersonalFmSheet || quickFmStation != null || showRankGridSheet) {
             isHomeSubSheetDismissing = false
         }
     }
 
-    val anyHomeSubSheetOpen = (showPersonalFmSheet || quickFmStation != null || showRankGridSheet || showCurationTagPicker || activeThemePlaylist != null) &&
+    val anyHomeSubSheetOpen = (showPersonalFmSheet || quickFmStation != null || showRankGridSheet) &&
         !isOverlayOpen &&
         !isHomeSubSheetDismissing
     LaunchedEffect(anyHomeSubSheetOpen) {
@@ -271,19 +268,34 @@ fun HomeScreen(
         val ordered = officialOrder.filter { it in present } + present.filter { it !in officialOrder }
         listOf("全部") + ordered
     }
-    ConceptStageBackground(
+    val homeAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val homeReducedMotion = LocalReducedMotionEnabled.current
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    // 直接复用全局自适应信息替代手机端昂贵的 BoxWithConstraints (SubcomposeLayout)，消除发现页冷启动额外子组合测量开销
+    val isWideDiscoverPane = homeAdaptive.isLargeScreenDevice &&
+        homeAdaptive.navigationMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME &&
+        screenWidthDp >= 680
+    val homeListState = rememberLazyListState()
+    val showDiscoverScrollToTop by remember(homeListState) {
+        derivedStateOf { homeListState.firstVisibleItemIndex >= 5 }
+    }
+    val discoverFloatingVisible = showDiscoverScrollToTop && !isOverlayOpen && !anyHomeSubSheetOpen
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val homeBackdropState = rememberConceptBackdropState()
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .nestedScroll(pullRefreshState.nestedScrollConnection)
     ) {
-        val homeAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
-        val homeReducedMotion = LocalReducedMotionEnabled.current
-        val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-        // 直接复用全局自适应信息替代手机端昂贵的 BoxWithConstraints (SubcomposeLayout)，消除发现页冷启动额外子组合测量开销
-        val isWideDiscoverPane = homeAdaptive.isLargeScreenDevice &&
-            homeAdaptive.navigationMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME &&
-            screenWidthDp >= 680
-        val homeListState = rememberLazyListState()
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .conceptBackdropSource(
+                state = homeBackdropState,
+                enabled = discoverFloatingVisible
+            )
+    ) {
         val curationTabs = remember { DiscoverCurationTab.entries }
         val curationL2SwipeController = rememberCategoryL2SwipeController()
         val curationSwitchMod = rememberDiscoverCurationSwitchModifier(
@@ -315,15 +327,11 @@ fun HomeScreen(
                 curationL2SwipeController.boundaryBottomInRootPx = 0f
             }
         }
-        val showDiscoverScrollToTop by remember(homeListState) {
-            derivedStateOf { homeListState.firstVisibleItemIndex >= 7 }
-        }
 
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
-        val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = homeListState,
             modifier = Modifier
@@ -637,25 +645,9 @@ fun HomeScreen(
                                     fontSize = 18.sp
                                 )
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .softClickable { showRankGridSheet = true }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "全部榜单",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "全部榜单",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            AllChartsEntryIconButton(
+                                onClick = { showRankGridSheet = true }
+                            )
                         }
 
                         if (rankCategories.size > 2) {
@@ -852,40 +844,25 @@ fun HomeScreen(
                 }
             }
 
-            // 7. 灵感歌单（位于电台下方，完整聚合「精选歌单」与「场景热榜」，真惰性虚拟化 + 丝滑 L2 方向切换）
+            // 7. 灵感歌单极简封面预览模块（位于电台下方，仅展示局部精选封面画廊，完整体验直达独立页）
             discoverCurationSectionItems(
                 state = curationState,
                 isLargeScreen = homeAdaptive.isLargeScreenDevice,
                 l2SwipeController = curationL2SwipeController,
                 l2RowModifier = curationL2RowMod,
                 onOpenPlaylist = onOpenPlaylist,
-                onOpenTheme = { theme ->
-                    activeThemePlaylist = theme
-                    val cachedSongs = viewModel.peekCachedThemePlaylistSongs(theme.id)
-                    if (cachedSongs.isNotEmpty()) {
-                        activeThemeSongs = cachedSongs
-                        activeThemeLoading = false
-                    } else {
-                        activeThemeSongs = emptyList()
-                        activeThemeLoading = true
-                    }
-                    coroutineScope.launch {
-                        val loaded = viewModel.loadThemePlaylistSongs(theme.id)
-                        if (activeThemePlaylist?.id == theme.id) {
-                            if (loaded.isNotEmpty() || cachedSongs.isEmpty()) {
-                                activeThemeSongs = loaded
-                            }
-                            activeThemeLoading = false
-                        }
-                    }
-                },
-                onOpenTagPicker = { showCurationTagPicker = true }
+                onOpenStandalonePage = { tab, sceneId ->
+                    onOpenInspirationPlaylists(tab.name, sceneId)
+                }
             )
         }
+        }
+    }
 
         FloatingScrollToTopButton(
-            visible = showDiscoverScrollToTop && !isOverlayOpen && !anyHomeSubSheetOpen,
+            visible = discoverFloatingVisible,
             accentColor = discoverCurationTabAccent(curationState.activeTab),
+            backdropState = homeBackdropState,
             onClick = {
                 coroutineScope.launch {
                     homeListState.smoothFastScrollToItem(0)
@@ -961,7 +938,6 @@ fun HomeScreen(
                 }
             }
         }
-        }
     }
 
     if (showRankGridSheet && !isOverlayOpen) {
@@ -975,35 +951,6 @@ fun HomeScreen(
             },
             onDismissStart = { isHomeSubSheetDismissing = true },
             onDismiss = { showRankGridSheet = false }
-        )
-    }
-
-    if (showCurationTagPicker && !isOverlayOpen) {
-        DiscoverPlaylistTagPickerSheet(
-            tags = curationState.playlistTags,
-            selectedTagId = curationState.selectedTagId,
-            onSelectTag = { chosen ->
-                curationState.selectPlaylistTag(chosen.id, curationState.playlistTags.map { it.id })
-            },
-            onDismissStart = { isHomeSubSheetDismissing = true },
-            onDismiss = { showCurationTagPicker = false }
-        )
-    }
-
-    val currentThemeSheet = activeThemePlaylist
-    if (currentThemeSheet != null && !isOverlayOpen) {
-        DiscoverThemePlaylistSongsSheet(
-            theme = currentThemeSheet,
-            songs = activeThemeSongs,
-            loading = activeThemeLoading,
-            currentSong = currentSong,
-            onPlaySong = { song, list ->
-                playFromSource(song, list, "theme:${currentThemeSheet.id}")
-            },
-            onSongMoreClick = onSongMoreClick,
-            onSearchKeyword = onSearchKeyword,
-            onDismissStart = { isHomeSubSheetDismissing = true },
-            onDismiss = { activeThemePlaylist = null }
         )
     }
 

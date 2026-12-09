@@ -75,6 +75,7 @@ import com.concept.music.ui.components.ViperSoundEffectScreen
 import com.concept.music.ui.components.parseSongArtistNames
 import com.concept.music.ui.home.DailyRecommendScreen
 import com.concept.music.ui.home.HomeScreen
+import com.concept.music.ui.home.InspirationPlaylistScreen
 import com.concept.music.ui.home.NewSongExpressScreen
 import com.concept.music.ui.home.RadioScreen
 import com.concept.music.ui.home.RankDetailScreen
@@ -1075,6 +1076,7 @@ internal fun MainAppScaffold(
         currentRoute == "new_song_express" ||
         currentRoute.startsWith("rank_detail") ||
         currentRoute.startsWith("radio_station") ||
+        currentRoute.startsWith("inspiration_playlists") ||
         currentRoute == "search" ||
         currentRoute == "audio_recognize" ||
         currentRoute.startsWith("settings") ||
@@ -1137,15 +1139,20 @@ internal fun MainAppScaffold(
                 val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
                 safeNavigate("radio_station/$target")
             },
+            onOpenInspirationPlaylists = { tabKey, sceneId ->
+                val safeTab = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(
+                    tabKey.ifBlank { "PLAYLISTS" },
+                    "PLAYLISTS"
+                )
+                val safeScene = if (sceneId.isBlank()) {
+                    ""
+                } else {
+                    com.concept.music.util.SecurityGuards.encodeSafeNavSegment(sceneId, "")
+                }
+                safeNavigate("inspiration_playlists?tab=$safeTab&sceneId=$safeScene")
+            },
             onOpenPlaylist = { playlistId ->
                 safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId)}")
-            },
-            onSearchKeyword = { keyword ->
-                val clean = keyword.trim()
-                if (clean.isNotEmpty()) {
-                    searchViewModel.search(clean)
-                    safeNavigate("search")
-                }
             },
             currentSong = currentSong,
             isPlaying = isPlaying,
@@ -1473,6 +1480,55 @@ internal fun MainAppScaffold(
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
                         }
+                    )
+                }
+
+                // 灵感歌单独立页（聚合精选 / 主题 / 音效 / 全部分类与场景氛围歌单）
+                spatialComposable(
+                    route = "inspiration_playlists?tab={tab}&sceneId={sceneId}",
+                    arguments = listOf(
+                        navArgument("tab") {
+                            type = NavType.StringType
+                            defaultValue = "PLAYLISTS"
+                        },
+                        navArgument("sceneId") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { backStackEntry ->
+                    val tabKey = backStackEntry.arguments?.getString("tab").orEmpty()
+                    val sceneId = backStackEntry.arguments?.getString("sceneId").orEmpty()
+                    InspirationPlaylistScreen(
+                        viewModel = homeViewModel,
+                        initialTabKey = tabKey,
+                        initialSceneId = sceneId,
+                        onBack = { safePopForEntry(backStackEntry.id) },
+                        onOpenPlaylist = { playlistId ->
+                            safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId)}")
+                        },
+                        onSongClick = { song, list ->
+                            musicPlayerViewModel.playSong(song, list)
+                        },
+                        onSongClickWithSource = { song, list, sourceKey ->
+                            musicPlayerViewModel.playSong(
+                                song = song,
+                                queue = list,
+                                queueSourceKey = sourceKey
+                            )
+                        },
+                        currentSong = currentSong,
+                        onSongMoreClick = { song ->
+                            openSongActionSheet(song, null)
+                        },
+                        onSearchKeyword = { keyword ->
+                            val clean = keyword.trim()
+                            if (clean.isNotEmpty()) {
+                                searchViewModel.search(clean)
+                                safeNavigate("search")
+                            }
+                        },
+                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
                     )
                 }
 

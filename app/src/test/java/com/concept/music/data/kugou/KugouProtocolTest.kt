@@ -392,6 +392,94 @@ class KugouProtocolTest {
         }
     }
 
+    @Test fun userGradeInfoConcurrentlyQueriesStandard1005AndAdoptsHigherOfficialDsec() = kotlinx.coroutines.test.runTest {
+        val testUid = "200008888"
+        val store = MemoryStore().apply {
+            rows = listOf(SavedAccount(testUid))
+            activeKey = testUid
+            sessions[testUid] = KugouSession(testUid, "lite-token")
+        }
+        val capturedV2AppIds = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse = ApiResponse(JsonObject())
+
+            override suspend fun callAdvanced(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+                sign: Boolean, includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v2/get_grade_info") {
+                    val appId = body?.get("appid")?.asString ?: query["appid"].orEmpty()
+                    capturedV2AppIds.add(appId)
+                    // 模拟概念版 3116 滞后，官方标准端 1005 已同步更新更高听歌秒数
+                    val dSec = if (appId == "1005") 27_981_683L else 27_797_251L
+                    val mins = dSec / 60L
+                    val json = """{"status":1,"error_code":0,"data":{"p_grade":12,"p_current_point":510000,"p_next_grade_point":600000,"d_sec":$dSec,"duration":$mins}}"""
+                    return ApiResponse(com.google.gson.JsonParser.parseString(json).asJsonObject)
+                }
+                return ApiResponse(JsonObject())
+            }
+        }
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+        val gradeInfo = repo.userGradeInfo()
+        assertTrue("应同时向概念版 3116 与官方标准端 1005 并发查询时长", capturedV2AppIds.contains("3116") && capturedV2AppIds.contains("1005"))
+        assertEquals(27_981_683L, gradeInfo.rawServerDsec)
+        assertEquals(27_981_683L, gradeInfo.totalListenSeconds)
+        assertEquals(27_981_683L / 60L, gradeInfo.listenDurationMinutes)
+    }
+
+    @Test fun listeningGradeManagerReturnsFailureOnErrorAndResistsMinuteTruncatedRollback() = kotlinx.coroutines.runBlocking {
+        val prefs = ThreadSafeInMemoryPrefs()
+        var mode = "exact"
+        try {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(
+                sharedPrefs = prefs,
+                userId = "grade_user_rollback",
+                debounceDelayMs = 1_000L,
+                gradeFetcher = { _, _ ->
+                    when (mode) {
+                        "exact" -> com.concept.music.data.model.UserGradeInfo(
+                            level = 10,
+                            score = 1_000L,
+                            totalListenMinutes = 1_000L,
+                            totalListenSeconds = 60_045L,
+                            rawServerDsec = 60_045L
+                        )
+                        "minute_fallback" -> com.concept.music.data.model.UserGradeInfo(
+                            level = 10,
+                            score = 1_000L,
+                            totalListenMinutes = 1_000L,
+                            totalListenSeconds = 60_000L,
+                            rawServerDsec = 0L
+                        )
+                        else -> throw java.io.IOException("network down")
+                    }
+                }
+            )
+            val first = com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertTrue(first.isSuccess)
+            assertEquals(60_045L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+
+            // 当仅拉到分钟截断回退值（60000s）时，不得将已核验的精确秒数（60045s）向后回退
+            mode = "minute_fallback"
+            val fallbackRes = com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertTrue(fallbackRes.isSuccess)
+            assertEquals(60_045L, com.concept.music.data.vip.ListeningGradeManager.gradeInfo.value.totalListenSeconds)
+
+            // 当所有云端接口均失败时，必须返回 Result.failure 而非静默伪装成功
+            mode = "fail"
+            val failRes = com.concept.music.data.vip.ListeningGradeManager.syncGrade(forceRefresh = true)
+            assertTrue("云端同步失败必须明确返回 failure", failRes.isFailure)
+        } finally {
+            com.concept.music.data.vip.ListeningGradeManager.resetForTest(null)
+        }
+    }
+
     @Test fun rankSongsAllLoadsUpTo500SongsAndStreamsProgressPerPage() = kotlinx.coroutines.test.runTest {
         val store = MemoryStore()
         val transport = object : KugouTransport {

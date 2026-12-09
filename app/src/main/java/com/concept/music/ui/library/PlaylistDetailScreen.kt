@@ -527,6 +527,15 @@ fun PlaylistDetailScreen(
     val isPlaylistTopBarScrolled by remember {
         derivedStateOf { listState.canScrollBackward }
     }
+    val showScrollToTop by remember(filteredAndSortedSongs.size, isInlineReorderMode, isMultiSelectMode) {
+        derivedStateOf {
+            !isInlineReorderMode && !isMultiSelectMode && (
+                listState.firstVisibleItemIndex > 2 ||
+                    (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+                )
+        }
+    }
+    val showLocateButton = !isInlineReorderMode && !isMultiSelectMode && playingSongIndex >= 0
 
     val playlistBackdropState = rememberConceptBackdropState()
     Box(modifier = modifier.fillMaxSize()) {
@@ -535,7 +544,7 @@ fun PlaylistDetailScreen(
                 .fillMaxSize()
                 .conceptBackdropSource(
                     state = playlistBackdropState,
-                    enabled = isMultiSelectMode && !isInlineReorderMode
+                    enabled = (isMultiSelectMode && !isInlineReorderMode) || showScrollToTop || showLocateButton
                 )
         ) {
             Scaffold(
@@ -1171,15 +1180,7 @@ fun PlaylistDetailScreen(
             }
         }
 
-            // 右下角悬浮按钮组（排序与多选态自动让位隐藏）
-            val showScrollToTop by remember(filteredAndSortedSongs.size, isInlineReorderMode, isMultiSelectMode) {
-                derivedStateOf {
-                    !isInlineReorderMode && !isMultiSelectMode && (
-                        listState.firstVisibleItemIndex > 2 ||
-                            (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
-                        )
-                }
-            }
+            // 右下角悬浮按钮组（排序与多选态自动让位隐藏，接入与底栏同源的实时磨砂玻璃材质）
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1190,6 +1191,7 @@ fun PlaylistDetailScreen(
             ) {
                 FloatingScrollToTopButton(
                     visible = showScrollToTop,
+                    backdropState = playlistBackdropState,
                     onClick = {
                         coroutineScope.launch {
                             listState.smoothFastScrollToItem(0)
@@ -1198,8 +1200,9 @@ fun PlaylistDetailScreen(
                 )
 
                 FloatingLocateCurrentSongButton(
-                    visible = !isInlineReorderMode && !isMultiSelectMode && playingSongIndex >= 0,
+                    visible = showLocateButton,
                     accentColor = ConceptPrimary,
+                    backdropState = playlistBackdropState,
                     onClick = {
                         if (playingSongIndex >= 0) {
                             coroutineScope.launch {

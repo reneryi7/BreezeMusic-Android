@@ -62,6 +62,7 @@ import com.concept.music.service.FocusPodManager
 import com.concept.music.service.MusicDownloadManager
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.LibraryShortcutGlyph
+import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.FocusPodBottomSheet
@@ -251,6 +252,7 @@ fun LibraryScreen(
             viewModel.refreshMusicLibrary()
             viewModel.refreshFollowedArtists(force = true)
             viewModel.refreshAccount()
+            viewModel.refreshGradeInfo()
             kotlinx.coroutines.delay(600L)
             if (!libraryLoading) {
                 pullRefreshState.endRefresh()
@@ -284,6 +286,12 @@ fun LibraryScreen(
     LaunchedEffect(isLoggedIn, account.currentId) {
         if (isLoggedIn && followedArtists.isEmpty() && !followedArtistsLoading) {
             viewModel.refreshFollowedArtists()
+        }
+    }
+
+    LaunchedEffect(isLoggedIn, account.currentId, isOverlayOpen) {
+        if (isLoggedIn && !isOverlayOpen) {
+            com.concept.music.data.vip.ListeningGradeManager.syncIfStale(minIntervalMs = 30_000L)
         }
     }
 
@@ -478,20 +486,11 @@ fun LibraryScreen(
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(podAccent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SelfImprovement,
-                                contentDescription = "概念胶囊工作台",
-                                tint = podAccent,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
+                        RefinedShortcutBadge(
+                            glyph = LibraryShortcutGlyph.FOCUS_POD,
+                            accentColor = podAccent,
+                            size = 40.dp
+                        )
 
                         Spacer(modifier = Modifier.width(12.dp))
 
