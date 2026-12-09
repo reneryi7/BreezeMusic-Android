@@ -431,6 +431,12 @@ class MusicApiRepository(
         LocalBlacklistFilter.clear()
     }
 
+    fun clearUserTasteSeedsCache() {
+        synchronized(userTasteSeedsLock) {
+            userTasteSeedsCache = emptyList()
+        }
+    }
+
     fun seedSeenPersonalFmHashes(hashes: Collection<String>) {
         hashes.forEach { raw ->
             val clean = raw.trim().lowercase()

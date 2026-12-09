@@ -16,8 +16,10 @@ import com.concept.music.data.model.FmChannel
 import com.concept.music.data.model.PlaylistItem
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
+import com.concept.music.data.recommendation.PersonalRecommendationEngine
 import com.concept.music.data.recommendation.PersonalTasteProfileRepository
 import com.concept.music.data.recommendation.RecommendationMode
+import com.concept.music.data.repository.isSameMusicTrack
 import com.concept.music.data.vip.VipManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +105,11 @@ class HomeViewModel : ViewModel() {
     private val pendingFmRefillFinishedCallbacks = mutableListOf<(List<Song>) -> Unit>()
     private var lastObservedPrefSignature: String = ""
     private var lastObservedContentPrefSignature: String = ""
+    private var lastObservedTasteResetVersion: Long = 0L
+    // 会话级已推送「猜你喜欢」曲目滚动去重池（双键：songKey + 归一化标题主歌手，切账号自动清空，保障连续刷新不重样）
+    private val sessionShownFmLock = Any()
+    private val sessionShownFmSongKeys = LinkedHashSet<String>(128)
+    private val sessionShownFmTrackKeys = LinkedHashSet<String>(128)
 
     // 新歌速递（独立刷新边界）
     private val _selectedNewSongPeriod = MutableStateFlow("CHINESE")
@@ -157,6 +164,7 @@ class HomeViewModel : ViewModel() {
             val initPrefState = VipManager.recommendationPrefs.uiState.value
             lastObservedPrefSignature = buildPreferenceSignature(initPrefState)
             lastObservedContentPrefSignature = buildContentPreferenceSignature(initPrefState)
+            lastObservedTasteResetVersion = VipManager.tasteProfile.resetVersion.value
 
             hydrateFromLocalCache(initialUserId, deferBelowFoldForFirstFrame = true)
             loadedUser = initialUserId
@@ -187,9 +195,7 @@ class HomeViewModel : ViewModel() {
                         applyPersonalFmBlacklistFilterOnly()
                         if (modeChanged) {
                             fmPrefAutoRefreshJob?.cancel()
-                            if (!_personalFmRefreshing.value) {
-                                refreshPersonalFm(force = true)
-                            }
+                            refreshPersonalFm(force = true)
                         } else if (contentPrefChanged) {
                             // 语种/内容强度或偏好曲风变更后防抖 400ms 自动焕新「猜你喜欢」曲池，无需手动切模式
                             fmPrefAutoRefreshJob?.cancel()
@@ -200,6 +206,20 @@ class HomeViewModel : ViewModel() {
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // 监听设置页「重置日常听歌习惯记录」：立即清空旧种子与早期会话去重池，并按净空画像刷新一批全新不重样曲目
+            launch {
+                VipManager.tasteProfile.resetVersion.collect { ver ->
+                    if (ver <= lastObservedTasteResetVersion) return@collect
+                    lastObservedTasteResetVersion = ver
+                    VipManager.music.clearUserTasteSeedsCache()
+                    clearSessionShownFmHistory(keepSongs = _personalFmSongs.value)
+                    if (hasInitialLoaded) {
+                        fmPrefAutoRefreshJob?.cancel()
+                        refreshPersonalFm(force = true)
                     }
                 }
             }
@@ -242,6 +262,7 @@ class HomeViewModel : ViewModel() {
                             _dailyRefreshing.value = false
                             _personalFmRefreshing.value = false
                             loadedDailyHistoryDay = null
+                            clearSessionShownFmHistory()
                             clearDiscoverSessionCaches()
                         }
                         _selectedDailyHistory.value = null
@@ -331,17 +352,100 @@ class HomeViewModel : ViewModel() {
         }
     }
 
+    private fun buildExcludeKeyPairs(songs: List<Song>): Pair<Set<String>, Set<String>> {
+        if (songs.isEmpty()) return emptySet<String>() to emptySet()
+        val sKeys = HashSet<String>(songs.size * 2)
+        val tKeys = HashSet<String>(songs.size * 2)
+        for (s in songs) {
+            sKeys.add(PersonalTasteProfileRepository.normalizeSongKey(s))
+            val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+            if (tk.isNotEmpty()) tKeys.add(tk)
+        }
+        return sKeys to tKeys
+    }
+
+    private fun recordSessionShownFm(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val maxEntries = 320
+        synchronized(sessionShownFmLock) {
+            for (s in songs) {
+                val sk = PersonalTasteProfileRepository.normalizeSongKey(s)
+                sessionShownFmSongKeys.remove(sk)
+                sessionShownFmSongKeys.add(sk)
+                val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+                if (tk.isNotEmpty()) {
+                    sessionShownFmTrackKeys.remove(tk)
+                    sessionShownFmTrackKeys.add(tk)
+                }
+            }
+            while (sessionShownFmSongKeys.size > maxEntries) {
+                val iter = sessionShownFmSongKeys.iterator()
+                if (iter.hasNext()) { iter.next(); iter.remove() } else break
+            }
+            while (sessionShownFmTrackKeys.size > maxEntries) {
+                val iter = sessionShownFmTrackKeys.iterator()
+                if (iter.hasNext()) { iter.next(); iter.remove() } else break
+            }
+        }
+    }
+
+    private fun snapshotSessionShownFm(): Pair<Set<String>, Set<String>> = synchronized(sessionShownFmLock) {
+        HashSet(sessionShownFmSongKeys) to HashSet(sessionShownFmTrackKeys)
+    }
+
+    private fun clearSessionShownFmHistory(keepSongs: List<Song> = emptyList()) {
+        synchronized(sessionShownFmLock) {
+            sessionShownFmSongKeys.clear()
+            sessionShownFmTrackKeys.clear()
+        }
+        if (keepSongs.isNotEmpty()) {
+            recordSessionShownFm(keepSongs)
+        }
+    }
+
+    private fun filterFallbackFmSongs(
+        raw: List<Song>,
+        userId: String?,
+        hardExcludeSongs: List<Song>,
+        hardExcludeSongKeys: Set<String>,
+        hardExcludeTrackKeys: Set<String>
+    ): List<Song> {
+        if (raw.isEmpty()) return emptyList()
+        val pref = VipManager.recommendationPrefs.currentPreference(userId)
+        val seenKeys = HashSet<String>(raw.size * 2)
+        val seenTrackKeys = HashSet<String>(raw.size * 2)
+        return raw.filter { s ->
+            if (PersonalRecommendationEngine.isUnplayableCandidate(s)) return@filter false
+            if (VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)) return@filter false
+            val sk = PersonalTasteProfileRepository.normalizeSongKey(s)
+            if (sk in hardExcludeSongKeys || !seenKeys.add(sk)) return@filter false
+            val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+            if (tk.isNotEmpty() && (tk in hardExcludeTrackKeys || !seenTrackKeys.add(tk))) return@filter false
+            if (hardExcludeSongs.any { isSameMusicTrack(it, s) }) return@filter false
+            true
+        }
+    }
+
     private suspend fun fetchPersonalizedFmBatch(
         userId: String?,
         modeCode: Int,
         size: Int = 20,
         extraExcludeKeys: Set<String> = emptySet(),
+        extraExcludeTrackKeys: Set<String> = emptySet(),
+        sessionExcludeKeys: Set<String> = emptySet(),
+        sessionExcludeTrackKeys: Set<String> = emptySet(),
+        hardExcludeSongs: List<Song> = emptyList(),
         contextAnchorSong: Song? = null,
         markShownImmediately: Boolean = false
     ): List<Song> {
         val mode = RecommendationMode.fromCode(modeCode)
         val liked = VipManager.discoverCache.getLikedSongs(userId)
         val recent = VipManager.history.get(userId)
+        val (sessKeys, sessTrackKeys) = if (sessionExcludeKeys.isEmpty() && sessionExcludeTrackKeys.isEmpty()) {
+            snapshotSessionShownFm()
+        } else {
+            sessionExcludeKeys to sessionExcludeTrackKeys
+        }
         val result = suspendRunCatching {
             VipManager.recommendationEngine.recommendPersonalFm(
                 userId = userId,
@@ -355,6 +459,9 @@ class HomeViewModel : ViewModel() {
                 likedSongs = liked,
                 recentHistory = recent,
                 extraExcludeKeys = extraExcludeKeys,
+                extraExcludeTrackKeys = extraExcludeTrackKeys,
+                sessionExcludeKeys = sessKeys,
+                sessionExcludeTrackKeys = sessTrackKeys,
                 contextAnchorSong = contextAnchorSong,
                 markShownImmediately = markShownImmediately
             )
@@ -362,15 +469,13 @@ class HomeViewModel : ViewModel() {
             val fallbackRaw = suspendRunCatching {
                 VipManager.music.personalFm(size = size, poolId = mode.code)
             }.getOrDefault(emptyList())
-            if (fallbackRaw.isEmpty()) {
-                emptyList()
-            } else {
-                // 严格守卫硬屏蔽底线：绝不对已拉黑或 weight == 0 屏蔽语种/形态兜底放行
-                val pref = VipManager.recommendationPrefs.currentPreference(userId)
-                fallbackRaw.filterNot { s ->
-                    VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                }
-            }
+            filterFallbackFmSongs(
+                raw = fallbackRaw,
+                userId = userId,
+                hardExcludeSongs = hardExcludeSongs,
+                hardExcludeSongKeys = extraExcludeKeys,
+                hardExcludeTrackKeys = extraExcludeTrackKeys
+            )
         }
         return result
     }
@@ -445,6 +550,7 @@ class HomeViewModel : ViewModel() {
                 }
             }
             _personalFmSongs.value = quickFilteredFm
+            recordSessionShownFm(quickFilteredFm)
             VipManager.music.seedSeenPersonalFmHashes(quickFilteredFm.mapNotNull { it.hash.takeIf { h -> h.isNotBlank() } })
         }
 
@@ -530,10 +636,15 @@ class HomeViewModel : ViewModel() {
                     // 清缓存/下拉刷新快速微错峰(40ms)让各模块并发回包；后台静默更新将较重的个性化精排与 720KB 标签库延后至 1.8s 错峰，消除启动前 3s GC 尖峰
                     delay(if (isBackgroundRevalidate) 1_800L else 40L)
                     val activePool = _fmSongPoolId.value
+                    val prevBatch = if (!isBackgroundRevalidate) _personalFmSongs.value else emptyList()
+                    val (hardKeys, hardTrackKeys) = buildExcludeKeyPairs(prevBatch)
                     val fm = fetchPersonalizedFmBatch(
                         userId = currentUserId,
                         modeCode = activePool,
-                        size = 20
+                        size = 20,
+                        extraExcludeKeys = hardKeys,
+                        extraExcludeTrackKeys = hardTrackKeys,
+                        hardExcludeSongs = prevBatch
                     )
                     if (accountState.value.currentId == currentUserId && fm.isNotEmpty()) {
                         val wasEmpty = _personalFmSongs.value.isEmpty()
@@ -541,7 +652,9 @@ class HomeViewModel : ViewModel() {
                             _personalFmSongs.value = fm
                             _personalFmIndex.value = 0
                             mergePersonalFmReasons(fm, replaceAll = true)
+                            recordSessionShownFm(fm)
                             VipManager.tasteProfile.markSingleTrackExposed(currentUserId, fm.first())
+                            VipManager.music.seedSeenPersonalFmHashes(fm.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                         }
                         VipManager.discoverCache.savePersonalFm(currentUserId, fm)
                     }
@@ -656,14 +769,25 @@ class HomeViewModel : ViewModel() {
         if (!force && _personalFmRefreshing.value) return
         val currentUserId = accountState.value.currentId
         val activePool = _fmSongPoolId.value
+        val previousBatch = _personalFmSongs.value
+        recordSessionShownFm(previousBatch)
+        val (hardExcludeKeys, hardExcludeTrackKeys) = buildExcludeKeyPairs(previousBatch)
+        val (sessKeys, sessTrackKeys) = snapshotSessionShownFm()
+        VipManager.music.seedSeenPersonalFmHashes(previousBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
         fmPoolJob?.cancel()
         fmPoolJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
             _personalFmRefreshing.value = true
             try {
                 val nextBatch = fetchPersonalizedFmBatch(
                     userId = currentUserId,
                     modeCode = activePool,
                     size = 20,
+                    extraExcludeKeys = hardExcludeKeys,
+                    extraExcludeTrackKeys = hardExcludeTrackKeys,
+                    sessionExcludeKeys = sessKeys,
+                    sessionExcludeTrackKeys = sessTrackKeys,
+                    hardExcludeSongs = previousBatch,
                     markShownImmediately = false
                 ).ifEmpty {
                     val fallbackPoolRaw = suspendRunCatching {
@@ -673,25 +797,27 @@ class HomeViewModel : ViewModel() {
                             songPoolId = activePool
                         )
                     }.getOrDefault(emptyList())
-                    if (fallbackPoolRaw.isEmpty()) {
-                        emptyList()
-                    } else {
-                        val pref = VipManager.recommendationPrefs.currentPreference(currentUserId)
-                        fallbackPoolRaw.filterNot { s ->
-                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                        }
-                    }
+                    filterFallbackFmSongs(
+                        raw = fallbackPoolRaw,
+                        userId = currentUserId,
+                        hardExcludeSongs = previousBatch,
+                        hardExcludeSongKeys = hardExcludeKeys,
+                        hardExcludeTrackKeys = hardExcludeTrackKeys
+                    )
                 }
                 if (accountState.value.currentId == currentUserId && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
                     _personalFmIndex.value = 0
                     mergePersonalFmReasons(nextBatch, replaceAll = true)
+                    recordSessionShownFm(nextBatch)
                     VipManager.tasteProfile.markSingleTrackExposed(currentUserId, nextBatch.first())
                     VipManager.music.seedSeenPersonalFmHashes(nextBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                     VipManager.discoverCache.savePersonalFm(currentUserId, nextBatch)
                 }
             } finally {
-                _personalFmRefreshing.value = false
+                if (fmPoolJob === selfJob) {
+                    _personalFmRefreshing.value = false
+                }
             }
             withContext(Dispatchers.Main) {
                 onLoaded(_personalFmSongs.value)
@@ -714,7 +840,9 @@ class HomeViewModel : ViewModel() {
         val uid = accountState.value.currentId
         val activePool = _fmSongPoolId.value
         val combinedPool = existingQueue + _personalFmSongs.value
-        val excludeKeys = combinedPool.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+        recordSessionShownFm(combinedPool)
+        val (excludeKeys, excludeTrackKeys) = buildExcludeKeyPairs(combinedPool)
+        val (sessKeys, sessTrackKeys) = snapshotSessionShownFm()
         synchronized(fmRefillLock) {
             pendingFmRefillAppendedCallbacks.add(onAppended)
             if (onFinished != null) {
@@ -734,14 +862,23 @@ class HomeViewModel : ViewModel() {
                         modeCode = activePool,
                         size = 20,
                         extraExcludeKeys = excludeKeys,
+                        extraExcludeTrackKeys = excludeTrackKeys,
+                        sessionExcludeKeys = sessKeys,
+                        sessionExcludeTrackKeys = sessTrackKeys,
+                        hardExcludeSongs = combinedPool,
                         contextAnchorSong = contextAnchorSong
                     )
                     if (fresh.isNotEmpty() && accountState.value.currentId == uid) {
                         val cur = _personalFmSongs.value
-                        val curAndQueueKeys = (cur + existingQueue)
-                            .map { PersonalTasteProfileRepository.normalizeSongKey(it) }
-                            .toHashSet()
-                        val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curAndQueueKeys }
+                        val curCombined = cur + existingQueue
+                        val (curAndQueueKeys, curAndQueueTrackKeys) = buildExcludeKeyPairs(curCombined)
+                        val uniqueNew = fresh.filterNot { s ->
+                            val sk = PersonalTasteProfileRepository.normalizeSongKey(s)
+                            val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+                            sk in curAndQueueKeys ||
+                                (tk.isNotEmpty() && tk in curAndQueueTrackKeys) ||
+                                curCombined.any { isSameMusicTrack(it, s) }
+                        }
                         if (uniqueNew.isNotEmpty()) {
                             val rawMerged = cur + uniqueNew
                             val maxRetained = 120
@@ -749,6 +886,7 @@ class HomeViewModel : ViewModel() {
                             val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
                             _personalFmSongs.value = merged
                             mergePersonalFmReasons(uniqueNew, replaceAll = false)
+                            recordSessionShownFm(uniqueNew)
                             if (dropCount > 0) {
                                 _personalFmIndex.value = (_personalFmIndex.value - dropCount).coerceIn(0, (merged.size - 1).coerceAtLeast(0))
                             }
@@ -831,10 +969,13 @@ class HomeViewModel : ViewModel() {
             // 到达猜你喜欢队尾时改为去重增量追加而非整批覆写，保持 FM 队列血缘连续与去重池同步
             val uid = accountState.value.currentId
             val activePool = _fmSongPoolId.value
-            val excludeKeys = list.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
+            recordSessionShownFm(list)
+            val (excludeKeys, excludeTrackKeys) = buildExcludeKeyPairs(list)
+            val (sessKeys, sessTrackKeys) = snapshotSessionShownFm()
             VipManager.music.seedSeenPersonalFmHashes(list.mapNotNull { it.hash.takeIf(String::isNotBlank) })
             fmTailSkipJob?.cancel()
             fmTailSkipJob = viewModelScope.launch(Dispatchers.IO) {
+                val selfJob = coroutineContext[Job]
                 _personalFmRefreshing.value = true
                 var playTarget: Pair<Song, List<Song>>? = null
                 try {
@@ -843,12 +984,20 @@ class HomeViewModel : ViewModel() {
                         modeCode = activePool,
                         size = 20,
                         extraExcludeKeys = excludeKeys,
+                        extraExcludeTrackKeys = excludeTrackKeys,
+                        sessionExcludeKeys = sessKeys,
+                        sessionExcludeTrackKeys = sessTrackKeys,
+                        hardExcludeSongs = list,
                         contextAnchorSong = list.lastOrNull()
                     )
                     if (accountState.value.currentId == uid) {
                         val cur = _personalFmSongs.value
-                        val curKeys = cur.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toHashSet()
-                        val uniqueNew = fresh.filterNot { PersonalTasteProfileRepository.normalizeSongKey(it) in curKeys }
+                        val (curKeys, curTrackKeys) = buildExcludeKeyPairs(cur)
+                        val uniqueNew = fresh.filterNot { s ->
+                            val sk = PersonalTasteProfileRepository.normalizeSongKey(s)
+                            val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(s)
+                            sk in curKeys || (tk.isNotEmpty() && tk in curTrackKeys) || cur.any { isSameMusicTrack(it, s) }
+                        }
                         if (uniqueNew.isNotEmpty()) {
                             val rawMerged = cur + uniqueNew
                             val maxRetained = 120
@@ -858,13 +1007,17 @@ class HomeViewModel : ViewModel() {
                             val newIdx = merged.indexOfFirst { it.id == nextSong.id }.coerceAtLeast(0)
                             _personalFmSongs.value = merged
                             _personalFmIndex.value = newIdx
+                            mergePersonalFmReasons(uniqueNew, replaceAll = false)
+                            recordSessionShownFm(uniqueNew)
                             VipManager.music.seedSeenPersonalFmHashes(uniqueNew.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                             VipManager.discoverCache.savePersonalFm(uid, merged)
                             playTarget = nextSong to merged
                         }
                     }
                 } finally {
-                    _personalFmRefreshing.value = false
+                    if (fmTailSkipJob === selfJob) {
+                        _personalFmRefreshing.value = false
+                    }
                 }
                 val resolved = playTarget
                 if (resolved != null) {
@@ -1508,9 +1661,15 @@ class HomeViewModel : ViewModel() {
         }
         val uid = accountState.value.currentId
         val isLoggedIn = accountState.value.auth == AuthState.READY
+        val previousBatch = _personalFmSongs.value
+        recordSessionShownFm(previousBatch)
+        val (hardExcludeKeys, hardExcludeTrackKeys) = buildExcludeKeyPairs(previousBatch)
+        val (sessKeys, sessTrackKeys) = snapshotSessionShownFm()
+        VipManager.music.seedSeenPersonalFmHashes(previousBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
         _fmSongPoolId.value = coerced
         fmPoolJob?.cancel()
         fmPoolJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
             _personalFmRefreshing.value = true
             try {
                 VipManager.recommendationPrefs.updateMode(
@@ -1522,17 +1681,24 @@ class HomeViewModel : ViewModel() {
                 val nextBatch = fetchPersonalizedFmBatch(
                     userId = uid,
                     modeCode = coerced,
-                    size = 20
+                    size = 20,
+                    extraExcludeKeys = hardExcludeKeys,
+                    extraExcludeTrackKeys = hardExcludeTrackKeys,
+                    sessionExcludeKeys = sessKeys,
+                    sessionExcludeTrackKeys = sessTrackKeys,
+                    hardExcludeSongs = previousBatch
                 )
                 if (accountState.value.currentId == uid && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
                     _personalFmIndex.value = 0
                     mergePersonalFmReasons(nextBatch, replaceAll = true)
+                    recordSessionShownFm(nextBatch)
                     VipManager.tasteProfile.markSingleTrackExposed(uid, nextBatch.first())
+                    VipManager.music.seedSeenPersonalFmHashes(nextBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                     VipManager.discoverCache.savePersonalFm(uid, nextBatch)
                 }
             } finally {
-                if (_fmSongPoolId.value == coerced) {
+                if (fmPoolJob === selfJob) {
                     _personalFmRefreshing.value = false
                 }
             }

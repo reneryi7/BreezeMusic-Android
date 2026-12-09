@@ -118,7 +118,6 @@ fun HomeScreen(
 ) {
     val dailySongs by viewModel.dailyRecommendSongs.collectAsState()
     val personalFmSongs by viewModel.personalFmSongs.collectAsState()
-    val personalFmReasons by viewModel.personalFmReasons.collectAsState()
     val personalFmIndex by viewModel.personalFmIndex.collectAsState()
     val personalFmRefreshing by viewModel.personalFmRefreshing.collectAsState()
     val fmSongPoolId by viewModel.fmSongPoolId.collectAsState()
@@ -406,15 +405,11 @@ fun HomeScreen(
                             )
                         }
                         Box(modifier = Modifier.weight(0.54f)) {
-                            val activeFmReason = activeFmSong?.let { s ->
-                                personalFmReasons[com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(s)].orEmpty()
-                            }.orEmpty()
                             PersonalFmPlayerCard(
                                 activeSong = activeFmSong,
                                 isPlaying = isFmPlayingNow,
                                 isRefreshing = personalFmRefreshing,
                                 fmSongPoolId = fmSongPoolId,
-                                reasonLabel = activeFmReason,
                                 onOpenList = { showPersonalFmSheet = true },
                                 onTogglePlayPause = {
                                     if (isCurrentInFm) {
@@ -512,84 +507,80 @@ fun HomeScreen(
                             (currentSong.hash.isNotBlank() && currentSong.hash.equals(activeFmSong.hash, ignoreCase = true))
                         )
                     val isFmPlayingNow = isCurrentInFm && isPlaying
-                    val activeFmReason = activeFmSong?.let { s ->
-                        personalFmReasons[com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(s)].orEmpty()
-                    }.orEmpty()
 
                     Box(modifier = Modifier.padding(bottom = 24.dp)) {
-                    PersonalFmPlayerCard(
-                        activeSong = activeFmSong,
-                        isPlaying = isFmPlayingNow,
-                        isRefreshing = personalFmRefreshing,
-                        fmSongPoolId = fmSongPoolId,
-                        reasonLabel = activeFmReason,
-                        onOpenList = { showPersonalFmSheet = true },
-                        onTogglePlayPause = {
-                            if (isCurrentInFm) {
-                                onTogglePlayPause()
-                            } else if (activeFmSong != null) {
-                                onPlayPersonalFm(activeFmSong, fmPool)
-                            } else {
-                                viewModel.refreshPersonalFm { loaded ->
-                                    if (loaded.isNotEmpty()) {
+                        PersonalFmPlayerCard(
+                            activeSong = activeFmSong,
+                            isPlaying = isFmPlayingNow,
+                            isRefreshing = personalFmRefreshing,
+                            fmSongPoolId = fmSongPoolId,
+                            onOpenList = { showPersonalFmSheet = true },
+                            onTogglePlayPause = {
+                                if (isCurrentInFm) {
+                                    onTogglePlayPause()
+                                } else if (activeFmSong != null) {
+                                    onPlayPersonalFm(activeFmSong, fmPool)
+                                } else {
+                                    viewModel.refreshPersonalFm { loaded ->
+                                        if (loaded.isNotEmpty()) {
+                                            onPlayPersonalFm(loaded.first(), loaded)
+                                        }
+                                    }
+                                }
+                            },
+                            onSkipNext = {
+                                viewModel.skipToNextPersonalFm(autoAppendEnabled = personalFmAutoAppendEnabled) { nextSong, list ->
+                                    onPlayPersonalFm(nextSong, list)
+                                }
+                            },
+                            onDislikeSong = {
+                                if (activeFmSong != null) {
+                                    val shouldSwitchPlayer = isCurrentInFm
+                                    recentDislikedWasPlayingFm = shouldSwitchPlayer
+                                    recentDislikeUndoToken = viewModel.dislikeCurrentPersonalFmSong(
+                                        song = activeFmSong,
+                                        onNextPlay = { nextSong, list ->
+                                            if (shouldSwitchPlayer) onPlayPersonalFm(nextSong, list)
+                                        },
+                                        onFeedbackMessage = { msg -> recentDislikeFeedbackMsg = msg }
+                                    )
+                                }
+                            },
+                            onDislikeArtist = {
+                                if (activeFmSong != null) {
+                                    val shouldSwitchPlayer = isCurrentInFm
+                                    recentDislikedWasPlayingFm = shouldSwitchPlayer
+                                    recentDislikeUndoToken = viewModel.dislikeCurrentPersonalFmArtist(
+                                        song = activeFmSong,
+                                        onNextPlay = { nextSong, list ->
+                                            if (shouldSwitchPlayer) onPlayPersonalFm(nextSong, list)
+                                        },
+                                        onFeedbackMessage = { msg -> recentDislikeFeedbackMsg = msg }
+                                    )
+                                }
+                            },
+                            onSelectPool = { targetPool ->
+                                val poolName = when (targetPool) {
+                                    1 -> "熟悉 · 重温久违与偏爱风格"
+                                    2 -> "尝鲜 · 偏好语种内跨流派探索"
+                                    else -> "平衡 · 智能口味漫游"
+                                }
+                                viewModel.switchPersonalFmPool(targetPool) { loaded ->
+                                    Toast.makeText(context, "已切换至「$poolName」", Toast.LENGTH_SHORT).show()
+                                    if (loaded.isNotEmpty() && isFmPlayingNow) {
                                         onPlayPersonalFm(loaded.first(), loaded)
                                     }
                                 }
-                            }
-                        },
-                        onSkipNext = {
-                            viewModel.skipToNextPersonalFm(autoAppendEnabled = personalFmAutoAppendEnabled) { nextSong, list ->
-                                onPlayPersonalFm(nextSong, list)
-                            }
-                        },
-                        onDislikeSong = {
-                            if (activeFmSong != null) {
-                                val shouldSwitchPlayer = isCurrentInFm
-                                recentDislikedWasPlayingFm = shouldSwitchPlayer
-                                recentDislikeUndoToken = viewModel.dislikeCurrentPersonalFmSong(
-                                    song = activeFmSong,
-                                    onNextPlay = { nextSong, list ->
-                                        if (shouldSwitchPlayer) onPlayPersonalFm(nextSong, list)
-                                    },
-                                    onFeedbackMessage = { msg -> recentDislikeFeedbackMsg = msg }
-                                )
-                            }
-                        },
-                        onDislikeArtist = {
-                            if (activeFmSong != null) {
-                                val shouldSwitchPlayer = isCurrentInFm
-                                recentDislikedWasPlayingFm = shouldSwitchPlayer
-                                recentDislikeUndoToken = viewModel.dislikeCurrentPersonalFmArtist(
-                                    song = activeFmSong,
-                                    onNextPlay = { nextSong, list ->
-                                        if (shouldSwitchPlayer) onPlayPersonalFm(nextSong, list)
-                                    },
-                                    onFeedbackMessage = { msg -> recentDislikeFeedbackMsg = msg }
-                                )
-                            }
-                        },
-                        onSelectPool = { targetPool ->
-                            val poolName = when (targetPool) {
-                                1 -> "熟悉 · 重温久违与偏爱风格"
-                                2 -> "尝鲜 · 偏好语种内跨流派探索"
-                                else -> "平衡 · 智能口味漫游"
-                            }
-                            viewModel.switchPersonalFmPool(targetPool) { loaded ->
-                                Toast.makeText(context, "已切换至「$poolName」", Toast.LENGTH_SHORT).show()
-                                if (loaded.isNotEmpty() && isFmPlayingNow) {
-                                    onPlayPersonalFm(loaded.first(), loaded)
+                            },
+                            onRefreshNewBatch = {
+                                viewModel.refreshPersonalFm { loaded ->
+                                    if (loaded.isNotEmpty()) {
+                                        onPlayPersonalFm(loaded.first(), loaded)
+                                        Toast.makeText(context, "已按当前偏好焕新 ${loaded.size} 首推荐", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
-                        },
-                        onRefreshNewBatch = {
-                            viewModel.refreshPersonalFm { loaded ->
-                                if (loaded.isNotEmpty()) {
-                                    onPlayPersonalFm(loaded.first(), loaded)
-                                    Toast.makeText(context, "已按当前偏好焕新 ${loaded.size} 首推荐", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    )
+                        )
                     }
                 }
             }
@@ -1379,32 +1370,10 @@ fun HomeScreen(
                             key = { idx, s -> "pfm_${s.id}_${s.hash}_$idx" },
                             contentType = { _, _ -> "song_row" }
                         ) { index, song ->
-                            val rowReason = personalFmReasons[
-                                com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(song)
-                            ].orEmpty()
                             SongItemRow(
                                 song = song,
                                 orderIndex = index + 1,
                                 isPlaying = curId != null && (curId == song.id || (curHash.isNotEmpty() && curHash.equals(song.hash, ignoreCase = true))),
-                                trailingActionContent = if (rowReason.isNotBlank()) {
-                                    {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = mintAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
-                                            modifier = Modifier.widthIn(max = 88.dp)
-                                        ) {
-                                            Text(
-                                                text = rowReason,
-                                                color = mintAccent.copy(alpha = if (isDark) 0.92f else 0.88f),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                                            )
-                                        }
-                                    }
-                                } else null,
                                 onClick = {
                                     viewModel.setPersonalFmIndex(index)
                                     onPlayPersonalFm(song, latestFmPool)

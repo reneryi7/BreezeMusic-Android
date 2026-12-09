@@ -293,8 +293,9 @@ class RecommendationEngineTest {
         val balCount = balOut.count { it.id.startsWith("fam_") }
         val disCount = disOut.count { it.id.startsWith("fam_") }
 
-        assertTrue("熟悉模式应含 30%~40%（6~8 首）久违熟歌，实际=$famCount", famCount in 6..8)
-        assertTrue("平衡模式应含约 15%~20%（3~4 首）久违熟歌，实际=$balCount", balCount in 3..4)
+        assertTrue("熟悉模式已收藏回味应克制在 <= 20%（2~4 首），让位于更多未收藏曲目，实际=$famCount", famCount in 2..4)
+        assertTrue("平衡模式已收藏回味应克制在 <= 10%（1~2 首），实际=$balCount", balCount in 1..2)
+        assertTrue("熟悉模式熟歌数应高于平衡模式，fam=$famCount bal=$balCount", famCount > balCount)
         assertEquals("尝鲜模式应 0% 久违熟歌", 0, disCount)
     }
 
@@ -1328,5 +1329,333 @@ class RecommendationEngineTest {
         )
         val instCount = pickedAllVocal.count { it.id.startsWith("L6_") }
         assertTrue("5 个人声语种全加大仅剩纯音乐默认时，纯音乐应被限制在 <= 2 首，实际=$instCount", instCount <= 2)
+    }
+
+    @Test
+    fun tasteResetClearsAllImplicitAndPreResetSignalsAndStartsCleanSlate() {
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val pref = StructuredListeningPreference()
+        val nowMs = 1_850_000_000_000L
+        val oldMs = nowMs - 5L * PersonalTasteProfileRepository.DAY_MS
+
+        val oldLiked = (1..5).map { i ->
+            val s = Song(id = "old_like_$i", hash = String.format("%032x", 31000 + i), title = "旧日收藏_$i", artist = "旧歌手_$i", durationMs = 210_000L, language = "国语")
+            statsRepo.recordPlay("u_reset", s, playedMs = 200_000L, nowMs = oldMs + i * 60_000L)
+            statsRepo.recordPlay("u_reset", s, playedMs = 200_000L, nowMs = oldMs + 3600_000L + i * 60_000L)
+            tasteRepo.recordListenSignal(
+                userId = "u_reset",
+                song = s,
+                meta = SongTagMeta(languageCode = "L1", styleIds = setOf(StylePrefTag.POP.id), isInferredLanguage = false),
+                playedMs = 200_000L,
+                durationMs = 210_000L,
+                isFromPersonalFm = true,
+                isNaturalComplete = true,
+                isRepeat = false,
+                isManualSkip = false,
+                nowMs = oldMs + 7200_000L + i * 60_000L
+            )
+            s
+        }
+
+        val beforeReset = tasteRepo.buildScoringSnapshot("u_reset", statsRepo, oldLiked, emptyList(), tagCache, pref, nowMs = nowMs)
+        assertFalse("重置前不应处于清零态", beforeReset.isTasteResetClean)
+        assertFalse("重置前摘要不应标记清零态", beforeReset.summary.isResetCleanSlate)
+        assertTrue("重置前应有常听歌手总结", beforeReset.summary.topArtists.isNotEmpty())
+        assertTrue("重置前应有语种分布", beforeReset.summary.languageShares.isNotEmpty())
+        assertTrue("重置前应记录正向习惯次数", beforeReset.summary.trackedPositiveCount > 0)
+
+        val prevResetVersion = tasteRepo.resetVersion.value
+        tasteRepo.resetImplicitWeights("u_reset", nowMs = nowMs)
+        assertEquals("重置应递增 resetVersion 以通知推荐池刷新", prevResetVersion + 1L, tasteRepo.resetVersion.value)
+
+        val afterReset = tasteRepo.buildScoringSnapshot("u_reset", statsRepo, oldLiked, emptyList(), tagCache, pref, nowMs = nowMs + 1_000L)
+        assertTrue("重置后快照应标记为洁净清零态", afterReset.isTasteResetClean)
+        assertTrue("重置后摘要应标记 isResetCleanSlate", afterReset.summary.isResetCleanSlate)
+        assertTrue("重置后常听歌手应清空", afterReset.summary.topArtists.isEmpty())
+        assertTrue("重置后语种总结应清空", afterReset.summary.languageShares.isEmpty())
+        assertTrue("重置后探索升温列表应清空", afterReset.summary.warmingUpExplorations.isEmpty())
+        assertEquals("重置后正向听歌计数应归零", 0, afterReset.summary.trackedPositiveCount)
+        assertEquals("重置后秒切计数应归零", 0, afterReset.summary.quickSkipCount)
+        assertTrue("重置后历史歌手亲和权重不得残留", afterReset.artistAffinity.isEmpty())
+        assertTrue("重置后历史语种亲和权重不得残留", afterReset.languageAffinity.isEmpty())
+        assertTrue("重置后历史曲风亲和权重不得残留", afterReset.styleAffinity.isEmpty())
+        assertTrue("重置后历史推荐种子不得残留", afterReset.topTasteSeeds.isEmpty())
+        assertTrue("重置后历史久违熟歌池不得残留", afterReset.familiarRediscoveryCandidates.isEmpty())
+        assertTrue("重置后探索臂历史不得残留", afterReset.banditArmParams.isEmpty())
+        assertEquals("重置后仍须保留完整收藏索引以约束已收藏推送占比", oldLiked.size, afterReset.collectedSongKeys.size)
+
+        // 重置之后的新听歌记录才重新进入口味总结，绝不混入重置前旧歌手
+        val newSong = Song(id = "post_reset_1", hash = String.format("%032x", 32001), title = "新旅程", artist = "崭新歌手", durationMs = 200_000L, language = "日语")
+        statsRepo.recordPlay("u_reset", newSong, playedMs = 195_000L, nowMs = nowMs + 60_000L)
+        tasteRepo.recordListenSignal(
+            userId = "u_reset",
+            song = newSong,
+            meta = SongTagMeta(languageCode = "L3", styleIds = setOf(StylePrefTag.ROCK.id), isInferredLanguage = false),
+            playedMs = 195_000L,
+            durationMs = 200_000L,
+            isFromPersonalFm = true,
+            isNaturalComplete = true,
+            isRepeat = false,
+            isManualSkip = false,
+            nowMs = nowMs + 60_000L
+        )
+        val afterNewListen = tasteRepo.buildScoringSnapshot("u_reset", statsRepo, oldLiked, emptyList(), tagCache, pref, nowMs = nowMs + 120_000L)
+        assertFalse("重置后产生新收听记录应退出清零态", afterNewListen.isTasteResetClean)
+        assertTrue("新口味总结应记录新歌手", afterNewListen.summary.topArtists.any { it.contains("崭新歌手") })
+        assertFalse("新口味总结绝不能回渗重置前旧歌手", afterNewListen.summary.topArtists.any { it.contains("旧歌手") })
+        assertTrue("新语种亲和应聚焦新收听的日语而非旧国语", (afterNewListen.languageAffinity["L3"] ?: 0.0) > (afterNewListen.languageAffinity["L1"] ?: 0.0))
+    }
+
+    @Test
+    fun collectedSongsReturnedFromCloudChannelsAreStillCappedInBalancedAndFamiliarAndZeroInDiscovery() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val engine = PersonalRecommendationEngine()
+        val nowMs = 1_860_000_000_000L
+        val oldMs = nowMs - 25L * PersonalTasteProfileRepository.DAY_MS
+
+        val likedSongs = (1..15).map { i ->
+            val s = Song(id = "cloud_like_$i", hash = String.format("%032x", 33000 + i), title = "已收藏老歌_$i", artist = "常听歌手_$i", durationMs = 200_000L)
+            statsRepo.recordPlay("u_cap", s, playedMs = 195_000L, nowMs = oldMs)
+            s
+        }
+        val pref = StructuredListeningPreference()
+        val snap = tasteRepo.buildScoringSnapshot("u_cap", statsRepo, likedSongs, emptyList(), tagCache, pref, nowMs = nowMs)
+
+        // 模拟云端 PERSONAL_FM / AI_CF_SEED 通道混入了大量用户已收藏歌曲，并附带更高排名
+        val candidates = mutableListOf<PersonalRecommendationEngine.RecallCandidate>()
+        likedSongs.forEachIndexed { idx, s ->
+            val src = if (idx % 2 == 0) PersonalRecommendationEngine.CandidateSource.PERSONAL_FM else PersonalRecommendationEngine.CandidateSource.AI_CF_SEED
+            candidates.add(PersonalRecommendationEngine.RecallCandidate(s, src, sourceRankRatio = 0.98, channelHitCount = 2))
+        }
+        for (i in 1..30) {
+            val s = Song(id = "uncollected_$i", hash = String.format("%032x", 34000 + i), title = "未收藏新歌_$i", artist = "新发现歌手_$i")
+            candidates.add(PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.YOUTH_DISCOVERY, sourceRankRatio = 0.72, channelHitCount = 1))
+        }
+
+        val likedIds = likedSongs.map { it.id }.toSet()
+        val famOut = engine.rankAndSelectRecallCandidates(candidates, { SongTagMeta(languageCode = "L1") }, RecommendationMode.FAMILIAR, 20, pref, prefRepo, snap, random = Random(7))
+        val balOut = engine.rankAndSelectRecallCandidates(candidates, { SongTagMeta(languageCode = "L1") }, RecommendationMode.BALANCED, 20, pref, prefRepo, snap, random = Random(7))
+        val disOut = engine.rankAndSelectRecallCandidates(candidates, { SongTagMeta(languageCode = "L1") }, RecommendationMode.DISCOVERY, 20, pref, prefRepo, snap, random = Random(7))
+
+        val famCollected = famOut.count { it.id in likedIds }
+        val balCollected = balOut.count { it.id in likedIds }
+        val disCollected = disOut.count { it.id in likedIds }
+
+        assertEquals(20, famOut.size)
+        assertEquals(20, balOut.size)
+        assertEquals(20, disOut.size)
+        assertTrue("熟悉模式即使云端推了大量已收藏，总已收藏占比也必须 <= 20%（<= 4 首），实际=$famCollected", famCollected <= 4)
+        assertTrue("平衡模式即使云端推了大量已收藏，总已收藏占比也必须 <= 10%（<= 2 首），实际=$balCollected", balCollected <= 2)
+        assertEquals("尝鲜模式必须 0 首已收藏歌曲", 0, disCollected)
+        assertTrue("平衡模式至少 90%（>= 18 首）为未收藏新歌", balOut.size - balCollected >= 18)
+        assertTrue("熟悉模式至少 80%（>= 16 首）为未收藏新歌", famOut.size - famCollected >= 16)
+    }
+
+    @Test
+    fun refreshNeverRepeatsPreviousBatchBySongKeyOrTrackDedupeKeyEvenInRelaxedFallback() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val engine = PersonalRecommendationEngine()
+        val pref = StructuredListeningPreference(mode = RecommendationMode.BALANCED)
+        val emptySnap = tasteRepo.buildScoringSnapshot("u_dedupe", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = 1_860_000_000_000L)
+
+        val batch1Candidates = (1..20).map { i ->
+            val s = Song(id = "b1_$i", hash = String.format("%032x", 35000 + i), title = "热门单曲_$i", artist = "歌手_$i")
+            PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.PERSONAL_FM, sourceRankRatio = 0.95 - i * 0.02)
+        }
+        val batch1 = engine.rankAndSelectRecallCandidates(
+            candidates = batch1Candidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.BALANCED,
+            size = 10,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = emptySnap,
+            random = Random(11)
+        )
+        assertEquals(10, batch1.size)
+
+        val hardSongKeys = batch1.map { PersonalTasteProfileRepository.normalizeSongKey(it) }.toSet()
+        val hardTrackKeys = batch1.mapNotNull { PersonalRecommendationEngine.normalizeTrackDedupeKey(it).takeIf { k -> k.isNotEmpty() } }.toSet()
+
+        // 第二批故意混入：1) batch1 原曲（同 hash），2) batch1 同名同歌手异 hash/精选集版，3) 仅 8 首全新歌（触发 relaxed 补位测试）
+        val batch2Candidates = mutableListOf<PersonalRecommendationEngine.RecallCandidate>()
+        batch1.forEachIndexed { idx, s ->
+            batch2Candidates.add(PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.PERSONAL_FM, sourceRankRatio = 0.99))
+            val altHash = Song(
+                id = "alt_${idx + 1}",
+                hash = String.format("%032x", 36000 + idx),
+                title = "${s.title} (Remastered)",
+                artist = s.artist
+            )
+            batch2Candidates.add(PersonalRecommendationEngine.RecallCandidate(altHash, PersonalRecommendationEngine.CandidateSource.AI_CF_SEED, sourceRankRatio = 0.97))
+        }
+        for (i in 1..8) {
+            val fresh = Song(id = "fresh_$i", hash = String.format("%032x", 37000 + i), title = "全新发现_$i", artist = "新歌手_$i")
+            batch2Candidates.add(PersonalRecommendationEngine.RecallCandidate(fresh, PersonalRecommendationEngine.CandidateSource.YOUTH_DISCOVERY, sourceRankRatio = 0.70))
+        }
+
+        val batch2 = engine.rankAndSelectRecallCandidates(
+            candidates = batch2Candidates,
+            metaResolver = { SongTagMeta(languageCode = "L1") },
+            mode = RecommendationMode.BALANCED,
+            size = 10,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = emptySnap,
+            extraExcludeKeys = hardSongKeys,
+            extraExcludeTrackKeys = hardTrackKeys,
+            random = Random(12)
+        )
+
+        assertEquals("仅有 8 首非重复新歌时，绝不放行上一批同曲或异版凑数", 8, batch2.size)
+        assertTrue(
+            "刷新结果不得与上一批存在任何 songKey 重叠",
+            batch2.none { PersonalTasteProfileRepository.normalizeSongKey(it) in hardSongKeys }
+        )
+        assertTrue(
+            "刷新结果不得与上一批存在任何同名同歌手（异 hash）重叠",
+            batch2.none { PersonalRecommendationEngine.normalizeTrackDedupeKey(it) in hardTrackKeys }
+        )
+    }
+
+    @Test
+    fun discoveryModeSurfacesUnfamiliarLanguagesAndStylesForSingleTasteUser() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val engine = PersonalRecommendationEngine()
+        val pref = StructuredListeningPreference(mode = RecommendationMode.DISCOVERY)
+
+        // 模拟长期只听国语(L1)流行(POP)的用户，所有语种均保持默认 50、未显式选曲风
+        val singleTasteSnap = TasteScoringSnapshot(
+            userId = "u_discovery_fresh",
+            artistAffinity = emptyMap(),
+            languageAffinity = mapOf("L1" to 1.0),
+            styleAffinity = mapOf(StylePrefTag.POP.id to 1.0),
+            currentSlot = ListenTimeSlot.EVENING,
+            timeSlotEnabled = false,
+            timeSlotDeltaByFeature = emptyMap(),
+            artistPenalty = emptyMap(),
+            probeRejectStreaks = emptyMap(),
+            cooldownSongKeys = emptySet(),
+            recentlyPlayed7dKeys = emptySet(),
+            familiarRediscoveryCandidates = emptyList(),
+            topTasteSeeds = emptyList(),
+            habitualTopArtistsLower = emptySet(),
+            summary = TasteProfileSummary()
+        )
+
+        val explore0 = PersonalRecommendationEngine.resolveDiscoveryExploreLanguageCodes(pref, singleTasteSnap, batchIdx = 0, maxCount = 2)
+        val explore1 = PersonalRecommendationEngine.resolveDiscoveryExploreLanguageCodes(pref, singleTasteSnap, batchIdx = 1, maxCount = 2)
+        assertEquals(2, explore0.size)
+        assertFalse("尝鲜探索语种不应选用户最常听的国语 L1", "L1" in explore0)
+        assertFalse("尝鲜探索语种不应选用户最常听的国语 L1", "L1" in explore1)
+        assertTrue("多次刷新应轮换探索不同不常听语种，b0=$explore0 b1=$explore1", explore0 != explore1)
+
+        val unfamiliarStyleArg = engine.resolveDiscoveryUnfamiliarStyleArg(pref, singleTasteSnap, batchIdx = 0, primaryTagArg = "S14")
+        assertNotNull("尝鲜模式应生成独立不常听曲风探索通道", unfamiliarStyleArg)
+        assertNotEquals("不常听曲风通道不得与常听流行 S14 重复", "S14", unfamiliarStyleArg!!.first)
+
+        val candidates = mutableListOf<PersonalRecommendationEngine.RecallCandidate>()
+        val metaMap = HashMap<String, SongTagMeta>()
+        // 15 首高排名国语流行
+        for (i in 1..15) {
+            val s = Song(id = "cn_pop_$i", hash = String.format("%032x", 38000 + i), title = "华语流行_$i", artist = "华语流行歌手_$i")
+            candidates.add(PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.PERSONAL_FM, sourceRankRatio = 0.96 - i * 0.01))
+            metaMap[s.id] = SongTagMeta(languageCode = "L1", styleIds = setOf(StylePrefTag.POP.id), isInferredLanguage = false)
+        }
+        // 12 首不常听语种 + 不常听曲风（英语摇滚 / 日语ACG / 韩语R&B / 粤语民谣）
+        val freshSpecs = listOf(
+            Triple("L2", StylePrefTag.ROCK.id, "欧美摇滚"),
+            Triple("L3", StylePrefTag.ACG.id, "日语ACG"),
+            Triple("L4", StylePrefTag.RNB.id, "韩语RnB"),
+            Triple("L5", StylePrefTag.FOLK.id, "粤语民谣")
+        )
+        freshSpecs.forEachIndexed { gi, (lang, styleId, label) ->
+            for (i in 1..4) {
+                val s = Song(id = "fresh_${lang}_$i", hash = String.format("%032x", 39000 + gi * 10 + i), title = "${label}_$i", artist = "${label}歌手_$i")
+                candidates.add(
+                    PersonalRecommendationEngine.RecallCandidate(
+                        song = s,
+                        source = PersonalRecommendationEngine.CandidateSource.TARGETED_LANG_REC,
+                        sourceRankRatio = 0.78,
+                        channelLanguageHint = lang,
+                        channelStyleHint = styleId
+                    )
+                )
+                metaMap[s.id] = SongTagMeta(languageCode = lang, styleIds = setOf(styleId), isInferredLanguage = false)
+            }
+        }
+
+        val out = engine.rankAndSelectRecallCandidates(
+            candidates = candidates,
+            metaResolver = { metaMap[it.id]!! },
+            mode = RecommendationMode.DISCOVERY,
+            size = 20,
+            preference = pref,
+            preferenceRepo = prefRepo,
+            snapshot = singleTasteSnap,
+            random = Random(29)
+        )
+        assertEquals(20, out.size)
+        val unfamiliarLangCount = out.count { metaMap[it.id]?.languageCode != "L1" }
+        val unfamiliarStyleCount = out.count { StylePrefTag.POP.id !in (metaMap[it.id]?.styleIds ?: emptySet()) }
+        assertTrue("尝鲜模式应推入足够比例的不常听语种（>= 7 首），实际=$unfamiliarLangCount", unfamiliarLangCount >= 7)
+        assertTrue("尝鲜模式应推入足够比例的不常听曲风（>= 4 首），实际=$unfamiliarStyleCount", unfamiliarStyleCount >= 4)
+    }
+
+    @Test
+    fun drawerReasonPillsRemovedResetDialogAlignedAndDiscoverCurationSourceGuards() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+
+        val homeCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("猜你喜欢抽屉不应再渲染 xx回味 / xx偏好 原因标签（personalFmReasons）", homeCode.contains("personalFmReasons"))
+        assertFalse("猜你喜欢抽屉单曲行不应再保留 rowReason 标签", homeCode.contains("rowReason"))
+
+        val cardCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("猜你喜欢发现卡片不应再渲染 reasonLabel / personalFmReasons 标签", cardCode.contains("reasonLabel") || cardCode.contains("personalFmReasons"))
+
+        val settingsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        val resetDlgIdx = settingsCode.indexOf("if (showResetImplicitDialog)")
+        assertTrue("SettingsScreen 应存在重置确认弹窗", resetDlgIdx > 0)
+        val resetDlgBlock = settingsCode.substring(resetDlgIdx, (resetDlgIdx + 2200).coerceAtMost(settingsCode.length))
+        assertTrue("重置确认弹窗应使用 conceptSheetContainerColor()", resetDlgBlock.contains("conceptSheetContainerColor()"))
+        assertTrue("重置确认弹窗确认按钮应使用与取消按钮等高的 FilledTonalButton", resetDlgBlock.contains("FilledTonalButton("))
+        assertFalse("重置确认弹窗不得再混用不等高的 ConceptTonalActionButton", resetDlgBlock.contains("ConceptTonalActionButton("))
+
+        val recPrefCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("推荐偏好页应已移除冗余的绿色「生效范围说明」长文案块", recPrefCode.contains("生效范围说明"))
+        assertTrue("推荐偏好页应监听 resetVersion 并支持重置清零空态", recPrefCode.contains("resetVersion") && recPrefCode.contains("isResetCleanSlate"))
+
+        val homeVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("HomeViewModel 应维护会话级零重复去重缓存并监听口味重置自动刷新", homeVmCode.contains("sessionShownFmSongKeys") && homeVmCode.contains("sessionShownFmTrackKeys") && homeVmCode.contains("resetVersion"))
+
+        val curationCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("灵感歌单模块严禁使用 .border(", curationCode.contains(".border("))
+        assertFalse("灵感歌单模块严禁使用 BorderStroke", curationCode.contains("BorderStroke"))
+        assertFalse("灵感歌单模块严禁使用带框 OutlinedTextField / OutlinedButton / FilterChip", curationCode.contains("OutlinedTextField(") || curationCode.contains("OutlinedButton(") || curationCode.contains("FilterChip("))
+        assertFalse("灵感歌单模块严禁使用原生 DropdownMenu / ModalBottomSheet", curationCode.contains("DropdownMenu(") || curationCode.contains("ModalBottomSheet("))
+        assertTrue("灵感歌单模块应接入流体分类栏、平滑过渡动效、弹性分段滑块、平滑折叠、锚点排序菜单与抽屉",
+            curationCode.contains("ConceptSlidingCategoryTabs(") &&
+                curationCode.contains("conceptCategoryContentTransition(") &&
+                curationCode.contains("ConceptMotion.categoryContentSpring(") &&
+                curationCode.contains("computeSoftCategoryBlurPx(") &&
+                curationCode.contains("DiscoverCurationSlidingSegmentedBar(") &&
+                curationCode.contains("DiscoverSmoothCollapsibleContainer(") &&
+                curationCode.contains("ConceptAnchoredPopup(") &&
+                curationCode.contains("ConceptAnimatedOverlaySheet(")
+        )
+        assertTrue("发现页应接入回顶按钮与 L2 严密横滑隔离",
+            homeCode.contains("FloatingScrollToTopButton(") &&
+                homeCode.contains("categoryL2SwipeHost(")
+        )
     }
 }

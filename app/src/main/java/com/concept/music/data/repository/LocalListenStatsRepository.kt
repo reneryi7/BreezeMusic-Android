@@ -762,6 +762,93 @@ open class LocalListenStatsRepository(
         return snapshot
     }
 
+    /**
+     * 仅聚合严格晚于 [sinceMs] 的本机有效收听记录（供推荐画像重置后的净空重建使用，不改写原始听歌排行数据）。
+     */
+    @Synchronized
+    open fun queryRankSince(
+        userId: String?,
+        sinceMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        includeArtists: Boolean = false
+    ): LocalListenRankSnapshot {
+        if (sinceMs <= 0L) {
+            return queryRank(userId, PERIOD_ALL, nowMs = nowMs, includeArtists = includeArtists)
+        }
+        val store = loadStore(userId)
+
+        data class TrackAcc(
+            val song: Song,
+            var count: Int = 0,
+            var playedMs: Long = 0L,
+            var lastPlayedAtMs: Long = 0L
+        )
+
+        val accMap = LinkedHashMap<String, TrackAcc>()
+        store.events.forEach { ev ->
+            if (ev.timestampMs > sinceMs) {
+                val rec = store.tracks[ev.songKey] ?: return@forEach
+                val acc = accMap.getOrPut(ev.songKey) {
+                    TrackAcc(song = rec.song, lastPlayedAtMs = ev.timestampMs)
+                }
+                acc.count += 1
+                acc.playedMs += ev.playedMs.coerceAtLeast(1_000L)
+                if (ev.timestampMs > acc.lastPlayedAtMs) {
+                    acc.lastPlayedAtMs = ev.timestampMs
+                }
+            }
+        }
+
+        // 若距重置已超过 35 天明细保留期，补充回纳在重置后有新收听的曲目快照（不重算重置前历史）
+        if (nowMs - sinceMs > EVENT_RETENTION_MS) {
+            val eventRetentionCutoff = nowMs - EVENT_RETENTION_MS
+            store.tracks.values.forEach { rec ->
+                if (rec.totalPlayCount > 0 &&
+                    rec.lastPlayedAtMs > sinceMs &&
+                    rec.lastPlayedAtMs < eventRetentionCutoff &&
+                    !accMap.containsKey(rec.songKey)
+                ) {
+                    accMap[rec.songKey] = TrackAcc(
+                        song = rec.song,
+                        count = 1,
+                        playedMs = rec.totalPlayedMs.coerceAtMost(240_000L).coerceAtLeast(1_000L),
+                        lastPlayedAtMs = rec.lastPlayedAtMs
+                    )
+                }
+            }
+        }
+
+        val sortedTracks = accMap.values
+            .sortedWith(
+                compareByDescending<TrackAcc> { it.count }
+                    .thenByDescending { it.playedMs }
+                    .thenByDescending { it.lastPlayedAtMs }
+            )
+        val songRanks = sortedTracks.mapIndexed { idx, acc ->
+            ListenRankItem(
+                rank = idx + 1,
+                song = acc.song,
+                playCount = acc.count,
+                playedMs = acc.playedMs,
+                lastPlayedAtMs = acc.lastPlayedAtMs
+            )
+        }
+        val artistRanks = if (includeArtists) aggregateArtistRanks(songRanks) else emptyList()
+        var totalCount = 0
+        var totalMs = 0L
+        for (acc in sortedTracks) {
+            totalCount += acc.count
+            totalMs += acc.playedMs
+        }
+        return LocalListenRankSnapshot(
+            period = PERIOD_ALL,
+            songs = songRanks,
+            artists = artistRanks,
+            totalPlayCount = totalCount,
+            totalPlayedMs = totalMs
+        )
+    }
+
     @Synchronized
     open fun getTotalPlayCount(userId: String?): Int {
         val store = loadStore(userId)

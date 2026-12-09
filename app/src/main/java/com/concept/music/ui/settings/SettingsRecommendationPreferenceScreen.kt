@@ -76,7 +76,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (prefState.isLoggedIn) "与发现页「猜你喜欢」及酷狗云端双向同步" else "当前离线本机生效，登录后自动同步云端",
+                    text = if (prefState.isLoggedIn) "与账号云端同步" else "离线仅本机生效",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.5.sp,
@@ -126,47 +126,14 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // 生效范围明确区分：「猜你喜欢」即时端云重排 vs 「每日推荐」官方 0 点原貌
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ConceptMintAccent.copy(alpha = 0.09f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = ConceptMintAccent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "生效范围说明",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 11.8.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = "• 猜你喜欢：即时端云混合重排，修改语种或曲风后自动焕新；「加大」语种在尝鲜 / 平衡 / 熟悉模式下分别享约 50% / 30% / 20% 动态保底席位。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.2.sp,
-                        lineHeight = 16.sp
-                    )
-                    Text(
-                        text = "• 每日推荐：继续保持酷狗官方每日 0:00 生成的完整 30 首原貌，不做端侧偏好过滤或重排。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.2.sp,
-                        lineHeight = 16.sp
-                    )
-                }
-            }
+            Text(
+                text = "仅作用于「猜你喜欢」，每日推荐保持官方原样",
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 12.dp),
@@ -175,7 +142,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             SettingToggleRow(
                 title = "猜你喜欢播完自动续播",
-                subtitle = "在猜你喜欢队列即将播完时，自动按当前模式追加下一批 20 首新歌；关闭后仅在当前 20 首内循环",
+                subtitle = "播完自动追加新歌，关闭后仅循环当前列表",
                 checked = autoAppendEnabled,
                 onCheckedChange = onSetAutoAppendEnabled
             )
@@ -232,13 +199,13 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "设为「加大」的语种会自动挂载官方定向电台/风格/歌单/榜单通道并分配保底席位（尝鲜约 50%、平衡约 30%、熟悉约 20%，多语种同时加大时向少听语种倾斜）；设为「屏蔽」的类型绝不会出现在猜你喜欢中；设为「减少」的类型仅在尝鲜模式偶尔破圈尝试，连续跳过自动收紧并在 7 天后自然回暖。每日推荐始终保持酷狗官方 0 点原貌。",
+                text = "「屏蔽」不推荐，「减少」偶尔尝试，「加大」优先推荐",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                fontSize = 11.2.sp,
-                lineHeight = 16.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                fontSize = 11.sp,
+                lineHeight = 15.5.sp
             )
         }
     }
@@ -246,17 +213,9 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
     // ==================== 3. 官方偏好曲风（style） ====================
     item(key = "rec_pref_style_card") {
         SettingsSectionCard(
-            title = "偏好曲风标签",
+            title = if (pref.enabledStyleIds.isNotEmpty()) "偏好曲风（已选 ${pref.enabledStyleIds.size}）" else "偏好曲风",
             icon = Icons.Rounded.LibraryMusic
         ) {
-            Text(
-                text = "勾选常听曲风后会同步至账号，让猜你喜欢和尝鲜推荐更贴合你的口味",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.5.sp,
-                lineHeight = 16.5.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -274,157 +233,175 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
         }
     }
 
-    // ==================== 4. 我的听歌口味总结 ====================
+    // ==================== 4. 听歌口味总结 ====================
     item(key = "rec_pref_local_profile_card") {
+        val isEmptySummary = tasteSummary.isResetCleanSlate || (
+            tasteSummary.languageShares.isEmpty() &&
+                tasteSummary.topArtists.isEmpty() &&
+                tasteSummary.trackedPositiveCount == 0 &&
+                tasteSummary.quickSkipCount == 0
+            )
         SettingsSectionCard(
-            title = "我的听歌口味总结",
+            title = "听歌口味总结",
             icon = Icons.Rounded.AutoGraph
         ) {
-            Text(
-                text = "根据你近期的红心收藏、完整收听和跳过习惯自动更新，越近听的歌参考比重越高",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.5.sp,
-                lineHeight = 16.5.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 语种自然分布
-            if (tasteSummary.languageShares.isNotEmpty()) {
-                Text(
-                    text = "常听语种占比",
-                    fontSize = 12.2.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    tasteSummary.languageShares.forEach { (langLabel, ratio) ->
-                        val pct = (ratio * 100f).toInt().coerceIn(1, 100)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = langLabel,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.widthIn(min = 52.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            if (isEmptySummary) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (tasteSummary.isResetCleanSlate) "已重置，继续听歌后将重新生成" else "暂无记录，听歌后将自动生成",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                    )
+                }
+            } else {
+                // 语种自然分布
+                if (tasteSummary.languageShares.isNotEmpty()) {
+                    Text(
+                        text = "常听语种",
+                        fontSize = 12.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        tasteSummary.languageShares.forEach { (langLabel, ratio) ->
+                            val pct = (ratio * 100f).toInt().coerceIn(1, 100)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Text(
+                                    text = langLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.widthIn(min = 52.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(ratio.coerceIn(0.05f, 1f))
+                                        .weight(1f)
+                                        .height(7.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            Brush.horizontalGradient(listOf(ConceptMintAccent, ConceptPrimary))
-                                        )
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(ratio.coerceIn(0.05f, 1f))
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.horizontalGradient(listOf(ConceptMintAccent, ConceptPrimary))
+                                            )
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = ConceptPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.widthIn(min = 36.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "$pct%",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = ConceptPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.widthIn(min = 36.dp)
-                            )
                         }
                     }
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
 
-            // 常听核心歌手 Top 5
-            if (tasteSummary.topArtists.isNotEmpty()) {
-                Text(
-                    text = "常听偏爱歌手",
-                    fontSize = 12.2.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                // 常听核心歌手 Top 5
+                if (tasteSummary.topArtists.isNotEmpty()) {
+                    Text(
+                        text = "常听歌手",
+                        fontSize = 12.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        tasteSummary.topArtists.forEach { artist ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ConceptPrimary.copy(alpha = 0.11f)
+                            ) {
+                                Text(
+                                    text = artist,
+                                    color = ConceptPrimary,
+                                    fontSize = 11.8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
+
+                // 日常听歌习惯记录状态
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    tasteSummary.topArtists.forEach { artist ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = ConceptPrimary.copy(alpha = 0.11f)
-                        ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (tasteSummary.timeSlotAdjustmentActive) ConceptMintAccent else ConceptAmberAccent)
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = artist,
-                                color = ConceptPrimary,
+                                text = tasteSummary.activeTimeSlotHint,
                                 fontSize = 11.8.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
                             )
                         }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-
-            // 日常听歌习惯记录状态
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (tasteSummary.timeSlotAdjustmentActive) ConceptMintAccent else ConceptAmberAccent)
-                        )
-                        Spacer(modifier = Modifier.width(7.dp))
+                        if (tasteSummary.warmingUpExplorations.isNotEmpty()) {
+                            Text(
+                                text = "近期升温：${tasteSummary.warmingUpExplorations.joinToString("、")}",
+                                fontSize = 11.3.sp,
+                                color = ConceptMintAccent,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (tasteSummary.tightenedProbeLanguages.isNotEmpty()) {
+                            Text(
+                                text = "已减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}",
+                                fontSize = 11.3.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
-                            text = tasteSummary.activeTimeSlotHint,
-                            fontSize = 11.8.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    if (tasteSummary.warmingUpExplorations.isNotEmpty()) {
-                        Text(
-                            text = "近期探索升温：${tasteSummary.warmingUpExplorations.joinToString("、")}（自适应探索已适度提高比重）",
-                            fontSize = 11.3.sp,
-                            color = ConceptMintAccent,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    if (tasteSummary.tightenedProbeLanguages.isNotEmpty()) {
-                        Text(
-                            text = "已自动减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}（连续跳过已收紧，7 天无跳过自然回暖）",
-                            fontSize = 11.3.sp,
+                            text = "收听记录 ${tasteSummary.trackedPositiveCount} · 跳过 ${tasteSummary.quickSkipCount}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.2.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = "已记录喜欢/完播 ${tasteSummary.trackedPositiveCount} 次 · 快速切歌 ${tasteSummary.quickSkipCount} 次",
-                        fontSize = 11.2.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -443,10 +420,10 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
         }
     }
 
-    // ==================== 5. 屏蔽名单管理（歌曲 / 歌手） ====================
+    // ==================== 5. 屏蔽名单 ====================
     item(key = "rec_pref_blacklist_card") {
         SettingsSectionCard(
-            title = "屏蔽名单管理",
+            title = "屏蔽名单",
             icon = Icons.Rounded.Block
         ) {
             FlowRow(
@@ -456,7 +433,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
             ) {
                 ConceptBorderlessChoicePill(
                     selected = blacklistTab == 0,
-                    label = "屏蔽歌曲 (${prefState.blacklistedSongs.size})",
+                    label = "歌曲 (${prefState.blacklistedSongs.size})",
                     accentColor = ConceptCoralAccent,
                     onClick = {
                         onBlacklistTabChange(0)
@@ -465,7 +442,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 )
                 ConceptBorderlessChoicePill(
                     selected = blacklistTab == 1,
-                    label = "屏蔽歌手 (${prefState.blacklistedSingers.size})",
+                    label = "歌手 (${prefState.blacklistedSingers.size})",
                     accentColor = ConceptCoralAccent,
                     onClick = {
                         onBlacklistTabChange(1)
@@ -495,7 +472,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (activeBlacklistTab == 0) "暂无已屏蔽的推荐歌曲" else "暂无已屏蔽的推荐歌手",
+                                text = if (activeBlacklistTab == 0) "暂无屏蔽歌曲" else "暂无屏蔽歌手",
                                 fontSize = 12.2.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
@@ -772,20 +749,24 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
     val accountState by VipManager.accounts.state.collectAsState()
     val prefState by VipManager.recommendationPrefs.uiState.collectAsState()
     val profileVersion by VipManager.tasteProfile.profileVersion.collectAsState()
+    val resetVersion by VipManager.tasteProfile.resetVersion.collectAsState()
     val statsVersion by VipManager.listenStats.statsVersion.collectAsState()
+    var isResetting by remember { mutableStateOf(false) }
 
     val uid = accountState.currentId
     val isLoggedIn = accountState.auth == AuthState.READY
 
     LaunchedEffect(uid, isLoggedIn) {
-        withContext(Dispatchers.IO) {
-            VipManager.recommendationPrefs.activateUser(uid, isLoggedIn = isLoggedIn)
+        if (prefState.userId != uid || prefState.isLoggedIn != isLoggedIn) {
+            withContext(Dispatchers.IO) {
+                VipManager.recommendationPrefs.activateUser(uid, isLoggedIn = isLoggedIn)
+            }
         }
     }
 
     val summary by produceState(
         initialValue = TasteProfileSummary(),
-        keys = arrayOf(uid, profileVersion, statsVersion, prefState.preference)
+        keys = arrayOf(uid, profileVersion, resetVersion, statsVersion, prefState.preference)
     ) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -816,7 +797,7 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
                                 context,
-                                if (ok) "已同步酷狗官方偏好与屏蔽名单" else "同步失败，请稍后重试",
+                                if (ok) "已同步云端偏好与屏蔽名单" else "同步失败，请稍后重试",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -824,42 +805,47 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
                 }
             },
             onSelectMode = { mode ->
-                scope.launch(Dispatchers.IO) {
-                    VipManager.recommendationPrefs.updateMode(
-                        userId = uid,
-                        mode = mode,
-                        musicRepo = VipManager.music,
-                        isLoggedIn = isLoggedIn
-                    )
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            context,
-                            if (isLoggedIn) "已切换至「${mode.label}」模式并同步云端" else "已切换至「${mode.label}」模式",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                if (prefState.preference.mode != mode) {
+                    scope.launch(Dispatchers.IO) {
+                        val synced = VipManager.recommendationPrefs.updateMode(
+                            userId = uid,
+                            mode = mode,
+                            musicRepo = VipManager.music,
+                            isLoggedIn = isLoggedIn
+                        )
+                        withContext(Dispatchers.Main) {
+                            val msg = when {
+                                !isLoggedIn -> "已切换至「${mode.label}」模式"
+                                synced -> "已切换至「${mode.label}」模式"
+                                else -> "「${mode.label}」已本机生效，云端同步失败"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             },
             onChangeSongLangWeight = { tag, weight ->
-                scope.launch(Dispatchers.IO) {
-                    val res = VipManager.recommendationPrefs.updateSongLangWeight(
-                        userId = uid,
-                        tag = tag,
-                        weight = weight,
-                        musicRepo = VipManager.music,
-                        isLoggedIn = isLoggedIn
-                    )
-                    if (!res.valid) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                        }
-                    } else if (!res.cloudSynced) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                context,
-                                res.message.ifBlank { "已本机生效，云端同步失败（猜你喜欢将按本机偏好焕新）" },
-                                Toast.LENGTH_SHORT
-                            ).show()
+                if (prefState.preference.weightFor(tag) != weight) {
+                    scope.launch(Dispatchers.IO) {
+                        val res = VipManager.recommendationPrefs.updateSongLangWeight(
+                            userId = uid,
+                            tag = tag,
+                            weight = weight,
+                            musicRepo = VipManager.music,
+                            isLoggedIn = isLoggedIn
+                        )
+                        if (!res.valid) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                            }
+                        } else if (!res.cloudSynced) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    res.message.ifBlank { "已本机生效，云端同步失败" },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                 }
@@ -892,19 +878,26 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
                         isLoggedIn = isLoggedIn
                     )
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            context,
-                            if (ok) "已恢复推荐「${entry.name}」" else "恢复失败，请稍后重试",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val msg = when {
+                            !isLoggedIn || ok -> "已恢复推荐「${entry.name}」"
+                            else -> "已本机移除，云端同步失败"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             },
             onResetImplicitWeights = {
-                scope.launch(Dispatchers.IO) {
-                    VipManager.tasteProfile.resetImplicitWeights(uid)
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "已重置日常听歌习惯记录", Toast.LENGTH_SHORT).show()
+                if (!isResetting) {
+                    isResetting = true
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            VipManager.tasteProfile.resetImplicitWeights(uid)
+                        } finally {
+                            withContext(Dispatchers.Main) {
+                                isResetting = false
+                                Toast.makeText(context, "已重置口味记录，正在刷新推荐", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }
             }

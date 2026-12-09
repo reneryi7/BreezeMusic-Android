@@ -2033,35 +2033,59 @@ fun SettingsScreen(
             AlertDialog(
                 onDismissRequest = { showResetImplicitDialog = false },
                 shape = RoundedCornerShape(24.dp),
-                containerColor = conceptFloatingCardColor(),
+                containerColor = conceptSheetContainerColor(),
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                tonalElevation = 0.dp,
                 title = {
                     Text(
-                        text = "重置日常听歌习惯记录？",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                        text = "重置口味记录？",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp
+                        )
                     )
                 },
                 text = {
                     Text(
-                        text = "将清空本机记录的猜你喜欢快速切歌、自动减少推荐及不同时段听歌偏好。\n\n你的听歌统计、红心收藏、上面勾选的语种/曲风偏好和屏蔽名单都会完整保留。",
+                        text = "将清空本机口味总结、时段微调与跳过记录，并立即刷新「猜你喜欢」。\n\n听歌排行、我喜欢歌单、手动设置的偏好与屏蔽名单不受影响。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 19.sp
                     )
                 },
                 dismissButton = {
-                    TextButton(onClick = { showResetImplicitDialog = false }) {
-                        Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(
+                        onClick = { showResetImplicitDialog = false },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            text = "取消",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 },
                 confirmButton = {
-                    ConceptTonalActionButton(
-                        text = "确认重置",
-                        accentColor = ConceptCoralAccent,
+                    FilledTonalButton(
                         onClick = {
                             showResetImplicitDialog = false
                             recPrefController?.onResetImplicitWeights?.invoke()
-                        }
-                    )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = ConceptCoralAccent.copy(alpha = 0.16f),
+                            contentColor = ConceptCoralAccent
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            text = "确认重置",
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             )
         }

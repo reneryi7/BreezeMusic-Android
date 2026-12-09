@@ -15,9 +15,9 @@ enum class RecommendationMode(
     val label: String,
     val shortDesc: String
 ) {
-    BALANCED(0, "平衡", "久违熟歌锚点与精准新发现均衡搭配"),
-    FAMILIAR(1, "熟悉", "重温久违红心与常听歌手遗珠，高契合低打扰"),
-    DISCOVERY(2, "尝鲜", "避开常听熟歌，跨流派探索惊喜；已「加大」语种享约 50% 保底探索席位");
+    BALANCED(0, "平衡", "少量已收藏搭配更多新歌，兼顾熟悉与新鲜感"),
+    FAMILIAR(1, "熟悉", "贴近常听歌手与曲风，适量穿插已收藏曲目"),
+    DISCOVERY(2, "尝鲜", "跳过已收藏，探索不常听的语种与曲风");
 
     companion object {
         fun fromCode(code: Int): RecommendationMode = when (code) {
@@ -472,5 +472,6 @@ data class TasteProfileSummary(
     val tightenedProbeLanguages: List<String> = emptyList(),
     val quickSkipCount: Int = 0,
     val trackedPositiveCount: Int = 0,
-    val warmingUpExplorations: List<String> = emptyList()
+    val warmingUpExplorations: List<String> = emptyList(),
+    val isResetCleanSlate: Boolean = false
 )

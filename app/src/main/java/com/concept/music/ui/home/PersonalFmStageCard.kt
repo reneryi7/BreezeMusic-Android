@@ -120,9 +120,9 @@ internal fun rememberPersonalFmModePalette(fmSongPoolId: Int, isDark: Boolean): 
         else -> Color(0xFF06201D)
     }
     val (label, hint) = when (fmSongPoolId) {
-        1 -> "熟悉" to "相似风味 · 回味红心与偏爱风格"
-        2 -> "尝鲜" to "跨界探索 · 邂逅全新流派惊喜"
-        else -> "平衡" to "智能平衡 · 融合红心与近期听感"
+        1 -> "熟悉" to "贴近常听风格 · 少量穿插已收藏"
+        2 -> "尝鲜" to "跨语种跨曲风 · 发现全新好歌"
+        else -> "平衡" to "更多未听新歌 · 少量收藏点缀"
     }
     return PersonalFmModePalette(
         modeLabel = label,
@@ -433,21 +433,21 @@ internal val PERSONAL_FM_MODE_OPTIONS = listOf(
     PersonalFmModeOption(
         poolId = 0,
         label = "平衡",
-        description = "红心喜好与新鲜推荐均衡搭配",
+        description = "更多新歌推荐，少量收藏点缀",
         darkAccent = Color(0xFF26DEBF),
         lightAccent = ConceptMintAccent
     ),
     PersonalFmModeOption(
         poolId = 1,
         label = "熟悉",
-        description = "偏爱红心与常听风格，回味熟悉旋律",
+        description = "贴近常听歌手与风格，穿插少量收藏",
         darkAccent = Color(0xFFF5B041),
         lightAccent = Color(0xFFC97A00)
     ),
     PersonalFmModeOption(
         poolId = 2,
         label = "尝鲜",
-        description = "跨界探索新曲风，发现宝藏新歌",
+        description = "探索不常听的语种与曲风",
         darkAccent = Color(0xFF9B7BFF),
         lightAccent = Color(0xFF6848E8)
     )
@@ -753,7 +753,6 @@ internal fun PersonalFmPlayerCard(
     isPlaying: Boolean,
     isRefreshing: Boolean,
     fmSongPoolId: Int = 0,
-    reasonLabel: String = "",
     onOpenList: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -826,23 +825,6 @@ internal fun PersonalFmPlayerCard(
                                     .clip(CircleShape)
                                     .background(modeAccent)
                             )
-                        }
-                        if (reasonLabel.isNotBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = modeAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
-                                modifier = Modifier.widthIn(max = 108.dp)
-                            ) {
-                                Text(
-                                    text = reasonLabel,
-                                    color = modeAccent.copy(alpha = if (isDark) 0.94f else 0.88f),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                                )
-                            }
                         }
                     }
 

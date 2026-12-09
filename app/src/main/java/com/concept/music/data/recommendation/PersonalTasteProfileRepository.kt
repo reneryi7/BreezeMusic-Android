@@ -88,7 +88,9 @@ internal data class PersistedTasteProfile(
     val timeSlotLastUpdatedMs: MutableMap<String, Long> = LinkedHashMap(),
     val recentFmPositives: MutableList<FmPositiveRecord> = ArrayList(),
     // 语种/曲风级折扣汤普森采样 Beta 分布臂（key: "lang:L3" / "style:16"）
-    val banditArms: MutableMap<String, BetaBanditArm> = LinkedHashMap()
+    val banditArms: MutableMap<String, BetaBanditArm> = LinkedHashMap(),
+    // 用户点击「重置日常听歌习惯记录」的时间戳水位线（>0 时忽略重置前的本地统计与旧红心对口味权重的影响）
+    val tasteResetAtMs: Long = 0L
 ) {
     @Suppress("USELESS_CAST", "USELESS_ELVIS", "SENSELESS_COMPARISON")
     fun sanitizeFromJson(): PersistedTasteProfile {
@@ -160,7 +162,8 @@ internal data class PersistedTasteProfile(
             timeSlotEventCounts = cleanIntMutableMap(timeSlotEventCounts as Any?),
             timeSlotLastUpdatedMs = cleanLongMutableMap(timeSlotLastUpdatedMs as Any?),
             recentFmPositives = cleanPositives,
-            banditArms = cleanBanditArms
+            banditArms = cleanBanditArms,
+            tasteResetAtMs = tasteResetAtMs.coerceAtLeast(0L)
         )
     }
 }
@@ -185,7 +188,10 @@ data class TasteScoringSnapshot(
     val habitualTopArtistsLower: Set<String>,
     val summary: TasteProfileSummary,
     val banditArmParams: Map<String, Pair<Double, Double>> = emptyMap(),
-    val boostedLanguageSeeds: Map<String, List<Song>> = emptyMap()
+    val boostedLanguageSeeds: Map<String, List<Song>> = emptyMap(),
+    val collectedSongKeys: Set<String> = emptySet(),
+    val collectedTrackKeys: Set<String> = emptySet(),
+    val isTasteResetClean: Boolean = false
 )
 
 /**
@@ -406,6 +412,9 @@ open class PersonalTasteProfileRepository(
     private val _profileVersion = MutableStateFlow(0L)
     val profileVersion: StateFlow<Long> = _profileVersion.asStateFlow()
 
+    private val _resetVersion = MutableStateFlow(0L)
+    val resetVersion: StateFlow<Long> = _resetVersion.asStateFlow()
+
     private fun userKey(userId: String?): String =
         "taste_${userId?.trim()?.takeIf { it.isNotBlank() } ?: "guest"}"
 
@@ -448,7 +457,8 @@ open class PersonalTasteProfileRepository(
             timeSlotEventCounts = LinkedHashMap(profile.timeSlotEventCounts),
             timeSlotLastUpdatedMs = LinkedHashMap(profile.timeSlotLastUpdatedMs),
             recentFmPositives = ArrayList(profile.recentFmPositives),
-            banditArms = LinkedHashMap(profile.banditArms)
+            banditArms = LinkedHashMap(profile.banditArms),
+            tasteResetAtMs = profile.tasteResetAtMs
         )
 
     @Synchronized
@@ -1048,32 +1058,33 @@ open class PersonalTasteProfileRepository(
     }
 
     /**
-     * 一键重置微风本地隐式权重：
-     * 仅清空秒切惩罚、尝鲜探针收敛计数与推荐冷却池，绝不删除听歌统计、红心歌单或云端屏蔽名单。
+     * 一键重置微风本地日常听歌习惯记录：
+     * 彻底清空本机学习到的歌手/语种/曲风隐式权重、时段微调、秒切惩罚、探索臂、近期 FM 正向记录与冷却池，
+     * 并记录重置水位线 [PersistedTasteProfile.tasteResetAtMs]，使重置前的听歌统计与旧红心不再影响口味总结与推荐打分
+     * （绝不删除听歌排行原始数据、红心歌单或云端屏蔽名单）。
      */
     @Synchronized
-    fun resetImplicitWeights(userId: String?) {
+    fun resetImplicitWeights(userId: String?, nowMs: Long = System.currentTimeMillis()) {
         val prev = loadProfile(userId)
-        val cleanedArtists = LinkedHashMap<String, ArtistImplicitSignal>()
-        prev.artistSignals.forEach { (k, v) ->
-            if (v.fmCompletedCount > 0 || v.fmLikedCount > 0) {
-                cleanedArtists[k] = v.copy(
-                    fmQuickSkipCount = 0,
-                    explicitPenalty = 0.0,
-                    lastQuickSkipMs = 0L
-                )
-            }
-        }
-        val reset = prev.copy(
-            artistSignals = cleanedArtists,
+        val reset = PersistedTasteProfile(
+            version = prev.version.coerceAtLeast(2),
+            artistSignals = LinkedHashMap(),
             probeRejectStreaks = LinkedHashMap(),
             probeRejectLastAtMs = LinkedHashMap(),
+            probeAcceptCounts = LinkedHashMap(),
             songCooldownUntilMs = LinkedHashMap(),
             fmQuickSkipTotal = 0,
-            banditArms = LinkedHashMap()
+            fmPositiveTotal = 0,
+            timeSlotFeatureScores = LinkedHashMap(),
+            timeSlotEventCounts = LinkedHashMap(),
+            timeSlotLastUpdatedMs = LinkedHashMap(),
+            recentFmPositives = ArrayList(),
+            banditArms = LinkedHashMap(),
+            tasteResetAtMs = nowMs.coerceAtLeast(1L)
         )
         memoryProfiles[userKey(userId)] = reset
         persistAsync(userId, reset, immediate = true)
+        _resetVersion.value = _resetVersion.value + 1L
     }
 
     /**
@@ -1090,14 +1101,30 @@ open class PersonalTasteProfileRepository(
         nowMs: Long = System.currentTimeMillis()
     ): TasteScoringSnapshot {
         val profile = loadProfile(userId)
-        val allRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_ALL, nowMs = nowMs, includeArtists = false)
+        val resetAtMs = profile.tasteResetAtMs
+        val hasReset = resetAtMs > 0L
+        val allRank = if (hasReset) {
+            listenStats.queryRankSince(userId, sinceMs = resetAtMs, nowMs = nowMs, includeArtists = false)
+        } else {
+            listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_ALL, nowMs = nowMs, includeArtists = false)
+        }
         val weekRank = listenStats.queryRank(userId, LocalListenStatsRepository.PERIOD_WEEK, nowMs = nowMs, includeArtists = false)
 
         val artistScoreAcc = LinkedHashMap<String, Double>()
         val artistDisplayNames = LinkedHashMap<String, String>()
         val langScoreAcc = LinkedHashMap<String, Double>()
+        val confirmedLangScoreAcc = LinkedHashMap<String, Double>()
         val styleScoreAcc = LinkedHashMap<String, Double>()
         val seedCandidates = LinkedHashMap<String, Pair<Song, Double>>()
+
+        // 完整采集用户全部「我喜欢」收藏标识（无论是否重置，都用于严格控制各模式已收藏歌曲推送占比上限）
+        val collectedSongKeys = HashSet<String>((likedSongs.size * 2).coerceAtLeast(16))
+        val collectedTrackKeys = HashSet<String>((likedSongs.size * 2).coerceAtLeast(16))
+        for (song in likedSongs) {
+            collectedSongKeys.add(normalizeSongKey(song))
+            val tk = PersonalRecommendationEngine.normalizeTrackDedupeKey(song)
+            if (tk.isNotEmpty()) collectedTrackKeys.add(tk)
+        }
 
         // 7 天内已播放曲目集合（用于严防熟歌机械重推；历史记录仅截取近 24 首防久远记录误伤）
         val recentlyPlayed7d = HashSet<String>()
@@ -1112,7 +1139,7 @@ open class PersonalTasteProfileRepository(
         }
         val seedMetaLangByKey = HashMap<String, String>()
 
-        // 1. 融合本机总榜听歌统计（带 45 天半衰期时间衰减）
+        // 1. 融合本机听歌统计（带 45 天半衰期时间衰减；若已重置则仅计入重置后的新收听）
         val familiarPoolAcc = LinkedHashMap<String, Pair<Song, Double>>()
         for (item in allRank.songs) {
             val s = item.song
@@ -1130,6 +1157,9 @@ open class PersonalTasteProfileRepository(
             }
             if (meta.languageCode.isNotBlank()) {
                 langScoreAcc[meta.languageCode] = (langScoreAcc[meta.languageCode] ?: 0.0) + totalW
+                if (meta.hasConfirmedLanguage()) {
+                    confirmedLangScoreAcc[meta.languageCode] = (confirmedLangScoreAcc[meta.languageCode] ?: 0.0) + totalW
+                }
                 seedMetaLangByKey[sk] = meta.languageCode
             }
             meta.styleIds.forEach { sid ->
@@ -1148,36 +1178,44 @@ open class PersonalTasteProfileRepository(
             }
         }
 
-        // 2. 融合「我喜欢」红心歌单（强正向锚点 + 久违熟歌主库）
-        likedSongs.take(300).forEachIndexed { idx, song ->
-            val sk = normalizeSongKey(song)
-            val recencyDecay = 0.45 + 0.55 * (1.0 - (idx.toDouble() / 320.0).coerceIn(0.0, 1.0))
-            val likeW = 3.0 * recencyDecay
-            val meta = tagCache.resolveFast(song)
+        // 2. 融合「我喜欢」红心歌单（若用户手动重置过口味记录，不再将重置前的旧红心灌入口味画像权重）
+        if (!hasReset) {
+            likedSongs.take(300).forEachIndexed { idx, song ->
+                val sk = normalizeSongKey(song)
+                val recencyDecay = 0.45 + 0.55 * (1.0 - (idx.toDouble() / 320.0).coerceIn(0.0, 1.0))
+                val likeW = 3.0 * recencyDecay
+                val meta = tagCache.resolveFast(song)
 
-            splitNormalizedArtists(song.artist).forEach { a ->
-                val ak = a.lowercase(Locale.ROOT)
-                artistDisplayNames.putIfAbsent(ak, a)
-                artistScoreAcc[ak] = (artistScoreAcc[ak] ?: 0.0) + likeW
-            }
-            if (meta.languageCode.isNotBlank()) {
-                langScoreAcc[meta.languageCode] = (langScoreAcc[meta.languageCode] ?: 0.0) + likeW
-                seedMetaLangByKey[sk] = meta.languageCode
-            }
-            meta.styleIds.forEach { sid ->
-                styleScoreAcc[sid] = (styleScoreAcc[sid] ?: 0.0) + likeW
-            }
-            val prevSeed = seedCandidates[sk]
-            seedCandidates[sk] = song to ((prevSeed?.second ?: 0.0) + likeW)
+                splitNormalizedArtists(song.artist).forEach { a ->
+                    val ak = a.lowercase(Locale.ROOT)
+                    artistDisplayNames.putIfAbsent(ak, a)
+                    artistScoreAcc[ak] = (artistScoreAcc[ak] ?: 0.0) + likeW
+                }
+                if (meta.languageCode.isNotBlank()) {
+                    langScoreAcc[meta.languageCode] = (langScoreAcc[meta.languageCode] ?: 0.0) + likeW
+                    if (meta.hasConfirmedLanguage()) {
+                        confirmedLangScoreAcc[meta.languageCode] = (confirmedLangScoreAcc[meta.languageCode] ?: 0.0) + likeW
+                    }
+                    seedMetaLangByKey[sk] = meta.languageCode
+                }
+                meta.styleIds.forEach { sid ->
+                    styleScoreAcc[sid] = (styleScoreAcc[sid] ?: 0.0) + likeW
+                }
+                val prevSeed = seedCandidates[sk]
+                seedCandidates[sk] = song to ((prevSeed?.second ?: 0.0) + likeW)
 
-            if (sk !in recentlyPlayed7d) {
-                val prevFam = familiarPoolAcc[sk]
-                familiarPoolAcc[sk] = song to ((prevFam?.second ?: 0.0) + 3.2 * (0.6 + 0.4 * recencyDecay))
+                if (sk !in recentlyPlayed7d) {
+                    val prevFam = familiarPoolAcc[sk]
+                    familiarPoolAcc[sk] = song to ((prevFam?.second ?: 0.0) + 3.2 * (0.6 + 0.4 * recencyDecay))
+                }
             }
         }
 
-        // 3. 融合 FM 实时正向事件（高时效权重）
+        // 3. 融合 FM 与站内实时正向事件（高时效权重；若已重置则仅计入重置后的新事件）
+        var postResetPositiveEvents = 0
         for (ev in profile.recentFmPositives) {
+            if (hasReset && ev.timestampMs <= resetAtMs) continue
+            postResetPositiveEvents++
             val decay = computeTimeDecayWeight(nowMs - ev.timestampMs)
             val w = ev.score * decay * 1.35
             val meta = tagCache.resolveFast(ev.song)
@@ -1188,6 +1226,9 @@ open class PersonalTasteProfileRepository(
             }
             if (meta.languageCode.isNotBlank()) {
                 langScoreAcc[meta.languageCode] = (langScoreAcc[meta.languageCode] ?: 0.0) + w
+                if (meta.hasConfirmedLanguage()) {
+                    confirmedLangScoreAcc[meta.languageCode] = (confirmedLangScoreAcc[meta.languageCode] ?: 0.0) + w
+                }
                 seedMetaLangByKey[ev.songKey] = meta.languageCode
             }
             meta.styleIds.forEach { sid ->
@@ -1317,10 +1358,17 @@ open class PersonalTasteProfileRepository(
             }
         }
 
-        // 10. 构建设置页可读画像摘要
-        val langTotal = langScoreAcc.values.sum().takeIf { it > 0.0 } ?: 0.0
+        // 10. 构建设置页可读画像摘要（优先采用权威已确认语种占比，减少未缓存曲目字符集误推断干扰）
+        val confirmedTotal = confirmedLangScoreAcc.values.sum()
+        val rawLangTotal = langScoreAcc.values.sum()
+        val displayLangAcc = if (confirmedTotal >= 4.0 && confirmedTotal >= rawLangTotal * 0.25) {
+            confirmedLangScoreAcc
+        } else {
+            langScoreAcc
+        }
+        val langTotal = displayLangAcc.values.sum().takeIf { it > 0.0 } ?: 0.0
         val langShares = if (langTotal > 0.0) {
-            langScoreAcc.entries
+            displayLangAcc.entries
                 .sortedByDescending { it.value }
                 .take(4)
                 .mapNotNull { (code, v) ->
@@ -1354,20 +1402,27 @@ open class PersonalTasteProfileRepository(
             .take(4)
             .toList()
 
+        val trackedPositives = if (hasReset) {
+            allRank.totalPlayCount + maxOf(profile.fmPositiveTotal, postResetPositiveEvents)
+        } else {
+            allRank.totalPlayCount + likedSongs.size + profile.fmPositiveTotal
+        }
+
         val summary = TasteProfileSummary(
             languageShares = langShares,
             topArtists = topArtistsSorted.take(5).map { artistDisplayNames[it.key] ?: it.key },
             activeTimeSlot = curSlot,
             timeSlotAdjustmentActive = slotEnabled,
             activeTimeSlotHint = if (slotEnabled) {
-                "${curSlot.label}时段已启用轻度偏好微调"
+                "${curSlot.label}时段微调已启用"
             } else {
-                "当前时段收听达 ${TIME_SLOT_ACTIVATION_MIN_EVENTS} 首后自动启用轻度微调（已累计 $slotCount 首）"
+                "${curSlot.label}时段累计 $slotCount/${TIME_SLOT_ACTIVATION_MIN_EVENTS} 首后启用"
             },
             tightenedProbeLanguages = tightenedProbes,
             quickSkipCount = profile.fmQuickSkipTotal,
-            trackedPositiveCount = allRank.totalPlayCount + likedSongs.size + profile.fmPositiveTotal,
-            warmingUpExplorations = warmingUp
+            trackedPositiveCount = trackedPositives,
+            warmingUpExplorations = warmingUp,
+            isResetCleanSlate = hasReset && trackedPositives == 0 && profile.fmQuickSkipTotal == 0
         )
 
         return TasteScoringSnapshot(
@@ -1387,7 +1442,10 @@ open class PersonalTasteProfileRepository(
             habitualTopArtistsLower = habitualArtistsLower,
             summary = summary,
             banditArmParams = discountedBanditParams,
-            boostedLanguageSeeds = boostedLanguageSeeds
+            boostedLanguageSeeds = boostedLanguageSeeds,
+            collectedSongKeys = collectedSongKeys,
+            collectedTrackKeys = collectedTrackKeys,
+            isTasteResetClean = hasReset && topSeeds.isEmpty()
         )
     }
 
