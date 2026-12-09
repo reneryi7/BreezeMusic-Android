@@ -111,6 +111,7 @@ fun HomeScreen(
 ) {
     val dailySongs by viewModel.dailyRecommendSongs.collectAsState()
     val personalFmSongs by viewModel.personalFmSongs.collectAsState()
+    val personalFmReasons by viewModel.personalFmReasons.collectAsState()
     val personalFmIndex by viewModel.personalFmIndex.collectAsState()
     val personalFmRefreshing by viewModel.personalFmRefreshing.collectAsState()
     val fmSongPoolId by viewModel.fmSongPoolId.collectAsState()
@@ -331,11 +332,15 @@ fun HomeScreen(
                             )
                         }
                         Box(modifier = Modifier.weight(0.54f)) {
+                            val activeFmReason = activeFmSong?.let { s ->
+                                personalFmReasons[com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(s)].orEmpty()
+                            }.orEmpty()
                             PersonalFmPlayerCard(
                                 activeSong = activeFmSong,
                                 isPlaying = isFmPlayingNow,
                                 isRefreshing = personalFmRefreshing,
                                 fmSongPoolId = fmSongPoolId,
+                                reasonLabel = activeFmReason,
                                 onOpenList = { showPersonalFmSheet = true },
                                 onTogglePlayPause = {
                                     if (isCurrentInFm) {
@@ -431,12 +436,16 @@ fun HomeScreen(
                             (currentSong.hash.isNotBlank() && currentSong.hash.equals(activeFmSong.hash, ignoreCase = true))
                         )
                     val isFmPlayingNow = isCurrentInFm && isPlaying
+                    val activeFmReason = activeFmSong?.let { s ->
+                        personalFmReasons[com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(s)].orEmpty()
+                    }.orEmpty()
 
                     PersonalFmPlayerCard(
                         activeSong = activeFmSong,
                         isPlaying = isFmPlayingNow,
                         isRefreshing = personalFmRefreshing,
                         fmSongPoolId = fmSongPoolId,
+                        reasonLabel = activeFmReason,
                         onOpenList = { showPersonalFmSheet = true },
                         onTogglePlayPause = {
                             if (isCurrentInFm) {
@@ -555,12 +564,36 @@ fun HomeScreen(
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                // 左侧：「全部榜单」纯 UI 图标按钮（无边框，≥42dp 触控热区）
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .softClickable { showRankGridSheet = true }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GridView,
+                                            contentDescription = "全部榜单",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                // 右侧：「榜单广场」入口
                                 if (onOpenRankPlaza != null) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
+                                            .heightIn(min = 42.dp)
                                             .softClickable { onOpenRankPlaza() }
                                             .padding(horizontal = 4.dp, vertical = 4.dp)
                                     ) {
@@ -577,25 +610,6 @@ fun HomeScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .softClickable { showRankGridSheet = true }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "全部榜单",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = "榜单宫格",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
                                 }
                             }
                         }
@@ -1233,10 +1247,32 @@ fun HomeScreen(
                             key = { idx, s -> "pfm_${s.id}_${s.hash}_$idx" },
                             contentType = { _, _ -> "song_row" }
                         ) { index, song ->
+                            val rowReason = personalFmReasons[
+                                com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(song)
+                            ].orEmpty()
                             SongItemRow(
                                 song = song,
                                 orderIndex = index + 1,
                                 isPlaying = curId != null && (curId == song.id || (curHash.isNotEmpty() && curHash.equals(song.hash, ignoreCase = true))),
+                                trailingActionContent = if (rowReason.isNotBlank()) {
+                                    {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = mintAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
+                                            modifier = Modifier.widthIn(max = 88.dp)
+                                        ) {
+                                            Text(
+                                                text = rowReason,
+                                                color = mintAccent.copy(alpha = if (isDark) 0.92f else 0.88f),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                            )
+                                        }
+                                    }
+                                } else null,
                                 onClick = {
                                     viewModel.setPersonalFmIndex(index)
                                     onPlayPersonalFm(song, latestFmPool)

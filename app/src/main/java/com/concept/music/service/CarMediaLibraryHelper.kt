@@ -654,6 +654,44 @@ object CarMediaLibraryHelper {
         )
     }
 
+    /**
+     * 车机/语音「猜你喜欢」统一收口到主推荐引擎，严格遵守当前账号模式、语种/曲风偏好与硬屏蔽约束。
+     */
+    private suspend fun loadPersonalizedFmForCar(activeUid: String?, size: Int = 20): List<Song> {
+        val pref = VipManager.recommendationPrefs.currentPreference(activeUid)
+        val cached = VipManager.discoverCache.getPersonalFm(activeUid).filterNot { s ->
+            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+        }
+        if (cached.isNotEmpty()) return cached
+        val liked = VipManager.discoverCache.getLikedSongs(activeUid)
+        val recent = VipManager.history.get(activeUid)
+        val fresh = suspendRunCatching {
+            VipManager.recommendationEngine.recommendPersonalFm(
+                userId = activeUid,
+                mode = pref.mode,
+                size = size,
+                musicRepo = VipManager.music,
+                preferenceRepo = VipManager.recommendationPrefs,
+                tasteProfileRepo = VipManager.tasteProfile,
+                tagCache = VipManager.songTagCache,
+                listenStats = VipManager.listenStats,
+                likedSongs = liked,
+                recentHistory = recent,
+                markShownImmediately = false
+            )
+        }.getOrDefault(emptyList()).ifEmpty {
+            suspendRunCatching { VipManager.music.personalFm(size = size, poolId = pref.mode.code) }
+                .getOrDefault(emptyList())
+                .filterNot { s ->
+                    VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+                }
+        }
+        if (fresh.isNotEmpty()) {
+            VipManager.discoverCache.savePersonalFm(activeUid, fresh)
+        }
+        return fresh
+    }
+
     suspend fun searchVoiceTracks(
         context: Context,
         rawQuery: String?,
@@ -667,10 +705,7 @@ object CarMediaLibraryHelper {
         val cacheKey = rawQuery?.trim().orEmpty()
         val parentId = "$PREFIX_VOICE_SEARCH${keyword.ifBlank { "fm_fallback" }}"
         val songs: List<Song> = if (keyword.isBlank()) {
-            val fmCached = VipManager.discoverCache.getPersonalFm(activeUid)
-            fmCached.ifEmpty {
-                suspendRunCatching { VipManager.music.personalFm() }.getOrDefault(emptyList())
-            }.take(30)
+            loadPersonalizedFmForCar(activeUid, size = 20).take(30)
         } else {
             suspendRunCatching { VipManager.music.searchSongs(keyword, page = 1, pageSize = 25).songs }
                 .getOrDefault(emptyList())
@@ -695,9 +730,7 @@ object CarMediaLibraryHelper {
         val activeUid = runCatching { VipManager.accounts.state.value.currentId }.getOrNull()
         val keyword = extractVoiceSearchKeyword(rawQuery, extras)
         if (keyword.isBlank()) {
-            val fm = VipManager.discoverCache.getPersonalFm(activeUid).ifEmpty {
-                suspendRunCatching { VipManager.music.personalFm() }.getOrDefault(emptyList())
-            }.take(30)
+            val fm = loadPersonalizedFmForCar(activeUid, size = 20).take(30)
             return@withContext fm to true
         }
         val found = suspendRunCatching { VipManager.music.searchSongs(keyword, page = 1, pageSize = 25).songs }
@@ -904,11 +937,7 @@ object CarMediaLibraryHelper {
             parentId == ROOT_ID -> buildTopLevelBrowsableTabs()
 
             parentId == TAB_PERSONAL_FM -> {
-                val cached = VipManager.discoverCache.getPersonalFm(activeUid)
-                val songs = cached.ifEmpty {
-                    suspendRunCatching { VipManager.music.personalFm() }.getOrDefault(emptyList())
-                        .also { if (it.isNotEmpty()) VipManager.discoverCache.savePersonalFm(activeUid, it) }
-                }.take(50)
+                val songs = loadPersonalizedFmForCar(activeUid, size = 20).take(50)
                 queueLookupByParentId[parentId] = songs
                 songs.map { buildPlayableSongMediaItem(parentId, it) }
             }

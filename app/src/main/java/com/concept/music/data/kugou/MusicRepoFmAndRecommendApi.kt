@@ -50,20 +50,20 @@ internal suspend fun MusicApiRepository.recallPersonalFmStreamImpl(
 ): List<Song> {
     val session = accounts.context()?.session
     val d = device()
-    val clientTime = System.currentTimeMillis() / 1000
+    val clientTime = System.currentTimeMillis()
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
     val effectiveApiMode = if (mode == com.concept.music.data.recommendation.RecommendationMode.DISCOVERY) "small" else "normal"
     val reqPoolId = when (mode) {
         com.concept.music.data.recommendation.RecommendationMode.FAMILIAR -> 1
         com.concept.music.data.recommendation.RecommendationMode.DISCOVERY -> 2
-        com.concept.music.data.recommendation.RecommendationMode.BALANCED -> (batchIdx + subIdx) % 2
+        com.concept.music.data.recommendation.RecommendationMode.BALANCED -> (batchIdx + subIdx) % 3
     }
     val body = JsonObject().apply {
         addProperty("appid", KugouSigner.APP_ID)
         addProperty("clienttime", clientTime)
         addProperty("mid", d.mid)
         addProperty("action", "play")
-        addProperty("recommend_source_locked", if (mode != com.concept.music.data.recommendation.RecommendationMode.BALANCED) 1 else 0)
+        addProperty("recommend_source_locked", if (mode == com.concept.music.data.recommendation.RecommendationMode.FAMILIAR) 1 else 0)
         addProperty("song_pool_id", reqPoolId)
         addProperty("callerid", 0)
         addProperty("m_type", 1)
@@ -108,7 +108,7 @@ internal suspend fun MusicApiRepository.recallPersonalFmStreamImpl(
 internal suspend fun MusicApiRepository.recallAiSeedRecommendImpl(seedSongs: List<Song>): List<Song> {
     val session = accounts.context()?.session
     val d = device()
-    val clientTime = System.currentTimeMillis() / 1000
+    val clientTime = System.currentTimeMillis()
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
     val seedIds = seedSongs.mapNotNull { s ->
         s.albumAudioId.takeIf { it > 0L } ?: s.audioId.takeIf { it > 0L }
@@ -177,7 +177,7 @@ internal suspend fun MusicApiRepository.recallConceptAiSongsImpl(page: Int): Lis
 internal suspend fun MusicApiRepository.recallLegacySingleCardImpl(cardId: String, seedSongs: List<Song>): List<Song> {
     val session = accounts.context()?.session
     val d = device()
-    val clientTime = System.currentTimeMillis() / 1000
+    val clientTime = System.currentTimeMillis()
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
     val clientPlaylistArr = JsonArray().apply {
         seedSongs.take(6).forEach { s ->
@@ -417,7 +417,7 @@ internal suspend fun MusicApiRepository.personalFmImpl(
         suspendRunCatching {
             val cardId = when (coercedPool) {
                 1 -> "1" // 熟悉品味卡
-                2 -> "3" // 新鲜探索卡
+                2 -> "4" // 小众宝藏佳作（对齐 top_card.js）
                 else -> ((batchIdx % 3) + 1).toString()
             }
             val clientPlaylistArr = JsonArray().apply {
@@ -490,10 +490,10 @@ internal suspend fun MusicApiRepository.personalFmImpl(
         }.getOrDefault(emptyList())
     }
 
-    // 6. 尝鲜模式专属：跨电台新鲜流派抽样（爵士/独立/民谣/复古电子等非常规热歌池）
+    // 6. 尝鲜模式专属：跨电台新鲜流派与多语种抽样（爵士/民谣/R&B/摇滚/日语/韩语/ACG）
     val noveltyChannelDef = async {
         if (coercedPool != 2) return@async emptyList<Song>()
-        val channels = listOf("jazz_lofi", "folk", "rnb", "rock", "indie")
+        val channels = listOf("jazz_lofi", "folk", "rnb", "rock", "japanese", "korean", "acg")
         val ch = channels[batchIdx % channels.size]
         suspendRunCatching { fmSongs(ch, size = 16, forceNextBatch = true) }.getOrDefault(emptyList())
     }
@@ -1169,6 +1169,26 @@ private suspend fun MusicApiRepository.fetchEverydayStyleRecommendSongs(
         ).requireSuccess()
         parseSongs(response.data)
     }.getOrDefault(emptyList())
+}
+
+internal suspend fun MusicApiRepository.recallOfficialCategoryPlaylistSongsImpl(
+    categoryId: Int,
+    page: Int = 1
+): List<Song> {
+    if (categoryId <= 0) return emptyList()
+    val session = accounts.context()?.session
+    val d = device()
+    val uidNum = session?.userId?.toLongOrNull() ?: 0L
+    val clientTime = System.currentTimeMillis() / 1000L
+    return fetchOfficialCategoryPlaylistSongs(
+        categoryId = categoryId,
+        page = page.coerceAtLeast(1),
+        spec = null,
+        session = session,
+        mid = d.mid,
+        uidNum = uidNum,
+        clientTime = clientTime
+    )
 }
 
 private suspend fun MusicApiRepository.fetchOfficialCategoryPlaylistSongs(

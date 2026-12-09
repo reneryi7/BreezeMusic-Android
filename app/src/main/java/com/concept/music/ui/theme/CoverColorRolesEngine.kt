@@ -442,3 +442,19 @@ fun Color.readableSubtleOnDarkSurface(minLuminance: Float = 0.54f): Color {
         this.toTonalPalette().tone(targetTone).copy(alpha = 0.94f)
     }
 }
+
+/**
+ * 动态取色浅色沉浸背景前景内容可读性增强算法（用于浅色「沉浸渐变」封面舞台）：
+ * - 锁定原色相不变，将过亮种子色压降至低明度 Tone 16~38，保障 WCAG AA+ 对比度。
+ */
+fun Color.readableOnLightSurface(maxLuminance: Float = 0.16f): Color {
+    val key = ReadableColorCacheKey(this.value.toLong() xor 0x5A5A5A5AL, maxLuminance.toBits())
+    return CoverColorRolesCache.getOrPutReadable(key) {
+        if (this.perceptualLuminance() <= maxLuminance) {
+            this
+        } else {
+            val targetTone = kotlin.math.floor(relativeLuminanceToTone(maxLuminance)).toInt().coerceIn(16, 38)
+            this.toTonalPalette().tone(targetTone).copy(alpha = this.alpha)
+        }
+    }
+}

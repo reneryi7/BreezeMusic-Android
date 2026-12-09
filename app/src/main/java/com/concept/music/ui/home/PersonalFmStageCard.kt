@@ -753,6 +753,7 @@ internal fun PersonalFmPlayerCard(
     isPlaying: Boolean,
     isRefreshing: Boolean,
     fmSongPoolId: Int = 0,
+    reasonLabel: String = "",
     onOpenList: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -825,6 +826,23 @@ internal fun PersonalFmPlayerCard(
                                     .clip(CircleShape)
                                     .background(modeAccent)
                             )
+                        }
+                        if (reasonLabel.isNotBlank()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = modeAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
+                                modifier = Modifier.widthIn(max = 108.dp)
+                            ) {
+                                Text(
+                                    text = reasonLabel,
+                                    color = modeAccent.copy(alpha = if (isDark) 0.94f else 0.88f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                )
+                            }
                         }
                     }
 

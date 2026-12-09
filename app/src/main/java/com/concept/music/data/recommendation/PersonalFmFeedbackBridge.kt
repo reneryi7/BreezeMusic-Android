@@ -72,6 +72,9 @@ object PersonalFmFeedbackBridge {
             isReducedLanguageProbe = isReducedProbe
         )
 
+        if (isFromPersonalFm && playedMs >= PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS) {
+            VipManager.tasteProfile.markSingleTrackExposed(userId, song)
+        }
         val boundCtx = identity.context
         if (!isFromPersonalFm || !identity.isLoggedIn || boundCtx == null || playedMs < PersonalTasteProfileRepository.QUICK_SKIP_MIN_MS) {
             return

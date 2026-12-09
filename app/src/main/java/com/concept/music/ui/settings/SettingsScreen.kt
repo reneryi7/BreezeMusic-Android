@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -423,6 +424,7 @@ fun SettingsScreen(
                 val coverShort = when (coverStyle) {
                     CoverStyle.VINYL -> "黑胶"
                     CoverStyle.SQUARE -> "方形"
+                    CoverStyle.IMMERSIVE -> "渐变"
                 }
                 val widgetStatusText = if (activeWidgetCount > 0) {
                     "已添${activeWidgetCount}个"
@@ -751,7 +753,10 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             CoverStyle.entries.forEach { style ->
                                                 ConceptBorderlessChoicePill(
                                                     selected = coverStyle == style,
@@ -762,28 +767,77 @@ fun SettingsScreen(
                                             }
                                         }
 
+                                        val bgEffectAvailable = coverStyle != CoverStyle.IMMERSIVE
                                         HorizontalDivider(
                                             modifier = Modifier.padding(vertical = 12.dp),
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                         )
 
-                                        Text(
-                                            text = "播放页背景效果",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            PlayerBackgroundStyle.entries.forEach { bgStyle ->
-                                                ConceptBorderlessChoicePill(
-                                                    selected = playerBackgroundStyle == bgStyle,
-                                                    label = bgStyle.label,
-                                                    accentColor = ConceptVioletAccent,
-                                                    onClick = { viewModel.setPlayerBackgroundStyle(bgStyle) }
+                                            Text(
+                                                text = "播放页背景效果",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(
+                                                        alpha = if (bgEffectAvailable) 1f else 0.46f
+                                                    )
+                                                )
+                                            )
+                                            if (!bgEffectAvailable) {
+                                                Text(
+                                                    text = "沉浸渐变已接管",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                    )
                                                 )
                                             }
+                                        }
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = bgEffectAvailable,
+                                            enter = androidx.compose.animation.expandVertically(
+                                                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                                            ) + fadeIn(tween(220)),
+                                            exit = androidx.compose.animation.shrinkVertically(
+                                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                            ) + fadeOut(tween(150))
+                                        ) {
+                                            Column {
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    PlayerBackgroundStyle.entries.forEach { bgStyle ->
+                                                        ConceptBorderlessChoicePill(
+                                                            selected = playerBackgroundStyle == bgStyle,
+                                                            label = bgStyle.label,
+                                                            accentColor = ConceptVioletAccent,
+                                                            onClick = { viewModel.setPlayerBackgroundStyle(bgStyle) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = !bgEffectAvailable,
+                                            enter = androidx.compose.animation.expandVertically(
+                                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                            ) + fadeIn(tween(200)),
+                                            exit = androidx.compose.animation.shrinkVertically(
+                                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                            ) + fadeOut(tween(120))
+                                        ) {
+                                            Text(
+                                                text = "当前封面样式自带全屏融色背景，切回黑胶封面或圆角方形后可恢复自定义背景动效。",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                ),
+                                                modifier = Modifier.padding(top = 6.dp)
+                                            )
                                         }
 
                                         HorizontalDivider(

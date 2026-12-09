@@ -11,7 +11,7 @@ enum class RankPlazaTab(
     val subtitle: String,
     val isSecondary: Boolean = false
 ) {
-    SINGLE_RANKS("单曲榜", "61 个官方可播单曲榜"),
+    SINGLE_RANKS("单曲榜", "官方实时可播单曲榜"),
     SINGERS("歌手榜", "地区 × 性别热门歌手榜"),
     NEW_ALBUMS("新碟·专辑", "新碟上架与官方唱片店"),
     PLAYLISTS("精选歌单", "类目精选 · 主题 · 音效"),
@@ -71,7 +71,16 @@ data class SceneCategoryItem(
     val id: String,
     val name: String,
     val subtitle: String = "",
-    val coverUrl: String = ""
+    val coverUrl: String = "",
+    val viewCountText: String = "",
+    val songCount: Int = 0
+)
+
+/** 场景热榜官方子标签（`/scene/v1/scene/module` `content_type == 1`） */
+@Immutable
+data class SceneSubTagItem(
+    val tagId: Int,
+    val name: String
 )
 
 /** IP 专区条目（`yuekucategory /v1/zone/index`，后置） */
@@ -113,5 +122,8 @@ data class SheetRankItem(
     val instrumentLabel: String = "",
     val levelLabel: String = "",
     val playCount: Long = 0L,
-    val albumAudioId: String = ""
+    val albumAudioId: String = "",
+    val sheetCount: Int = 0,
+    val tune: String = "",
+    val updateDate: String = ""
 )

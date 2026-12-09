@@ -383,21 +383,51 @@ open class RecommendationPreferenceRepository(
             nextWeights[tag.code] = weight.coerceIn(0, 100)
             val validation = StructuredListeningPreference.validateSongLangWeights(nextWeights)
             if (!validation.valid) return validation
-            val nextRec = prev.copy(songLangWeights = nextWeights)
+            val nextLangRaw = if (tag.cloudLangId.isNotBlank()) {
+                prev.copy(songLangWeights = nextWeights).toStructured().toCloudLangJson()
+            } else {
+                prev.langRaw
+            }
+            val nextRec = prev.copy(songLangWeights = nextWeights, langRaw = nextLangRaw)
             saveRecordLocked(userId, nextRec, isLoggedIn = isLoggedIn)
             nextRec
         }
 
-        if (isLoggedIn && musicRepo != null && accountCtx != null && musicRepo.accounts.isCurrent(accountCtx)) {
-            val payload = updated.toStructured().toSongLangJson()
-            suspendRunCatching {
+        if (isLoggedIn && musicRepo != null) {
+            if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) {
+                return PreferenceValidationResult(true, "已本机生效，当前账号状态已变更", cloudSynced = false)
+            }
+            val structured = updated.toStructured()
+            val songLangPayload = structured.toSongLangJson()
+            val langPayload = if (tag.cloudLangId.isNotBlank()) {
+                structured.toCloudLangJson().takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val synced = suspendRunCatching {
                 musicRepo.updateUserListeningPreference(
-                    songLangRaw = payload,
+                    langRaw = langPayload,
+                    songLangRaw = songLangPayload,
                     expectedContext = accountCtx
                 )
+            }.getOrDefault(false)
+            if (synced && musicRepo.accounts.isCurrent(accountCtx)) {
+                suspendRunCatching {
+                    musicRepo.sendPersonalFmFeedback(
+                        action = "update_recommend_source",
+                        song = null,
+                        songPoolId = updated.modeCode,
+                        expectedContext = accountCtx
+                    )
+                }
             }
+            return PreferenceValidationResult(
+                valid = true,
+                message = if (synced) "" else "已本机生效，云端同步失败（将稍后重试）",
+                cloudSynced = synced
+            )
         }
-        return PreferenceValidationResult(true)
+        return PreferenceValidationResult(true, cloudSynced = true)
     }
 
     /**
@@ -436,12 +466,23 @@ open class RecommendationPreferenceRepository(
         if (!isLoggedIn || musicRepo == null) return true
         if (accountCtx == null || !musicRepo.accounts.isCurrent(accountCtx)) return false
         val stylePayload = updated.toStructured().toStyleJson()
-        return suspendRunCatching {
+        val synced = suspendRunCatching {
             musicRepo.updateUserListeningPreference(
                 styleRaw = stylePayload,
                 expectedContext = accountCtx
             )
         }.getOrDefault(false)
+        if (synced && musicRepo.accounts.isCurrent(accountCtx)) {
+            suspendRunCatching {
+                musicRepo.sendPersonalFmFeedback(
+                    action = "update_recommend_source",
+                    song = null,
+                    songPoolId = updated.modeCode,
+                    expectedContext = accountCtx
+                )
+            }
+        }
+        return synced
     }
 
     /**

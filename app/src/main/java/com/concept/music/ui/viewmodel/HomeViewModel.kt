@@ -46,7 +46,8 @@ data class PersonalFmDislikeUndoToken(
     val targetArtistName: String = "",
     val targetArtistKey: String = "",
     val previousQueue: List<Song>,
-    val previousIndex: Int
+    val previousIndex: Int,
+    val isReducedLanguageProbe: Boolean = false
 )
 
 class HomeViewModel : ViewModel() {
@@ -74,6 +75,9 @@ class HomeViewModel : ViewModel() {
     private val _personalFmSongs = MutableStateFlow<List<Song>>(emptyList())
     val personalFmSongs: StateFlow<List<Song>> = _personalFmSongs.asStateFlow()
 
+    private val _personalFmReasons = MutableStateFlow<Map<String, String>>(emptyMap())
+    val personalFmReasons: StateFlow<Map<String, String>> = _personalFmReasons.asStateFlow()
+
     private val _personalFmIndex = MutableStateFlow(0)
     val personalFmIndex: StateFlow<Int> = _personalFmIndex.asStateFlow()
 
@@ -88,6 +92,7 @@ class HomeViewModel : ViewModel() {
     private var dailyHistoryListJob: Job? = null
     private var fmPoolJob: Job? = null
     private var fmPreferenceSyncJob: Job? = null
+    private var fmPrefAutoRefreshJob: Job? = null
     private var fmRefillJob: Job? = null
     private var fmTailSkipJob: Job? = null
     private var newSongJob: Job? = null
@@ -99,6 +104,7 @@ class HomeViewModel : ViewModel() {
     private val pendingFmRefillAppendedCallbacks = mutableListOf<(List<Song>) -> Unit>()
     private val pendingFmRefillFinishedCallbacks = mutableListOf<(List<Song>) -> Unit>()
     private var lastObservedPrefSignature: String = ""
+    private var lastObservedContentPrefSignature: String = ""
 
     // 新歌速递（独立刷新边界）
     private val _selectedNewSongPeriod = MutableStateFlow("CHINESE")
@@ -150,7 +156,9 @@ class HomeViewModel : ViewModel() {
             // 冷启动 0ms 先从磁盘水合持久化偏好与黑名单，彻底消除首屏模式竞态
             val hydratedPref = VipManager.recommendationPrefs.activateUser(initialUserId, isLoggedIn = initialLoggedIn)
             _fmSongPoolId.value = hydratedPref.mode.code
-            lastObservedPrefSignature = buildPreferenceSignature(VipManager.recommendationPrefs.uiState.value)
+            val initPrefState = VipManager.recommendationPrefs.uiState.value
+            lastObservedPrefSignature = buildPreferenceSignature(initPrefState)
+            lastObservedContentPrefSignature = buildContentPreferenceSignature(initPrefState)
 
             hydrateFromLocalCache(initialUserId, deferBelowFoldForFirstFrame = true)
             loadedUser = initialUserId
@@ -168,16 +176,31 @@ class HomeViewModel : ViewModel() {
                     if (prefState.userId != currentUid) return@collect
                     val nextMode = prefState.preference.mode.code
                     val sig = buildPreferenceSignature(prefState)
+                    val contentSig = buildContentPreferenceSignature(prefState)
                     val modeChanged = nextMode != _fmSongPoolId.value
                     val prefChanged = sig != lastObservedPrefSignature
+                    val contentPrefChanged = contentSig != lastObservedContentPrefSignature
                     lastObservedPrefSignature = sig
+                    lastObservedContentPrefSignature = contentSig
                     if (modeChanged) {
                         _fmSongPoolId.value = nextMode
                     }
                     if (prefChanged && hasInitialLoaded) {
                         applyPersonalFmBlacklistFilterOnly()
-                        if (modeChanged && !_personalFmRefreshing.value) {
-                            refreshPersonalFm()
+                        if (modeChanged) {
+                            fmPrefAutoRefreshJob?.cancel()
+                            if (!_personalFmRefreshing.value) {
+                                refreshPersonalFm(force = true)
+                            }
+                        } else if (contentPrefChanged) {
+                            // 语种/内容强度或偏好曲风变更后防抖 400ms 自动焕新「猜你喜欢」曲池，无需手动切模式
+                            fmPrefAutoRefreshJob?.cancel()
+                            fmPrefAutoRefreshJob = launch {
+                                delay(400L)
+                                if (accountState.value.currentId == currentUid) {
+                                    refreshPersonalFm(force = true)
+                                }
+                            }
                         }
                     }
                 }
@@ -197,6 +220,7 @@ class HomeViewModel : ViewModel() {
                         dailyHistoryJob?.cancel()
                         fmPoolJob?.cancel()
                         fmPreferenceSyncJob?.cancel()
+                        fmPrefAutoRefreshJob?.cancel()
                         fmDislikeJobs.values.forEach { it.cancel() }
                         fmDislikeJobs.clear()
                         val orphanedFinishedCallbacks = synchronized(fmRefillLock) {
@@ -215,10 +239,12 @@ class HomeViewModel : ViewModel() {
                         if (isAccountChanged) {
                             _songs.value = emptyList()
                             _personalFmSongs.value = emptyList()
+                            _personalFmReasons.value = emptyMap()
                             _personalFmIndex.value = 0
                             _dailyRefreshing.value = false
                             _personalFmRefreshing.value = false
                             loadedDailyHistoryDay = null
+                            clearRankAndPlazaSessionCaches()
                         }
                         _selectedDailyHistory.value = null
                         _dailyHistoryEntries.value = emptyList()
@@ -229,7 +255,9 @@ class HomeViewModel : ViewModel() {
                             isLoggedIn = state.auth == AuthState.READY
                         )
                         _fmSongPoolId.value = userPref.mode.code
-                        lastObservedPrefSignature = buildPreferenceSignature(VipManager.recommendationPrefs.uiState.value)
+                        val activatedState = VipManager.recommendationPrefs.uiState.value
+                        lastObservedPrefSignature = buildPreferenceSignature(activatedState)
+                        lastObservedContentPrefSignature = buildContentPreferenceSignature(activatedState)
                         hydrateFromLocalCache(state.currentId)
                         if (state.auth == AuthState.READY) {
                             syncPersonalFmPreferenceAndBlacklistSilently(state.currentId)
@@ -250,6 +278,37 @@ class HomeViewModel : ViewModel() {
     private fun buildPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
         val p = state.preference
         return "${p.mode.code}|${p.songLangWeights.toSortedMap()}|${p.enabledStyleIds.sorted()}|${p.inactiveSingers.sorted()}|${state.blacklistedSongs.size}|${state.blacklistedSingers.size}"
+    }
+
+    private fun buildContentPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
+        val p = state.preference
+        return "${p.songLangWeights.toSortedMap()}|${p.enabledStyleIds.sorted()}"
+    }
+
+    private fun mergePersonalFmReasons(songs: List<Song>, replaceAll: Boolean = false) {
+        val fresh = VipManager.recommendationEngine.snapshotReasonsFor(songs)
+        if (replaceAll) {
+            _personalFmReasons.value = fresh
+        } else if (fresh.isNotEmpty()) {
+            val merged = LinkedHashMap<String, String>(_personalFmReasons.value.size + fresh.size)
+            merged.putAll(_personalFmReasons.value)
+            merged.putAll(fresh)
+            if (merged.size > 200) {
+                val trim = merged.entries.toList().takeLast(200)
+                val bounded = LinkedHashMap<String, String>(trim.size)
+                trim.forEach { bounded[it.key] = it.value }
+                _personalFmReasons.value = bounded
+            } else {
+                _personalFmReasons.value = merged
+            }
+        }
+    }
+
+    private fun markFmTrackExposedAsync(userId: String?, song: Song?) {
+        if (song == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { VipManager.tasteProfile.markSingleTrackExposed(userId, song) }
+        }
     }
 
     private fun syncPersonalFmPreferenceAndBlacklistSilently(expectedUserId: String?) {
@@ -279,12 +338,13 @@ class HomeViewModel : ViewModel() {
         modeCode: Int,
         size: Int = 20,
         extraExcludeKeys: Set<String> = emptySet(),
-        contextAnchorSong: Song? = null
+        contextAnchorSong: Song? = null,
+        markShownImmediately: Boolean = false
     ): List<Song> {
         val mode = RecommendationMode.fromCode(modeCode)
         val liked = VipManager.discoverCache.getLikedSongs(userId)
         val recent = VipManager.history.get(userId)
-        return suspendRunCatching {
+        val result = suspendRunCatching {
             VipManager.recommendationEngine.recommendPersonalFm(
                 userId = userId,
                 mode = mode,
@@ -297,7 +357,8 @@ class HomeViewModel : ViewModel() {
                 likedSongs = liked,
                 recentHistory = recent,
                 extraExcludeKeys = extraExcludeKeys,
-                contextAnchorSong = contextAnchorSong
+                contextAnchorSong = contextAnchorSong,
+                markShownImmediately = markShownImmediately
             )
         }.getOrDefault(emptyList()).ifEmpty {
             val fallbackRaw = suspendRunCatching {
@@ -306,12 +367,14 @@ class HomeViewModel : ViewModel() {
             if (fallbackRaw.isEmpty()) {
                 emptyList()
             } else {
+                // 严格守卫硬屏蔽底线：绝不对已拉黑或 weight == 0 屏蔽语种/形态兜底放行
                 val pref = VipManager.recommendationPrefs.currentPreference(userId)
                 fallbackRaw.filterNot { s ->
                     VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                }.ifEmpty { fallbackRaw }
+                }
             }
         }
+        return result
     }
 
     private fun hasAnyContentLoaded(): Boolean {
@@ -371,7 +434,7 @@ class HomeViewModel : ViewModel() {
                 val emptyMeta = com.concept.music.data.recommendation.SongTagMeta()
                 cachedFm.filterNot { s ->
                     VipManager.recommendationPrefs.isHardBlocked(s, emptyMeta, pref)
-                }.ifEmpty { cachedFm }
+                }
             } else {
                 // 存在语种/内容硬屏蔽时先走零盘读快路径，同时后台异步预热 700KB+ song_tag_meta_cache_v1.json
                 VipManager.songTagCache.prewarmDiskCacheAsync()
@@ -381,7 +444,7 @@ class HomeViewModel : ViewModel() {
                         VipManager.songTagCache.resolveFast(s, loadDiskIfNeeded = false),
                         pref
                     )
-                }.ifEmpty { cachedFm }
+                }
             }
             _personalFmSongs.value = quickFilteredFm
             VipManager.music.seedSeenPersonalFmHashes(quickFilteredFm.mapNotNull { it.hash.takeIf { h -> h.isNotBlank() } })
@@ -479,6 +542,8 @@ class HomeViewModel : ViewModel() {
                         if (wasEmpty || !isBackgroundRevalidate) {
                             _personalFmSongs.value = fm
                             _personalFmIndex.value = 0
+                            mergePersonalFmReasons(fm, replaceAll = true)
+                            VipManager.tasteProfile.markSingleTrackExposed(currentUserId, fm.first())
                         }
                         VipManager.discoverCache.savePersonalFm(currentUserId, fm)
                     }
@@ -509,11 +574,16 @@ class HomeViewModel : ViewModel() {
                 } else null
                 val rankJob = launch {
                     if (isCarFlavor) delay(1_200L) else delay(if (isBackgroundRevalidate) 1_500L else 120L)
+                    if (!isBackgroundRevalidate) {
+                        refreshedRanksInSession.clear()
+                        VipManager.music.invalidateRankLatestVol()
+                    }
                     val rankList = suspendRunCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
                     if (accountState.value.currentId == currentUserId && rankList.isNotEmpty()) {
                         if (_ranks.value != rankList) {
                             _ranks.value = rankList
                         }
+                        _ranksLastSyncedAtMs.value = System.currentTimeMillis()
                         VipManager.discoverCache.saveRanks(rankList)
                     }
                 }
@@ -582,8 +652,11 @@ class HomeViewModel : ViewModel() {
     /**
      * 刷新「猜你喜欢」曲池：通过端云混合引擎严格按当前模式（平衡 / 熟悉 / 尝鲜）、偏好约束与长期画像召回精排新曲
      */
-    fun refreshPersonalFm(onLoaded: (List<Song>) -> Unit = {}) {
-        if (_personalFmRefreshing.value) return
+    fun refreshPersonalFm(
+        force: Boolean = false,
+        onLoaded: (List<Song>) -> Unit = {}
+    ) {
+        if (!force && _personalFmRefreshing.value) return
         val currentUserId = accountState.value.currentId
         val activePool = _fmSongPoolId.value
         fmPoolJob?.cancel()
@@ -593,7 +666,8 @@ class HomeViewModel : ViewModel() {
                 val nextBatch = fetchPersonalizedFmBatch(
                     userId = currentUserId,
                     modeCode = activePool,
-                    size = 20
+                    size = 20,
+                    markShownImmediately = false
                 ).ifEmpty {
                     val fallbackPoolRaw = suspendRunCatching {
                         VipManager.music.sendPersonalFmFeedback(
@@ -608,12 +682,14 @@ class HomeViewModel : ViewModel() {
                         val pref = VipManager.recommendationPrefs.currentPreference(currentUserId)
                         fallbackPoolRaw.filterNot { s ->
                             VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                        }.ifEmpty { fallbackPoolRaw }
+                        }
                     }
                 }
                 if (accountState.value.currentId == currentUserId && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
                     _personalFmIndex.value = 0
+                    mergePersonalFmReasons(nextBatch, replaceAll = true)
+                    VipManager.tasteProfile.markSingleTrackExposed(currentUserId, nextBatch.first())
                     VipManager.music.seedSeenPersonalFmHashes(nextBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
                     VipManager.discoverCache.savePersonalFm(currentUserId, nextBatch)
                 }
@@ -675,6 +751,7 @@ class HomeViewModel : ViewModel() {
                             val dropCount = (rawMerged.size - maxRetained).coerceAtLeast(0)
                             val merged = if (dropCount > 0) rawMerged.drop(dropCount) else rawMerged
                             _personalFmSongs.value = merged
+                            mergePersonalFmReasons(uniqueNew, replaceAll = false)
                             if (dropCount > 0) {
                                 _personalFmIndex.value = (_personalFmIndex.value - dropCount).coerceIn(0, (merged.size - 1).coerceAtLeast(0))
                             }
@@ -719,7 +796,9 @@ class HomeViewModel : ViewModel() {
     fun setPersonalFmIndex(index: Int) {
         val list = _personalFmSongs.value
         if (list.isNotEmpty()) {
-            _personalFmIndex.value = index.coerceIn(0, list.lastIndex)
+            val safe = index.coerceIn(0, list.lastIndex)
+            _personalFmIndex.value = safe
+            markFmTrackExposedAsync(accountState.value.currentId, list.getOrNull(safe))
         }
     }
 
@@ -740,6 +819,7 @@ class HomeViewModel : ViewModel() {
         val nextIdx = _personalFmIndex.value + 1
         if (nextIdx < list.size) {
             _personalFmIndex.value = nextIdx
+            markFmTrackExposedAsync(accountState.value.currentId, list[nextIdx])
             onPlay(list[nextIdx], list)
             if (autoAppendEnabled && list.size - 1 - nextIdx <= 3) {
                 refillMorePersonalFmSongs(
@@ -963,11 +1043,26 @@ class HomeViewModel : ViewModel() {
     suspend fun getRankSongs(rankId: Int): List<Song> = withContext(Dispatchers.IO) {
         val list = VipManager.music.rankSongs(rankId, page = 1, pageSize = 100)
         if (list.isNotEmpty()) {
-            rankSongsCache[rankId] = list
-            refreshedRanksInSession.add(rankId)
-            VipManager.discoverCache.saveRankSongs(rankId, list)
+            // 仅缓存首页快捷播放结果，不标记为已拉取全量（避免 TOP500 / 300 首榜进入详情页被截断为 100 首）
+            val existing = rankSongsCache[rankId]
+            if (existing == null || existing.size <= list.size) {
+                rankSongsCache[rankId] = list
+                VipManager.discoverCache.saveRankSongs(rankId, list)
+            }
         }
         list
+    }
+
+    suspend fun refreshOfficialRanks(): List<RankItem> = withContext(Dispatchers.IO) {
+        refreshedRanksInSession.clear()
+        VipManager.music.invalidateRankLatestVol()
+        val fresh = suspendRunCatching { VipManager.music.rankList() }.getOrDefault(emptyList())
+        if (fresh.isNotEmpty()) {
+            _ranks.value = fresh
+            _ranksLastSyncedAtMs.value = System.currentTimeMillis()
+            VipManager.discoverCache.saveRanks(fresh)
+        }
+        _ranks.value
     }
 
     suspend fun getRankSongsAll(
@@ -978,6 +1073,9 @@ class HomeViewModel : ViewModel() {
         forceRefresh: Boolean = false,
         onProgress: ((List<Song>) -> Unit)? = null
     ): List<Song> = withContext(Dispatchers.IO) {
+        if (forceRefresh && (volId == null || volId <= 0)) {
+            VipManager.music.invalidateRankLatestVol(rankId)
+        }
         if (volId != null && volId > 0) {
             val volKey = "${rankId}_$volId"
             if (!forceRefresh) {
@@ -1122,6 +1220,12 @@ class HomeViewModel : ViewModel() {
             if (isLoggedIn) "已减少《${song.title}》及同类推荐" else "已跳过《${song.title}》并减少本机推送"
         )
 
+        val initPref = VipManager.recommendationPrefs.currentPreference(uid)
+        val initMeta = VipManager.songTagCache.resolveFast(song, loadDiskIfNeeded = false)
+        val wasReducedProbe = initPref.mode == RecommendationMode.DISCOVERY &&
+            initMeta.languageCode.isNotBlank() &&
+            initPref.weightForCode(initMeta.languageCode) in 1..49
+
         val jobKey = dislikeSongJobKey(song)
         fmDislikeJobs.remove(jobKey)?.cancel()
         val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1130,9 +1234,9 @@ class HomeViewModel : ViewModel() {
                 val poolId = _fmSongPoolId.value
                 val pref = VipManager.recommendationPrefs.currentPreference(uid)
                 val meta = VipManager.songTagCache.resolveFast(song)
-                val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
+                val isReducedProbe = wasReducedProbe || (pref.mode == RecommendationMode.DISCOVERY &&
                     meta.languageCode.isNotBlank() &&
-                    pref.weightForCode(meta.languageCode) in 1..49
+                    pref.weightForCode(meta.languageCode) in 1..49)
                 if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
                 VipManager.tasteProfile.recordExplicitDislike(
                     userId = uid,
@@ -1164,16 +1268,22 @@ class HomeViewModel : ViewModel() {
                         userId = uid,
                         modeCode = poolId,
                         size = 20
-                    ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
+                    ).ifEmpty {
+                        feedbackSongs.filterNot { s ->
+                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+                        }
+                    }
                     if (replenished.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
                         val cur = _personalFmSongs.value
                         val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
                         val merged = cur + replenished.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
                         _personalFmSongs.value = merged
+                        mergePersonalFmReasons(replenished, replaceAll = false)
                         VipManager.discoverCache.savePersonalFm(uid, merged)
                         if (cur.isEmpty()) {
                             val first = merged.first()
                             _personalFmIndex.value = 0
+                            VipManager.tasteProfile.markSingleTrackExposed(uid, first)
                             withContext(Dispatchers.Main) {
                                 onNextPlay(first, merged)
                             }
@@ -1191,7 +1301,8 @@ class HomeViewModel : ViewModel() {
             dislikedSong = song,
             isArtistDislike = false,
             previousQueue = prevList,
-            previousIndex = prevIndex
+            previousIndex = prevIndex,
+            isReducedLanguageProbe = wasReducedProbe
         )
     }
 
@@ -1229,6 +1340,12 @@ class HomeViewModel : ViewModel() {
             if (primaryArtist.isNotBlank()) "已减少推荐歌手「$primaryArtist」的作品" else "已减少该歌手推荐"
         )
 
+        val initPref = VipManager.recommendationPrefs.currentPreference(uid)
+        val initMeta = VipManager.songTagCache.resolveFast(song, loadDiskIfNeeded = false)
+        val wasReducedProbe = initPref.mode == RecommendationMode.DISCOVERY &&
+            initMeta.languageCode.isNotBlank() &&
+            initPref.weightForCode(initMeta.languageCode) in 1..49
+
         val jobKey = dislikeArtistJobKey(artistKey)
         fmDislikeJobs.remove(jobKey)?.cancel()
         val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1237,9 +1354,9 @@ class HomeViewModel : ViewModel() {
                 val poolId = _fmSongPoolId.value
                 val pref = VipManager.recommendationPrefs.currentPreference(uid)
                 val meta = VipManager.songTagCache.resolveFast(song)
-                val isReducedProbe = pref.mode == RecommendationMode.DISCOVERY &&
+                val isReducedProbe = wasReducedProbe || (pref.mode == RecommendationMode.DISCOVERY &&
                     meta.languageCode.isNotBlank() &&
-                    pref.weightForCode(meta.languageCode) in 1..49
+                    pref.weightForCode(meta.languageCode) in 1..49)
                 if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
                 VipManager.tasteProfile.recordExplicitDislike(
                     userId = uid,
@@ -1273,16 +1390,22 @@ class HomeViewModel : ViewModel() {
                         userId = uid,
                         modeCode = poolId,
                         size = 20
-                    ).ifEmpty { LocalBlacklistFilter.filterSongs(feedbackSongs) }
+                    ).ifEmpty {
+                        feedbackSongs.filterNot { s ->
+                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
+                        }
+                    }
                     if (freshBatch.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
                         val cur = _personalFmSongs.value
                         val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
                         val merged = cur + freshBatch.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
                         _personalFmSongs.value = merged
+                        mergePersonalFmReasons(freshBatch, replaceAll = false)
                         VipManager.discoverCache.savePersonalFm(uid, merged)
                         if (cur.isEmpty()) {
                             val first = merged.first()
                             _personalFmIndex.value = 0
+                            VipManager.tasteProfile.markSingleTrackExposed(uid, first)
                             withContext(Dispatchers.Main) {
                                 onNextPlay(first, merged)
                             }
@@ -1302,7 +1425,8 @@ class HomeViewModel : ViewModel() {
             targetArtistName = primaryArtist,
             targetArtistKey = artistKey,
             previousQueue = prevList,
-            previousIndex = prevIndex
+            previousIndex = prevIndex,
+            isReducedLanguageProbe = wasReducedProbe
         )
     }
 
@@ -1359,6 +1483,20 @@ class HomeViewModel : ViewModel() {
             // 等待在途 dislike 协程彻底收束后再执行黑名单移除，保证严格偏序
             pendingDislikeJob?.join()
             if (accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
+            val meta = VipManager.songTagCache.resolveFast(song)
+            val pref = VipManager.recommendationPrefs.currentPreference(uid)
+            val effectiveReducedProbe = token.isReducedLanguageProbe || (
+                pref.mode == RecommendationMode.DISCOVERY &&
+                    meta.languageCode.isNotBlank() &&
+                    pref.weightForCode(meta.languageCode) in 1..49
+                )
+            VipManager.tasteProfile.rollbackExplicitDislike(
+                userId = uid,
+                song = song,
+                meta = meta,
+                isArtistDislike = token.isArtistDislike,
+                isReducedLanguageProbe = effectiveReducedProbe
+            )
             VipManager.recommendationPrefs.removeBlacklistEntry(
                 userId = uid,
                 entry = entryToRemove,
@@ -1404,6 +1542,8 @@ class HomeViewModel : ViewModel() {
                 if (accountState.value.currentId == uid && nextBatch.isNotEmpty()) {
                     _personalFmSongs.value = nextBatch
                     _personalFmIndex.value = 0
+                    mergePersonalFmReasons(nextBatch, replaceAll = true)
+                    VipManager.tasteProfile.markSingleTrackExposed(uid, nextBatch.first())
                     VipManager.discoverCache.savePersonalFm(uid, nextBatch)
                 }
             } finally {
@@ -1418,62 +1558,111 @@ class HomeViewModel : ViewModel() {
     }
 
     // =========================================================================
-    // Wave 4：衍生实体榜广场按需懒加载缓存（零冷启动网络请求）
+    // Wave 4：衍生实体榜广场按需懒加载缓存（零冷启动请求 + 5 分钟实时 TTL）
     // =========================================================================
-    private val singerRankCache = com.concept.music.util.BoundedLruCache<String, List<ArtistItem>>(24)
-    private var newAlbumsCache: List<AlbumItem>? = null
-    private var albumShopCache: List<com.concept.music.data.model.AlbumShopSection>? = null
-    private var playlistTagsCache: List<com.concept.music.data.model.PlaylistTagItem>? = null
-    private val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, List<PlaylistItem>>(32)
-    private var themePlaylistsCache: List<com.concept.music.data.model.ThemePlaylistItem>? = null
-    private val themeSongsCache = com.concept.music.util.BoundedLruCache<String, List<Song>>(16)
-    private var soundEffectPlaylistsCache: List<PlaylistItem>? = null
-    private var sceneCategoriesCache: List<com.concept.music.data.model.SceneCategoryItem>? = null
-    private val scenePlaylistsCache = com.concept.music.util.BoundedLruCache<String, List<PlaylistItem>>(24)
-    private var ipZonesCache: List<com.concept.music.data.model.IpZoneItem>? = null
-    private val ipPlaylistsCache = com.concept.music.util.BoundedLruCache<Int, List<PlaylistItem>>(24)
-    private var longAudioSectionsCache: List<com.concept.music.data.model.LongAudioRankSection>? = null
-    private val sheetMusicCache = com.concept.music.util.BoundedLruCache<String, List<com.concept.music.data.model.SheetRankItem>>(24)
+    private data class TimedPlazaEntry<T>(val data: T, val cachedAtMs: Long) {
+        fun isFresh(ttlMs: Long): Boolean = (System.currentTimeMillis() - cachedAtMs) < ttlMs
+    }
 
-    suspend fun loadSingerRank(type: Int = 0, sexType: Int = 0, forceRefresh: Boolean = false): List<ArtistItem> {
-        val key = "${type}_${sexType}"
-        if (!forceRefresh) singerRankCache[key]?.let { if (it.isNotEmpty()) return it }
+    private val plazaCacheTtlMs = 5L * 60L * 1000L
+    private val plazaTagsTtlMs = 30L * 60L * 1000L
+
+    private val _ranksLastSyncedAtMs = MutableStateFlow(0L)
+    val ranksLastSyncedAtMs: StateFlow<Long> = _ranksLastSyncedAtMs.asStateFlow()
+
+    private val singerRankCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<ArtistItem>>>(24)
+    private var newAlbumsCache: TimedPlazaEntry<List<AlbumItem>>? = null
+    private var albumShopCache: TimedPlazaEntry<List<com.concept.music.data.model.AlbumShopSection>>? = null
+    private var playlistTagsCache: TimedPlazaEntry<List<com.concept.music.data.model.PlaylistTagItem>>? = null
+    private val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<PlaylistItem>>>(32)
+    private var themePlaylistsCache: TimedPlazaEntry<List<com.concept.music.data.model.ThemePlaylistItem>>? = null
+    private val themeSongsCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<Song>>>(16)
+    private var soundEffectPlaylistsCache: TimedPlazaEntry<List<PlaylistItem>>? = null
+    private var sceneCategoriesCache: TimedPlazaEntry<List<com.concept.music.data.model.SceneCategoryItem>>? = null
+    private val sceneSubTagsCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<com.concept.music.data.model.SceneSubTagItem>>>(24)
+    private val scenePlaylistsCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<PlaylistItem>>>(36)
+    private var ipZonesCache: TimedPlazaEntry<List<com.concept.music.data.model.IpZoneItem>>? = null
+    private val ipPlaylistsCache = com.concept.music.util.BoundedLruCache<Int, TimedPlazaEntry<List<PlaylistItem>>>(24)
+    private var longAudioSectionsCache: TimedPlazaEntry<List<com.concept.music.data.model.LongAudioRankSection>>? = null
+    private val sheetMusicCache = com.concept.music.util.BoundedLruCache<String, TimedPlazaEntry<List<com.concept.music.data.model.SheetRankItem>>>(24)
+
+    private fun clearRankAndPlazaSessionCaches() {
+        rankSongsCache.clear()
+        refreshedRanksInSession.clear()
+        rankVolumesCache.clear()
+        rankVolumeSongsCache.clear()
+        singerRankCache.clear()
+        newAlbumsCache = null
+        albumShopCache = null
+        playlistTagsCache = null
+        topPlaylistsCache.clear()
+        themePlaylistsCache = null
+        themeSongsCache.clear()
+        soundEffectPlaylistsCache = null
+        sceneCategoriesCache = null
+        sceneSubTagsCache.clear()
+        scenePlaylistsCache.clear()
+        ipZonesCache = null
+        ipPlaylistsCache.clear()
+        longAudioSectionsCache = null
+        sheetMusicCache.clear()
+    }
+
+    suspend fun loadSingerRank(
+        type: Int = 0,
+        sexType: Int = 0,
+        musician: Int = 0,
+        forceRefresh: Boolean = false
+    ): List<ArtistItem> {
+        val key = "${type}_${sexType}_${musician}"
+        if (!forceRefresh) {
+            singerRankCache[key]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.singerRankList(type = type, sexType = sexType, hotSize = 100) }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) singerRankCache.put(key, it) }
+            suspendRunCatching {
+                VipManager.music.singerRankList(type = type, sexType = sexType, hotSize = 100, musician = musician)
+            }.getOrDefault(emptyList())
+                .also { if (it.isNotEmpty()) singerRankCache.put(key, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 
     suspend fun loadNewAlbums(forceRefresh: Boolean = false): List<AlbumItem> {
-        if (!forceRefresh) newAlbumsCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            newAlbumsCache?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.topNewAlbums(page = 1, pageSize = 40) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) newAlbumsCache = it }
+                .also { if (it.isNotEmpty()) newAlbumsCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadAlbumShopSections(forceRefresh: Boolean = false): List<com.concept.music.data.model.AlbumShopSection> {
-        if (!forceRefresh) albumShopCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            albumShopCache?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.albumShopSections() }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) albumShopCache = it }
+                .also { if (it.isNotEmpty()) albumShopCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadPlaylistTags(forceRefresh: Boolean = false): List<com.concept.music.data.model.PlaylistTagItem> {
-        if (!forceRefresh) playlistTagsCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            playlistTagsCache?.takeIf { it.isFresh(plazaTagsTtlMs) && it.data.size > 2 }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.playlistTags() }
-                .getOrDefault(
-                    listOf(
-                        com.concept.music.data.model.PlaylistTagItem(0, "推荐", "精选"),
-                        com.concept.music.data.model.PlaylistTagItem(11292, "Hi-Res", "精选")
-                    )
+            val fetched = suspendRunCatching { VipManager.music.playlistTags() }.getOrDefault(emptyList())
+            if (fetched.size > 2) {
+                playlistTagsCache = TimedPlazaEntry(fetched, System.currentTimeMillis())
+                fetched
+            } else {
+                playlistTagsCache?.data ?: listOf(
+                    com.concept.music.data.model.PlaylistTagItem(0, "推荐", "精选"),
+                    com.concept.music.data.model.PlaylistTagItem(11292, "Hi-Res", "精选")
                 )
-                .also { if (it.isNotEmpty()) playlistTagsCache = it }
+            }
         }
     }
 
@@ -1483,94 +1672,135 @@ class HomeViewModel : ViewModel() {
         forceRefresh: Boolean = false
     ): List<PlaylistItem> {
         val key = "${categoryId}_${sort}"
-        if (!forceRefresh) topPlaylistsCache[key]?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            topPlaylistsCache[key]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.topSpecialPlaylists(categoryId = categoryId, sort = sort, page = 1, pageSize = 30) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) topPlaylistsCache.put(key, it) }
+                .also { if (it.isNotEmpty()) topPlaylistsCache.put(key, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 
     suspend fun loadThemePlaylists(forceRefresh: Boolean = false): List<com.concept.music.data.model.ThemePlaylistItem> {
-        if (!forceRefresh) themePlaylistsCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            themePlaylistsCache?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.themePlaylists() }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) themePlaylistsCache = it }
+                .also { if (it.isNotEmpty()) themePlaylistsCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadThemePlaylistSongs(themeId: String, forceRefresh: Boolean = false): List<Song> {
-        if (!forceRefresh) themeSongsCache[themeId]?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            themeSongsCache[themeId]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.themePlaylistSongs(themeId) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) themeSongsCache.put(themeId, it) }
+                .also { if (it.isNotEmpty()) themeSongsCache.put(themeId, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 
     suspend fun loadSoundEffectPlaylists(forceRefresh: Boolean = false): List<PlaylistItem> {
-        if (!forceRefresh) soundEffectPlaylistsCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            soundEffectPlaylistsCache?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.soundEffectPlaylists(page = 1, pageSize = 30) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) soundEffectPlaylistsCache = it }
+                .also { if (it.isNotEmpty()) soundEffectPlaylistsCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadSceneCategories(forceRefresh: Boolean = false): List<com.concept.music.data.model.SceneCategoryItem> {
-        if (!forceRefresh) sceneCategoriesCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            sceneCategoriesCache?.takeIf { it.isFresh(plazaTagsTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.sceneRankCategories() }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) sceneCategoriesCache = it }
+                .also { if (it.isNotEmpty()) sceneCategoriesCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
-    suspend fun loadScenePlaylists(sceneId: String, sort: String = "hot", forceRefresh: Boolean = false): List<PlaylistItem> {
-        val key = "${sceneId}_${sort}"
-        if (!forceRefresh) scenePlaylistsCache[key]?.let { if (it.isNotEmpty()) return it }
+    suspend fun loadSceneSubTags(
+        sceneId: String,
+        forceRefresh: Boolean = false
+    ): List<com.concept.music.data.model.SceneSubTagItem> {
+        if (sceneId.isBlank()) return emptyList()
+        if (!forceRefresh) {
+            sceneSubTagsCache[sceneId]?.takeIf { it.isFresh(plazaTagsTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.sceneRankPlaylists(sceneId = sceneId, sort = sort, page = 1, pageSize = 24) }
+            suspendRunCatching { VipManager.music.sceneRankSubTags(sceneId, forceRefresh = forceRefresh) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) scenePlaylistsCache.put(key, it) }
+                .also { if (it.isNotEmpty()) sceneSubTagsCache.put(sceneId, TimedPlazaEntry(it, System.currentTimeMillis())) }
+        }
+    }
+
+    suspend fun loadScenePlaylists(
+        sceneId: String,
+        sort: String = "hot",
+        tagId: Int = 0,
+        forceRefresh: Boolean = false
+    ): List<PlaylistItem> {
+        val key = "${sceneId}_${tagId}_${sort}"
+        if (!forceRefresh) {
+            scenePlaylistsCache[key]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
+        return withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                VipManager.music.sceneRankPlaylists(sceneId = sceneId, sort = sort, tagId = tagId, page = 1, pageSize = 24)
+            }.getOrDefault(emptyList())
+                .also { if (it.isNotEmpty()) scenePlaylistsCache.put(key, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 
     suspend fun loadIpZones(forceRefresh: Boolean = false): List<com.concept.music.data.model.IpZoneItem> {
-        if (!forceRefresh) ipZonesCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            ipZonesCache?.takeIf { it.isFresh(plazaTagsTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.ipZoneList() }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) ipZonesCache = it }
+                .also { if (it.isNotEmpty()) ipZonesCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadIpZonePlaylists(ipId: Int, forceRefresh: Boolean = false): List<PlaylistItem> {
-        if (!forceRefresh) ipPlaylistsCache[ipId]?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            ipPlaylistsCache[ipId]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.ipZonePlaylists(ipId = ipId, page = 1, pageSize = 24) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) ipPlaylistsCache.put(ipId, it) }
+                .also { if (it.isNotEmpty()) ipPlaylistsCache.put(ipId, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 
     suspend fun loadLongAudioRankSections(forceRefresh: Boolean = false): List<com.concept.music.data.model.LongAudioRankSection> {
-        if (!forceRefresh) longAudioSectionsCache?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            longAudioSectionsCache?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.longAudioRankSections() }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) longAudioSectionsCache = it }
+                .also { if (it.isNotEmpty()) longAudioSectionsCache = TimedPlazaEntry(it, System.currentTimeMillis()) }
         }
     }
 
     suspend fun loadSheetMusicRanks(instrument: Int = 1, level: Int = 0, forceRefresh: Boolean = false): List<com.concept.music.data.model.SheetRankItem> {
         val key = "${instrument}_${level}"
-        if (!forceRefresh) sheetMusicCache[key]?.let { if (it.isNotEmpty()) return it }
+        if (!forceRefresh) {
+            sheetMusicCache[key]?.takeIf { it.isFresh(plazaCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+        }
         return withContext(Dispatchers.IO) {
             suspendRunCatching { VipManager.music.sheetMusicRankList(instrument = instrument, level = level, page = 1, pageSize = 30) }
                 .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) sheetMusicCache.put(key, it) }
+                .also { if (it.isNotEmpty()) sheetMusicCache.put(key, TimedPlazaEntry(it, System.currentTimeMillis())) }
         }
     }
 }

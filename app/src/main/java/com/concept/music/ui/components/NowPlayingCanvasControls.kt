@@ -74,6 +74,9 @@ import kotlin.math.sin
 internal fun RedesignedCommentCountButton(
     commentCount: Int,
     accentColor: Color,
+    inkColor: Color = Color.White.copy(alpha = 0.90f),
+    badgeBgColor: Color? = null,
+    badgeTextColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     val countText = formatPlayerCommentCount(commentCount)
@@ -100,7 +103,7 @@ internal fun RedesignedCommentCountButton(
             val w = size.width
             val h = size.height
             val stroke = (if (isLargeScreen) 2.4.dp else 2.1.dp).toPx()
-            val c = Color.White.copy(alpha = 0.90f)
+            val c = inkColor
             val bubblePath = Path().apply {
                 moveTo(w * 0.20f, h * 0.22f)
                 lineTo(w * 0.80f, h * 0.22f)
@@ -131,14 +134,14 @@ internal fun RedesignedCommentCountButton(
         if (countText.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(if (isLargeScreen) 8.dp else 7.dp),
-                color = accentColor.copy(alpha = 0.24f),
+                color = badgeBgColor ?: accentColor.copy(alpha = 0.24f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = if (isLargeScreen) 21.dp else 17.dp, top = 2.dp)
             ) {
                 Text(
                     text = countText,
-                    color = Color.White,
+                    color = badgeTextColor,
                     fontSize = if (isLargeScreen) 10.5.sp else 9.sp,
                     lineHeight = if (isLargeScreen) 12.sp else 10.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -593,6 +596,7 @@ internal fun CometTailProgressBar(
 internal fun AnimatedPlayModeButton(
     playMode: PlayMode,
     accentColor: Color = ConceptCyanAccent,
+    inkColor: Color = Color.White.copy(alpha = 0.90f),
     onClick: () -> Unit
 ) {
     var clickCount by remember { mutableIntStateOf(0) }
@@ -641,7 +645,7 @@ internal fun AnimatedPlayModeButton(
                 val w = size.width
                 val h = size.height
                 val stroke = (if (isLargeScreen) 2.7.dp else 2.4.dp).toPx()
-                val tint = Color.White.copy(alpha = 0.90f)
+                val tint = inkColor
 
                 when (mode) {
                     PlayMode.REPEAT_ALL -> {
@@ -743,6 +747,7 @@ internal fun AnimatedPlayModeButton(
 @Composable
 internal fun RedrawnSkipButton(
     isNext: Boolean,
+    inkColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -782,9 +787,9 @@ internal fun RedrawnSkipButton(
                     centerY = h * 0.50f,
                     size = min(w, h) * 0.66f
                 )
-                drawPath(path = triPath, color = Color.White)
+                drawPath(path = triPath, color = inkColor)
                 drawRoundRect(
-                    color = Color.White,
+                    color = inkColor,
                     topLeft = Offset(w * 0.72f, barTop),
                     size = Size(barW, barH),
                     cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -796,9 +801,9 @@ internal fun RedrawnSkipButton(
                         centerY = h * 0.50f,
                         size = min(w, h) * 0.66f
                     )
-                    drawPath(path = triPath, color = Color.White)
+                    drawPath(path = triPath, color = inkColor)
                     drawRoundRect(
-                        color = Color.White,
+                        color = inkColor,
                         topLeft = Offset(w * 0.72f, barTop),
                         size = Size(barW, barH),
                         cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -818,6 +823,8 @@ internal fun AnimatedPlayPauseCenterButton(
     accentPrimary: Color = ConceptPrimary,
     accentSecondary: Color = ConceptCyanAccent,
     isRenderActive: Boolean = true,
+    softCircleFill: Color? = null,
+    iconTint: Color = Color.White,
     onClick: () -> Unit
 ) {
     val morphProgressState = animateFloatAsState(
@@ -864,28 +871,30 @@ internal fun AnimatedPlayPauseCenterButton(
         modifier = Modifier.size(if (isLargeScreen) 88.dp else 76.dp),
         contentAlignment = Alignment.Center
     ) {
-        // 动态封面色彩呼吸光环
-        Box(
-            modifier = Modifier
-                .size(if (isLargeScreen) 86.dp else 74.dp)
-                .graphicsLayer {
-                    val s = auraScaleState.value
-                    scaleX = s
-                    scaleY = s
-                    alpha = if (isPlaying) 0.38f else 0.20f
-                }
-                .clip(CircleShape)
-                .background(auraBrush)
-        )
+        // 动态封面色彩呼吸光环（沉浸渐变柔透圆底模式下自动隐藏，保持纯粹雾面质感）
+        if (softCircleFill == null) {
+            Box(
+                modifier = Modifier
+                    .size(if (isLargeScreen) 86.dp else 74.dp)
+                    .graphicsLayer {
+                        val s = auraScaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = if (isPlaying) 0.38f else 0.20f
+                    }
+                    .clip(CircleShape)
+                    .background(auraBrush)
+            )
+        }
 
         Surface(
             shape = CircleShape,
-            color = Color.Transparent,
+            color = softCircleFill ?: Color.Transparent,
             shadowElevation = 0.dp,
             modifier = Modifier
                 .size(if (isLargeScreen) 76.dp else 66.dp)
                 .clip(CircleShape)
-                .background(buttonFillBrush)
+                .then(if (softCircleFill == null) Modifier.background(buttonFillBrush) else Modifier)
                 .softClickable(
                     pressScale = 0.88f,
                     onClick = onClick
@@ -905,7 +914,7 @@ internal fun AnimatedPlayPauseCenterButton(
                 ) {
                     drawContinuousPlayPauseMorph(
                         morphProgress = morphProgressState.value.coerceIn(0f, 1f),
-                        color = Color.White
+                        color = iconTint
                     )
                 }
             }
@@ -919,6 +928,7 @@ internal fun AnimatedPlayPauseCenterButton(
 @Composable
 internal fun RedrawnQueueButton(
     accentColor: Color = ConceptCyanAccent,
+    inkColor: Color = Color.White.copy(alpha = 0.90f),
     onClick: () -> Unit
 ) {
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
@@ -936,7 +946,7 @@ internal fun RedrawnQueueButton(
             val w = size.width
             val h = size.height
             val stroke = (if (isLargeScreen) 2.8.dp else 2.5.dp).toPx()
-            val tint = Color.White.copy(alpha = 0.90f)
+            val tint = inkColor
 
             drawLine(tint, Offset(w * 0.14f, h * 0.26f), Offset(w * 0.78f, h * 0.26f), stroke, StrokeCap.Round)
             drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.62f, h * 0.50f), stroke, StrokeCap.Round)

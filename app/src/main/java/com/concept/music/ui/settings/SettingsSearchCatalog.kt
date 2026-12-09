@@ -49,10 +49,10 @@ internal object SettingsSearchCatalog {
         ),
         SettingsSearchEntry(
             id = "cover_style",
-            title = "播放页封面样式（黑胶 / 圆角方形）",
-            subtitle = "切换黑胶唱片转盘与流光圆角方形封面",
+            title = "播放页封面样式（黑胶 / 方形 / 沉浸渐变）",
+            subtitle = "切换黑胶唱片转盘、圆角方形与全屏沉浸渐变封面",
             breadcrumb = "外观与播放样式",
-            keywords = listOf("黑胶", "唱片", "唱针", "唱臂", "转盘", "封面", "方形", "样式", "vinyl", "cover"),
+            keywords = listOf("黑胶", "唱片", "唱针", "唱臂", "转盘", "封面", "方形", "沉浸", "渐变", "全屏", "样式", "vinyl", "cover"),
             category = SettingsCategory.APPEARANCE,
             targetSectionIndex = 1,
             icon = Icons.Rounded.Album,

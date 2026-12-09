@@ -1078,6 +1078,7 @@ internal fun LandscapePlayerPage(
             )
         }
 
+        if (coverStyle != CoverStyle.IMMERSIVE) {
         Column(
             modifier = Modifier.align(Alignment.TopEnd),
             horizontalAlignment = Alignment.End
@@ -1133,6 +1134,7 @@ internal fun LandscapePlayerPage(
                     }
                 }
             }
+        }
         }
 
         Column(

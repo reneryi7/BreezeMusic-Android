@@ -208,44 +208,28 @@ class Wave1And2OptimizationTest {
     }
 
     @Test
-    fun wave3_externalLyricEcosystemFlagsRomAndSuperLyricPayload() {
-        assertEquals(0x01000000, com.concept.music.service.ExternalLyricEcosystemBridge.FLAG_ALWAYS_SHOW_TICKER)
-        assertEquals(0x02000000, com.concept.music.service.ExternalLyricEcosystemBridge.FLAG_ONLY_UPDATE_TICKER)
-        assertTrue(com.concept.music.service.ExternalLyricEcosystemBridge.isMeizuOrFlymeRom("Meizu", "meizu", "Flyme 11"))
-        assertTrue(com.concept.music.service.ExternalLyricEcosystemBridge.isMeizuOrFlymeRom("Xingji", "polestar", "Flyme Auto 1.6"))
-        assertFalse(com.concept.music.service.ExternalLyricEcosystemBridge.isMeizuOrFlymeRom("OPPO", "OPPO", "PGFM10_16.0.5"))
+    fun wave3_lyricSettings2x2AndZeroFlymeSuperLyricResidual() {
+        assertTrue(com.concept.music.service.ExternalLyricEcosystemBridge.isNotificationLiveLyricEnabled)
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").exists() }
+        val sheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readText(Charsets.UTF_8)
+        assertTrue(sheetSrc.contains("\"逐字流光\""))
+        assertTrue(sheetSrc.contains("\"实时歌词\""))
+        assertTrue(sheetSrc.contains("\"阶梯景深虚化\""))
+        assertTrue(sheetSrc.contains("\"播放页屏幕常亮\""))
+        assertFalse("Flyme 状态栏歌词必须彻底删除", sheetSrc.contains("Flyme"))
+        assertFalse("SuperLyric 推送必须彻底删除", sheetSrc.contains("SuperLyric"))
 
-        val song = com.concept.music.data.model.Song(
-            id = "s_1",
-            title = "From The Ashes",
-            artist = "ILLENIUM",
-            album = "ILLENIUM",
-            durationMs = 253_000L,
-            hash = "ABC123"
-        )
-        val lyric = LyricData(
-            lines = listOf(
-                LyricLine(
-                    startTimeMs = 10_000L,
-                    durationMs = 3_200L,
-                    text = "And I will rise",
-                    translation = "我将浴火重生",
-                    words = listOf(
-                        LyricWord(10_000L, 400L, "And "),
-                        LyricWord(10_400L, 400L, "I "),
-                        LyricWord(10_800L, 600L, "will "),
-                        LyricWord(11_400L, 1_800L, "rise")
-                    )
-                )
-            ),
-            isKrc = true
-        )
-        val doc = com.concept.music.service.ExternalLyricEcosystemBridge.buildSuperLyricDocPayload(song, lyric, 253_000L)
-        assertEquals("ABC123", doc.lyricId)
-        assertEquals(1, doc.lines.size)
-        assertEquals(4, doc.lines[0].words.size)
-        assertEquals(13_200L, doc.lines[0].words[3].endMs)
-        assertEquals("我将浴火重生", doc.lines[0].translation)
+        val bridgeSrc = File(root, "app/src/main/java/com/concept/music/service/ExternalLyricEcosystemBridge.kt").readText(Charsets.UTF_8)
+        assertFalse(bridgeSrc.contains("publishFlymeTickerLyric"))
+        assertFalse(bridgeSrc.contains("publishSuperLyricTrack"))
+        assertFalse(bridgeSrc.contains("isMeizuOrFlymeRom"))
+
+        val serviceSrc = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        assertFalse(serviceSrc.contains("syncExternalLyricEcosystem"))
+        assertFalse(serviceSrc.contains("clearFlymeTickerLyric"))
+        assertFalse(serviceSrc.contains("clearSuperLyric"))
+        assertTrue(serviceSrc.contains("ExternalLyricEcosystemBridge.isNotificationLiveLyricEnabled"))
     }
 
     @Test
@@ -282,7 +266,7 @@ class Wave1And2OptimizationTest {
         )
         assertTrue(tabs.drop(4).all { it.isSecondary })
 
-        // 验证单曲成绩单免登录概要解析
+        // 验证单曲成绩单免登录概要解析（同时覆盖真实酷狗官方 schema 与兼容 mock schema）
         val raw = com.google.gson.JsonParser.parseString(
             """{"status":1,"data":{"rank_count":5,"list":[{"rank_name":"酷狗TOP500","rank":12},{"rank_name":"飙升榜","rank":3}]}}"""
         ).asJsonObject
@@ -292,6 +276,147 @@ class Wave1And2OptimizationTest {
         assertEquals("飙升榜", summary.topRankName)
         assertEquals(5, summary.rankCount)
         assertTrue(summary.badges.any { it.contains("TOP500") })
+
+        val officialRaw = com.google.gson.JsonParser.parseString(
+            """{"status":1,"data":{"album_audio_id":32100650,"platform_num":3,"platform_total":17,"title1":"已上榜 3/17","info":[{"platform":1,"platform_name":"酷狗音乐","last_time":"2026-12-08","ranking_num":12,"ranking_times":6548}]}}"""
+        ).asJsonObject
+        val officialSummary = com.concept.music.data.kugou.parseSongRankingSummary(officialRaw)
+        assertTrue(officialSummary.hasRanking)
+        assertTrue(officialSummary.headline.contains("已上榜 3/17"))
+        assertEquals(6548, officialSummary.rankCount)
+        assertTrue(officialSummary.badges.any { it.contains("酷狗音乐") && it.contains("12榜") })
+    }
+
+    @Test
+    fun rankPlaza_officialKugouLiveSchemaParsersAndButtonOrder() {
+        // 1. top_album 分语种桶 chn/eur/jpn/kor
+        val newAlbumJson = JsonParser.parseString(
+            """{"status":1,"data":{"chn":[{"albumid":101,"albumname":"新歌A","singername":"歌手甲","publishtime":"2026-12-09 00:00:00","imgurl":"http://imge.kugou.com/{size}/a.jpg"}],"jpn":[{"albumid":102,"albumname":"新歌J","singername":"YOASOBI","publishtime":"2026-12-08 00:00:00"}]}}"""
+        ).asJsonObject
+        val albums = com.concept.music.data.kugou.parseNewAlbumsFromJson(newAlbumJson)
+        assertEquals(2, albums.size)
+        assertEquals("华语", albums[0].company)
+        assertEquals("日本", albums[1].company)
+        assertEquals("2026-12-09", albums[0].publishDate)
+
+        // 2. album_shop 单对象 album_list + media_id + price(分)
+        val shopJson = JsonParser.parseString(
+            """{"status":1,"data":{"title":"最新上架","has_more":1,"album_list":[{"media_id":217090226,"album_name":"WINDMILL","singer_name":"Mark Lee","price":2600,"pic":"https://ep.kugou.com/cover.png"}]}}"""
+        ).asJsonObject
+        val shopSections = com.concept.music.data.kugou.parseAlbumShopFromJson(shopJson)
+        assertEquals(1, shopSections.size)
+        assertEquals("最新上架", shopSections[0].title)
+        assertEquals("217090226", shopSections[0].albums[0].id)
+        assertTrue(shopSections[0].albums[0].intro.contains("¥26"))
+
+        // 3. playlist_tags JsonArray data + son[]
+        val tagsJson = JsonParser.parseString(
+            """{"status":1,"data":[{"tag_id":"5","tag_name":"场景","son":[{"tag_id":"587","tag_name":"学习"},{"tag_id":"588","tag_name":"助眠"}]}]}"""
+        ).asJsonObject
+        val tags = com.concept.music.data.kugou.parsePlaylistTagsFromJson(tagsJson)
+        assertTrue(tags.size >= 4)
+        assertTrue(tags.any { it.id == 587 && it.name == "学习" && it.category == "场景" })
+
+        // 4. singer_list 仅取 "热门" 分组，不混入 A~Z 字母目录，区分 heat/fanscount/sortoffset
+        val singerJson = JsonParser.parseString(
+            """{"status":1,"data":{"info":[{"title":"热门","singer":[{"singerid":3520,"singername":"周杰伦","heat":57097,"fanscount":26048511,"sortoffset":19}]},{"title":"A","singer":[{"singerid":9999,"singername":"A-Lin"}]}]}}"""
+        ).asJsonObject
+        val singers = com.concept.music.data.kugou.parseSingerRankFromJson(singerJson)
+        assertEquals(1, singers.size)
+        assertEquals("周杰伦", singers[0].name)
+        assertTrue(singers[0].intro.contains("热度"))
+        assertTrue(singers[0].intro.contains("粉丝"))
+        assertTrue(singers[0].intro.contains("↑19"))
+
+        // 5. longaudio JsonArray data + albums[]
+        val longAudioJson = JsonParser.parseString(
+            """{"status":1,"data":[{"rank_name":"免费小说","albums":[{"album_id":216925825,"album_name":"剑来第十季","author_name":"声娱文化","play_count":81612,"audio_total":31,"publish_date":"2026-11-30","sizable_cover_source":"http://imge.kugou.com/{size}/x.jpg"}]}]}"""
+        ).asJsonObject
+        val longSections = com.concept.music.data.kugou.parseLongAudioRanksFromJson(longAudioJson)
+        assertEquals(1, longSections.size)
+        assertEquals("剑来第十季", longSections[0].items[0].title)
+        assertTrue(longSections[0].items[0].playCountText.contains("31集"))
+
+        // 6. sheet_rank song_cover + 嵌套 list[0].opern_id / display_count / original_tune / date
+        val sheetJson = JsonParser.parseString(
+            """{"status":1,"data":{"date":"2026-12-09","list":[{"song_name":"晴天","singer_name":"周杰伦","song_cover":"http://imge.kugou.com/{size}/q.jpg","opern_nums":6,"list":[{"opern_id":"32100650_7_332349","display_count":60829,"opern_type_name":"AI弹唱谱","original_tune":"G"}]}]}}"""
+        ).asJsonObject
+        val sheets = com.concept.music.data.kugou.parseSheetMusicRanksFromJson(sheetJson, "吉他", "中级")
+        assertEquals(1, sheets.size)
+        assertEquals("32100650_7_332349", sheets[0].id)
+        assertEquals(60829L, sheets[0].playCount)
+        assertEquals(6, sheets[0].sheetCount)
+        assertEquals("G", sheets[0].tune)
+        assertEquals("2026-12-09", sheets[0].updateDate)
+        assertTrue(sheets[0].coverUrl.startsWith("https://"))
+
+        // 7. rank_vol 真实日期字段 volname2 / voltime
+        val volJson = JsonParser.parseString(
+            """{"status":1,"data":{"info":[{"year":2026,"vols":[{"volid":999,"volname":"342期","volname2":"12月8日","voltime":"2026-12-08 08:30:01"}]}]}}"""
+        ).asJsonObject
+        assertEquals("12月8日", parseRankVolumeYearGroups(volJson)[0].volumes[0].dateText)
+
+        // 8. 巅峰排行榜按钮顺序：「全部榜单」纯 UI 图标在左，「榜单广场」在右
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").exists() }
+        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        val peakStart = homeSrc.indexOf("text = \"巅峰排行榜\"")
+        val peakBlock = homeSrc.substring(peakStart, (peakStart + 2800).coerceAtMost(homeSrc.length))
+        val gridIdx = peakBlock.indexOf("Icons.Rounded.GridView")
+        val plazaIdx = peakBlock.indexOf("text = \"榜单广场\"")
+        assertTrue("全部榜单应改为 GridView 图标按钮", gridIdx > 0)
+        assertTrue("榜单广场入口应保留", plazaIdx > 0)
+        assertTrue("全部榜单图标按钮必须在榜单广场左侧", gridIdx < plazaIdx)
+        assertFalse("全部榜单不再以文字显示", peakBlock.contains("text = \"全部榜单\""))
+
+        val rankDetailSrc = File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val detailStart = rankDetailSrc.indexOf("text = \"巅峰榜单\"")
+        val detailBlock = rankDetailSrc.substring(detailStart, (detailStart + 4200).coerceAtMost(rankDetailSrc.length))
+        val detailGridIdx = detailBlock.indexOf("Icons.Rounded.GridView")
+        val detailPlazaIdx = detailBlock.indexOf("Icons.Rounded.Explore")
+        assertTrue(detailGridIdx > 0 && detailPlazaIdx > 0 && detailGridIdx < detailPlazaIdx)
+        assertFalse("巅峰榜单详情页顶栏全部榜单不再显示文字", detailBlock.contains("text = \"全部榜单\""))
+    }
+
+    @Test
+    fun immersiveFadeCover_adaptiveContrastAndBgExclusion() {
+        // 模拟酷狗 Rooftop 封面：上缘柔粉紫（深底白字）+ 下缘晴空蓝（浅底深墨字）
+        val rooftopInk = com.concept.music.ui.components.resolveImmersiveInkPalette(
+            topColor = androidx.compose.ui.graphics.Color(0xFFBE6F9A),
+            bottomColor = androidx.compose.ui.graphics.Color(0xFFA6BFE4),
+            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF9ED5F0)
+        )
+        assertFalse("柔粉紫顶栏应使用白色前景", rooftopInk.useDarkTopInk)
+        assertTrue("晴空蓝底区应使用深色前景", rooftopInk.useDarkBottomInk)
+
+        // 模拟深海夜色封面：上下均使用白色前景
+        val nightInk = com.concept.music.ui.components.resolveImmersiveInkPalette(
+            topColor = androidx.compose.ui.graphics.Color(0xFF1F2F45),
+            bottomColor = androidx.compose.ui.graphics.Color(0xFF162231),
+            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF0E1824)
+        )
+        assertFalse(nightInk.useDarkTopInk)
+        assertFalse(nightInk.useDarkBottomInk)
+
+        // 像素取色提取上下边缘融色
+        val pixels = IntArray(16 * 16) { idx ->
+            val y = idx / 16
+            if (y < 4) 0xFFBE6F9A.toInt() else 0xFF9ED5F0.toInt()
+        }
+        val palette = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(pixels, 16, 16)
+        assertTrue(palette != null)
+        assertTrue(palette!!.immersiveBottomColor.blue > palette.immersiveBottomColor.red)
+        assertTrue(palette.immersiveTopColor.red > palette.immersiveTopColor.green)
+
+        // 确认持久化恢复使用 valueOf 支持 IMMERSIVE，且更多抽屉/设置页存在背景动效互斥隐藏逻辑
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").exists() }
+        val extSrc = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
+        assertTrue(extSrc.contains("CoverStyle.valueOf(raw)"))
+        val moreSrc = File(root, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
+        assertTrue(moreSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
+        val settingsSrc = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(settingsSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
     }
 
     @Test

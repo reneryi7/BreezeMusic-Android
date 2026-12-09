@@ -33,7 +33,10 @@ internal data class CoverExtractedPalette(
     val meshTertiary: Color = Color(0xFF191B38),
     val dominantAccent: Color,
     val secondaryAccent: Color,
-    val tertiaryAccent: Color = Color(0xFF8B7CFF)
+    val tertiaryAccent: Color = Color(0xFF8B7CFF),
+    val immersiveTopColor: Color = Color(0xFF1C273A),
+    val immersiveBottomColor: Color = Color(0xFF162031),
+    val immersiveBottomDeepColor: Color = Color(0xFF101927)
 )
 
 internal val coverPaletteMemoryCache = BoundedLruCache<String, CoverExtractedPalette>(96)
@@ -52,6 +55,14 @@ internal fun extractCoverMeshColorsFromPixels(
     var r1 = 0L; var g1 = 0L; var b1 = 0L; var count1 = 0L
     var r2 = 0L; var g2 = 0L; var b2 = 0L; var count2 = 0L
     var r3 = 0L; var g3 = 0L; var b3 = 0L; var count3 = 0L
+
+    // 全屏沉浸渐变封面边缘自然融色采样（顶带 / 底带 / 底左 / 底右，同一次 48x48 遍历零额外开销）
+    val topBandLimit = max(1, (height * 0.22f).toInt())
+    val bottomBandStart = (height * 0.72f).toInt().coerceIn(0, height - 1)
+    var topR = 0L; var topG = 0L; var topB = 0L; var topCnt = 0L
+    var botR = 0L; var botG = 0L; var botB = 0L; var botCnt = 0L
+    var botLR = 0L; var botLG = 0L; var botLB = 0L; var botLCnt = 0L
+    var botRR = 0L; var botRG = 0L; var botRB = 0L; var botRCnt = 0L
 
     // 24-bin hue histogram for 3-color vivid accent extraction
     val hueWeights = FloatArray(24)
@@ -117,6 +128,17 @@ internal fun extractCoverMeshColorsFromPixels(
                 }
                 else -> {
                     r3 += r; g3 += g; b3 += b; count3++
+                }
+            }
+            if (y < topBandLimit) {
+                topR += r; topG += g; topB += b; topCnt++
+            }
+            if (y >= bottomBandStart) {
+                botR += r; botG += g; botB += b; botCnt++
+                if (x < width / 2) {
+                    botLR += r; botLG += g; botLB += b; botLCnt++
+                } else {
+                    botRR += r; botRG += g; botRB += b; botRCnt++
                 }
             }
 
@@ -218,13 +240,73 @@ internal fun extractCoverMeshColorsFromPixels(
         tertiaryAccent = ConceptVioletAccent
     }
 
+    fun linearChannel(c: Float): Float = if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+
+    fun linearLum(c: Color): Float =
+        0.2126f * linearChannel(c.red) + 0.7152f * linearChannel(c.green) + 0.0722f * linearChannel(c.blue)
+
+    fun softenImmersiveEdge(rAvg: Int, gAvg: Int, bAvg: Int, maxSat: Float, nudgeMidContrast: Boolean): Color {
+        val tmpHsv = FloatArray(3)
+        rgbToHsvPure(rAvg, gAvg, bAvg, tmpHsv)
+        val h = tmpHsv[0]
+        val s = (tmpHsv[1] * 0.94f).coerceIn(0f, maxSat)
+        var v = tmpHsv[2].coerceIn(0.10f, 0.95f)
+        if (nudgeMidContrast) {
+            val lum = linearLum(hsvToComposePure(h, s, v))
+            // 避开 0.21~0.34 线性亮度盲区，使浅底深字与深底白字均稳定满足 WCAG AA 对比度
+            if (lum in 0.21f..0.28f) {
+                v = (v - 0.14f).coerceAtLeast(0.12f)
+            } else if (lum > 0.28f && lum <= 0.35f) {
+                v = (v + 0.12f).coerceAtMost(0.95f)
+            }
+        }
+        return hsvToComposePure(h, s, v)
+    }
+
+    val immersiveTop = if (topCnt > 0) {
+        softenImmersiveEdge((topR / topCnt).toInt(), (topG / topCnt).toInt(), (topB / topCnt).toInt(), 0.70f, false)
+    } else c1
+
+    val immersiveBot = if (botCnt > 0) {
+        softenImmersiveEdge((botR / botCnt).toInt(), (botG / botCnt).toInt(), (botB / botCnt).toInt(), 0.58f, true)
+    } else c2
+
+    val immersiveBotDeep = if (botLCnt > 0 && botRCnt > 0) {
+        val leftHsv = FloatArray(3)
+        val rightHsv = FloatArray(3)
+        rgbToHsvPure((botLR / botLCnt).toInt(), (botLG / botLCnt).toInt(), (botLB / botLCnt).toInt(), leftHsv)
+        rgbToHsvPure((botRR / botRCnt).toInt(), (botRG / botRCnt).toInt(), (botRB / botRCnt).toInt(), rightHsv)
+        // 选取更有氛围色彩的一侧与底带主色柔和融合，复刻酷狗官方双色弥散底景
+        val pickLeft = leftHsv[1] >= rightHsv[1]
+        val altR = if (pickLeft) (botLR / botLCnt).toInt() else (botRR / botRCnt).toInt()
+        val altG = if (pickLeft) (botLG / botLCnt).toInt() else (botRG / botRCnt).toInt()
+        val altB = if (pickLeft) (botLB / botLCnt).toInt() else (botRB / botRCnt).toInt()
+        val blendR = (((botR / botCnt).toInt() * 0.45f) + (altR * 0.55f)).toInt()
+        val blendG = (((botG / botCnt).toInt() * 0.45f) + (altG * 0.55f)).toInt()
+        val blendB = (((botB / botCnt).toInt() * 0.45f) + (altB * 0.55f)).toInt()
+        val baseDeep = softenImmersiveEdge(blendR, blendG, blendB, 0.56f, true)
+        val deepHsv = FloatArray(3)
+        rgbToHsvPure((baseDeep.red * 255).toInt(), (baseDeep.green * 255).toInt(), (baseDeep.blue * 255).toInt(), deepHsv)
+        val shiftedH = (deepHsv[0] + if (pickLeft) -10f else 10f + 360f) % 360f
+        val isLightBot = (0.2126f * immersiveBot.red + 0.7152f * immersiveBot.green + 0.0722f * immersiveBot.blue) >= 0.52f
+        val adjustedV = if (isLightBot) {
+            (deepHsv[2] + 0.05f).coerceIn(0.68f, 0.96f)
+        } else {
+            (deepHsv[2] - 0.06f).coerceIn(0.08f, 0.56f)
+        }
+        hsvToComposePure(shiftedH, (deepHsv[1] * 0.92f).coerceIn(0f, 0.55f), adjustedV)
+    } else immersiveBot
+
     return CoverExtractedPalette(
         meshPrimary = c1,
         meshSecondary = c2,
         meshTertiary = c3,
         dominantAccent = dominantAccent,
         secondaryAccent = secondaryAccent,
-        tertiaryAccent = tertiaryAccent
+        tertiaryAccent = tertiaryAccent,
+        immersiveTopColor = immersiveTop,
+        immersiveBottomColor = immersiveBot,
+        immersiveBottomDeepColor = immersiveBotDeep
     )
 }
 

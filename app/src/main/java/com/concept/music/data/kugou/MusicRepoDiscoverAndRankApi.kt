@@ -91,7 +91,10 @@ internal suspend fun MusicApiRepository.dailyRecommendImpl(): List<Song> {
 }
 
 private val NON_PLAYABLE_SHELL_RANK_IDS = setOf(33911, 67149, 82754, 44687)
-private val NON_PLAYABLE_SHELL_CUSTOM_TYPES = setOf(5, 8, 11, 16)
+// custom_type = 11 包含 3 个可播官方原创榜（124354/115076/108338，40~100 首），4 个真壳榜已由 NON_PLAYABLE_SHELL_RANK_IDS 精确排除
+private val NON_PLAYABLE_SHELL_CUSTOM_TYPES = setOf(5, 8, 16)
+private const val HIGH_FREQ_RANK_VOL_TTL_MS = 3L * 60L * 1000L
+private const val STANDARD_RANK_VOL_TTL_MS = 30L * 60L * 1000L
 
 internal fun MusicApiRepository.resolveRankApiType(rankId: Int): Int {
     rankApiTypeMap[rankId]?.let { if (it > 0) return it }
@@ -139,8 +142,15 @@ internal fun parseRankVolumeYearGroups(root: JsonObject?): List<com.concept.musi
                 val vo = vEl.asJsonObject
                 val vid = vo.number("volid") ?: vo.number("rank_cid") ?: 0
                 if (vid <= 0) continue
-                val vName = (vo.text("volname") ?: vo.text("name") ?: "第${vid}期").trim()
-                val vDate = (vo.text("date") ?: vo.text("publish_date") ?: "").trim()
+                val vName = (vo.text("volname") ?: vo.text("voltitle") ?: vo.text("name") ?: "第${vid}期").trim()
+                val vDate = (
+                    vo.nonBlankText("volname2")
+                        ?: vo.nonBlankText("voltime")?.take(10)
+                        ?: vo.nonBlankText("date")
+                        ?: vo.nonBlankText("publish_date")
+                        ?: vo.nonBlankText("outer_text")?.removeSuffix(" 更新")?.trim()
+                        ?: ""
+                    ).trim()
                 items.add(
                     com.concept.music.data.model.RankVolumeItem(
                         volId = vid,
@@ -162,8 +172,15 @@ internal fun parseRankVolumeYearGroups(root: JsonObject?): List<com.concept.musi
             val vid = obj.number("volid") ?: obj.number("rank_cid") ?: 0
             if (vid > 0) {
                 val year = (obj.text("year") ?: "").trim()
-                val vName = (obj.text("volname") ?: obj.text("name") ?: "第${vid}期").trim()
-                val vDate = (obj.text("date") ?: obj.text("publish_date") ?: "").trim()
+                val vName = (obj.text("volname") ?: obj.text("voltitle") ?: obj.text("name") ?: "第${vid}期").trim()
+                val vDate = (
+                    obj.nonBlankText("volname2")
+                        ?: obj.nonBlankText("voltime")?.take(10)
+                        ?: obj.nonBlankText("date")
+                        ?: obj.nonBlankText("publish_date")
+                        ?: obj.nonBlankText("outer_text")?.removeSuffix(" 更新")?.trim()
+                        ?: ""
+                    ).trim()
                 flatVols.add(
                     com.concept.music.data.model.RankVolumeItem(
                         volId = vid,
@@ -206,28 +223,52 @@ internal suspend fun MusicApiRepository.rankVolumesImpl(
     if (gatewayGroups.isNotEmpty()) return gatewayGroups
 
     val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
+    val fallbackQuery = mapOf(
+        "plat" to "2",
+        "ranktype" to apiRankType.coerceAtLeast(1).toString(),
+        "rankid" to rankId.toString(),
+        "with_res_tag" to "0",
+        "_t" to minuteStamp
+    )
+    // mobilecdnbj.kugou.com 部分节点 HTTPS 为网宿共享证书，HTTPS 失败时自动回退 HTTP
     return suspendRunCatching {
         val resp = transport.callAdvanced(
             path = "/api/v3/rank/vol",
             host = "https://mobilecdnbj.kugou.com",
-            query = mapOf(
-                "plat" to "2",
-                "ranktype" to apiRankType.coerceAtLeast(1).toString(),
-                "rankid" to rankId.toString(),
-                "with_res_tag" to "0",
-                "_t" to minuteStamp
-            ),
+            query = fallbackQuery,
             sign = false,
             includeDefaultParams = false
         ).requireSuccess()
         parseRankVolumeYearGroups(resp.data)
-    }.getOrDefault(emptyList())
+    }.getOrDefault(emptyList()).ifEmpty {
+        suspendRunCatching {
+            val resp = transport.callAdvanced(
+                path = "/api/v3/rank/vol",
+                host = "http://mobilecdnbj.kugou.com",
+                query = fallbackQuery,
+                sign = false,
+                includeDefaultParams = false
+            ).requireSuccess()
+            parseRankVolumeYearGroups(resp.data)
+        }.getOrDefault(emptyList())
+    }
 }
 
-internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int {
+internal suspend fun MusicApiRepository.resolveLatestRankVolId(
+    rankId: Int,
+    forceRefresh: Boolean = false
+): Int {
     val todayKey = "${rankId}_${today()}"
-    rankLatestVolMap[todayKey]?.let { if (it > 0) return it }
-    val minuteStamp = (System.currentTimeMillis() / 60_000L).toString()
+    val nowMs = System.currentTimeMillis()
+    val ttlMs = if (rankId in rankHighFreqIds) HIGH_FREQ_RANK_VOL_TTL_MS else STANDARD_RANK_VOL_TTL_MS
+    if (!forceRefresh) {
+        val cachedVol = rankLatestVolMap[todayKey]
+        val fetchedAt = rankLatestVolFetchedAtMap[todayKey] ?: 0L
+        if (cachedVol != null && cachedVol > 0 && (fetchedAt == 0L || nowMs - fetchedAt < ttlMs)) {
+            return cachedVol
+        }
+    }
+    val minuteStamp = (nowMs / 60_000L).toString()
     val effectiveRankType = resolveRankApiType(rankId)
     val fetchedVol = suspendRunCatching {
         val response = transport.callAdvanced(
@@ -248,6 +289,7 @@ internal suspend fun MusicApiRepository.resolveLatestRankVolId(rankId: Int): Int
     }.getOrDefault(0)
     if (fetchedVol > 0) {
         rankLatestVolMap[todayKey] = fetchedVol
+        rankLatestVolFetchedAtMap[todayKey] = nowMs
     }
     return fetchedVol
 }
@@ -295,21 +337,33 @@ private fun MusicApiRepository.parseRankItemsFromArray(
 
         val volId = o.number("rank_cid") ?: o.number("volid") ?: 0
         if (volId > 0) {
-            rankLatestVolMap["${id}_$todayKeySuffix"] = volId
+            val volKey = "${id}_$todayKeySuffix"
+            rankLatestVolMap[volKey] = volId
+            rankLatestVolFetchedAtMap[volKey] = System.currentTimeMillis()
         }
 
         val coverRaw = o.text("imgurl") ?: o.text("pic") ?: o.text("banner7url") ?: o.text("album_img")
         val bannerRaw = o.text("banner_9") ?: o.text("banner7url") ?: o.text("bannerurl")
         val rawUpdate = (o.text("update_frequency") ?: "").trim()
         val update = rawUpdate.ifBlank { "每日更新" }
+        val freqType = o.number("update_frequency_type") ?: 0
+        if (freqType == 1 || freqType == 12 || update.contains("实时") || update.contains("小时")) {
+            rankHighFreqIds.add(id)
+        }
 
         val classify = o.number("classify") ?: 0
         val category = mapOfficialRankCategory(classify, name)
-        val totalCount = o.number("songcount") ?: o.number("count") ?: if (name.contains("500")) 500 else 100
+        val extraResp = o.obj("extra")?.obj("resp")
+        val totalCount = (
+            extraResp?.number("all_total")
+                ?: o.number("songcount")
+                ?: o.number("count")
+                ?: if (name.contains("500")) 500 else 100
+            ).coerceAtLeast(1)
         val topSongs = songsArr?.filter { it.isJsonObject }?.take(3)?.mapNotNull {
             val s = it.asJsonObject
-            val sName = s.text("songname") ?: s.text("name") ?: s.text("audio_name") ?: ""
-            val singer = s.text("singername") ?: s.text("author_name") ?: ""
+            val sName = s.nonBlankText("songname") ?: s.nonBlankText("name") ?: s.nonBlankText("audio_name") ?: ""
+            val singer = s.nonBlankText("author") ?: s.nonBlankText("singername") ?: s.nonBlankText("author_name") ?: ""
             if (sName.isNotBlank()) {
                 if (singer.isNotBlank() && !sName.contains(singer)) "$sName - $singer" else sName
             } else null
@@ -500,15 +554,32 @@ private fun MusicApiRepository.captureRankSongTrends(
     for ((idx, el) in infoArr.withIndex()) {
         if (!el.isJsonObject) continue
         val o = el.asJsonObject
-        val hash = (o.text("hash") ?: o.text("320hash") ?: o.text("sqhash") ?: "").trim().lowercase()
-        val audioId = (o.text("audio_id") ?: o.longNumber("audio_id")?.toString() ?: "").trim()
+        val biz = o.obj("business")
+        val audioInfo = o.obj("audio_info")
+        val deprecated = o.obj("deprecated")
+        val hash = (
+            o.nonBlankText("hash")
+                ?: o.nonBlankText("320hash")
+                ?: o.nonBlankText("sqhash")
+                ?: audioInfo?.nonBlankText("hash_128")
+                ?: audioInfo?.nonBlankText("hash_320")
+                ?: audioInfo?.nonBlankText("hash_flac")
+                ?: deprecated?.nonBlankText("hash")
+                ?: ""
+            ).trim().lowercase()
+        val audioId = (
+            o.nonBlankText("audio_id")
+                ?: o.longNumber("audio_id")?.toString()
+                ?: o.obj("base")?.longNumber("audio_id")?.toString()
+                ?: ""
+            ).trim()
         val key = hash.ifBlank { audioId }
         if (key.isBlank()) continue
-        val sort = (o.number("sort") ?: (baseRank + idx + 1)).coerceAtLeast(1)
-        val lastSort = o.number("last_sort") ?: 0
-        val rankCount = o.number("rank_count") ?: 0
-        val isFirst = (o.number("isfirst") ?: 0) == 1 || (lastSort == 0 && rankCount == 1)
-        val reason = (o.text("recommend_reason") ?: "").trim()
+        val sort = (o.number("sort") ?: biz?.number("sort") ?: (baseRank + idx + 1)).coerceAtLeast(1)
+        val lastSort = o.number("last_sort") ?: biz?.number("last_sort") ?: 0
+        val rankCount = o.number("rank_count") ?: biz?.number("rank_count") ?: 0
+        val isFirst = (o.number("isfirst") ?: biz?.number("isfirst") ?: 0) == 1 || (lastSort == 0 && rankCount == 1)
+        val reason = (o.nonBlankText("recommend_reason") ?: biz?.nonBlankText("recommend_reason") ?: "").trim()
         merged[key] = com.concept.music.data.model.RankSongTrend(
             sort = sort,
             lastSort = lastSort,

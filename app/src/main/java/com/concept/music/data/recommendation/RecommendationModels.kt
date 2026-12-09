@@ -17,7 +17,7 @@ enum class RecommendationMode(
 ) {
     BALANCED(0, "平衡", "久违熟歌锚点与精准新发现均衡搭配"),
     FAMILIAR(1, "熟悉", "重温久违红心与常听歌手遗珠，高契合低打扰"),
-    DISCOVERY(2, "尝鲜", "避开常听熟歌，在偏好语种内跨流派探索惊喜");
+    DISCOVERY(2, "尝鲜", "避开常听熟歌，跨流派探索惊喜；已「加大」语种享约 50% 保底探索席位");
 
     companion object {
         fun fromCode(code: Int): RecommendationMode = when (code) {
@@ -53,14 +53,73 @@ enum class PreferenceIntensity(val weight: Int, val label: String) {
 enum class SongLangTag(
     val code: String,
     val label: String,
-    val isLanguage: Boolean
+    val isLanguage: Boolean,
+    val cloudLangId: String = "",
+    val everydayTagIds: List<String> = emptyList(),
+    val curatedFmChannelIds: List<String> = emptyList(),
+    val playlistCategoryId: Int = 0,
+    val officialRankIds: List<Int> = emptyList()
 ) {
-    MANDARIN("L1", "国语", true),
-    CANTONESE("L5", "粤语", true),
-    ENGLISH("L2", "英语", true),
-    JAPANESE("L3", "日语", true),
-    KOREAN("L4", "韩语", true),
-    INSTRUMENTAL("L6", "纯音乐", true),
+    MANDARIN(
+        code = "L1",
+        label = "国语",
+        isLanguage = true,
+        cloudLangId = "1",
+        everydayTagIds = listOf("S14", "L1"),
+        curatedFmChannelIds = listOf("mandarin"),
+        playlistCategoryId = 84,
+        officialRankIds = listOf(31308, 8888)
+    ),
+    CANTONESE(
+        code = "L5",
+        label = "粤语",
+        isLanguage = true,
+        cloudLangId = "2",
+        everydayTagIds = listOf("S15", "L5"),
+        curatedFmChannelIds = listOf("canton", "canton_classic"),
+        playlistCategoryId = 19,
+        officialRankIds = listOf(31313, 33165)
+    ),
+    ENGLISH(
+        code = "L2",
+        label = "英语",
+        isLanguage = true,
+        cloudLangId = "4",
+        everydayTagIds = listOf("S18", "L2"),
+        curatedFmChannelIds = listOf("english", "english_classic"),
+        playlistCategoryId = 20,
+        officialRankIds = listOf(31310, 4681)
+    ),
+    JAPANESE(
+        code = "L3",
+        label = "日语",
+        isLanguage = true,
+        cloudLangId = "5",
+        everydayTagIds = listOf("S17", "L3"),
+        curatedFmChannelIds = listOf("japanese", "japanese_classic", "acg"),
+        playlistCategoryId = 21,
+        officialRankIds = listOf(31312, 4673, 33162)
+    ),
+    KOREAN(
+        code = "L4",
+        label = "韩语",
+        isLanguage = true,
+        cloudLangId = "6",
+        everydayTagIds = listOf("S16", "L4"),
+        curatedFmChannelIds = listOf("korean", "korean_classic"),
+        playlistCategoryId = 23,
+        officialRankIds = listOf(31311, 38623)
+    ),
+    INSTRUMENTAL(
+        code = "L6",
+        label = "纯音乐",
+        isLanguage = true,
+        cloudLangId = "",
+        everydayTagIds = listOf("S20"),
+        curatedFmChannelIds = listOf("light_music", "piano_inst"),
+        playlistCategoryId = 34,
+        officialRankIds = emptyList()
+    ),
     LIVE("N2", "现场 Live", false),
     COVER("T1", "翻唱", false),
     DJ("S9", "DJ", false),
@@ -84,45 +143,104 @@ enum class StylePrefTag(
     val label: String,
     val everydayTagId: String = ""
 ) {
-    POP("1", "流行", "1"),
-    ROCK("2", "摇滚", "13"),
-    ELECTRONIC("3", "电子", "15"),
-    CLASSICAL("4", "古典乐", "26"),
-    DANCE("5", "舞曲", "15"),
-    HIPHOP("6", "嘻哈", "11"),
-    JAZZ("7", "爵士", "14"),
-    PURE_MUSIC("9", "纯音乐", "26"),
-    FOLK("10", "民谣", "12"),
-    COUNTRY("12", "乡村", "12"),
-    RNB("14", "R&B", "11"),
-    DJ("15", "DJ", "15"),
-    ACG("16", "ACG", "19"),
-    GUOFENG("21", "国风", "9"),
-    TRADITIONAL_FOLK("23", "传统民歌", "12");
+    POP("1", "流行", "S14"),
+    ROCK("2", "摇滚", "S11"),
+    ELECTRONIC("3", "电子", "S3"),
+    CLASSICAL("4", "古典乐", "S12"),
+    DANCE("5", "舞曲", "M6"),
+    HIPHOP("6", "嘻哈", "S4"),
+    JAZZ("7", "爵士", "S6"),
+    PURE_MUSIC("9", "纯音乐", "S20"),
+    FOLK("10", "民谣", "S5"),
+    COUNTRY("12", "乡村", "S8"),
+    RNB("14", "R&B", "S7"),
+    DJ("15", "DJ", "S9"),
+    ACG("16", "ACG", "S10"),
+    GUOFENG("21", "国风", "S2"),
+    TRADITIONAL_FOLK("23", "传统民歌", "S5");
 
     companion object {
         private val byId = entries.associateBy { it.id }
         fun fromId(id: String): StylePrefTag? = byId[id.trim()]
 
+        private fun isAsciiAlphaNum(ch: Char): Boolean =
+            ch in 'a'..'z' || ch in '0'..'9' || ch == '_'
+
+        private fun containsAsciiToken(textLower: String, tokenLower: String): Boolean {
+            val tLen = tokenLower.length
+            val sLen = textLower.length
+            if (sLen < tLen) return false
+            var idx = textLower.indexOf(tokenLower)
+            while (idx >= 0) {
+                val leftOk = idx == 0 || !isAsciiAlphaNum(textLower[idx - 1])
+                val rightOk = idx + tLen == sLen || !isAsciiAlphaNum(textLower[idx + tLen])
+                if (leftOk && rightOk) return true
+                idx = textLower.indexOf(tokenLower, idx + 1)
+            }
+            return false
+        }
+
         fun matchLabelsFromRawTags(rawTags: Collection<String>): Set<String> {
             if (rawTags.isEmpty()) return emptySet()
             val joined = rawTags.joinToString(" ").lowercase(Locale.ROOT)
             val hits = LinkedHashSet<String>()
-            if (joined.contains("流行") || joined.contains("pop")) hits.add(POP.id)
-            if (joined.contains("摇滚") || joined.contains("rock") || joined.contains("乐队")) hits.add(ROCK.id)
-            if (joined.contains("电子") || joined.contains("电音") || joined.contains("electronic") || joined.contains("edm")) hits.add(ELECTRONIC.id)
-            if (joined.contains("古典") || joined.contains("交响") || joined.contains("classical")) hits.add(CLASSICAL.id)
-            if (joined.contains("舞曲") || joined.contains("dance") || joined.contains("disco")) hits.add(DANCE.id)
-            if (joined.contains("嘻哈") || joined.contains("说唱") || joined.contains("rap") || joined.contains("hiphop") || joined.contains("hip-hop")) hits.add(HIPHOP.id)
-            if (joined.contains("爵士") || joined.contains("jazz") || joined.contains("bossa")) hits.add(JAZZ.id)
-            if (joined.contains("纯音乐") || joined.contains("轻音乐") || joined.contains("钢琴") || joined.contains("器乐")) hits.add(PURE_MUSIC.id)
-            if (joined.contains("民谣") || joined.contains("folk") || joined.contains("独立")) hits.add(FOLK.id)
-            if (joined.contains("乡村") || joined.contains("country")) hits.add(COUNTRY.id)
-            if (joined.contains("r&b") || joined.contains("节奏布鲁斯") || joined.contains("soul") || joined.contains("蓝调")) hits.add(RNB.id)
-            if (joined.contains("dj") || joined.contains("慢摇") || joined.contains("串烧")) hits.add(DJ.id)
-            if (joined.contains("acg") || joined.contains("二次元") || joined.contains("动漫") || joined.contains("番剧")) hits.add(ACG.id)
+            if (joined.contains("流行") || containsAsciiToken(joined, "pop") ||
+                containsAsciiToken(joined, "j-pop") || containsAsciiToken(joined, "k-pop") ||
+                containsAsciiToken(joined, "c-pop") || containsAsciiToken(joined, "jpop") ||
+                containsAsciiToken(joined, "kpop")
+            ) hits.add(POP.id)
+            if (joined.contains("摇滚") || containsAsciiToken(joined, "rock") ||
+                joined.contains("朋克") || joined.contains("金属乐") || joined.contains("乐队")
+            ) hits.add(ROCK.id)
+            if (joined.contains("电子") || joined.contains("电音") ||
+                containsAsciiToken(joined, "electronic") || containsAsciiToken(joined, "edm") ||
+                containsAsciiToken(joined, "synthwave")
+            ) hits.add(ELECTRONIC.id)
+            if (joined.contains("古典") || joined.contains("交响") || containsAsciiToken(joined, "classical")) hits.add(CLASSICAL.id)
+            if (joined.contains("舞曲") || containsAsciiToken(joined, "dance") || containsAsciiToken(joined, "disco")) hits.add(DANCE.id)
+            if (joined.contains("嘻哈") || joined.contains("说唱") ||
+                containsAsciiToken(joined, "rap") || containsAsciiToken(joined, "hiphop") ||
+                containsAsciiToken(joined, "hip-hop")
+            ) hits.add(HIPHOP.id)
+            if (joined.contains("爵士") || containsAsciiToken(joined, "jazz") || containsAsciiToken(joined, "bossa")) hits.add(JAZZ.id)
+            if (joined.contains("纯音乐") || joined.contains("轻音乐") || joined.contains("钢琴曲") || joined.contains("器乐")) hits.add(PURE_MUSIC.id)
+            if (joined.contains("民谣") || containsAsciiToken(joined, "folk") || joined.contains("独立民谣")) hits.add(FOLK.id)
+            if (joined.contains("乡村") || containsAsciiToken(joined, "country")) hits.add(COUNTRY.id)
+            if (joined.contains("r&b") || joined.contains("节奏布鲁斯") || containsAsciiToken(joined, "soul") || joined.contains("蓝调")) hits.add(RNB.id)
+            if (containsAsciiToken(joined, "dj") || joined.contains("慢摇") || joined.contains("串烧")) hits.add(DJ.id)
+            if (containsAsciiToken(joined, "acg") || joined.contains("二次元") || joined.contains("动漫") ||
+                joined.contains("番剧") || containsAsciiToken(joined, "anime") || containsAsciiToken(joined, "vocaloid")
+            ) hits.add(ACG.id)
             if (joined.contains("国风") || joined.contains("古风") || joined.contains("戏腔") || joined.contains("中国风")) hits.add(GUOFENG.id)
             if (joined.contains("民歌") || joined.contains("戏曲")) hits.add(TRADITIONAL_FOLK.id)
+            return hits
+        }
+
+        /**
+         * 仅从单曲标题/版本/专辑文本提取高置信显式曲风线索，避免普通英文词根或泛化词汇误标流派。
+         */
+        fun matchExplicitTrackStyleHints(title: String, album: String, versionTag: String): Set<String> {
+            val parts = listOf(title, album, versionTag).filter { it.isNotBlank() }
+            if (parts.isEmpty()) return emptySet()
+            val joined = parts.joinToString(" ").lowercase(Locale.ROOT)
+            val hits = LinkedHashSet<String>()
+            if (containsAsciiToken(joined, "dj") || joined.contains("慢摇") || joined.contains("串烧")) hits.add(DJ.id)
+            if (containsAsciiToken(joined, "acg") || joined.contains("二次元") || joined.contains("动漫") ||
+                joined.contains("番剧") || joined.contains("动画") || containsAsciiToken(joined, "anime") ||
+                containsAsciiToken(joined, "vocaloid")
+            ) hits.add(ACG.id)
+            if (joined.contains("纯音乐") || joined.contains("轻音乐") || joined.contains("钢琴曲") ||
+                containsAsciiToken(joined, "instrumental")
+            ) hits.add(PURE_MUSIC.id)
+            if (joined.contains("国风") || joined.contains("古风") || joined.contains("戏腔")) hits.add(GUOFENG.id)
+            if (joined.contains("交响") || joined.contains("古典")) hits.add(CLASSICAL.id)
+            if (joined.contains("爵士") || containsAsciiToken(joined, "jazz") || containsAsciiToken(joined, "bossa")) hits.add(JAZZ.id)
+            if (joined.contains("民谣")) hits.add(FOLK.id)
+            if (joined.contains("摇滚")) hits.add(ROCK.id)
+            if (joined.contains("说唱") || joined.contains("嘻哈") || containsAsciiToken(joined, "hip-hop")) hits.add(HIPHOP.id)
+            if (joined.contains("电音") || containsAsciiToken(joined, "edm")) hits.add(ELECTRONIC.id)
+            if (joined.contains("r&b") || joined.contains("节奏布鲁斯")) hits.add(RNB.id)
+            if (joined.contains("戏曲") || joined.contains("民歌")) hits.add(TRADITIONAL_FOLK.id)
             return hits
         }
     }
@@ -167,7 +285,8 @@ data class SongTagMeta(
  */
 data class PreferenceValidationResult(
     val valid: Boolean,
-    val message: String = ""
+    val message: String = "",
+    val cloudSynced: Boolean = true
 )
 
 /**
@@ -199,6 +318,29 @@ data class StructuredListeningPreference(
 
     fun reducedLanguageCodes(): Set<String> =
         SongLangTag.languageTags.filter { weightFor(it) in 1..49 }.map { it.code }.toSet()
+
+    fun boostedLanguageCodes(): List<String> =
+        SongLangTag.languageTags.filter { weightFor(it) > 50 }.map { it.code }
+
+    /**
+     * 同步生成酷狗云端基础语言偏好 `lang` JSON（映射 L1->1, L5->2, L2->4, L3->5, L4->6），
+     * 无损保留已有未知云端键，解决仅更新 `song_lang` 时云端私人 FM 语种池未响应的问题。
+     */
+    fun toCloudLangJson(): String {
+        val merged = LinkedHashMap<String, Int>(parseIntWeightMap(langRaw))
+        for (tag in SongLangTag.languageTags) {
+            val cid = tag.cloudLangId
+            if (cid.isBlank()) continue
+            val w = songLangWeights[tag.code] ?: continue
+            merged[cid] = w.coerceIn(0, 100)
+        }
+        if (merged.isEmpty()) return langRaw
+        val obj = JsonObject()
+        for ((k, v) in merged.entries.sortedBy { it.key.toIntOrNull() ?: Int.MAX_VALUE }) {
+            obj.addProperty(k, v.coerceIn(0, 100))
+        }
+        return obj.toString()
+    }
 
     fun toSongLangJson(): String {
         val obj = JsonObject()
@@ -329,5 +471,6 @@ data class TasteProfileSummary(
     val activeTimeSlotHint: String = "",
     val tightenedProbeLanguages: List<String> = emptyList(),
     val quickSkipCount: Int = 0,
-    val trackedPositiveCount: Int = 0
+    val trackedPositiveCount: Int = 0,
+    val warmingUpExplorations: List<String> = emptyList()
 )

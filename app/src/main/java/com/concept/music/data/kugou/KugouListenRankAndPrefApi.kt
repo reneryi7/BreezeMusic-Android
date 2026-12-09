@@ -562,15 +562,15 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
     val albumIds = songs.map { it.albumId.trim() }
         .filter { it.isNotBlank() && it != "0" }
         .distinct()
-        .take(180)
+        .take(320)
     val audioIds = songs.map { it.albumAudioId }
         .filter { it > 0L }
         .distinct()
-        .take(160)
+        .take(300)
 
     val albumJob = async {
         if (albumIds.isEmpty()) return@async
-        albumIds.chunked(45).map { chunk ->
+        albumIds.chunked(50).map { chunk ->
             async {
                 suspendRunCatching {
                     val itemArr = JsonArray().apply {
@@ -605,6 +605,7 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
                         val lang = (obj.text("language") ?: "").trim()
                         if (aid.isNotBlank() && lang.isNotBlank()) {
                             result["alb:$aid"] = lang to emptyList()
+                            albumLanguageCache[aid] = lang
                         }
                     }
                 }
@@ -614,7 +615,7 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
 
     val audioJob = async {
         if (audioIds.isEmpty()) return@async
-        audioIds.chunked(40).map { chunk ->
+        audioIds.chunked(50).map { chunk ->
             async {
                 suspendRunCatching {
                     val dataArr = JsonArray().apply {
@@ -633,7 +634,7 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
                         body = body,
                         headers = mapOf(
                             "x-router" to "openapi.kugou.com",
-                            "kg-tid" to "36"
+                            "KG-TID" to "238"
                         ),
                         sign = true,
                         includeDefaultParams = true
@@ -675,6 +676,9 @@ suspend fun MusicApiRepository.batchFetchSongLanguageAndTags(
                         }
                         if (aaid > 0L && (lang.isNotBlank() || tags.isNotEmpty())) {
                             result["aa:$aaid"] = lang to tags
+                            if (lang.isNotBlank()) {
+                                albumLanguageCache["aaid_$aaid"] = lang
+                            }
                         }
                     }
                 }

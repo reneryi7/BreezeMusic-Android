@@ -55,6 +55,79 @@ class SongTagMetadataCache(
             "(?:粤语|粤版|港乐|广东话|\\bcantonese\\b)",
             RegexOption.IGNORE_CASE
         )
+        private val explicitMandarinVersionRegex = Regex(
+            "(?:\\bchinese\\s*ver(?:sion)?\\b|\\bmandarin\\s*ver(?:sion)?\\b|中文版|国语版|普通话版|华语版)",
+            RegexOption.IGNORE_CASE
+        )
+        private val explicitCantoneseVersionRegex = Regex(
+            "(?:\\bcantonese\\s*ver(?:sion)?\\b|粤语版|粤版|广东版)",
+            RegexOption.IGNORE_CASE
+        )
+        private val explicitEnglishVersionRegex = Regex(
+            "(?:\\benglish\\s*ver(?:sion)?\\b|\\beng\\s*ver(?:sion)?\\b|英文版|英语版)",
+            RegexOption.IGNORE_CASE
+        )
+        private val explicitJapaneseVersionRegex = Regex(
+            "(?:\\bjapanese\\s*ver(?:sion)?\\b|\\bjpn?\\s*ver(?:sion)?\\b|日语版|日文版)",
+            RegexOption.IGNORE_CASE
+        )
+        private val explicitKoreanVersionRegex = Regex(
+            "(?:\\bkorean\\s*ver(?:sion)?\\b|\\bkor\\s*ver(?:sion)?\\b|\\bkr\\s*ver(?:sion)?\\b|韩语版|韩文版)",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * 识别单曲标题/版本标签中显式声明的语种版本（如 `Trap (Chinese Ver.)` / `日语版`），
+         * 防止跨语种翻唱/特供版被来源频道先验 `channelLanguageHint` 误归类。
+         */
+        fun detectExplicitVersionLanguage(song: Song): String {
+            val text = "${song.title} ${song.versionTag}".trim()
+            if (text.isBlank()) return ""
+            return when {
+                explicitMandarinVersionRegex.containsMatchIn(text) -> SongLangTag.MANDARIN.code
+                explicitCantoneseVersionRegex.containsMatchIn(text) -> SongLangTag.CANTONESE.code
+                explicitJapaneseVersionRegex.containsMatchIn(text) -> SongLangTag.JAPANESE.code
+                explicitKoreanVersionRegex.containsMatchIn(text) -> SongLangTag.KOREAN.code
+                explicitEnglishVersionRegex.containsMatchIn(text) -> SongLangTag.ENGLISH.code
+                else -> ""
+            }
+        }
+
+        private fun hasJapaneseKana(text: String): Boolean = text.any { ch ->
+            ch.code in 0x3040..0x309F || ch.code in 0x30A0..0x30FF || ch.code in 0x31F0..0x31FF
+        }
+
+        private fun hasKoreanHangul(text: String): Boolean = text.any { ch ->
+            ch.code in 0xAC00..0xD7AF || ch.code in 0x1100..0x11FF || ch.code in 0x3130..0x318F
+        }
+
+        internal fun resolveWithFallbackAndHint(
+            song: Song,
+            flags: Set<String>,
+            channelLanguageHint: String = ""
+        ): Pair<String, Boolean> {
+            if (SongLangTag.INSTRUMENTAL.code in flags) {
+                return SongLangTag.INSTRUMENTAL.code to false
+            }
+            val explicitVerLang = detectExplicitVersionLanguage(song)
+            if (explicitVerLang.isNotBlank()) {
+                return explicitVerLang to false
+            }
+            val text = "${song.title} ${song.artist} ${song.album}".trim()
+            if (cantoneseMarkerRegex.containsMatchIn(text)) {
+                return SongLangTag.CANTONESE.code to false
+            }
+            val hint = channelLanguageHint.trim().uppercase(Locale.ROOT)
+            val titleHasKana = hasJapaneseKana(song.title)
+            val titleHasHangul = hasKoreanHangul(song.title)
+            if (titleHasKana) return SongLangTag.JAPANESE.code to true
+            if (titleHasHangul) return SongLangTag.KOREAN.code to true
+            if (hint.isNotBlank() && SongLangTag.fromCode(hint)?.isLanguage == true) {
+                // 来源先验仅在不与显式版本声明、纯音乐或假名/谚文冲突时生效，解决英文/纯汉字标题日韩歌误判
+                return hint to true
+            }
+            return inferLanguageConservatively(song, flags)
+        }
 
         fun mapRawLanguageToCode(rawLanguage: String?): String {
             val clean = rawLanguage?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -179,6 +252,8 @@ class SongTagMetadataCache(
                 size > MAX_CACHE_ENTRIES
         }
     )
+    // 会话级已查云端仍无语种的曲目键集合（不落盘，重启清空；避免同会话重复请求空结果，同时绝不阻断旧缓存假命中的首次纠偏）
+    private val sessionCloudEmptyLangKeys = com.concept.music.util.BoundedLruSet<String>(2_000)
 
     @Volatile
     private var loadedFromDisk = false
@@ -339,92 +414,197 @@ class SongTagMetadataCache(
     }
 
     /**
-     * 快速本地解析（不发起网络请求）：优先命中缓存，否则返回基于规则和字符集的保守元数据。
+     * 快速本地解析（不发起网络请求）：
+     * 优先命中已确认缓存 → 消费随曲下发的 `song.language`（零网络）→ 显式版本标注 / 来源频道先验 → 保守字符集推断。
      * 冷启动首屏热路径可传 `loadDiskIfNeeded = false`，避免在首帧水合阶段同步阻塞解析 700KB+ 磁盘标签索引。
      */
-    fun resolveFast(song: Song, loadDiskIfNeeded: Boolean = true): SongTagMeta {
-        peek(song, loadDiskIfNeeded = loadDiskIfNeeded)?.let { cached ->
-            val localFlags = detectContentFlags(song, cached.rawLanguage)
+    fun resolveFast(
+        song: Song,
+        loadDiskIfNeeded: Boolean = true,
+        channelLanguageHint: String = ""
+    ): SongTagMeta {
+        val cached = peek(song, loadDiskIfNeeded = loadDiskIfNeeded)
+        val embeddedRawLang = song.language.trim()
+        val embeddedLangCode = mapRawLanguageToCode(embeddedRawLang)
+        if (cached != null && cached.hasConfirmedLanguage()) {
+            val localFlags = detectContentFlags(song, cached.rawLanguage.ifBlank { embeddedRawLang })
             return if (localFlags.all { it in cached.contentFlags }) cached
             else cached.copy(contentFlags = cached.contentFlags + localFlags)
         }
-        val flags = detectContentFlags(song)
-        val (inferredLang, inferred) = inferLanguageConservatively(song, flags)
-        val styles = StylePrefTag.matchLabelsFromRawTags(listOf(song.title, song.album, song.versionTag))
+        val effectiveRawLang = embeddedRawLang.ifBlank { cached?.rawLanguage.orEmpty() }
+        val flags = (cached?.contentFlags.orEmpty()) + detectContentFlags(song, effectiveRawLang)
+        val styles = (cached?.styleIds.orEmpty()) +
+            StylePrefTag.matchExplicitTrackStyleHints(song.title, song.album, song.versionTag)
+        if (embeddedLangCode.isNotBlank()) {
+            val finalLang = if (SongLangTag.INSTRUMENTAL.code in flags) SongLangTag.INSTRUMENTAL.code else embeddedLangCode
+            return SongTagMeta(
+                languageCode = finalLang,
+                isInferredLanguage = false,
+                contentFlags = flags,
+                styleIds = styles,
+                rawLanguage = embeddedRawLang,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        val (resolvedLang, inferred) = resolveWithFallbackAndHint(song, flags, channelLanguageHint)
+        val finalLang = resolvedLang.ifBlank { cached?.languageCode.orEmpty() }
         return SongTagMeta(
-            languageCode = inferredLang,
+            languageCode = finalLang,
             isInferredLanguage = inferred,
             contentFlags = flags,
             styleIds = styles,
-            updatedAtMs = System.currentTimeMillis()
+            rawLanguage = effectiveRawLang,
+            updatedAtMs = cached?.updatedAtMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
         )
     }
 
     /**
-     * 批量补全候选曲目的真实语种与流派标签（命中磁盘缓存 0ms，未命中项单次并发查询 `/kmr/v2/albums` + `/kmr/v2/audio`）
+     * 批量补全候选曲目的真实语种与流派标签：
+     * 1. 仅在缓存拥有**已确认权威语种**（`hasConfirmedLanguage()`）时跳过云端查询，彻底修复 `styleIds.isNotEmpty()` 假命中锁死推断值的缺陷；
+     * 2. 零网络优先消费随曲下发的 `song.language` 与全站共享 `musicRepo.albumLanguageCache`；
+     * 3. 优先保障 `prioritySongKeys`（定向语种召回与相似扩散曲目）排在批量查询前列，避免截断；
+     * 4. 云端无结果时依次回退：显式版本标注（如 `Chinese Ver.`）→ 假名/谚文 → 来源频道先验 `channelLanguageHints` → 保守字符集推断。
      */
     suspend fun enrichAndResolveBatch(
         songs: List<Song>,
-        musicRepo: MusicApiRepository
+        musicRepo: MusicApiRepository,
+        channelLanguageHints: Map<String, String> = emptyMap(),
+        prioritySongKeys: Set<String> = emptySet()
     ): Map<String, SongTagMeta> {
         ensureLoaded()
         if (songs.isEmpty()) return emptyMap()
 
         val result = LinkedHashMap<String, SongTagMeta>(songs.size)
         val needCloudFetch = mutableListOf<Song>()
+        val cachedFallbackByKey = HashMap<String, SongTagMeta>()
+        val now = System.currentTimeMillis()
+        var cacheMutated = false
 
         for (song in songs) {
             val songKey = songPrimaryKey(song)
+            val hint = channelLanguageHints[songKey].orEmpty()
             val cached = peek(song)
-            if (cached != null && (cached.hasConfirmedLanguage() || cached.styleIds.isNotEmpty())) {
+            if (cached != null && cached.hasConfirmedLanguage()) {
                 val mergedFlags = cached.contentFlags + detectContentFlags(song, cached.rawLanguage)
                 result[songKey] = if (mergedFlags.size == cached.contentFlags.size) cached
                 else cached.copy(contentFlags = mergedFlags)
-            } else {
-                needCloudFetch.add(song)
+                continue
             }
+
+            // 优先零网络消费随曲下发 trans_param.language 或共享 albumLanguageCache
+            val sharedRawLang = song.language.trim().ifBlank {
+                val aid = song.albumId.trim()
+                val fromAlb = if (aid.isNotBlank() && aid != "0") musicRepo.albumLanguageCache[aid].orEmpty() else ""
+                fromAlb.ifBlank {
+                    if (song.albumAudioId > 0L) musicRepo.albumLanguageCache["aaid_${song.albumAudioId}"].orEmpty() else ""
+                }
+            }
+            val sharedLangCode = mapRawLanguageToCode(sharedRawLang)
+            if (sharedLangCode.isNotBlank()) {
+                val flags = (cached?.contentFlags.orEmpty()) + detectContentFlags(song, sharedRawLang)
+                val finalLang = if (SongLangTag.INSTRUMENTAL.code in flags) SongLangTag.INSTRUMENTAL.code else sharedLangCode
+                val styles = (cached?.styleIds.orEmpty()) +
+                    StylePrefTag.matchExplicitTrackStyleHints(song.title, song.album, song.versionTag)
+                val meta = SongTagMeta(
+                    languageCode = finalLang,
+                    isInferredLanguage = false,
+                    contentFlags = flags,
+                    styleIds = styles,
+                    rawLanguage = sharedRawLang,
+                    updatedAtMs = now
+                )
+                result[songKey] = meta
+                put(song, meta, persist = false)
+                cacheMutated = true
+                continue
+            }
+
+            // 同会话内已确认云端返回空语种的曲目不再重复发起请求，但仍实时套用本轮 channelLanguageHint
+            if (sessionCloudEmptyLangKeys.contains(songKey)) {
+                val flags = (cached?.contentFlags.orEmpty()) + detectContentFlags(song, cached?.rawLanguage.orEmpty())
+                val (fallbackLang, isInferred) = resolveWithFallbackAndHint(song, flags, hint)
+                val styles = (cached?.styleIds.orEmpty()) +
+                    StylePrefTag.matchExplicitTrackStyleHints(song.title, song.album, song.versionTag)
+                result[songKey] = SongTagMeta(
+                    languageCode = fallbackLang.ifBlank { cached?.languageCode.orEmpty() },
+                    isInferredLanguage = isInferred,
+                    contentFlags = flags,
+                    styleIds = styles,
+                    rawLanguage = cached?.rawLanguage.orEmpty(),
+                    updatedAtMs = cached?.updatedAtMs ?: now
+                )
+                continue
+            }
+
+            if (cached != null) cachedFallbackByKey[songKey] = cached
+            needCloudFetch.add(song)
         }
 
-        var cacheMutated = false
         if (needCloudFetch.isNotEmpty()) {
+            val orderedFetch = if (prioritySongKeys.isEmpty()) {
+                needCloudFetch
+            } else {
+                val prioritized = ArrayList<Song>(needCloudFetch.size)
+                val regular = ArrayList<Song>(needCloudFetch.size)
+                for (s in needCloudFetch) {
+                    if (songPrimaryKey(s) in prioritySongKeys) prioritized.add(s) else regular.add(s)
+                }
+                prioritized.addAll(regular)
+                prioritized
+            }
             val cloudMap = suspendRunCatching {
-                musicRepo.batchFetchSongLanguageAndTags(needCloudFetch)
+                musicRepo.batchFetchSongLanguageAndTags(orderedFetch)
             }.getOrDefault(emptyMap())
+            val cloudResponded = cloudMap.isNotEmpty()
 
-            val now = System.currentTimeMillis()
-            for (song in needCloudFetch) {
+            for (song in orderedFetch) {
                 val songKey = songPrimaryKey(song)
+                val cached = cachedFallbackByKey[songKey]
+                val hint = channelLanguageHints[songKey].orEmpty()
                 val cloudInfo = cloudMap[songKey]
                     ?: cloudMap["aa:${song.albumAudioId}"]
                     ?: cloudMap["alb:${song.albumId.trim()}"]
                 val rawLang = cloudInfo?.first.orEmpty()
                 val rawTags = cloudInfo?.second.orEmpty()
-                val flags = detectContentFlags(song, rawLang, rawTags)
+                val flags = (cached?.contentFlags.orEmpty()) + detectContentFlags(song, rawLang, rawTags)
                 val mappedCloudLang = mapRawLanguageToCode(rawLang)
-                val (finalLang, isInferred) = if (mappedCloudLang.isNotBlank()) {
-                    mappedCloudLang to false
-                } else {
-                    inferLanguageConservatively(song, flags)
+                val explicitVerLang = detectExplicitVersionLanguage(song)
+                val (finalLang, isInferred) = when {
+                    explicitVerLang.isNotBlank() && mappedCloudLang.isBlank() -> explicitVerLang to false
+                    mappedCloudLang.isNotBlank() -> {
+                        val lang = if (SongLangTag.INSTRUMENTAL.code in flags) SongLangTag.INSTRUMENTAL.code else mappedCloudLang
+                        lang to false
+                    }
+                    else -> {
+                        if (cloudResponded) sessionCloudEmptyLangKeys.add(songKey)
+                        resolveWithFallbackAndHint(song, flags, hint)
+                    }
                 }
-                val styleIds = StylePrefTag.matchLabelsFromRawTags(
-                    rawTags + listOf(song.title, song.album, song.versionTag)
-                )
+                val styleIds = (cached?.styleIds.orEmpty()) +
+                    StylePrefTag.matchLabelsFromRawTags(rawTags) +
+                    StylePrefTag.matchExplicitTrackStyleHints(song.title, song.album, song.versionTag)
                 val meta = SongTagMeta(
                     languageCode = finalLang,
                     isInferredLanguage = isInferred,
                     contentFlags = flags,
                     styleIds = styleIds,
-                    rawLanguage = rawLang,
+                    rawLanguage = rawLang.ifBlank { cached?.rawLanguage.orEmpty() },
                     updatedAtMs = now
                 )
                 result[songKey] = meta
+                // 仅持久化权威确认语种或含有效曲风/形态的条目；不将仅靠 channelLanguageHint 得到的临时推断锁死为权威语种
                 if (!isInferred || styleIds.isNotEmpty() || flags.isNotEmpty()) {
-                    put(song, meta, persist = false)
+                    val toPersist = if (isInferred && hint.isNotBlank() && finalLang == hint.uppercase(Locale.ROOT)) {
+                        meta.copy(isInferredLanguage = true)
+                    } else {
+                        meta
+                    }
+                    put(song, toPersist, persist = false)
                     cacheMutated = true
                 }
             }
-            if (cacheMutated) persistAsync()
         }
+        if (cacheMutated) persistAsync()
 
         return result
     }
@@ -434,6 +614,7 @@ class SongTagMetadataCache(
             clearGeneration.incrementAndGet()
             loadedFromDisk = true
             synchronized(lruMap) { lruMap.clear() }
+            sessionCloudEmptyLangKeys.clear()
             synchronized(persistLock) {
                 persistDebounceJob?.cancel()
                 persistDebounceJob = null

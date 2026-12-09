@@ -2150,60 +2150,6 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun syncExternalLyricEcosystem(p: Player?) {
-        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
-        val appCtx = applicationContext
-        if (p == null) {
-            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
-            ExternalLyricEcosystemBridge.clearSuperLyric()
-            return
-        }
-        val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
-        val bridgeSong = SystemLyricBridge.currentSongSnapshot
-        val matchedSong = bridgeSong?.takeIf { activeMediaId.isBlank() || it.id == activeMediaId }
-        val lyricData = if (matchedSong != null) {
-            SystemLyricBridge.currentLyricSnapshot
-        } else {
-            com.concept.music.data.model.LyricData.Empty
-        }
-        val durationMs = p.duration.takeIf { it > 0L } ?: matchedSong?.durationMs ?: 0L
-        if (matchedSong != null && lyricData.lines.isNotEmpty()) {
-            ExternalLyricEcosystemBridge.publishSuperLyricTrack(appCtx, matchedSong, lyricData, durationMs)
-        } else if (activeMediaId.isBlank()) {
-            ExternalLyricEcosystemBridge.clearSuperLyric()
-        }
-        val isPlayingNow = p.isPlaying
-        if (!ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled ||
-            !isPlayingNow ||
-            !isScreenInteractive ||
-            matchedSong == null ||
-            lyricData.lines.isEmpty()
-        ) {
-            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
-            return
-        }
-        val adjustedPos = resolveNotificationAdjustedLyricPositionMs(p.currentPosition)
-        val snap = CarAvrcpLyricFormatter.formatNotificationCardSnapshot(
-            song = matchedSong,
-            lyricData = lyricData,
-            adjustedPositionMs = adjustedPos,
-            isPlaying = true,
-            fallbackTitle = matchedSong.title,
-            fallbackArtist = matchedSong.artist
-        )
-        val tickerLine = snap.notificationTitle.trim()
-        if (tickerLine.isNotEmpty() && tickerLine != matchedSong.title.trim()) {
-            ExternalLyricEcosystemBridge.publishFlymeTickerLyric(
-                context = appCtx,
-                lyricText = tickerLine,
-                songTitle = matchedSong.title,
-                isPlaying = true
-            )
-        } else {
-            ExternalLyricEcosystemBridge.clearFlymeTickerLyric(appCtx)
-        }
-    }
-
     @OptIn(UnstableApi::class)
     private fun isCarBluetoothLyricActive(): Boolean {
         return resolveCurrentLiveLyricMode() == LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP
@@ -2314,21 +2260,8 @@ class PlaybackService : MediaLibraryService() {
         override fun run() {
             val p = player ?: return
             val mode = resolveCurrentLiveLyricMode()
-            val flymeTickerNeeded = !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
-                ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled &&
-                p.isPlaying &&
-                isScreenInteractive
-            val liveTickerNeeded = shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)
-            if (!liveTickerNeeded && !flymeTickerNeeded) {
-                ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
-                return
-            }
-            val retryThrottleDelayMs = if (liveTickerNeeded) {
-                carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = false) ?: 0L
-            } else {
-                0L
-            }
-            syncExternalLyricEcosystem(p)
+            if (!shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)) return
+            val retryThrottleDelayMs = carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = false) ?: 0L
             val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
             val bridgeSong = SystemLyricBridge.currentSongSnapshot
             val lyricData = if (bridgeSong != null && (activeMediaId.isBlank() || bridgeSong.id == activeMediaId)) {
@@ -2336,8 +2269,7 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 com.concept.music.data.model.LyricData.Empty
             }
-            val posMode = if (mode == LiveLyricMetadataMode.NONE) LiveLyricMetadataMode.NOTIFICATION_CARD else mode
-            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, posMode)
+            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, mode)
             val boundaryDelayMs = CarAvrcpLyricFormatter.computeNextWakeupDelayMs(
                 lyricData = lyricData,
                 adjustedPositionMs = adjustedPos,
@@ -2371,13 +2303,7 @@ class PlaybackService : MediaLibraryService() {
         } else {
             carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = forceImmediatePush) ?: 0L
         }
-        syncExternalLyricEcosystem(p)
-        val flymeTickerNeeded = p != null &&
-            !com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
-            ExternalLyricEcosystemBridge.isFlymeStatusBarLyricEnabled &&
-            p.isPlaying &&
-            isScreenInteractive
-        if (p != null && (shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive) || flymeTickerNeeded)) {
+        if (p != null && shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)) {
             val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
             val bridgeSong = SystemLyricBridge.currentSongSnapshot
             val lyricData = if (bridgeSong != null && (activeMediaId.isBlank() || bridgeSong.id == activeMediaId)) {
@@ -2385,8 +2311,7 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 com.concept.music.data.model.LyricData.Empty
             }
-            val posMode = if (mode == LiveLyricMetadataMode.NONE) LiveLyricMetadataMode.NOTIFICATION_CARD else mode
-            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, posMode)
+            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, mode)
             val boundaryDelayMs = CarAvrcpLyricFormatter.computeNextWakeupDelayMs(
                 lyricData = lyricData,
                 adjustedPositionMs = adjustedPos,
@@ -2483,7 +2408,6 @@ class PlaybackService : MediaLibraryService() {
                     if (resolveCurrentLiveLyricMode() != LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP) {
                         stopCarAvrcpLyricTicker()
                     }
-                    ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
                     syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -3000,8 +2924,6 @@ class PlaybackService : MediaLibraryService() {
         bgRecoveryAttemptCount = 0
         bgConsecutiveErrorSkips = 0
         stopCarAvrcpLyricTicker()
-        ExternalLyricEcosystemBridge.clearFlymeTickerLyric(applicationContext)
-        ExternalLyricEcosystemBridge.clearSuperLyric()
         screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
         screenWakeLyricConfirmRunnable = null
         stopBackgroundDesktopLyricProgressTicker()

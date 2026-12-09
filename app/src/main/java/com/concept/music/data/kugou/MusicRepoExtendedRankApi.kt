@@ -9,13 +9,16 @@ import com.concept.music.data.model.LongAudioRankSection
 import com.concept.music.data.model.PlaylistItem
 import com.concept.music.data.model.PlaylistTagItem
 import com.concept.music.data.model.SceneCategoryItem
+import com.concept.music.data.model.SceneSubTagItem
 import com.concept.music.data.model.SheetRankItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongRankingSummary
 import com.concept.music.data.model.ThemePlaylistItem
 import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.net.URLDecoder
 import java.util.Locale
 
@@ -39,6 +42,15 @@ private fun formatCompactCount(count: Long): String {
         count >= 100_000_000L -> String.format(Locale.US, "%.1f亿", count / 100_000_000.0)
         count >= 10_000L -> String.format(Locale.US, "%.1f万", count / 10_000.0)
         else -> count.toString()
+    }
+}
+
+private fun formatAlbumPriceFen(priceFen: Long): String {
+    if (priceFen <= 0L) return ""
+    return if (priceFen % 100L == 0L) {
+        "¥${priceFen / 100L}"
+    } else {
+        String.format(Locale.US, "¥%.2f", priceFen / 100.0).trimEnd('0').trimEnd('.')
     }
 }
 
@@ -75,7 +87,9 @@ private fun extractIpIdFromSpecialLink(specialLink: String?): Int {
 }
 
 internal fun parsePlaylistItemFromJson(o: JsonObject): PlaylistItem? {
+    // 优先使用规范全局 ID（global_collection_id / content_id，兼容 collection_3_* 与 specialid）
     val id = o.nonBlankText("global_collection_id")
+        ?: o.nonBlankText("content_id")
         ?: o.nonBlankText("specialid")
         ?: o.nonBlankText("list_create_gid")
         ?: o.nonBlankText("gid")
@@ -101,16 +115,27 @@ internal fun parsePlaylistItemFromJson(o: JsonObject): PlaylistItem? {
     val trackCount = o.number("songcount")
         ?: o.number("song_count")
         ?: o.number("count")
+        ?: o.arr("songs")?.size()
         ?: 0
     val creator = o.nonBlankText("nickname")
         ?: o.nonBlankText("username")
         ?: o.nonBlankText("list_create_username")
         ?: o.nonBlankText("author_name")
+        ?: o.obj("author_info")?.nonBlankText("user_name")
+        ?: o.obj("author_info")?.nonBlankText("nickname")
         ?: ""
+    val tagHint = o.objects("tags")
+        .mapNotNull { it.nonBlankText("tag_name") ?: it.nonBlankText("name") }
+        .ifEmpty {
+            o.objects("musiclib_tags").mapNotNull { it.nonBlankText("tag_name") ?: it.nonBlankText("name") }
+        }
+        .take(3)
+        .joinToString(" · ")
     val intro = o.nonBlankText("intro")
         ?: o.nonBlankText("desc")
         ?: o.nonBlankText("reason")
-        ?: ""
+        ?: o.nonBlankText("show")
+        ?: tagHint
     return PlaylistItem(
         id = id,
         name = name,
@@ -122,9 +147,11 @@ internal fun parsePlaylistItemFromJson(o: JsonObject): PlaylistItem? {
     )
 }
 
-internal fun parseAlbumItemFromJson(o: JsonObject): AlbumItem? {
+internal fun parseAlbumItemFromJson(o: JsonObject, fallbackRegion: String = ""): AlbumItem? {
+    // album_shop 接口使用 media_id 作为真实专辑 ID
     val id = o.nonBlankText("albumid")
         ?: o.nonBlankText("album_id")
+        ?: o.nonBlankText("media_id")
         ?: o.nonBlankText("id")
         ?: return null
     val name = o.nonBlankText("albumname")
@@ -151,8 +178,17 @@ internal fun parseAlbumItemFromJson(o: JsonObject): AlbumItem? {
         ?: o.nonBlankText("publish_date")
         ?: o.nonBlankText("publish_time")
         ?: ""
-    val intro = o.nonBlankText("intro") ?: o.nonBlankText("desc") ?: o.nonBlankText("slogan") ?: ""
-    val company = o.nonBlankText("company") ?: ""
+    val priceFen = o.longNumber("price") ?: 0L
+    val buyNum = o.longNumber("buy_num") ?: 0L
+    val shopMeta = buildList {
+        formatAlbumPriceFen(priceFen).takeIf { it.isNotBlank() }?.let { add("数字专辑 $it") }
+        formatCompactCount(buyNum).takeIf { it.isNotBlank() }?.let { add("已售 $it") }
+    }.joinToString(" · ")
+    val intro = o.nonBlankText("intro")
+        ?: o.nonBlankText("desc")
+        ?: o.nonBlankText("slogan")
+        ?: shopMeta
+    val company = o.nonBlankText("company") ?: fallbackRegion
     return AlbumItem(
         id = id,
         name = name,
@@ -165,28 +201,20 @@ internal fun parseAlbumItemFromJson(o: JsonObject): AlbumItem? {
     )
 }
 
-/** 1. 热门歌手榜（`singer_list.js`: GET `/ocean/v6/singer/list`） */
-internal suspend fun MusicApiRepository.singerRankListImpl(
-    type: Int = 0,
-    sexType: Int = 0,
-    hotSize: Int = 100
-): List<ArtistItem> {
-    val session = accounts.context()?.session
-    val resp = transport.call(
-        path = "/ocean/v6/singer/list",
-        session = session,
-        method = "GET",
-        query = mapOf(
-            "hotsize" to hotSize.coerceIn(20, 200).toString(),
-            "musician" to "0",
-            "sextype" to sexType.toString(),
-            "showtype" to "2",
-            "type" to type.toString()
-        ),
-        idempotent = true
-    )
-    val root = resp.data.firstDataObject()
+internal fun parseSingerRankFromJson(raw: JsonObject): List<ArtistItem> {
+    val root = raw.firstDataObject()
     val rawGroups = root.objects("info").ifEmpty { root.objects("list") }
+    // /ocean/v6/singer/list 返回 28 组（第 1 组为 "热门" 真实排行，后续 A..Z/# 为字母索引），避免把字母索引误当排行名次
+    val hotGroup = rawGroups.firstOrNull { g ->
+        g.nonBlankText("title") == "热门" && (
+            g.objects("singer").isNotEmpty() ||
+                g.objects("singers").isNotEmpty() ||
+                g.objects("list").isNotEmpty()
+            )
+    } ?: rawGroups.firstOrNull()?.takeIf {
+        rawGroups.size > 1 && rawGroups[1].nonBlankText("title").equals("A", ignoreCase = true)
+    }
+    val effectiveGroups = if (hotGroup != null) listOf(hotGroup) else rawGroups
     val out = ArrayList<ArtistItem>(64)
     val seen = HashSet<String>()
     fun appendArtist(o: JsonObject) {
@@ -194,14 +222,28 @@ internal suspend fun MusicApiRepository.singerRankListImpl(
         if (!seen.add(id)) return
         val name = o.nonBlankText("singername") ?: o.nonBlankText("author_name") ?: o.nonBlankText("name") ?: return
         val avatar = normalizeExtendedCoverUrl(
-            o.nonBlankText("imgurl") ?: o.nonBlankText("sizable_avatar") ?: o.nonBlankText("avatar") ?: o.nonBlankText("pic")
+            o.nonBlankText("imgurl")
+                ?: o.obj("dycover")?.nonBlankText("first_frame_image")
+                ?: o.nonBlankText("sizable_avatar")
+                ?: o.nonBlankText("avatar")
+                ?: o.nonBlankText("pic")
         )
         val songCount = o.number("songcount") ?: o.number("song_count") ?: 0
         val albumCount = o.number("albumcount") ?: o.number("album_count") ?: 0
-        val fans = o.longNumber("fanscount") ?: o.longNumber("heat") ?: 0L
-        val intro = o.nonBlankText("intro")
-            ?: fans.takeIf { it > 0L }?.let { "热度 ${formatCompactCount(it)}" }
-            ?: ""
+        val heat = o.longNumber("heat") ?: 0L
+        val fans = o.longNumber("fanscount") ?: 0L
+        val sortOffset = o.number("sortoffset") ?: 0
+        val metricMeta = buildList {
+            if (heat > 0L) add("热度 ${formatCompactCount(heat)}")
+            if (fans > 0L) add("粉丝 ${formatCompactCount(fans)}")
+            when {
+                sortOffset > 0 -> add("↑$sortOffset")
+                sortOffset < 0 -> add("↓${-sortOffset}")
+            }
+        }.joinToString(" · ")
+        val intro = metricMeta.ifBlank {
+            o.nonBlankText("intro") ?: o.nonBlankText("descibe") ?: ""
+        }
         out.add(
             ArtistItem(
                 id = id,
@@ -213,7 +255,7 @@ internal suspend fun MusicApiRepository.singerRankListImpl(
             )
         )
     }
-    for (group in rawGroups) {
+    for (group in effectiveGroups) {
         val nested = group.objects("singer")
             .ifEmpty { group.objects("singers") }
             .ifEmpty { group.objects("list") }
@@ -222,6 +264,63 @@ internal suspend fun MusicApiRepository.singerRankListImpl(
         } else {
             appendArtist(group)
         }
+    }
+    return out
+}
+
+/**
+ * 1. 热门歌手榜（`singer_list.js`: GET `/ocean/v6/singer/list`）
+ * 官方 `data.enu_list.types` 枚举：
+ * `0=全部, 1=华语, 7=粤语, 8=闽南语, 6=韩国, 5=日本, 2=欧美, 0+musician=3 音乐人, 4=其他`
+ */
+internal suspend fun MusicApiRepository.singerRankListImpl(
+    type: Int = 0,
+    sexType: Int = 0,
+    hotSize: Int = 100,
+    musician: Int = 0
+): List<ArtistItem> {
+    val session = accounts.context()?.session
+    val resp = transport.call(
+        path = "/ocean/v6/singer/list",
+        session = session,
+        method = "GET",
+        query = mapOf(
+            "hotsize" to hotSize.coerceIn(20, 200).toString(),
+            "musician" to musician.coerceAtLeast(0).toString(),
+            "sextype" to sexType.toString(),
+            "showtype" to "2",
+            "type" to type.toString()
+        ),
+        idempotent = true
+    ).requireSuccess()
+    return parseSingerRankFromJson(resp.data)
+}
+
+internal fun parseNewAlbumsFromJson(raw: JsonObject): List<AlbumItem> {
+    val root = raw.firstDataObject()
+    val seen = HashSet<String>()
+    val out = ArrayList<AlbumItem>(32)
+    // 真实 /musicadservice/v1/mobile_newalbum_sp 按语种分桶返回 chn / eur / jpn / kor
+    val regionBuckets = listOf(
+        "chn" to "华语",
+        "eur" to "欧美",
+        "jpn" to "日本",
+        "kor" to "韩国"
+    )
+    for ((key, regionLabel) in regionBuckets) {
+        for (o in root.objects(key)) {
+            val parsed = parseAlbumItemFromJson(o, fallbackRegion = regionLabel) ?: continue
+            if (seen.add(parsed.id)) out.add(parsed)
+        }
+    }
+    if (out.isNotEmpty()) return out
+
+    val flat = root.objects("list")
+        .ifEmpty { root.objects("info") }
+        .ifEmpty { root.obj("data")?.objects("list").orEmpty() }
+    for (o in flat) {
+        val parsed = parseAlbumItemFromJson(o) ?: continue
+        if (seen.add(parsed.id)) out.add(parsed)
     }
     return out
 }
@@ -245,32 +344,29 @@ internal suspend fun MusicApiRepository.topNewAlbumsImpl(
         method = "POST",
         body = body,
         idempotent = true
-    )
-    val root = resp.data.firstDataObject()
-    val candidates = root.objects("list")
-        .ifEmpty { root.objects("info") }
-        .ifEmpty { root.obj("data")?.objects("list").orEmpty() }
-    val seen = HashSet<String>()
-    return candidates.mapNotNull { o ->
-        val parsed = parseAlbumItemFromJson(o) ?: return@mapNotNull null
-        if (seen.add(parsed.id)) parsed else null
-    }
+    ).requireSuccess()
+    return parseNewAlbumsFromJson(resp.data)
 }
 
-/** 2b. 官方唱片店（`album_shop.js`: GET `/zhuanjidata/v3/album_shop_v2/get_classify_data`） */
-internal suspend fun MusicApiRepository.albumShopSectionsImpl(): List<AlbumShopSection> {
-    val session = accounts.context()?.session
-    val resp = transport.call(
-        path = "/zhuanjidata/v3/album_shop_v2/get_classify_data",
-        session = session,
-        method = "GET",
-        idempotent = true
-    )
-    val root = resp.data.firstDataObject()
+internal fun parseAlbumShopFromJson(raw: JsonObject): List<AlbumShopSection> {
+    val root = raw.firstDataObject()
+    val sections = ArrayList<AlbumShopSection>()
+
+    // 真实 /zhuanjidata/v3/album_shop_v2/get_classify_data 返回单对象 {"title":"最新上架","has_more":1,"album_list":[...]}
+    val directAlbums = root.objects("album_list")
+        .mapNotNull(::parseAlbumItemFromJson)
+        .distinctBy { it.id }
+    if (directAlbums.isNotEmpty()) {
+        val title = root.nonBlankText("title")
+            ?: root.nonBlankText("name")
+            ?: "最新上架"
+        sections.add(AlbumShopSection(title = title, albums = directAlbums))
+    }
+
     val list = root.objects("list")
         .ifEmpty { root.objects("info") }
         .ifEmpty { root.objects("classify") }
-    val sections = ArrayList<AlbumShopSection>()
+        .ifEmpty { raw.objects("data") }
     val loose = ArrayList<AlbumItem>()
     for (entry in list) {
         val children = entry.objects("album_list")
@@ -297,28 +393,28 @@ internal suspend fun MusicApiRepository.albumShopSectionsImpl(): List<AlbumShopS
     return sections
 }
 
-/** 3a. 歌单分类标签（`playlist_tags.js`: POST `/pubsongs/v1/get_tags_by_type`） */
-internal suspend fun MusicApiRepository.playlistTagsImpl(): List<PlaylistTagItem> {
+/** 2b. 官方唱片店（`album_shop.js`: GET `/zhuanjidata/v3/album_shop_v2/get_classify_data`） */
+internal suspend fun MusicApiRepository.albumShopSectionsImpl(): List<AlbumShopSection> {
     val session = accounts.context()?.session
-    val body = JsonObject().apply {
-        addProperty("tag_type", "collection")
-        addProperty("tag_id", 0)
-        addProperty("source", 3)
-    }
     val resp = transport.call(
-        path = "/pubsongs/v1/get_tags_by_type",
+        path = "/zhuanjidata/v3/album_shop_v2/get_classify_data",
         session = session,
-        method = "POST",
-        body = body,
+        method = "GET",
         idempotent = true
-    )
-    val root = resp.data.firstDataObject()
-    val groups = root.objects("info")
+    ).requireSuccess()
+    return parseAlbumShopFromJson(resp.body)
+}
+
+internal fun parsePlaylistTagsFromJson(raw: JsonObject): List<PlaylistTagItem> {
+    val root = raw.firstDataObject()
+    // 真实 /pubsongs/v1/get_tags_by_type 的 body.data 是 JsonArray（6 大类共 90 个子标签）
+    val groups = raw.objects("data")
+        .ifEmpty { root.objects("data") }
+        .ifEmpty { root.objects("info") }
         .ifEmpty { root.objects("list") }
         .ifEmpty { root.objects("tags") }
-    val out = ArrayList<PlaylistTagItem>()
+    val out = ArrayList<PlaylistTagItem>(96)
     val seen = HashSet<Int>()
-    // 置顶「推荐」与「Hi-Res」快捷标签（对齐 top_playlist.js）
     out.add(PlaylistTagItem(id = 0, name = "推荐", category = "精选"))
     out.add(PlaylistTagItem(id = 11292, name = "Hi-Res", category = "精选"))
     seen.add(0)
@@ -346,6 +442,24 @@ internal suspend fun MusicApiRepository.playlistTagsImpl(): List<PlaylistTagItem
     return out
 }
 
+/** 3a. 歌单分类标签（`playlist_tags.js`: POST `/pubsongs/v1/get_tags_by_type`） */
+internal suspend fun MusicApiRepository.playlistTagsImpl(): List<PlaylistTagItem> {
+    val session = accounts.context()?.session
+    val body = JsonObject().apply {
+        addProperty("tag_type", "collection")
+        addProperty("tag_id", 0)
+        addProperty("source", 3)
+    }
+    val resp = transport.call(
+        path = "/pubsongs/v1/get_tags_by_type",
+        session = session,
+        method = "POST",
+        body = body,
+        idempotent = true
+    ).requireSuccess()
+    return parsePlaylistTagsFromJson(resp.body)
+}
+
 /** 3b. 类目精选歌单（`top_playlist.js`: POST `/v2/special_recommend`） */
 internal suspend fun MusicApiRepository.topSpecialPlaylistsImpl(
     categoryId: Int = 0,
@@ -361,7 +475,7 @@ internal suspend fun MusicApiRepository.topSpecialPlaylistsImpl(
     val uidNum = session?.userId?.toLongOrNull() ?: 0L
     val specialRecommend = JsonObject().apply {
         addProperty("withtag", 1)
-        addProperty("withsong", 0)
+        addProperty("withsong", 1)
         addProperty("sort", sort)
         addProperty("ugc", 1)
         addProperty("is_selected", 0)
@@ -394,12 +508,21 @@ internal suspend fun MusicApiRepository.topSpecialPlaylistsImpl(
         sign = true,
         includeDefaultParams = true,
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val raw = root.objects("special_list")
         .ifEmpty { resp.data.objects("special_list") }
         .ifEmpty { root.objects("list") }
     return raw.mapNotNull(::parsePlaylistItemFromJson).distinctBy { it.id }
+}
+
+private fun mapThemeTypeLabel(rawType: String?): String = when (rawType?.trim()?.lowercase(Locale.US)) {
+    "time_scene" -> "时段场景"
+    "mood", "emotion" -> "心情氛围"
+    "style", "genre" -> "曲风流派"
+    "scene" -> "生活场景"
+    "language" -> "语种精选"
+    else -> ""
 }
 
 /** 3c. 官方主题歌单（`theme_playlist.js`: POST `/v2/getthemelist`） */
@@ -420,7 +543,7 @@ internal suspend fun MusicApiRepository.themePlaylistsImpl(): List<ThemePlaylist
         body = body,
         headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val categories = root.objects("theme_list")
         .ifEmpty { root.objects("list") }
@@ -437,14 +560,36 @@ internal suspend fun MusicApiRepository.themePlaylistsImpl(): List<ThemePlaylist
             ?: ""
         val cover = normalizeExtendedCoverUrl(
             o.nonBlankText("pic")
+                ?: o.nonBlankText("detail_pic")
+                ?: o.nonBlankText("pic_net_save")
                 ?: o.nonBlankText("imgurl")
                 ?: o.nonBlankText("cover")
                 ?: o.nonBlankText("pic_url")
                 ?: o.nonBlankText("bg_pic")
         )
         val playCount = o.longNumber("play_count") ?: o.longNumber("playcount") ?: 0L
-        val tag = o.nonBlankText("tag_name") ?: fallbackTag
-        out.add(ThemePlaylistItem(id = id, title = title, subtitle = subtitle, coverUrl = cover, playCount = playCount, tag = tag))
+        val timeWindow = o.objects("show_tm").firstOrNull()?.let { tm ->
+            val beg = tm.nonBlankText("beg")
+            val end = tm.nonBlankText("end")
+            if (beg != null && end != null) "$beg-$end" else null
+        }
+        val tagParts = listOfNotNull(
+            o.nonBlankText("tag_name")
+                ?: mapThemeTypeLabel(o.nonBlankText("type")).takeIf { it.isNotBlank() }
+                ?: o.nonBlankText("theme_list_title")
+                ?: fallbackTag.takeIf { it.isNotBlank() },
+            timeWindow
+        )
+        out.add(
+            ThemePlaylistItem(
+                id = id,
+                title = title,
+                subtitle = subtitle,
+                coverUrl = cover,
+                playCount = playCount,
+                tag = tagParts.joinToString(" · ")
+            )
+        )
     }
     for (cat in categories) {
         val tagName = cat.nonBlankText("name") ?: cat.nonBlankText("title") ?: ""
@@ -479,7 +624,7 @@ internal suspend fun MusicApiRepository.themePlaylistSongsImpl(themeId: String):
         body = body,
         headers = mapOf("x-router" to "everydayrec.service.kugou.com"),
         idempotent = true
-    )
+    ).requireSuccess()
     val parsed = parseSongs(resp.data)
     if (parsed.isNotEmpty()) {
         return suspendRunCatching { enrichSongsPrivilegeLite(parsed) }.getOrDefault(parsed)
@@ -503,7 +648,7 @@ internal suspend fun MusicApiRepository.soundEffectPlaylistsImpl(
         method = "POST",
         body = body,
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val raw = root.objects("list")
         .ifEmpty { root.objects("info") }
@@ -525,7 +670,7 @@ internal suspend fun MusicApiRepository.songRankingSummaryImpl(albumAudioId: Lon
             method = "GET",
             query = mapOf("album_audio_id" to albumAudioId.toString()),
             idempotent = true
-        )
+        ).requireSuccess()
     }.getOrNull() ?: return null
     val parsed = parseSongRankingSummary(resp.data)
     songRankingSummaryCache.put(albumAudioId, parsed)
@@ -537,12 +682,32 @@ internal fun parseSongRankingSummary(rawJson: JsonObject): SongRankingSummary {
     val badges = LinkedHashSet<String>()
     var bestRank = 0
     var topRankName = ""
-    val rankCount = data.number("rank_count")
+    var totalRankingTimes = 0
+    val platformNum = data.number("platform_num") ?: 0
+    val platformTotal = data.number("platform_total") ?: 0
+    val explicitRankCount = data.number("rank_count")
         ?: data.number("total_rank_count")
         ?: data.number("on_rank_count")
         ?: 0
 
     fun inspectObj(o: JsonObject) {
+        // 真实 /grow/v1/song_ranking/play_page/ranking_info 结构：platform_name / ranking_num / ranking_times / last_time
+        val platformName = o.nonBlankText("platform_name")
+        if (platformName != null) {
+            val rNum = o.number("ranking_num") ?: 0
+            val rTimes = o.number("ranking_times") ?: 0
+            totalRankingTimes += rTimes.coerceAtLeast(0)
+            if (topRankName.isBlank()) topRankName = platformName
+            val badge = when {
+                rNum > 0 && rTimes > 0 -> "$platformName ${rNum}榜·${formatCompactCount(rTimes.toLong())}次"
+                rNum > 0 -> "$platformName ${rNum}榜"
+                rTimes > 0 -> "$platformName ${formatCompactCount(rTimes.toLong())}次"
+                else -> platformName
+            }
+            badges.add(badge)
+            return
+        }
+
         val rName = o.nonBlankText("rank_name")
             ?: o.nonBlankText("rankname")
             ?: o.nonBlankText("name")
@@ -588,20 +753,30 @@ internal fun parseSongRankingSummary(rawJson: JsonObject): SongRankingSummary {
     data.obj("top_rank")?.let(::inspectObj)
     data.obj("current_rank")?.let(::inspectObj)
 
-    val directHeadline = data.nonBlankText("desc")
+    val title1 = data.nonBlankText("title1")
+    val directHeadline = title1?.let { t1 ->
+        if (totalRankingTimes > 0) "$t1 · 累计上榜 ${formatCompactCount(totalRankingTimes.toLong())} 次" else t1
+    } ?: data.nonBlankText("desc")
         ?: data.nonBlankText("title")
         ?: data.nonBlankText("summary")
         ?: data.nonBlankText("copywriting")
         ?: ""
     val badgeList = badges.take(4).toList()
-    val hasAny = badgeList.isNotEmpty() || directHeadline.isNotBlank() || rankCount > 0 || bestRank > 0
+    val effectiveRankCount = when {
+        explicitRankCount > 0 -> explicitRankCount
+        totalRankingTimes > 0 -> totalRankingTimes
+        platformNum > 0 -> platformNum
+        else -> badgeList.size
+    }
+    val hasAny = badgeList.isNotEmpty() || directHeadline.isNotBlank() || effectiveRankCount > 0 || bestRank > 0
     if (!hasAny) {
         return SongRankingSummary(hasRanking = false)
     }
     val headline = directHeadline.ifBlank {
         when {
             topRankName.isNotBlank() && bestRank > 0 -> "曾登 $topRankName 第 $bestRank 名"
-            rankCount > 0 -> "累计上榜 $rankCount 次"
+            platformNum > 0 && platformTotal > 0 -> "已登 $platformNum/$platformTotal 个音乐平台榜单"
+            effectiveRankCount > 0 -> "累计上榜 $effectiveRankCount 次"
             badgeList.isNotEmpty() -> badgeList.first()
             else -> "酷狗官方在榜曲目"
         }
@@ -610,7 +785,7 @@ internal fun parseSongRankingSummary(rawJson: JsonObject): SongRankingSummary {
         hasRanking = true,
         headline = headline,
         badges = badgeList,
-        rankCount = rankCount.coerceAtLeast(badgeList.size),
+        rankCount = effectiveRankCount.coerceAtLeast(badgeList.size),
         bestRank = bestRank,
         topRankName = topRankName
     )
@@ -624,7 +799,7 @@ internal suspend fun MusicApiRepository.sceneRankCategoriesImpl(): List<SceneCat
         session = session,
         method = "GET",
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val raw = root.objects("list")
         .ifEmpty { root.objects("scenes") }
@@ -635,11 +810,32 @@ internal suspend fun MusicApiRepository.sceneRankCategoriesImpl(): List<SceneCat
         val id = o.nonBlankText("scene_id") ?: o.nonBlankText("id") ?: return
         if (!seen.add(id)) return
         val name = o.nonBlankText("scene_name") ?: o.nonBlankText("name") ?: o.nonBlankText("title") ?: return
-        val subtitle = o.nonBlankText("desc") ?: o.nonBlankText("sub_title") ?: o.nonBlankText("intro") ?: ""
+        // 真实 scene/list 副标题键为 label（如 "催眠/纯音/雨声"），intro 往往为空
+        val subtitle = o.nonBlankText("label")
+            ?: o.nonBlankText("desc")
+            ?: o.nonBlankText("sub_title")
+            ?: o.nonBlankText("intro")
+            ?: ""
         val cover = normalizeExtendedCoverUrl(
-            o.nonBlankText("pic") ?: o.nonBlankText("cover") ?: o.nonBlankText("imgurl") ?: o.nonBlankText("icon")
+            o.nonBlankText("pic")
+                ?: o.nonBlankText("bg_pic")
+                ?: o.nonBlankText("cover")
+                ?: o.nonBlankText("imgurl")
+                ?: o.nonBlankText("icon")
         )
-        out.add(SceneCategoryItem(id = id, name = name, subtitle = subtitle, coverUrl = cover))
+        val extra = o.obj("extra")
+        val viewNum = extra?.longNumber("view_num") ?: 0L
+        val songCount = extra?.number("song_count") ?: 0
+        out.add(
+            SceneCategoryItem(
+                id = id,
+                name = name,
+                subtitle = subtitle,
+                coverUrl = cover,
+                viewCountText = formatCompactCount(viewNum),
+                songCount = songCount.coerceAtLeast(0)
+            )
+        )
     }
     for (g in raw) {
         val nested = g.objects("scenes").ifEmpty { g.objects("scene_list") }.ifEmpty { g.objects("list") }
@@ -648,46 +844,113 @@ internal suspend fun MusicApiRepository.sceneRankCategoriesImpl(): List<SceneCat
     return out
 }
 
-/** 5b. [后置] 场景热榜歌单（`scene_lists_v2.js`: POST `/scene/v1/scene/list_v2`） */
+/** 5b-1. [后置] 场景官方歌单子标签（`scene_module.js`: POST `/scene/v1/scene/module`，筛选 `content_type == 1`） */
+internal suspend fun MusicApiRepository.sceneRankSubTagsImpl(
+    sceneId: String,
+    forceRefresh: Boolean = false
+): List<SceneSubTagItem> {
+    val cleanId = sceneId.trim()
+    if (cleanId.isEmpty()) return emptyList()
+    if (!forceRefresh) {
+        sceneSubTagsCache[cleanId]?.takeIf { it.isNotEmpty() }?.let { return it }
+    }
+    val session = accounts.context()?.session
+    val resp = transport.call(
+        path = "/scene/v1/scene/module",
+        session = session,
+        method = "POST",
+        query = mapOf("scene_id" to cleanId),
+        idempotent = true
+    ).requireSuccess()
+    val root = resp.data.firstDataObject()
+    val musicModules = root.obj("content")?.objects("music")
+        .orEmpty()
+        .ifEmpty { root.objects("music") }
+    val out = ArrayList<SceneSubTagItem>()
+    val seen = HashSet<Int>()
+    for (mod in musicModules) {
+        for (ex in mod.objects("extra")) {
+            if ((ex.number("content_type") ?: 0) != 1) continue
+            val tagId = ex.number("tag_id") ?: continue
+            val tagName = ex.nonBlankText("tag_name") ?: continue
+            if (tagId > 0 && seen.add(tagId)) {
+                out.add(SceneSubTagItem(tagId = tagId, name = tagName))
+            }
+        }
+    }
+    if (out.isNotEmpty()) {
+        sceneSubTagsCache.put(cleanId, out)
+    }
+    return out
+}
+
+/**
+ * 5b-2. [后置] 场景热榜歌单（官方正确链路：`scene_module` → `content_type == 1` 的 `tag_id` →
+ * `scene_collection_list.js`: POST `/scene/v1/distribution/collection_list`）
+ */
 internal suspend fun MusicApiRepository.sceneRankPlaylistsImpl(
     sceneId: String,
     sort: String = "hot",
+    tagId: Int = 0,
     page: Int = 1,
     pageSize: Int = 24
-): List<PlaylistItem> {
+): List<PlaylistItem> = coroutineScope {
     val cleanId = sceneId.trim()
-    if (cleanId.isEmpty()) return emptyList()
+    if (cleanId.isEmpty()) return@coroutineScope emptyList()
+    val targetTagIds = if (tagId > 0) {
+        listOf(tagId)
+    } else {
+        sceneRankSubTagsImpl(cleanId).take(3).map { it.tagId }
+    }
+    if (targetTagIds.isEmpty()) return@coroutineScope emptyList()
+
     val session = accounts.context()?.session
-    val sortType = when (sort) {
-        "hot" -> "2"
-        "new" -> "3"
-        else -> "1"
+    val uidNum = session?.userId?.toLongOrNull() ?: 0L
+    val perTagSize = if (targetTagIds.size == 1) pageSize.coerceIn(10, 40) else 16
+
+    data class TaggedPlaylist(val item: PlaylistItem, val createTime: Long, val order: Int)
+
+    val batches = targetTagIds.mapIndexed { tagIdx, tid ->
+        async {
+            suspendRunCatching {
+                val body = JsonObject().apply {
+                    addProperty("appid", KugouSigner.APP_ID)
+                    addProperty("clientver", KugouSigner.CLIENT_VERSION)
+                    addProperty("token", session?.token.orEmpty())
+                    addProperty("userid", uidNum)
+                    addProperty("tag_id", tid)
+                    addProperty("page", page.coerceAtLeast(1))
+                    addProperty("page_size", perTagSize)
+                    add("exposed_data", JsonArray())
+                }
+                val resp = transport.call(
+                    path = "/scene/v1/distribution/collection_list",
+                    session = session,
+                    method = "POST",
+                    body = body,
+                    idempotent = true
+                ).requireSuccess()
+                val root = resp.data.firstDataObject()
+                val raw = root.objects("list")
+                    .ifEmpty { root.objects("lists") }
+                    .ifEmpty { root.objects("info") }
+                raw.mapIndexedNotNull { idx, entry ->
+                    val pl = parsePlaylistItemFromJson(entry.obj("special_info") ?: entry) ?: return@mapIndexedNotNull null
+                    val ct = entry.longNumber("create_time") ?: 0L
+                    TaggedPlaylist(pl, ct, tagIdx * 100 + idx)
+                }
+            }.getOrDefault(emptyList())
+        }
+    }.awaitAll().flatten()
+
+    val seen = HashSet<String>()
+    val deduped = batches.filter { seen.add(it.item.id) }
+    val sorted = when (sort) {
+        "hot" -> deduped.sortedByDescending { it.item.playCount }
+        "new" -> deduped.sortedByDescending { it.createTime }
+        else -> deduped.sortedBy { it.order }
     }
-    val body = JsonObject().apply {
-        add("exposure", JsonArray())
-    }
-    val resp = transport.call(
-        path = "/scene/v1/scene/list_v2",
-        session = session,
-        method = "POST",
-        query = mapOf(
-            "scene_id" to cleanId,
-            "page" to page.coerceAtLeast(1).toString(),
-            "pagesize" to pageSize.coerceIn(10, 40).toString(),
-            "sort_type" to sortType,
-            "kugouid" to (session?.userId?.takeIf { it.isNotBlank() } ?: "0")
-        ),
-        body = body,
-        idempotent = true
-    )
-    val root = resp.data.firstDataObject()
-    val lists = root.objects("lists")
-        .ifEmpty { root.objects("list") }
-        .ifEmpty { root.objects("special_list") }
-        .ifEmpty { root.objects("info") }
-    return lists.mapNotNull { entry ->
-        parsePlaylistItemFromJson(entry.obj("special_info") ?: entry.obj("info") ?: entry)
-    }.distinctBy { it.id }
+    sorted.map { it.item }
 }
 
 /** 6a. [后置] IP 专区列表（`ip_zone.js`: GET `/v1/zone/index`, `x-router: yuekucategory.kugou.com`） */
@@ -699,7 +962,7 @@ internal suspend fun MusicApiRepository.ipZoneListImpl(): List<IpZoneItem> {
         method = "GET",
         headers = mapOf("x-router" to "yuekucategory.kugou.com"),
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val raw = root.objects("list").ifEmpty { root.objects("info") }
     val seen = HashSet<String>()
@@ -709,12 +972,21 @@ internal suspend fun MusicApiRepository.ipZoneListImpl(): List<IpZoneItem> {
             ?: extractIpIdFromSpecialLink(o.nonBlankText("special_link"))
         val id = o.nonBlankText("id") ?: ipId.takeIf { it > 0 }?.toString() ?: name
         if (!seen.add(id)) return@mapNotNull null
+        // 真实 zone/index 封面键为 icon，简介键为 summary
         val cover = normalizeExtendedCoverUrl(
-            o.nonBlankText("imgurl") ?: o.nonBlankText("pic") ?: o.nonBlankText("cover") ?: o.nonBlankText("banner")
+            o.nonBlankText("icon")
+                ?: o.nonBlankText("imgurl")
+                ?: o.nonBlankText("pic")
+                ?: o.nonBlankText("cover")
+                ?: o.nonBlankText("banner")
         )
-        val subtitle = o.nonBlankText("desc") ?: o.nonBlankText("intro") ?: o.nonBlankText("sub_title") ?: ""
+        val subtitle = o.nonBlankText("summary")
+            ?: o.nonBlankText("desc")
+            ?: o.nonBlankText("intro")
+            ?: o.nonBlankText("sub_title")
+            ?: ""
         IpZoneItem(id = id, ipId = ipId, name = name, subtitle = subtitle, coverUrl = cover)
-    }
+    }.sortedByDescending { it.ipId > 0 }
 }
 
 /** 6b. [后置] IP 专区歌单（`ip_playlist.js`: POST `/ocean/v6/pubsongs/list_info_for_ip`） */
@@ -735,7 +1007,7 @@ internal suspend fun MusicApiRepository.ipZonePlaylistsImpl(
             "pagesize" to pageSize.coerceIn(10, 40).toString()
         ),
         idempotent = true
-    )
+    ).requireSuccess()
     val root = resp.data.firstDataObject()
     val raw = root.objects("info")
         .ifEmpty { root.objects("list") }
@@ -743,18 +1015,12 @@ internal suspend fun MusicApiRepository.ipZonePlaylistsImpl(
     return raw.mapNotNull(::parsePlaylistItemFromJson).distinctBy { it.id }
 }
 
-/** 7. [后置] 听书榜推荐（`longaudio_rank_recommend.js`: GET `/longaudio/v1/home_new/rank_card_recommend?platform=ios`） */
-internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAudioRankSection> {
-    val session = accounts.context()?.session
-    val resp = transport.call(
-        path = "/longaudio/v1/home_new/rank_card_recommend",
-        session = session,
-        method = "GET",
-        query = mapOf("platform" to "ios"),
-        idempotent = true
-    )
-    val root = resp.data.firstDataObject()
-    val cards = root.objects("rank_list")
+internal fun parseLongAudioRanksFromJson(raw: JsonObject): List<LongAudioRankSection> {
+    val root = raw.firstDataObject()
+    // 真实 /longaudio/v1/home_new/rank_card_recommend 的 body.data 为 JsonArray（3 榜 × 8 专辑）
+    val cards = raw.objects("data")
+        .ifEmpty { root.objects("data") }
+        .ifEmpty { root.objects("rank_list") }
         .ifEmpty { root.objects("list") }
         .ifEmpty { root.objects("cards") }
         .ifEmpty { root.objects("info") }
@@ -770,7 +1036,8 @@ internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAu
             ?: o.nonBlankText("announcer")
             ?: ""
         val cover = normalizeExtendedCoverUrl(
-            o.nonBlankText("sizable_cover")
+            o.nonBlankText("sizable_cover_source")
+                ?: o.nonBlankText("sizable_cover")
                 ?: o.nonBlankText("cover")
                 ?: o.nonBlankText("imgurl")
                 ?: o.nonBlankText("pic")
@@ -780,10 +1047,20 @@ internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAu
             ?: o.longNumber("playcount")
             ?: o.longNumber("hot")
             ?: 0L
-        val countText = o.nonBlankText("play_count_str")
+        val audioTotal = o.number("audio_total") ?: 0
+        val pubDate = o.nonBlankText("publish_date")?.take(10).orEmpty()
+        val countPart = o.nonBlankText("play_count_str")
             ?: o.nonBlankText("heat_text")
-            ?: formatCompactCount(count)
-        val intro = o.nonBlankText("intro") ?: o.nonBlankText("desc") ?: o.nonBlankText("reason") ?: ""
+            ?: formatCompactCount(count).takeIf { it.isNotBlank() }?.let { "${it}播放" }
+        val countText = listOfNotNull(
+            countPart,
+            audioTotal.takeIf { it > 0 }?.let { "${it}集" },
+            pubDate.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        val intro = (o.nonBlankText("intro") ?: o.nonBlankText("desc") ?: o.nonBlankText("reason") ?: "")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
         val cat = o.nonBlankText("category_name") ?: o.nonBlankText("tag") ?: fallbackCat
         return LongAudioRankEntry(
             id = id,
@@ -802,7 +1079,10 @@ internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAu
             ?: card.nonBlankText("title")
             ?: card.nonBlankText("name")
             ?: "热门听书榜"
-        val cardSub = card.nonBlankText("sub_title") ?: card.nonBlankText("desc") ?: card.nonBlankText("update_time") ?: ""
+        val cardSub = card.nonBlankText("sub_title")
+            ?: card.nonBlankText("desc")
+            ?: card.nonBlankText("update_time")
+            ?: ""
         val children = card.objects("album_list")
             .ifEmpty { card.objects("albums") }
             .ifEmpty { card.objects("items") }
@@ -811,7 +1091,8 @@ internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAu
         if (children.isNotEmpty()) {
             val entries = children.mapNotNull { parseEntry(it, cardTitle) }.distinctBy { it.id }
             if (entries.isNotEmpty()) {
-                sections.add(LongAudioRankSection(title = cardTitle, subtitle = cardSub, items = entries))
+                val effectiveSub = cardSub.ifBlank { "官方精选 ${entries.size} 部" }
+                sections.add(LongAudioRankSection(title = cardTitle, subtitle = effectiveSub, items = entries))
             }
         } else {
             parseEntry(card, "听书")?.let(loose::add)
@@ -821,6 +1102,86 @@ internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAu
         sections.add(LongAudioRankSection(title = "听书热榜", subtitle = "酷狗长音频推荐", items = loose.distinctBy { it.id }))
     }
     return sections
+}
+
+/** 7. [后置] 听书榜推荐（`longaudio_rank_recommend.js`: GET `/longaudio/v1/home_new/rank_card_recommend?platform=ios`） */
+internal suspend fun MusicApiRepository.longAudioRankSectionsImpl(): List<LongAudioRankSection> {
+    val session = accounts.context()?.session
+    val resp = transport.call(
+        path = "/longaudio/v1/home_new/rank_card_recommend",
+        session = session,
+        method = "GET",
+        query = mapOf("platform" to "ios"),
+        idempotent = true
+    ).requireSuccess()
+    return parseLongAudioRanksFromJson(resp.body)
+}
+
+internal fun parseSheetMusicRanksFromJson(
+    raw: JsonObject,
+    instLabel: String,
+    lvlLabel: String
+): List<SheetRankItem> {
+    val root = raw.firstDataObject()
+    val rankDate = root.nonBlankText("date")?.take(10).orEmpty()
+    val itemRows = root.objects("list")
+        .ifEmpty { root.objects("opern_list") }
+        .ifEmpty { root.objects("info") }
+    val seen = HashSet<String>()
+    return itemRows.mapNotNull { o ->
+        val title = o.nonBlankText("song_name")
+            ?: o.nonBlankText("opern_name")
+            ?: o.nonBlankText("title")
+            ?: o.nonBlankText("name")
+            ?: return@mapNotNull null
+        // 真实 /opern/v1/home/get_rank_opern 中 opern_id / display_count / original_tune 嵌套在 list[0]
+        val firstSheet = o.objects("list").firstOrNull()
+        val id = firstSheet?.nonBlankText("opern_id")
+            ?: o.nonBlankText("opern_id")
+            ?: o.nonBlankText("mixsongid")
+            ?: o.nonBlankText("id")
+            ?: title
+        if (!seen.add(id)) return@mapNotNull null
+        val artist = o.nonBlankText("singer_name")
+            ?: o.nonBlankText("author_name")
+            ?: o.nonBlankText("artist")
+            ?: ""
+        val cover = normalizeExtendedCoverUrl(
+            o.nonBlankText("song_cover")
+                ?: o.nonBlankText("cover")
+                ?: o.nonBlankText("album_img")
+                ?: o.nonBlankText("imgurl")
+                ?: o.nonBlankText("sizable_cover")
+                ?: o.nonBlankText("pic")
+        )
+        val count = firstSheet?.longNumber("display_count")
+            ?: o.longNumber("display_count")
+            ?: o.longNumber("view_count")
+            ?: o.longNumber("play_count")
+            ?: o.longNumber("hot")
+            ?: o.longNumber("use_count")
+            ?: 0L
+        val albumAudioId = o.nonBlankText("album_audio_id") ?: o.nonBlankText("mixsongid") ?: ""
+        val sheetCount = o.number("opern_nums") ?: o.objects("list").size
+        val tune = firstSheet?.nonBlankText("original_tune").orEmpty()
+        val resolvedTypeLabel = firstSheet?.nonBlankText("opern_type_name")
+            ?: firstSheet?.nonBlankText("opern_name")
+            ?: o.nonBlankText("instrument_name")
+            ?: instLabel
+        SheetRankItem(
+            id = id,
+            title = title,
+            artist = artist,
+            coverUrl = cover,
+            instrumentLabel = resolvedTypeLabel,
+            levelLabel = o.nonBlankText("level_name") ?: lvlLabel,
+            playCount = count.coerceAtLeast(0L),
+            albumAudioId = albumAudioId,
+            sheetCount = sheetCount.coerceAtLeast(0),
+            tune = tune,
+            updateDate = rankDate
+        )
+    }
 }
 
 /** 8. [后置] 曲谱榜（`sheet_rank.js`: POST `/opern/v1/home/get_rank_opern`） */
@@ -843,7 +1204,7 @@ internal suspend fun MusicApiRepository.sheetMusicRankListImpl(
             "tagid" to "0"
         ),
         idempotent = true
-    )
+    ).requireSuccess()
     val instLabel = when (instrument) {
         3 -> "钢琴"
         2 -> "尤克里里"
@@ -857,45 +1218,5 @@ internal suspend fun MusicApiRepository.sheetMusicRankListImpl(
         level == 1 -> "进阶"
         else -> "基础"
     }
-    val root = resp.data.firstDataObject()
-    val raw = root.objects("list")
-        .ifEmpty { root.objects("opern_list") }
-        .ifEmpty { root.objects("info") }
-    val seen = HashSet<String>()
-    return raw.mapNotNull { o ->
-        val title = o.nonBlankText("song_name")
-            ?: o.nonBlankText("opern_name")
-            ?: o.nonBlankText("title")
-            ?: o.nonBlankText("name")
-            ?: return@mapNotNull null
-        val id = o.nonBlankText("opern_id") ?: o.nonBlankText("id") ?: title
-        if (!seen.add(id)) return@mapNotNull null
-        val artist = o.nonBlankText("singer_name")
-            ?: o.nonBlankText("author_name")
-            ?: o.nonBlankText("artist")
-            ?: ""
-        val cover = normalizeExtendedCoverUrl(
-            o.nonBlankText("cover")
-                ?: o.nonBlankText("album_img")
-                ?: o.nonBlankText("imgurl")
-                ?: o.nonBlankText("sizable_cover")
-                ?: o.nonBlankText("pic")
-        )
-        val count = o.longNumber("view_count")
-            ?: o.longNumber("play_count")
-            ?: o.longNumber("hot")
-            ?: o.longNumber("use_count")
-            ?: 0L
-        val albumAudioId = o.nonBlankText("album_audio_id") ?: o.nonBlankText("mixsongid") ?: ""
-        SheetRankItem(
-            id = id,
-            title = title,
-            artist = artist,
-            coverUrl = cover,
-            instrumentLabel = o.nonBlankText("instrument_name") ?: instLabel,
-            levelLabel = o.nonBlankText("level_name") ?: lvlLabel,
-            playCount = count.coerceAtLeast(0L),
-            albumAudioId = albumAudioId
-        )
-    }
+    return parseSheetMusicRanksFromJson(resp.data, instLabel, lvlLabel)
 }

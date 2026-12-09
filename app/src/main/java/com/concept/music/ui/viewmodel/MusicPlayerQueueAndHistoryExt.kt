@@ -243,7 +243,9 @@ internal fun MusicPlayerViewModel.settleCurrentPlaybackSegmentImpl(
     }
     val playedMs = accumulatedPlayedMs.coerceAtLeast(0L)
     if (targetSong != null && playedMs >= 1_000L && (clearActiveSong || notifySongCompleted || isRepeat)) {
-        val isManualSkip = state == "切换下一首" && !notifySongCompleted && !isRepeat
+        val isManualSkip = (state == "切换下一首" || state == "切换上一首" || state == "手动切歌") &&
+            !notifySongCompleted &&
+            !isRepeat
         runCatching {
             com.concept.music.data.recommendation.PersonalFmFeedbackBridge.onTrackSettled(
                 song = targetSong,
@@ -589,7 +591,7 @@ internal fun MusicPlayerViewModel.deleteRecentQueueImpl(queueId: String) {
 internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedCover = runCatching {
         val raw = prefs.getString("cover_style", CoverStyle.VINYL.name) ?: CoverStyle.VINYL.name
-        if (raw == "SQUARE") CoverStyle.SQUARE else CoverStyle.VINYL
+        CoverStyle.valueOf(raw)
     }.getOrDefault(CoverStyle.VINYL)
     val savedBgStyle = runCatching {
         val rawBg = prefs.getString("player_bg_style", PlayerBackgroundStyle.COVER_BLUR.name)

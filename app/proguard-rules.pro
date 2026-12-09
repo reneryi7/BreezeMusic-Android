@@ -1,6 +1,7 @@
 # Proguard rules for Kugou Concept Music App
 -keep class com.concept.music.data.model.** { *; }
 -keep class com.concept.music.data.recommendation.ArtistImplicitSignal { *; }
+-keep class com.concept.music.data.recommendation.BetaBanditArm { *; }
 -keep class com.concept.music.data.recommendation.FmPositiveRecord { *; }
 -keep class com.concept.music.data.recommendation.PersistedTasteProfile { *; }
 -keep class com.concept.music.data.recommendation.PersistedPreferenceRecord { *; }

@@ -117,9 +117,16 @@ class MusicApiRepository(
     @Volatile
     internal var userTasteSeedsCache: List<Song> = emptyList()
     internal val rankLatestVolMap = ConcurrentHashMap<String, Int>()
+    internal val rankLatestVolFetchedAtMap = ConcurrentHashMap<String, Long>()
+    internal val rankHighFreqIds = ConcurrentHashMap.newKeySet<Int>().apply {
+        add(119413) // 在听热度榜（实时更新）
+        add(90379)  // 星曜星光榜（每小时更新）
+        add(106125) // 飙升榜·小时榜
+    }
     internal val rankApiTypeMap = ConcurrentHashMap<Int, Int>()
     internal val rankSongTrendCache = com.concept.music.util.BoundedLruCache<String, Map<String, com.concept.music.data.model.RankSongTrend>>(64)
     internal val songRankingSummaryCache = com.concept.music.util.BoundedLruCache<Long, com.concept.music.data.model.SongRankingSummary>(400)
+    internal val sceneSubTagsCache = com.concept.music.util.BoundedLruCache<String, List<com.concept.music.data.model.SceneSubTagItem>>(32)
     internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumCompanyCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
@@ -667,14 +674,16 @@ class MusicApiRepository(
     }
 
     internal val discoveryStyleTagGroups = listOf(
-        "9",     // 独立 / Indie
-        "14",    // 爵士 / Jazz
-        "12",    // 民谣 / Folk
-        "11",    // R&B / Soul
-        "15",    // 电子 / Electronic
-        "13",    // 摇滚 / Post-Rock
-        "26",    // 纯音乐 / 氛围器乐
-        "19"     // 复古 / City Pop / 世界音乐
+        "S11",   // 摇滚
+        "S6",    // 爵士
+        "S5",    // 民谣
+        "S7",    // R&B
+        "S3",    // 电子
+        "S10",   // ACG
+        "S2",    // 国风
+        "S20",   // 纯音乐
+        "S12",   // 古典乐
+        "S8"     // 乡村
     )
 
     private val songCommentCountLock = Any()
@@ -824,8 +833,18 @@ class MusicApiRepository(
     apiRankType: Int? = null,
     onProgress: ((List<Song>) -> Unit)? = null
 ): List<Song> = rankSongsAllImpl(rankId, maxSongs, pageSize, volId, apiRankType, onProgress)
-    suspend fun singerRankList(type: Int = 0, sexType: Int = 0, hotSize: Int = 100): List<ArtistItem> =
-        singerRankListImpl(type, sexType, hotSize)
+    fun invalidateRankLatestVol(rankId: Int? = null) {
+        if (rankId == null) {
+            rankLatestVolMap.clear()
+            rankLatestVolFetchedAtMap.clear()
+        } else {
+            val prefix = "${rankId}_"
+            rankLatestVolMap.keys.removeIf { it.startsWith(prefix) }
+            rankLatestVolFetchedAtMap.keys.removeIf { it.startsWith(prefix) }
+        }
+    }
+    suspend fun singerRankList(type: Int = 0, sexType: Int = 0, hotSize: Int = 100, musician: Int = 0): List<ArtistItem> =
+        singerRankListImpl(type, sexType, hotSize, musician)
     suspend fun topNewAlbums(page: Int = 1, pageSize: Int = 30): List<AlbumItem> =
         topNewAlbumsImpl(page, pageSize)
     suspend fun albumShopSections(): List<com.concept.music.data.model.AlbumShopSection> =
@@ -848,8 +867,16 @@ class MusicApiRepository(
     }
     suspend fun sceneRankCategories(): List<com.concept.music.data.model.SceneCategoryItem> =
         sceneRankCategoriesImpl()
-    suspend fun sceneRankPlaylists(sceneId: String, sort: String = "hot", page: Int = 1, pageSize: Int = 24): List<PlaylistItem> =
-        sceneRankPlaylistsImpl(sceneId, sort, page, pageSize)
+    suspend fun sceneRankSubTags(sceneId: String, forceRefresh: Boolean = false): List<com.concept.music.data.model.SceneSubTagItem> =
+        sceneRankSubTagsImpl(sceneId, forceRefresh)
+    suspend fun sceneRankPlaylists(
+        sceneId: String,
+        sort: String = "hot",
+        tagId: Int = 0,
+        page: Int = 1,
+        pageSize: Int = 24
+    ): List<PlaylistItem> =
+        sceneRankPlaylistsImpl(sceneId, sort, tagId, page, pageSize)
     suspend fun ipZoneList(): List<com.concept.music.data.model.IpZoneItem> =
         ipZoneListImpl()
     suspend fun ipZonePlaylists(ipId: Int, page: Int = 1, pageSize: Int = 24): List<PlaylistItem> =
@@ -874,6 +901,8 @@ class MusicApiRepository(
     internal suspend fun recallConceptAiSongs(page: Int): List<Song> = recallConceptAiSongsImpl(page)
     internal suspend fun recallLegacySingleCard(cardId: String, seedSongs: List<Song>): List<Song> = recallLegacySingleCardImpl(cardId, seedSongs)
     internal suspend fun recallEverydayStyleSongs(tagIds: String): List<Song> = recallEverydayStyleSongsImpl(tagIds)
+    internal suspend fun recallOfficialCategoryPlaylistSongs(categoryId: Int, page: Int = 1): List<Song> =
+        recallOfficialCategoryPlaylistSongsImpl(categoryId, page)
     suspend fun personalFm(
     size: Int = 20,
     mode: String = "normal",

@@ -126,6 +126,48 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                 )
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 生效范围明确区分：「猜你喜欢」即时端云重排 vs 「每日推荐」官方 0 点原貌
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ConceptMintAccent.copy(alpha = 0.09f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = ConceptMintAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "生效范围说明",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 11.8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "• 猜你喜欢：即时端云混合重排，修改语种或曲风后自动焕新；「加大」语种在尝鲜 / 平衡 / 熟悉模式下分别享约 50% / 30% / 20% 动态保底席位。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.2.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "• 每日推荐：继续保持酷狗官方每日 0:00 生成的完整 30 首原貌，不做端侧偏好过滤或重排。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.2.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 12.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
@@ -192,7 +234,7 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "设为「屏蔽」的类型在猜你喜欢中不会再出现（每日推荐保持官方原样）；设为「减少」的类型仅偶尔尝试推荐，若连续跳过会自动进一步减少。",
+                text = "设为「加大」的语种会自动挂载官方定向电台/风格/歌单/榜单通道并分配保底席位（尝鲜约 50%、平衡约 30%、熟悉约 20%，多语种同时加大时向少听语种倾斜）；设为「屏蔽」的类型绝不会出现在猜你喜欢中；设为「减少」的类型仅在尝鲜模式偶尔破圈尝试，连续跳过自动收紧并在 7 天后自然回暖。每日推荐始终保持酷狗官方 0 点原貌。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 fontSize = 11.2.sp,
@@ -363,9 +405,17 @@ internal fun LazyListScope.recommendationPreferenceDetailItems(
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    if (tasteSummary.warmingUpExplorations.isNotEmpty()) {
+                        Text(
+                            text = "近期探索升温：${tasteSummary.warmingUpExplorations.joinToString("、")}（自适应探索已适度提高比重）",
+                            fontSize = 11.3.sp,
+                            color = ConceptMintAccent,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     if (tasteSummary.tightenedProbeLanguages.isNotEmpty()) {
                         Text(
-                            text = "已自动减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}（根据你的跳过习惯自动调整）",
+                            text = "已自动减少推荐：${tasteSummary.tightenedProbeLanguages.joinToString("、")}（连续跳过已收紧，7 天无跳过自然回暖）",
                             fontSize = 11.3.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -803,17 +853,34 @@ internal fun rememberRecommendationPreferenceController(): RecommendationPrefere
                         withContext(Dispatchers.Main) {
                             Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                         }
+                    } else if (!res.cloudSynced) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                res.message.ifBlank { "已本机生效，云端同步失败（猜你喜欢将按本机偏好焕新）" },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             },
             onToggleStyleTag = { styleTag ->
                 scope.launch(Dispatchers.IO) {
-                    VipManager.recommendationPrefs.toggleStyleTag(
+                    val synced = VipManager.recommendationPrefs.toggleStyleTag(
                         userId = uid,
                         styleTag = styleTag,
                         musicRepo = VipManager.music,
                         isLoggedIn = isLoggedIn
                     )
+                    if (isLoggedIn && !synced) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                "「${styleTag.label}」已本机生效，云端同步失败",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
             },
             onRemoveBlacklist = { entry ->

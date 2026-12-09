@@ -806,20 +806,20 @@ class RecommendationEngineTest {
             engine.resolveEverydayStyleTagArg(RecommendationMode.BALANCED, explicitPref, snapshotWithHabitualStyles, 0)
         )
 
-        // 2b. 平衡/熟悉模式未显式勾选时，回退取 snapshot.styleAffinity Top 2
+        // 2b. 平衡/熟悉模式未显式勾选时，回退取 snapshot.styleAffinity Top 2（实测官方字母前缀 ID）
         val emptyStylePref = StructuredListeningPreference(mode = RecommendationMode.BALANCED)
         assertEquals(
-            "未显式勾选曲风时应回退到画像 Top 2 曲风对应的 everydayTagId",
-            "13,12",
+            "未显式勾选曲风时应回退到画像 Top 2 曲风对应的官方字母 everydayTagId",
+            "S11,S5",
             engine.resolveEverydayStyleTagArg(RecommendationMode.BALANCED, emptyStylePref, snapshotWithHabitualStyles, 0)
         )
         assertEquals(
             "熟悉模式未显式勾选曲风时同样应回退到画像 Top 2",
-            "13,12",
+            "S11,S5",
             engine.resolveEverydayStyleTagArg(RecommendationMode.FAMILIAR, emptyStylePref, snapshotWithHabitualStyles, 0)
         )
 
-        // 2c. 尝鲜模式避开常听高频 Top 2 组（13=摇滚, 12=民谣），并遵守纯音乐/DJ 屏蔽
+        // 2c. 尝鲜模式（无显式曲风/加大语种时）避开常听高频 Top 2 组（S11=摇滚, S5=民谣），并遵守纯音乐/DJ 屏蔽
         val discoveryPref = StructuredListeningPreference(
             mode = RecommendationMode.DISCOVERY,
             songLangWeights = mapOf(
@@ -837,10 +837,10 @@ class RecommendationEngineTest {
             )
             val parts = tagArg.split(",").filter { it.isNotBlank() }
             assertTrue("尝鲜曲风参数不应为空", parts.isNotEmpty())
-            assertFalse("尝鲜模式应避开用户常听 Top 1 高频摇滚组(13)，batch=$batch arg=$tagArg", "13" in parts)
-            assertFalse("尝鲜模式应避开用户常听 Top 2 高频民谣组(12)，batch=$batch arg=$tagArg", "12" in parts)
-            assertFalse("屏蔽纯音乐时不得召回纯音乐组(26)", "26" in parts)
-            assertFalse("屏蔽 DJ 时不得召回电音/DJ组(15)", "15" in parts)
+            assertFalse("尝鲜模式应避开用户常听 Top 1 高频摇滚组(S11)，batch=$batch arg=$tagArg", "S11" in parts)
+            assertFalse("尝鲜模式应避开用户常听 Top 2 高频民谣组(S5)，batch=$batch arg=$tagArg", "S5" in parts)
+            assertFalse("屏蔽纯音乐时不得召回纯音乐组(S20)", "S20" in parts)
+            assertFalse("屏蔽 DJ 时不得召回 DJ 组(S9)", "S9" in parts)
             seenDiscoveryTags.addAll(parts)
         }
         assertTrue("剔除高频舒适区与硬屏蔽后应保留至少 3 个跨流派探索组，实际=$seenDiscoveryTags", seenDiscoveryTags.size >= 3)
@@ -962,5 +962,371 @@ class RecommendationEngineTest {
             seedSong,
             engine.resolvePersonalFmPrimaryAnchor(RecommendationMode.BALANCED, contextSong, listOf(seedSong))
         )
+    }
+
+    @Test
+    fun boostedMinorityLanguagesMeet50PercentDiscoveryQuotaAndProtectRarityWhenMandarinAlsoBoosted() {
+        val prefRepo = RecommendationPreferenceRepository(null)
+        val engine = PersonalRecommendationEngine()
+
+        // 模拟重度华语用户（L1=1.0 亲和，L3/L4=0.0 亲和）
+        val heavyMandarinSnapshot = TasteScoringSnapshot(
+            userId = "u_jpkr",
+            artistAffinity = emptyMap(),
+            languageAffinity = mapOf("L1" to 1.0, "L3" to 0.0, "L4" to 0.0),
+            styleAffinity = mapOf(StylePrefTag.POP.id to 1.0),
+            currentSlot = ListenTimeSlot.EVENING,
+            timeSlotEnabled = false,
+            timeSlotDeltaByFeature = emptyMap(),
+            artistPenalty = emptyMap(),
+            probeRejectStreaks = emptyMap(),
+            cooldownSongKeys = emptySet(),
+            recentlyPlayed7dKeys = emptySet(),
+            familiarRediscoveryCandidates = emptyList(),
+            topTasteSeeds = emptyList(),
+            habitualTopArtistsLower = emptySet(),
+            summary = TasteProfileSummary()
+        )
+
+        val candidates = mutableListOf<PersonalRecommendationEngine.RecallCandidate>()
+        val metaMap = HashMap<String, SongTagMeta>()
+        // 30 首 4 路共识国语热歌（模拟云端回音室）
+        for (i in 1..30) {
+            val s = Song(id = "cn_$i", hash = String.format("%032x", 21000 + i), title = "国语热歌_$i", artist = "华语歌手_$i")
+            candidates.add(
+                PersonalRecommendationEngine.RecallCandidate(
+                    song = s,
+                    source = PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+                    sourceRankRatio = 1.0 - i * 0.01,
+                    channelHitCount = 4
+                )
+            )
+            metaMap[s.id] = SongTagMeta(languageCode = "L1", isInferredLanguage = false, styleIds = setOf(StylePrefTag.POP.id))
+        }
+        // 12 首单路定向日语歌 + 12 首单路定向韩语歌
+        for (i in 1..12) {
+            val jp = Song(id = "jp_$i", hash = String.format("%032x", 22000 + i), title = "brave heart $i", artist = "JP Artist $i")
+            candidates.add(
+                PersonalRecommendationEngine.RecallCandidate(
+                    song = jp,
+                    source = PersonalRecommendationEngine.CandidateSource.TARGETED_LANG_REC,
+                    sourceRankRatio = 0.65 - i * 0.02,
+                    channelHitCount = 1,
+                    channelLanguageHint = "L3"
+                )
+            )
+            metaMap[jp.id] = SongTagMeta(languageCode = "L3", isInferredLanguage = false)
+
+            val kr = Song(id = "kr_$i", hash = String.format("%032x", 23000 + i), title = "I NEED U $i", artist = "KR Group $i")
+            candidates.add(
+                PersonalRecommendationEngine.RecallCandidate(
+                    song = kr,
+                    source = PersonalRecommendationEngine.CandidateSource.TARGETED_LANG_REC,
+                    sourceRankRatio = 0.65 - i * 0.02,
+                    channelHitCount = 1,
+                    channelLanguageHint = "L4"
+                )
+            )
+            metaMap[kr.id] = SongTagMeta(languageCode = "L4", isInferredLanguage = false)
+        }
+
+        // 1. L3=100, L4=100, L1=50：尝鲜模式应保底 >= 10/20 (50%) 日韩，且保留默认国语空间（不退化为 0 首）
+        val prefJpKr = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf("L1" to 50, "L3" to 100, "L4" to 100)
+        )
+        val pickedDis = engine.rankAndSelectRecallCandidates(
+            candidates = candidates,
+            metaResolver = { metaMap[it.id]!! },
+            mode = RecommendationMode.DISCOVERY,
+            size = 20,
+            preference = prefJpKr,
+            preferenceRepo = prefRepo,
+            snapshot = heavyMandarinSnapshot,
+            random = Random(2026)
+        )
+        val jpCount = pickedDis.count { it.id.startsWith("jp_") }
+        val krCount = pickedDis.count { it.id.startsWith("kr_") }
+        val cnCount = pickedDis.count { it.id.startsWith("cn_") }
+        assertEquals(20, pickedDis.size)
+        assertTrue("尝鲜模式加大日韩总保底应 >= 10/20 (50%)，实际 jp=$jpCount kr=$krCount", jpCount + krCount >= 10)
+        assertTrue("日语与韩语应均衡轮转各 >= 4 首，实际 jp=$jpCount kr=$krCount", jpCount >= 4 && krCount >= 4)
+        assertTrue("保留 L1=50 默认时应保留约 30%(>=5) 默认语种听感空间，实际 cn=$cnCount", cnCount >= 5)
+
+        // 验证可解释推荐理由轻标签
+        val sampleJp = pickedDis.first { it.id.startsWith("jp_") }
+        assertTrue("日语加大探索曲目应生成可读理由标签，实际=${engine.reasonForSong(sampleJp)}", engine.reasonForSong(sampleJp).contains("日语"))
+
+        // 2. 平衡模式应保底 >= 6/20 (30%)，熟悉模式应保底 >= 4/20 (20%)
+        val pickedBal = engine.rankAndSelectRecallCandidates(
+            candidates = candidates,
+            metaResolver = { metaMap[it.id]!! },
+            mode = RecommendationMode.BALANCED,
+            size = 20,
+            preference = prefJpKr.copy(mode = RecommendationMode.BALANCED),
+            preferenceRepo = prefRepo,
+            snapshot = heavyMandarinSnapshot,
+            random = Random(2026)
+        )
+        assertTrue("平衡模式加大日韩应 >= 6/20 (30%)，实际=${pickedBal.count { !it.id.startsWith("cn_") }}", pickedBal.count { !it.id.startsWith("cn_") } >= 6)
+
+        val pickedFam = engine.rankAndSelectRecallCandidates(
+            candidates = candidates,
+            metaResolver = { metaMap[it.id]!! },
+            mode = RecommendationMode.FAMILIAR,
+            size = 20,
+            preference = prefJpKr.copy(mode = RecommendationMode.FAMILIAR),
+            preferenceRepo = prefRepo,
+            snapshot = heavyMandarinSnapshot,
+            random = Random(2026)
+        )
+        assertTrue("熟悉模式加大日韩应 >= 4/20 (20%)，实际=${pickedFam.count { !it.id.startsWith("cn_") }}", pickedFam.count { !it.id.startsWith("cn_") } >= 4)
+
+        // 3. 同时把 L1=100, L3=100, L4=100：逆历史亲和权重必须保护少听语种 L3/L4 不被高亲和 L1 吞没
+        val prefAllThree = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf("L1" to 100, "L3" to 100, "L4" to 100)
+        )
+        val pickedThree = engine.rankAndSelectRecallCandidates(
+            candidates = candidates,
+            metaResolver = { metaMap[it.id]!! },
+            mode = RecommendationMode.DISCOVERY,
+            size = 20,
+            preference = prefAllThree,
+            preferenceRepo = prefRepo,
+            snapshot = heavyMandarinSnapshot,
+            random = Random(77)
+        )
+        val jp3 = pickedThree.count { it.id.startsWith("jp_") }
+        val kr3 = pickedThree.count { it.id.startsWith("kr_") }
+        assertTrue("L1/L3/L4 同为 100 时少听语种仍应获得显著探索席位，实际 jp=$jp3 kr=$kr3", jp3 >= 4 && kr3 >= 4)
+    }
+
+    @Test
+    fun officialAlphaTagIdsCloudLangSyncAndMetadataHintGuardHold() {
+        // 1. 所有 StylePrefTag.everydayTagId 必须使用官方字母前缀（不再传无效纯数字）
+        val alphaRegex = Regex("^[SLMC]\\d+$")
+        for (tag in StylePrefTag.entries) {
+            assertTrue("曲风 ${tag.label} 的 everydayTagId=${tag.everydayTagId} 应为字母前缀格式", alphaRegex.matches(tag.everydayTagId))
+        }
+
+        // 2. toCloudLangJson 正确映射 L1->1, L5->2, L2->4, L3->5, L4->6 且保留未知云端键
+        val pref = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf("L1" to 50, "L3" to 100, "L4" to 100, "L5" to 25, "L2" to 0),
+            langRaw = """{"99":80}""",
+            enabledStyleIds = setOf(StylePrefTag.ACG.id)
+        )
+        val langJson = pref.toCloudLangJson()
+        assertTrue(langJson.contains("\"1\":50"))
+        assertTrue(langJson.contains("\"2\":25"))
+        assertTrue(langJson.contains("\"4\":0"))
+        assertTrue(langJson.contains("\"5\":100"))
+        assertTrue(langJson.contains("\"6\":100"))
+        assertTrue("应保留未知云端基础语种键", langJson.contains("\"99\":80"))
+
+        // 3. 尝鲜模式不再跳过显式勾选曲风（如 ACG -> S10）
+        val engine = PersonalRecommendationEngine()
+        val emptySnap = PersonalTasteProfileRepository(null).buildScoringSnapshot(
+            "u_alpha", LocalListenStatsRepository(null), emptyList(), emptyList(), SongTagMetadataCache(null), pref
+        )
+        val disArg = engine.resolveEverydayStyleTagArg(RecommendationMode.DISCOVERY, pref, emptySnap, batchIdx = 0)
+        assertTrue("尝鲜模式应包含显式勾选的 ACG(S10)，实际=$disArg", disArg.split(",").contains("S10"))
+
+        // 4. 词边界防误标：Trap 不应误 hit rap(嘻哈)，Lollipop 不应误 hit pop，Adjust 不应误 hit dj
+        assertTrue(StylePrefTag.matchLabelsFromRawTags(listOf("Trap", "Lollipop", "Adjust", "Soulmate")).isEmpty())
+        assertTrue(StylePrefTag.HIPHOP.id in StylePrefTag.matchLabelsFromRawTags(listOf("Hip-Hop", "说唱")))
+        assertTrue(StylePrefTag.ACG.id in StylePrefTag.matchLabelsFromRawTags(listOf("Anime", "二次元")))
+
+        // 5. SongTagMetadataCache：优先消费随曲 song.language；channelLanguageHint 挽救英文/纯汉字日韩标题；Chinese Ver. 不被误标 L4
+        val cache = SongTagMetadataCache(null)
+        val embeddedJp = Song(id = "e_jp", hash = String.format("%032x", 24001), title = "Idol", artist = "YOASOBI", language = "日语")
+        val embeddedMeta = cache.resolveFast(embeddedJp)
+        assertEquals("L3", embeddedMeta.languageCode)
+        assertFalse("随曲下发 song.language 应视为已确认权威语种", embeddedMeta.isInferredLanguage)
+
+        val kanjiJp = Song(id = "k_jp", hash = String.format("%032x", 24002), title = "打上花火", artist = "DAOKO")
+        val kanjiMeta = cache.resolveFast(kanjiJp, channelLanguageHint = "L3")
+        assertEquals("来源先验应挽救纯汉字日语标题不被误判 L1", "L3", kanjiMeta.languageCode)
+
+        val trapCn = Song(id = "trap_cn", hash = String.format("%032x", 24003), title = "Trap (Chinese Ver.)", artist = "Henry")
+        val trapMeta = cache.resolveFast(trapCn, channelLanguageHint = "L4")
+        assertEquals("显式 (Chinese Ver.) 必须识别为国语 L1，不得被 S16 先验误标韩语", "L1", trapMeta.languageCode)
+        assertFalse(trapMeta.isInferredLanguage)
+    }
+
+    @Test
+    fun dislikeRollbackProbeDecayDiscountedBanditAndMmrLanguageInterleavingHold() {
+        val tasteRepo = PersonalTasteProfileRepository(null)
+        val statsRepo = LocalListenStatsRepository(null)
+        val tagCache = SongTagMetadataCache(null)
+        val engine = PersonalRecommendationEngine()
+        val nowMs = 1_900_000_000_000L
+
+        val pref = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf("L2" to 25, "L3" to 100)
+        )
+        val enSong = Song(id = "rb_en", hash = String.format("%032x", 25001), title = "Roll Me Back", artist = "Undo Artist")
+        val enMeta = SongTagMeta(languageCode = "L2", isInferredLanguage = false, styleIds = setOf(StylePrefTag.ROCK.id))
+
+        // 1. 显式不喜欢 -> 365 天冷却 + 歌手惩罚 + 探针拒绝 +2 -> 撤销后完整回滚
+        tasteRepo.recordExplicitDislike("u_p2", enSong, enMeta, isArtistDislike = false, isReducedLanguageProbe = true, nowMs = nowMs)
+        val afterDislike = tasteRepo.buildScoringSnapshot("u_p2", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = nowMs)
+        assertTrue(PersonalTasteProfileRepository.normalizeSongKey(enSong) in afterDislike.cooldownSongKeys)
+        assertTrue((afterDislike.artistPenalty["undo artist"] ?: 0.0) > 0.0)
+        assertEquals(2, afterDislike.probeRejectStreaks["L2"] ?: 0)
+
+        tasteRepo.rollbackExplicitDislike("u_p2", enSong, enMeta, isArtistDislike = false, isReducedLanguageProbe = true, nowMs = nowMs + 1_000L)
+        val afterRollback = tasteRepo.buildScoringSnapshot("u_p2", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = nowMs + 1_000L)
+        assertFalse("撤销不喜欢后应移除 365 天冷却", PersonalTasteProfileRepository.normalizeSongKey(enSong) in afterRollback.cooldownSongKeys)
+        assertEquals(0.0, afterRollback.artistPenalty["undo artist"] ?: 0.0, 1e-6)
+        assertEquals("撤销不喜欢后探针拒绝计数应回滚", 0, afterRollback.probeRejectStreaks["L2"] ?: 0)
+
+        // 2. 探针连续拒绝每 7 天自然回暖 -1
+        assertEquals(3, PersonalTasteProfileRepository.computeDecayedProbeStreak(3, nowMs, nowMs + 6L * PersonalTasteProfileRepository.DAY_MS))
+        assertEquals(2, PersonalTasteProfileRepository.computeDecayedProbeStreak(3, nowMs, nowMs + 7L * PersonalTasteProfileRepository.DAY_MS))
+        assertEquals(0, PersonalTasteProfileRepository.computeDecayedProbeStreak(3, nowMs, nowMs + 21L * PersonalTasteProfileRepository.DAY_MS))
+
+        // 3. 折扣汤普森采样 Beta 臂：正向完播抬升后验均值，14 天后证据减半回落向均匀先验 (1.5, 1.5)，且 FM 正向记录补齐 styleAffinity
+        val jpAcg = Song(id = "jp_acg", hash = String.format("%032x", 25002), title = "夜に駆ける", artist = "YOASOBI", durationMs = 200_000L)
+        val jpMeta = SongTagMeta(languageCode = "L3", isInferredLanguage = false, styleIds = setOf(StylePrefTag.ACG.id))
+        tagCache.put(jpAcg, jpMeta, persist = false)
+        repeat(4) { i ->
+            tasteRepo.recordListenSignal(
+                userId = "u_p2",
+                song = jpAcg,
+                meta = jpMeta,
+                playedMs = 195_000L,
+                durationMs = 200_000L,
+                isFromPersonalFm = true,
+                isNaturalComplete = true,
+                isRepeat = false,
+                isManualSkip = false,
+                nowMs = nowMs + i * 60_000L
+            )
+        }
+        val warmSnap = tasteRepo.buildScoringSnapshot("u_p2", statsRepo, emptyList(), emptyList(), tagCache, pref, nowMs = nowMs + 300_000L)
+        assertTrue("recentFmPositives 必须累加 styleAffinity", (warmSnap.styleAffinity[StylePrefTag.ACG.id] ?: 0.0) > 0.0)
+        val jpArm = warmSnap.banditArmParams["lang:L3"]
+        assertNotNull("应记录日语 Beta 探索臂", jpArm)
+        assertTrue("连续完播后日语 Beta alpha 应显著高于 beta", jpArm!!.first > jpArm.second + 2.0)
+        assertTrue("画像摘要应展示探索升温标签", warmSnap.summary.warmingUpExplorations.contains("日语"))
+
+        val armAfter14d = PersonalTasteProfileRepository.computeDiscountedBanditArm(
+            BetaBanditArm(alpha = 5.5, beta = 1.5, lastUpdatedMs = nowMs),
+            nowMs + 14L * PersonalTasteProfileRepository.DAY_MS
+        )
+        assertEquals("14 天半衰期后超出先验的证据应衰减为一半 (1.5 + 4.0*0.5 = 3.5)", 3.5, armAfter14d.first, 1e-3)
+
+        val rng = Random(123)
+        val highMean = (1..200).map { PersonalRecommendationEngine.sampleBeta(8.0, 1.5, rng) }.average()
+        val lowMean = (1..200).map { PersonalRecommendationEngine.sampleBeta(1.5, 8.0, rng) }.average()
+        assertTrue("Beta 采样高成功臂均值应显著高于高失败臂，high=$highMean low=$lowMean", highMean > 0.75 && lowMean < 0.25)
+
+        // 4. 四维 MMR 语种连播打散：10 首高分 L1 + 10 首低分 L3 重排后最大连续同语种 <= 2
+        val mixedPool = buildList {
+            for (i in 1..10) {
+                val cn = Song(id = "m_cn_$i", hash = String.format("%032x", 26000 + i), title = "国语_$i", artist = "华语_$i", coverUrl = "https://c/$i.jpg")
+                add(
+                    PersonalRecommendationEngine.ScoredCandidate(
+                        song = cn,
+                        songKey = PersonalTasteProfileRepository.normalizeSongKey(cn),
+                        meta = SongTagMeta(languageCode = "L1"),
+                        source = PersonalRecommendationEngine.CandidateSource.PERSONAL_FM,
+                        score = 2.5 - i * 0.02,
+                        isFamiliarRediscovery = false,
+                        isReducedLanguageProbe = false,
+                        isHabitualArtist = false,
+                        artistsLower = listOf("华语_$i")
+                    )
+                )
+            }
+            for (i in 1..10) {
+                val jp = Song(id = "m_jp_$i", hash = String.format("%032x", 27000 + i), title = "日语_$i", artist = "日本_$i", coverUrl = "https://j/$i.jpg")
+                add(
+                    PersonalRecommendationEngine.ScoredCandidate(
+                        song = jp,
+                        songKey = PersonalTasteProfileRepository.normalizeSongKey(jp),
+                        meta = SongTagMeta(languageCode = "L3"),
+                        source = PersonalRecommendationEngine.CandidateSource.TARGETED_LANG_REC,
+                        score = 1.6 - i * 0.02,
+                        isFamiliarRediscovery = false,
+                        isReducedLanguageProbe = false,
+                        isHabitualArtist = false,
+                        artistsLower = listOf("日本_$i")
+                    )
+                )
+            }
+        }
+        val mmrOut = engine.enforceMmrDiversitySpacing(mixedPool, minGap = 5, mode = RecommendationMode.DISCOVERY)
+        var maxStreak = 1
+        var curStreak = 1
+        for (i in 1 until mmrOut.size) {
+            if (mmrOut[i].meta.languageCode == mmrOut[i - 1].meta.languageCode) {
+                curStreak++
+                if (curStreak > maxStreak) maxStreak = curStreak
+            } else {
+                curStreak = 1
+            }
+        }
+        assertTrue("10 L1 + 10 L3 经 MMR 重排后最大连续同语种应 <= 2，实际=$maxStreak", maxStreak <= 2)
+
+        // 5. 关键源码守卫：无硬屏蔽兜底击穿、KG-TID=238、DISCOVERY card_id=4、车机统一主引擎、缓存假命中修复
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val homeVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("HomeViewModel 严禁 .ifEmpty { fallbackRaw } 击穿硬屏蔽", homeVmCode.contains(".ifEmpty { fallbackRaw }"))
+        assertFalse("HomeViewModel 严禁 .ifEmpty { cachedFm } 击穿硬屏蔽", homeVmCode.contains(".ifEmpty { cachedFm }"))
+        assertFalse("HomeViewModel 严禁 .ifEmpty { fallbackPoolRaw } 击穿硬屏蔽", homeVmCode.contains(".ifEmpty { fallbackPoolRaw }"))
+
+        val prefApiCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/KugouListenRankAndPrefApi.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("/kmr/v2/audio 应使用官方 KG-TID=238", prefApiCode.contains("\"KG-TID\" to \"238\""))
+
+        val tagCacheCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/recommendation/SongTagMetadataCache.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("SongTagMetadataCache 不应因 styleIds.isNotEmpty() 跳过未确认语种云端查询", tagCacheCode.contains("cached.hasConfirmedLanguage() || cached.styleIds.isNotEmpty()"))
+
+        val carCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/CarMediaLibraryHelper.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("CarMediaLibraryHelper 应统一收口至主推荐引擎", carCode.contains("recommendationEngine.recommendPersonalFm"))
+
+        // 6. 实机回归守卫：5 个人声语种全「加大」仅剩纯音乐「默认」时，纯音乐队尾不超过 2 首；短视频片段降权生效
+        assertTrue(PersonalRecommendationEngine.isShortSnippetTrack(Song(id = "sp1", title = "光 (23秒片段)", artist = "某人")))
+        assertTrue(PersonalRecommendationEngine.isShortSnippetTrack(Song(id = "sp2", title = "山海 (28秒合唱版片段)", artist = "某人")))
+        assertTrue(PersonalRecommendationEngine.isShortSnippetTrack(Song(id = "sp3", title = "正常标题", artist = "某人", durationMs = 25_000L)))
+        assertFalse(PersonalRecommendationEngine.isShortSnippetTrack(Song(id = "sp4", title = "正常完整曲", artist = "某人", durationMs = 210_000L)))
+        assertFalse(PersonalRecommendationEngine.isShortSnippetTrack(Song(id = "sp5", title = "未知时长", artist = "某人", durationMs = 0L)))
+
+        val prefAllVocalBoosted = StructuredListeningPreference(
+            mode = RecommendationMode.DISCOVERY,
+            songLangWeights = mapOf("L1" to 100, "L5" to 100, "L2" to 100, "L3" to 100, "L4" to 100, "L6" to 50)
+        )
+        val vocalAndInstCandidates = mutableListOf<PersonalRecommendationEngine.RecallCandidate>()
+        val vocalInstMeta = HashMap<String, SongTagMeta>()
+        val vocalLangs = listOf("L1", "L5", "L2", "L3", "L4")
+        vocalLangs.forEachIndexed { li, lc ->
+            for (i in 1..6) {
+                val s = Song(id = "${lc}_$i", hash = String.format("%032x", 28000 + li * 20 + i), title = "${lc}歌_$i", artist = "${lc}歌手_$i")
+                vocalAndInstCandidates.add(PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.TARGETED_LANG_REC, 0.8))
+                vocalInstMeta[s.id] = SongTagMeta(languageCode = lc, isInferredLanguage = false)
+            }
+        }
+        for (i in 1..10) {
+            val s = Song(id = "L6_$i", hash = String.format("%032x", 29000 + i), title = "纯音乐_$i", artist = "器乐_$i")
+            vocalAndInstCandidates.add(PersonalRecommendationEngine.RecallCandidate(s, PersonalRecommendationEngine.CandidateSource.YOUTH_DISCOVERY, 0.9))
+            vocalInstMeta[s.id] = SongTagMeta(languageCode = "L6", isInferredLanguage = false)
+        }
+        val pickedAllVocal = engine.rankAndSelectRecallCandidates(
+            candidates = vocalAndInstCandidates,
+            metaResolver = { vocalInstMeta[it.id]!! },
+            mode = RecommendationMode.DISCOVERY,
+            size = 20,
+            preference = prefAllVocalBoosted,
+            preferenceRepo = RecommendationPreferenceRepository(null),
+            snapshot = warmSnap,
+            random = Random(31)
+        )
+        val instCount = pickedAllVocal.count { it.id.startsWith("L6_") }
+        assertTrue("5 个人声语种全加大仅剩纯音乐默认时，纯音乐应被限制在 <= 2 首，实际=$instCount", instCount <= 2)
     }
 }

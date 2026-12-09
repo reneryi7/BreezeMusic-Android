@@ -623,7 +623,12 @@ fun NowPlayingSheet(
         }
     }
 
-    SystemBarAppearanceEffect(forceDarkBars = true)
+    // 沉浸渐变封面模式（全屏无界上下羽化 + 独立深浅系统栏图标自适应，与动态背景互斥）
+    val isImmersiveStyle = coverStyle == CoverStyle.IMMERSIVE
+    val isImmersivePortraitCover = isImmersiveStyle && !showLyricView && !effectiveLandscape
+    val immersiveCoverDragX = remember { Animatable(0f) }
+
+    SystemBarAppearanceEffect(forceDarkBars = !isImmersivePortraitCover)
 
     val sheetDragScope = rememberCoroutineScope()
     val verticalDragAnim = remember {
@@ -733,6 +738,43 @@ fun NowPlayingSheet(
             )
         }
     }
+    val immersiveInkPalette = remember(
+        extractedPalette.immersiveTopColor,
+        extractedPalette.immersiveBottomColor,
+        extractedPalette.immersiveBottomDeepColor
+    ) {
+        resolveImmersiveInkPalette(
+            topColor = extractedPalette.immersiveTopColor,
+            bottomColor = extractedPalette.immersiveBottomColor,
+            bottomDeepColor = extractedPalette.immersiveBottomDeepColor
+        )
+    }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    val appIsDarkTheme = com.concept.music.ui.theme.LocalIsDarkTheme.current
+    DisposableEffect(isImmersivePortraitCover, immersiveInkPalette.useDarkTopInk, immersiveInkPalette.useDarkBottomInk, appIsDarkTheme, hostView) {
+        val hostActivity = if (!hostView.isInEditMode) {
+            generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>()
+                .firstOrNull()
+        } else null
+        if (isImmersivePortraitCover) {
+            hostActivity?.window?.let { win ->
+                val controller = androidx.core.view.WindowCompat.getInsetsController(win, hostView)
+                controller.isAppearanceLightStatusBars = immersiveInkPalette.useDarkTopInk
+                controller.isAppearanceLightNavigationBars = immersiveInkPalette.useDarkBottomInk
+            }
+        }
+        onDispose {
+            if (isImmersivePortraitCover) {
+                hostActivity?.window?.let { win ->
+                    val controller = androidx.core.view.WindowCompat.getInsetsController(win, hostView)
+                    controller.isAppearanceLightStatusBars = !appIsDarkTheme
+                    controller.isAppearanceLightNavigationBars = !appIsDarkTheme
+                }
+            }
+        }
+    }
+
     val activeAccentColorState = animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary,
         animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
@@ -854,22 +896,34 @@ fun NowPlayingSheet(
         // P2-2 动态 LTPO 刷新率租约：全屏播放页播放且可见期间保持满帧 120Hz；暂停/遮挡/收起后释放放行自动降频
         com.concept.music.ui.theme.KeepHighRefreshRateWhile(active = isPlaying && isPlayerRenderActive)
 
-        // 1. 多模式无限演化沉浸式背景层（隔离颜色动画读取作用域，切歌 320ms 变色不引发 1800 行播放页根组件逐帧重组）
+        // 1. 背景层：选中「沉浸渐变」时由全屏无界封面融色引擎独占接管（0 FPS 零冲突）；切回黑胶/方形自动恢复所选背景动效
         NowPlayingAccentColorScope {
-            IsolatedNowPlayingBackgroundHost(
-                coverUrl = song.coverUrl,
-                backgroundStyle = playerBackgroundStyle,
-                isPlaying = isPlaying,
-                showLyricView = showLyricView || effectiveLandscape,
-                dimAlpha = dimAlpha,
-                targetMeshPrimary = extractedPalette.meshPrimary,
-                targetMeshSecondary = extractedPalette.meshSecondary,
-                targetMeshTertiary = extractedPalette.meshTertiary,
-                accentPrimary = activeAccentColorState.value,
-                accentSecondary = activeSecondaryAccentState.value,
-                targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
-                renderActive = isPlayerRenderActive
-            )
+            if (isImmersiveStyle) {
+                IsolatedImmersiveGradientBackgroundHost(
+                    coverUrl = song.coverUrl,
+                    targetTopColor = extractedPalette.immersiveTopColor,
+                    targetBottomColor = extractedPalette.immersiveBottomColor,
+                    targetBottomDeepColor = extractedPalette.immersiveBottomDeepColor,
+                    showFullBleedArtwork = !showLyricView && !effectiveLandscape,
+                    lyricDarkScrimAlpha = lyricBackgroundDim.coerceIn(0.60f, 0.88f),
+                    coverDragXProvider = { immersiveCoverDragX.value }
+                )
+            } else {
+                IsolatedNowPlayingBackgroundHost(
+                    coverUrl = song.coverUrl,
+                    backgroundStyle = playerBackgroundStyle,
+                    isPlaying = isPlaying,
+                    showLyricView = showLyricView || effectiveLandscape,
+                    dimAlpha = dimAlpha,
+                    targetMeshPrimary = extractedPalette.meshPrimary,
+                    targetMeshSecondary = extractedPalette.meshSecondary,
+                    targetMeshTertiary = extractedPalette.meshTertiary,
+                    accentPrimary = activeAccentColorState.value,
+                    accentSecondary = activeSecondaryAccentState.value,
+                    targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
+                    renderActive = isPlayerRenderActive
+                )
+            }
         }
 
         AnimatedContent(
@@ -1021,38 +1075,58 @@ fun NowPlayingSheet(
                             )
                         }
                 ) {
-                    RedesignedTopHeaderBar(
-                        title = song.title,
-                        artist = song.artist,
-                        qualityLabel = currentQualityLabel,
-                        isLyricPage = showLyricView,
-                        isRenderActive = isPlayerRenderActive,
-                        climaxModeEnabled = climaxModeEnabled,
-                        climaxUnlocked = climaxUnlockedForCurrentSong,
-                        sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
-                        sleepRemainingSec = sleepTimerRemainingSec,
-                        onBackOrDismiss = {
-                            if (showLyricView) {
-                                showLyricView = false
-                            } else {
-                                onDismiss()
-                            }
-                        },
-                        onQualityClick = {
-                            if (song.isLocalSong) {
-                                showDetailSheet = true
-                            } else {
-                                showQualityDialog = true
-                            }
-                        },
-                        onUnlockFullTrack = {
-                            onUnlockFullTrack()
-                            Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
-                        },
-                        onOpenSleepTimer = { showSleepTimerDialog = true },
-                        onOpenCarControl = { showCarQuickControlSheet = true },
-                        onShareClick = { showShareSongSheet = true }
-                    )
+                    if (isImmersivePortraitCover) {
+                        ImmersivePortraitTopBar(
+                            ink = immersiveInkPalette,
+                            climaxModeEnabled = climaxModeEnabled,
+                            climaxUnlocked = climaxUnlockedForCurrentSong,
+                            sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
+                            sleepRemainingSec = sleepTimerRemainingSec,
+                            onDismiss = onDismiss,
+                            onOpenLyricView = { showLyricView = true },
+                            onUnlockFullTrack = {
+                                onUnlockFullTrack()
+                                Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenSleepTimer = { showSleepTimerDialog = true },
+                            onOpenCarControl = { showCarQuickControlSheet = true },
+                            onShareClick = { showShareSongSheet = true },
+                            onOpenMoreSheet = { showMoreControlSheet = true }
+                        )
+                    } else {
+                        RedesignedTopHeaderBar(
+                            title = song.title,
+                            artist = song.artist,
+                            qualityLabel = currentQualityLabel,
+                            isLyricPage = showLyricView,
+                            isRenderActive = isPlayerRenderActive,
+                            climaxModeEnabled = climaxModeEnabled,
+                            climaxUnlocked = climaxUnlockedForCurrentSong,
+                            sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
+                            sleepRemainingSec = sleepTimerRemainingSec,
+                            onBackOrDismiss = {
+                                if (showLyricView) {
+                                    showLyricView = false
+                                } else {
+                                    onDismiss()
+                                }
+                            },
+                            onQualityClick = {
+                                if (song.isLocalSong) {
+                                    showDetailSheet = true
+                                } else {
+                                    showQualityDialog = true
+                                }
+                            },
+                            onUnlockFullTrack = {
+                                onUnlockFullTrack()
+                                Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenSleepTimer = { showSleepTimerDialog = true },
+                            onOpenCarControl = { showCarQuickControlSheet = true },
+                            onShareClick = { showShareSongSheet = true }
+                        )
+                    }
                 }
 
                 // 页面主体：通过 420ms/320ms 柔顺空间景深转场切换「封面播放页」与「重构专属歌词页」
@@ -1141,6 +1215,67 @@ fun NowPlayingSheet(
                     label = "coverVsLyricStage"
                 ) { isLyricPage ->
                     if (!isLyricPage) {
+                        if (isImmersiveStyle) {
+                            ImmersivePortraitCoverContent(
+                                song = song,
+                                isPlaying = isPlaying,
+                                qualityLabel = currentQualityLabel,
+                                ink = immersiveInkPalette,
+                                lyricData = lyricData,
+                                currentLyricIndex = currentLyricIndex,
+                                currentPositionMs = effectiveLyricPositionMs,
+                                lyricPositionProvider = lyricPositionProvider,
+                                rawPositionProvider = rawPositionProvider,
+                                durationMs = durationMs,
+                                showTranslation = showTranslation,
+                                showTranslationButton = showTranslationBtn,
+                                showPhonetic = showPhonetic,
+                                showPhoneticButton = showPhoneticBtn,
+                                lyricWordByWord = lyricWordByWord,
+                                lyricHighlightTheme = lyricHighlightTheme,
+                                isFavorite = isFavorite,
+                                playMode = playMode,
+                                commentCount = commentCount,
+                                viperEnabled = audioEffectState.isEnabled,
+                                desktopLyricEnabled = systemLyricState.floatingCapsuleEnabled,
+                                climaxStartMs = song.effectiveClimaxStartMs,
+                                climaxEndMs = song.effectiveClimaxEndMs,
+                                accentPrimary = activeAccentColorState.value,
+                                accentSecondary = activeSecondaryAccentState.value,
+                                showDoubleTapHeart = showDoubleTapHeart,
+                                coverDragXAnim = immersiveCoverDragX,
+                                onTriggerDoubleTapHeart = {
+                                    showDoubleTapHeart = true
+                                    if (!isFavorite) onToggleFavorite()
+                                },
+                                onClearDoubleTapHeart = { showDoubleTapHeart = false },
+                                onOpenLyricView = { showLyricView = true },
+                                onOpenLyricPoster = { showLyricPosterDialog = true },
+                                onToggleFavorite = onToggleFavorite,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onOpenQuality = {
+                                    if (song.isLocalSong) {
+                                        showDetailSheet = true
+                                    } else {
+                                        showQualityDialog = true
+                                    }
+                                },
+                                onOpenAudioEffect = openViperAction,
+                                onToggleDesktopLyric = {
+                                    SystemLyricBridge.toggleDesktopLyricWithPermissionCheck(context)
+                                },
+                                onEnterLandscape = { enterLandscape(false) },
+                                onSeekTo = onSeekTo,
+                                onTogglePlay = onTogglePlay,
+                                onPrevious = onPrevious,
+                                onNext = onNext,
+                                onCyclePlayMode = onCyclePlayMode,
+                                onOpenQueue = { showQueueSheet = true },
+                                onOpenComments = onOpenComments,
+                                onLongPressCover = { showCoverPreviewDialog = true },
+                                isRenderActive = isPlayerRenderActive && !showLyricView
+                            )
+                        } else {
                         CoverPlayerPageContent(
                             song = song,
                             isPlaying = isPlaying,
@@ -1195,6 +1330,7 @@ fun NowPlayingSheet(
                             onLongPressCover = { showCoverPreviewDialog = true },
                             isRenderActive = isPlayerRenderActive && !showLyricView
                         )
+                        }
                     } else {
                         RedesignedDedicatedLyricPage(
                             lyricData = lyricData,

@@ -289,7 +289,7 @@ internal fun CoverPlayerPageContent(
                             progressProvider = { quantizedVinylProgress }
                         )
                     }
-                    CoverStyle.SQUARE -> {
+                    CoverStyle.SQUARE, CoverStyle.IMMERSIVE -> {
                         StaticRoundedSquareCoverView(
                             coverUrl = song.coverUrl,
                             isPlaying = isPlaying,

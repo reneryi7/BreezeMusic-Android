@@ -16,13 +16,15 @@ enum class PlayMode {
 }
 
 /**
- * 封面播放页精简高定双样式：
+ * 封面播放页三款高定样式：
  * 1. VINYL：高质感仿真黑胶唱片 + 精密S型金属唱臂（旋转）
  * 2. SQUARE：高定圆角方形专辑封面（静态不旋转）
+ * 3. IMMERSIVE：全屏无界沉浸渐变封面（上下柔雾融色 + 深浅自适应前景，接管背景层）
  */
 enum class CoverStyle(val label: String) {
     VINYL("黑胶封面"),
-    SQUARE("圆角方形")
+    SQUARE("圆角方形"),
+    IMMERSIVE("沉浸渐变")
 }
 
 /**

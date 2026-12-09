@@ -285,8 +285,21 @@ fun RankDetailScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
+                        // 左侧：「全部榜单」纯图标按钮
+                        IconButton(onClick = { showRankGridSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.GridView,
+                                contentDescription = "全部榜单",
+                                tint = accentColor,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        // 右侧：「榜单广场」入口按钮
                         if (onOpenRankPlaza != null) {
-                            IconButton(onClick = onOpenRankPlaza) {
+                            IconButton(
+                                onClick = onOpenRankPlaza,
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Explore,
                                     contentDescription = "榜单广场",
@@ -294,24 +307,6 @@ fun RankDetailScreen(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                        }
-                        TextButton(
-                            onClick = { showRankGridSheet = true },
-                            modifier = Modifier.padding(end = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GridView,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "全部榜单",
-                                color = accentColor,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)

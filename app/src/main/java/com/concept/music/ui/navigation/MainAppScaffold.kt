@@ -1471,7 +1471,8 @@ internal fun MainAppScaffold(
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
-                        }
+                        },
+                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
                     )
                 }
 

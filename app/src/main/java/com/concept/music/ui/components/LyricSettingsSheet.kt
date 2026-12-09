@@ -76,9 +76,16 @@ internal fun LyricSettingsDialog(
     onDismiss: () -> Unit
 ) {
     val configuration = LocalConfiguration.current
+    val context = LocalContext.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isTablet = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
     val useCenteredFloatingPanel = isLandscape || isTablet
+    if (!BuildConfig.IS_CAR_FLAVOR) {
+        LaunchedEffect(context) {
+            ExternalLyricEcosystemBridge.init(context)
+        }
+    }
+    val ecoState by ExternalLyricEcosystemBridge.state.collectAsState()
 
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
@@ -234,6 +241,9 @@ internal fun LyricSettingsDialog(
                                     onSetBackgroundDim(0.72f)
                                     onSetKeepScreenOn(true)
                                     onSetOffsetMs(0L)
+                                    if (!BuildConfig.IS_CAR_FLAVOR) {
+                                        ExternalLyricEcosystemBridge.setNotificationLiveLyricEnabled(context, true)
+                                    }
                                 }
                             ) {
                                 Row(
@@ -307,6 +317,8 @@ internal fun LyricSettingsDialog(
                                 )
                                 LyricTogglesGridCard(
                                     wordByWord = wordByWord,
+                                    liveLyricEnabled = ecoState.notificationLiveLyricEnabled,
+                                    showLiveLyricToggle = !BuildConfig.IS_CAR_FLAVOR,
                                     blurEnabled = blurEnabled,
                                     keepScreenOn = keepScreenOn,
                                     themeAccent = themeAccent,
@@ -314,6 +326,9 @@ internal fun LyricSettingsDialog(
                                     textPrimary = textPrimary,
                                     textSecondary = textSecondary,
                                     onSetWordByWord = onSetWordByWord,
+                                    onSetLiveLyricEnabled = { enabled ->
+                                        ExternalLyricEcosystemBridge.setNotificationLiveLyricEnabled(context, enabled)
+                                    },
                                     onSetBlurEnabled = onSetBlurEnabled,
                                     onSetKeepScreenOn = onSetKeepScreenOn
                                 )
@@ -338,14 +353,6 @@ internal fun LyricSettingsDialog(
                                     onSetBackgroundDim = onSetBackgroundDim,
                                     onSetBlurIntensity = onSetBlurIntensity
                                 )
-                                if (!BuildConfig.IS_CAR_FLAVOR) {
-                                    ExternalLyricEcosystemCard(
-                                        themeAccent = themeAccent,
-                                        cardBg = glassCardBg,
-                                        textPrimary = textPrimary,
-                                        textSecondary = textSecondary
-                                    )
-                                }
                             }
                         }
                     } else {
@@ -385,6 +392,8 @@ internal fun LyricSettingsDialog(
 
                         LyricTogglesGridCard(
                             wordByWord = wordByWord,
+                            liveLyricEnabled = ecoState.notificationLiveLyricEnabled,
+                            showLiveLyricToggle = !BuildConfig.IS_CAR_FLAVOR,
                             blurEnabled = blurEnabled,
                             keepScreenOn = keepScreenOn,
                             themeAccent = themeAccent,
@@ -392,18 +401,12 @@ internal fun LyricSettingsDialog(
                             textPrimary = textPrimary,
                             textSecondary = textSecondary,
                             onSetWordByWord = onSetWordByWord,
+                            onSetLiveLyricEnabled = { enabled ->
+                                ExternalLyricEcosystemBridge.setNotificationLiveLyricEnabled(context, enabled)
+                            },
                             onSetBlurEnabled = onSetBlurEnabled,
                             onSetKeepScreenOn = onSetKeepScreenOn
                         )
-
-                        if (!BuildConfig.IS_CAR_FLAVOR) {
-                            ExternalLyricEcosystemCard(
-                                themeAccent = themeAccent,
-                                cardBg = glassCardBg,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            )
-                        }
                     }
                 }
             }
@@ -809,6 +812,8 @@ private fun CompactInlineSliderRow(
 @Composable
 private fun LyricTogglesGridCard(
     wordByWord: Boolean,
+    liveLyricEnabled: Boolean,
+    showLiveLyricToggle: Boolean,
     blurEnabled: Boolean,
     keepScreenOn: Boolean,
     themeAccent: Color,
@@ -816,29 +821,65 @@ private fun LyricTogglesGridCard(
     textPrimary: Color,
     textSecondary: Color,
     onSetWordByWord: (Boolean) -> Unit,
+    onSetLiveLyricEnabled: (Boolean) -> Unit,
     onSetBlurEnabled: (Boolean) -> Unit,
     onSetKeepScreenOn: (Boolean) -> Unit
 ) {
     val isTablet = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
+    val gapHorizontal = if (isTablet) 12.dp else 8.dp
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (isTablet) 10.dp else 8.dp)
     ) {
-        CompactTogglePillTile(
-            icon = Icons.Rounded.AutoAwesome,
-            title = "逐字流光歌词",
-            subtitle = if (wordByWord) "开启 KRC 逐字渐变渲染" else "整行高亮模式（省电）",
-            checked = wordByWord,
-            accentColor = themeAccent,
-            cardBg = cardBg,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            onToggle = { onSetWordByWord(!wordByWord) },
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (showLiveLyricToggle) {
+            // 第一行（2×2 上排）：逐字流光 + 实时歌词
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gapHorizontal)
+            ) {
+                CompactTogglePillTile(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "逐字流光",
+                    subtitle = if (wordByWord) "KRC 逐字渐变" else "整行高亮省电",
+                    checked = wordByWord,
+                    accentColor = themeAccent,
+                    cardBg = cardBg,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    onToggle = { onSetWordByWord(!wordByWord) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactTogglePillTile(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = "实时歌词",
+                    subtitle = if (liveLyricEnabled) "锁屏/流体云同步" else "仅显示原歌名",
+                    checked = liveLyricEnabled,
+                    accentColor = themeAccent,
+                    cardBg = cardBg,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    onToggle = { onSetLiveLyricEnabled(!liveLyricEnabled) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            CompactTogglePillTile(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "逐字流光歌词",
+                subtitle = if (wordByWord) "开启 KRC 逐字渐变渲染" else "整行高亮模式（省电）",
+                checked = wordByWord,
+                accentColor = themeAccent,
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onToggle = { onSetWordByWord(!wordByWord) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        // 第二行（2×2 下排）：阶梯景深虚化 + 播放页屏幕常亮
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (isTablet) 12.dp else 8.dp)
+            horizontalArrangement = Arrangement.spacedBy(gapHorizontal)
         ) {
             CompactTogglePillTile(
                 icon = Icons.Rounded.BlurOn,
@@ -862,90 +903,6 @@ private fun LyricTogglesGridCard(
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
                 onToggle = { onSetKeepScreenOn(!keepScreenOn) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExternalLyricEcosystemCard(
-    themeAccent: Color,
-    cardBg: Color,
-    textPrimary: Color,
-    textSecondary: Color
-) {
-    val context = LocalContext.current
-    LaunchedEffect(context) {
-        ExternalLyricEcosystemBridge.init(context)
-    }
-    val ecoState by ExternalLyricEcosystemBridge.state.collectAsState()
-    val isTablet = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (isTablet) 10.dp else 8.dp)
-    ) {
-        CompactTogglePillTile(
-            icon = Icons.Rounded.NotificationsActive,
-            title = "锁屏 / 流体云实时歌词",
-            subtitle = if (ecoState.notificationLiveLyricEnabled) "通知卡片与流体云同步显示歌词" else "保持显示原歌名（蓝牙手表友好）",
-            checked = ecoState.notificationLiveLyricEnabled,
-            accentColor = themeAccent,
-            cardBg = cardBg,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            onToggle = {
-                ExternalLyricEcosystemBridge.setNotificationLiveLyricEnabled(
-                    context,
-                    !ecoState.notificationLiveLyricEnabled
-                )
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (isTablet) 12.dp else 8.dp)
-        ) {
-            CompactTogglePillTile(
-                icon = Icons.Rounded.Subtitles,
-                title = "Flyme 状态栏歌词",
-                subtitle = when {
-                    ecoState.flymeStatusBarLyricEnabled -> "魅族/插件 Ticker 输出中"
-                    ecoState.isFlymeRom -> "已识别 Flyme · 可开启"
-                    else -> "需 Flyme 或状态栏插件"
-                },
-                checked = ecoState.flymeStatusBarLyricEnabled,
-                accentColor = themeAccent,
-                cardBg = cardBg,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                onToggle = {
-                    ExternalLyricEcosystemBridge.setFlymeStatusBarLyricEnabled(
-                        context,
-                        !ecoState.flymeStatusBarLyricEnabled
-                    )
-                },
-                modifier = Modifier.weight(1f)
-            )
-            CompactTogglePillTile(
-                icon = Icons.Rounded.DynamicFeed,
-                title = "SuperLyric 推送",
-                subtitle = when {
-                    !ecoState.superLyricEnabled -> "已关闭逐字文档发布"
-                    ecoState.isSuperLyricSdkAvailable -> "已连接 KRC 逐字接口"
-                    else -> "未检测到模块（静默）"
-                },
-                checked = ecoState.superLyricEnabled,
-                accentColor = themeAccent,
-                cardBg = cardBg,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                onToggle = {
-                    ExternalLyricEcosystemBridge.setSuperLyricEnabled(
-                        context,
-                        !ecoState.superLyricEnabled
-                    )
-                },
                 modifier = Modifier.weight(1f)
             )
         }
