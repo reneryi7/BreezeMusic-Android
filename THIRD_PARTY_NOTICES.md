@@ -26,19 +26,21 @@ This project incorporates or references open-source research and libraries from 
 
 ### AndroidX & Jetpack Compose
 * **Jetpack Compose (`ui`, `material3`, `material-icons-extended`)** — Apache-2.0 License (https://developer.android.com/jetpack/compose)
-* **AndroidX Core KTX / Lifecycle / Activity Compose / Navigation Compose / WebKit** — Apache-2.0 License (https://developer.android.com/jetpack/androidx)
+* **AndroidX Core KTX / Lifecycle (`lifecycle-runtime-ktx`, `lifecycle-runtime-compose`, `lifecycle-viewmodel-compose`) / Activity Compose / Navigation Compose / WebKit / ProfileInstaller** — Apache-2.0 License (https://developer.android.com/jetpack/androidx)
+* **Android Core Library Desugaring (`com.android.tools:desugar_jdk_libs`)** — GNU General Public License v2.0 with Classpath Exception (https://github.com/google/desugar_jdk_libs; declared for AAR metadata compatibility and trimmed by R8 at `minSdk = 26`)
 
 ### Media Playback & Imaging
 * **AndroidX Media3 (`media3-exoplayer`, `media3-session`, `media3-common`)** — Apache-2.0 License (https://developer.android.com/media/media3)
+* **Jellyfin Media3 FFmpeg Decoder (`org.jellyfin.media3:media3-ffmpeg-decoder`)** — GNU General Public License v3.0 (GPL-3.0) wrapping FFmpeg (LGPL-2.1+ / GPL) (https://github.com/jellyfin/jellyfin-androidx-media)
 * **Coil Compose & Coil GIF (`io.coil-kt:coil-compose`, `coil-gif`)** — Apache-2.0 License (https://coil-kt.github.io/coil/)
 
 ### Networking & Serialization
 * **OkHttp (`com.squareup.okhttp3:okhttp`)** — Apache-2.0 License (https://square.github.io/okhttp/)
-* **Retrofit & Gson Converter (`com.squareup.retrofit2:retrofit`, `converter-gson`)** — Apache-2.0 License (https://square.github.io/retrofit/)
 * **Google Gson (`com.google.code.gson:gson`)** — Apache-2.0 License (https://github.com/google/gson)
 
 ### Testing
 * **JUnit 4** — Eclipse Public License 1.0 (https://junit.org/junit4/)
+* **Kotlinx Coroutines Test (`org.jetbrains.kotlinx:kotlinx-coroutines-test`)** — Apache-2.0 License
 * **OkHttp MockWebServer** — Apache-2.0 License
 * **AndroidX Test & Espresso** — Apache-2.0 License
 

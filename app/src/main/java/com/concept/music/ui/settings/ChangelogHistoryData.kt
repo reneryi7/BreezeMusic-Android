@@ -32,6 +32,69 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.6.0",
+        date = "2026-12-10",
+        tag = "重大里程碑正式版 · 全栈 120Hz LTPO 与极致省电、FFmpeg 混合 Hi-Res 解码、沉浸封面/实时毛玻璃/重构黑胶唱机、新推荐引擎与 6 阶段稳定性加固",
+        summary = "自 v1.5.6 以来历经 37 次深度迭代的架构级里程碑版本：全面升级底层音频解码、冷启动序列化、120Hz 动态 LTPO 刷新率与全链路功耗治理；重塑沉浸渐变封面、高保真黑胶唱机、全站实时毛玻璃、双风格桌面小组件与统一逐字歌词管线；推出带折扣 Thompson Sampling 与可解释理由的新一代推荐引擎、70 席精选电台与独立灵感歌单；同时彻底根治多端登录互踢、分页上限与收藏歌单丢失，并完成跨 176 文件的 6 阶段稳定性与安全闭环",
+        highlights = listOf(
+            "全栈 120Hz LTPO、零反射序列化与冷启动提速：手写 15 个高频模型稀疏 TypeAdapter（体积 -65.2%、解析提速 4.30×），内置 ART Baseline Profile 与双阶段首页水合；Android 15/16 动态 LTPO 锁 120Hz 与 12s 静默释放，实机综合掉帧降低 84.0%，Skia 显存占用直降 85.6%–88.5%",
+            "FFmpeg 混合 Hi-Res 解码、Audio Offload 与全链路省电：集成 Media3 FFmpeg 软解扩展根治老设备 24-bit Hi-Res FLAC/APE/ALAC 崩溃，按规格智能路由 FFmpeg/MediaCodec 并支持息屏 Audio Offload、零爆音 DSP 软限幅、精准歌词点播及缓存态降级唤醒锁",
+            "沉浸渐变封面、高保真黑胶唱机与全站实时毛玻璃：新增全屏无界「沉浸渐变」封面样式，重构 304dp 精密 S 型正超距切线黑胶唱机与抬臂切歌；打造零依赖 OKLab AGSL 实时毛玻璃与统一 LyricMotionEngine 逐字流光管线，推出「液态杂志 / 轻盈水彩画廊」双风格桌面小组件",
+            "智能四类蓝牙、锁屏流体云歌词与设置中心重构：升级车机/耳机/音箱/手表四分类蓝牙路由与锁屏/流体云实时歌词，通知栏统一红心收藏与三态桌面歌词解锁；推荐引擎引入定向多语种召回、BetaBanditArm 与 4D MMR，扩充 70 席电台与 65 席榜单，新增灵感歌单与设置顶栏同义词搜索",
+            "防多端互踢、数据精准修复与 6 阶段稳定性加固：根治多端登录互踢、收藏歌单曲目丢失、多渠道云端听歌时长同步偏差与 7 处分页上限；完成涵盖 FGS 契约、Fail-Safe 硬件加密、原子持久化、12 项权限闭环与三端纯净瘦身（单/双 ARM 裁剪）的 6 阶段深度加固"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、全栈流畅度、120Hz LTPO 刷新率、零反射稀疏序列化与冷启动提速",
+                points = listOf(
+                    "新增 15 个高频核心模型手写流式稀疏 TypeAdapter（FastModelTypeAdapters），持久化 JSON 体积缩减 65.2%、解析提速 4.30× 且 100% 兼容历史缓存；内置 ART baseline-prof.txt 与 androidx.profileinstaller，消除冷启动主线程 KeyStore TEE 解密、Binder IPC、同步烘焙与 450–500MB LOS GC 风暴，首页实现 Choreographer 双阶段帧同步秒开",
+                    "深度重写 14 项算法、64-bit DSP、解析器与色彩引擎热路径（基准总耗时 396.68ms → 69.32ms，其中搜索版本聚合提速 41.6×、CoverColorRolesEngine 提速 23.0×、评论树提速 20.1×、PEQ 批量响应提速 16.4×、流式直提 APIC 封面提速 7.1×），搜索分页接入后台前瞻预取实现零停顿加载",
+                    "Android 15/16 动态 LTPO 刷新率投票直绑 AndroidComposeView，互动与动效期间锁定 120Hz、静默 12 秒自动释放回落低刷；重构全站柔影管线（圆形走纯 GPU 径向渐变、圆角矩形走 0.5× LRU 预烘焙）与离线合成光晕/星尘精灵，OPPO Find X6 实测 6 场景综合掉帧由 7.50% 降至 1.20%（-84.0%），Skia Scratch RenderTarget 显存降低 85.6%–88.5%"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、FFmpeg 混合 Hi-Res 音频解码、硬件 Audio Offload、零爆音 DSP 与极致省电",
+                points = listOf(
+                    "集成 Jellyfin Media3 FFmpeg 原生高精度解码扩展（1.3.1+2）并剥离无用视频/字幕/相机渲染器：Hi-Res FLAC/APE/ALAC 及 Android 12 以下 FLAC 走 FFmpeg 软解彻底根治 OEM Codec2 崩溃，标准 MP3/AAC/Opus 及 Android 12+ 16-bit FLAC 走 MediaCodec 硬件解码并支持零拷贝 DSP 旁路与防抖息屏 Audio Offload",
+                    "升级 ExoPlayer 为 SeekParameters.EXACT 精准帧级定位并开启 MP3 索引，彻底消除 FLAC/VBR 点击歌词跳转卡顿或跳回 10 秒关键帧问题；新增零爆音 64-bit DSP 软限幅/微淡变、坏缓存自动驱逐、无版权曲目防死循环自动跳过与原子播放队列引擎",
+                    "落地全栈 4 批次低功耗与内存治理：本地/已缓存播放与充裕缓冲期自动将 WakeMode 降级为 WAKE_MODE_LOCAL，进度轮询与桌面/车机歌词感知亮息屏并自动降频，全站接入 collectAsStateWithLifecycle、移除冗余封面重复下载与热路径着色器分配，旧周期性 VIP 任务平滑迁移为按需单次任务"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、沉浸渐变封面、精密黑胶唱机重塑、实时毛玻璃与统一歌词引擎",
+                points = listOf(
+                    "新增全屏无界「沉浸渐变（IMMERSIVE）」封面样式，融合微风双色几何图标、居中顶栏、WCAG AA 深浅自适应 CoverColorRoles 动态取色与渐变呼吸播控；重构 304dp 高保真黑胶唱机（768px 预烘焙微沟槽/音轨间隔/各向异性折光 + 正超距切线 22.8° S 型拉丝钛合金唱臂 + 横屏黑胶开关与抬臂切歌）；恢复圆角封面 7 层色散光晕与 4 层棱镜流光框离屏烘焙；将「律动光晕」升级为无限连续 OKLab 声浪并精简移除纯黑背景",
+                    "自研零依赖 RenderNode + RenderEffect + API 33+ 0-pow 向量化 OKLab AGSL 实时毛玻璃引擎（ColorOsFrostedGlass），支持 60Hz 源合并与沉浸浮层冻结，全面覆盖底栏、迷你播放条、批量多选操作坞及全站「回顶 / 定位当前播放」悬浮按钮",
+                    "抽出全表面共享的 LyricMotionEngine 逐字流光管线，实现独立歌词页与系统悬浮桌面歌词 100% 一致的逐字扫光、抬升、缩放与间奏波点表现，并彻底隔离阴影与渐变画笔根治 HWUI BlurDrawLooper 串色与拖尾；全站抽屉/分享/音质选择弹窗全面接入动态封面色彩角色与底栏同步退出编排，歌词海报退场瞬间恢复黑胶旋转零冻结，手机端统一 416.8dp 视觉缩放"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、四类智能蓝牙路由、锁屏/流体云实时歌词与双风格桌面小组件重做",
+                points = listOf(
+                    "升级蓝牙音频四分类智能引擎（车机 / 耳机 / 音箱 / 手表），支持无打扰自动切入车载模式与一键覆盖、全蓝牙通用 AVRCP 歌词（自动排除手表延迟偏移）及非阻塞 PlaybackService 启动",
+                    "适配 ColorOS 16 等系统锁屏/流体云 MediaMetadata.title 实时逐行歌词（含 KRC 词界切分、过滤前奏版权套话、息屏自动还原歌名与歌词设置页一键开关）；通知栏与流体云统一「双向同步红心收藏 + 三态桌面歌词/解锁」控键，Android 8–12 五键对称排布",
+                    "彻底重构四规格桌面小组件视觉，推出「液态杂志（全出血海报 + 柔雾玻璃 + 4×4 纯音乐居中大封面）」与「轻盈水彩画廊（宣纸云团 + 倾角明信片 + 4×4 诗意大字引号歌词）」两大风格，支持单组件独立配置、工坊一键预设、全矢量图标、RGB_565 Bayer 抖动与 <450KB 安全 Binder 载荷，独立隔离车机 4×2 渲染器"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "五、新一代个性化推荐引擎、70 席精选电台、灵感歌单与设置中心重构",
+                points = listOf(
+                    "推荐引擎全面跃迁：引入定向多语种多通道召回、折扣 Thompson Sampling（14 天半衰期 BetaBanditArm）、跨语种单跳扩散、4D MMR 多样性间隔与可解释无边框推荐理由胶囊；强化三模式梯度与偏好变动 400ms 自动刷新、刷新卡片不自动起播、默认开启自动续杯开关、全新内联三模式抽屉头及彻底净盘的口味画像重置",
+                    "随心听电台广场扩充至 8 大分类 · 70 席高频官方电台（4 层纯净度守卫 + 跨重启轮转去重）；官方巅峰榜升级至 65 席（61 席可播）并恢复 5 大分类、6 年历史期数回溯与排名趋势；移除冗余榜单广场并在发现页沉淀「精选 / 场景」纯封面画廊与独立「灵感歌单（InspirationPlaylistScreen）」页面",
+                    "将设置中心由 13 项精简整合为 3 组 11 项 M3 分组结构（合并播放/定时/外设、将问题反馈归入关于子页、歌词设置重排为 2×2 网格），新增顶部无边框同义词实时搜索与自动滚动直达定位"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "六、账号防互踢、数据与分页精准修复、6 阶段稳定性加固与三端瘦身",
+                points = listOf(
+                    "彻底消除多端登录互踢并重构在线登录设备管理；修复收藏歌单曲目丢失与总曲数被部分/屏蔽曲目覆盖问题，打通标准版 1005 与概念版 3116 双通道听歌时长云同步并修复冷启动回退偏差，补齐关注歌手本地缓存与精准评论数角标接口，加固账号/VIP/播放链接过期自动续期",
+                    "全面解除歌手 100 首/专辑 50 张以及用户歌单、关注歌手、专辑歌曲、搜索分栏、已购曲库、最近听歌游标与云端黑名单等 7 处分页硬上限；优化播放队列顶栏移除冗余情绪胶囊，集成完整播放模式、高潮速刷与一键定位",
+                    "跨 176 个文件完成 6 阶段稳定性与安全加固：严格 FGS 5 秒契约与车机防伪点火窗口、Fail-Safe 硬件加密与 33 模型原子持久化损坏备份、MP4/FLAC/MP3 32 位溢出与 KRC 释放防护、DSP NaN 自愈、12 项权限全闭环（按三端变体裁剪可见性）、在线更新过滤预发布版、Gradle USB 默认 `--user 0` 隔离防分身污染；Release 产物无损压缩打包原生库并剥离 x86 架构（手机/平板纯 arm64-v8a，车机双 ARM）"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.5.6",
         date = "2026-12-04",
         tag = "正式版 · 纯端侧听歌识曲上线、冷启动零卡顿续播、搜索版权净化与三端包体深度瘦身",

@@ -8,6 +8,60 @@
 
 ---
 
+## [1.6.0] - 2026-12-10
+
+### 新增 (Added)
+- **FFmpeg Hi-Res 混合音频软解扩展与硬件 Audio Offload 协同**：
+  - 集成 `org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2`，彻底根治部分 OEM 机型（尤其 Android 8–12）硬解 24-bit Hi-Res FLAC / APE / ALAC 时的 Codec2 崩溃；实施按格式与系统版本智能路由（Hi-Res FLAC/APE/ALAC 及 API ≤ 31 FLAC 走 FFmpeg，标准 MP3/AAC/Opus 及 API 32+ 16-bit FLAC 走 MediaCodec 并配合零拷贝 DSP 旁路与防抖息屏 Audio Offload）。
+- **全新全屏无界「沉浸渐变」封面样式、精密黑胶唱机重塑与横屏黑胶开关**：
+  - 新增 `CoverStyle.IMMERSIVE` 全屏无界沉浸渐变封面样式，上下柔雾融色无接缝衔接、深浅封面自适应前景与状态栏、融入微风双色几何图标与 WCAG AA `CoverColorRoles` 动态色彩角色，并支持背景特效显隐平滑联动。
+  - 重构 `MasterVinylTurntableView`（基础盘径增至 `304dp`，跨手机/平板/车机响应式适配）：预烘焙 `768×768` 微沟槽、音轨间隔、死蜡带与静止各向异性蝴蝶结折光；以正超距切线几何（`22.8°` 偏角 + 余弦定理精准循迹）重做 S 型拉丝钛合金唱臂、机加工唱头壳与高度联动羽化投影，并新增横屏黑胶模式开关与抬臂滑动切歌。
+- **零依赖 OKLab AGSL 实时毛玻璃引擎（`ColorOsFrostedGlass`）**：
+  - 基于原生 `RenderNode + RenderEffect` 与 Android 13+ 零幂次向量化 OKLab AGSL 着色器自研实时毛玻璃，内置 60Hz 源合并、22ms 尾帧稳定与全局沉浸浮层冻结门控，全面覆盖底部导航栏、迷你播放条、批量多选操作坞及全站「回到顶部 / 定位当前播放」悬浮按钮。
+- **蓝牙四分类智能路由、锁屏/流体云实时歌词与双风格桌面小组件重做**：
+  - 新增 4 类蓝牙音频设备智能分类引擎（车机 / 耳机 / 音箱 / 手表），支持无打扰自动切入车载模式与一键覆盖、全蓝牙通用 AVRCP 歌词（自动排除手表延迟偏移）。
+  - 适配 ColorOS 16 等系统锁屏/流体云 `MediaMetadata.title` 实时逐行歌词（含 KRC 词界切分、过滤前奏版权套话、息屏自动还原歌名与歌词设置页一键开关）；通知栏与流体云统一「双向同步红心收藏 + 三态桌面歌词/解锁」控制，Android 8–12 五键对称排布。
+  - 彻底重做四规格桌面小组件双差异化美学风格：**「液态杂志」**（全出血海报 + 柔雾玻璃 + 4×4 纯音乐居中大封面）与 **「轻盈水彩画廊」**（宣纸云团 + 倾角明信片叠卡 + 4×4 诗意大字引号歌词），支持单组件独立配置、小组件工坊一键预设、全矢量图标与 RGB_565 Bayer 抖动，车机 4×2 独立隔离渲染。
+- **新一代端云混合推荐引擎、70 席精选电台与独立「灵感歌单」页面**：
+  - 推荐引擎升级定向多语种多通道召回、14 天半衰期折扣 Thompson Sampling（`BetaBanditArm`）、跨语种单跳扩散、4D MMR 多样性间隔与可解释无边框推荐理由胶囊；新增默认开启的私人 FM「自动续杯」开关（跨设置/抽屉/车机同步）、内联三模式抽屉头及净盘重置长期口味画像能力。
+  - 随心听电台广场扩充至 **8 大分类 · 70 席精选高频官方电台**（配 4 层纯净度守卫与跨重启轮转持久去重）；发现页新增「精选 / 场景」纯封面画廊与独立 **「灵感歌单」（`InspirationPlaylistScreen`）**，官方巅峰榜扩充至 **65 席（61 席可播）** 并恢复 5 大分类、6 年历史期数回溯与排名趋势。
+- **设置中心顶部同义词实时搜索与信息架构精简重构**：
+  - 将设置中心由 13 项卡片整合为 3 组 11 项 M3 分组结构（合并倍速/定时/过渡至「播放与外设」、将问题反馈归入「关于与反馈」子页、歌词设置重排为 `2×2` 网格），新增顶部无边框同义词实时搜索、面包屑预览与自动滚动直达定位。
+
+### 优化 (Changed)
+- **全栈冷启动提速、零反射稀疏序列化与 ART Baseline Profile**：
+  - 为 15 个高频核心模型编写零反射流式稀疏 `FastModelTypeAdapters`（JSON 体积 `-65.2%`，解析提速 `4.30×`，100% 兼容历史缓存与安全清洗）；移除未使用的 Retrofit 依赖，内置 ART `baseline-prof.txt` 与 `androidx.profileinstaller`。
+  - 消除冷启动主线程 KeyStore TEE 解密、5 次 Binder IPC、同步烘焙与 450–500MB LOS GC 风暴，并行预热核心 DNS/TLS/Coil 日志与音频专用连接池，首页升级为 Choreographer 双阶段帧同步秒开，并裁剪无用视频/字幕/相机 Media3 渲染器。
+- **14 项核心热路径算法/DSP/解析器/取色器极致提速**：
+  - 完成全栈热路径重构（14 项 JVM 基准总耗时 `396.68ms → 69.32ms`）：搜索版本 `O(N)` 聚合提速 `41.6×`、LUT+LRU `CoverColorRolesEngine` 提速 `23.0×`、评论树引擎提速 `20.1×`、64-bit DSP 块级交错双二阶与批量 PEQ 计算提速 `16.4×`、批量歌单操作提速 `15.6×`、流式直提 APIC 封面提速 `7.1×`、单遍推荐打分提速 `4.5×`；搜索列表引入后台前瞻预取实现零停顿分页。
+- **Android 15/16 120Hz 动态 LTPO 刷新率投票、显存压降与全链路 4 批次省电**：
+  - 将 `DisplayRefreshRateController` 的 `View.setRequestedFrameRate` 直绑 `AndroidComposeView`，互动与动效期锁定 120Hz、静默 12 秒自动释放回落低刷；重构全站柔影（圆形走 GPU 径向渐变、圆角矩形走 0.5× LRU 预烘焙）与预烘焙光晕/星尘精灵，OPPO Find X6（Android 16）实测 6 场景综合掉帧从 `7.50%` 降至 `1.20%`（`-84.0%`），Skia Scratch RenderTarget 显存降低 `85.6%–88.5%`。
+  - 实施全栈低功耗治理：本地/已缓存播放与充裕缓冲期将 Media3 `WakeMode` 自动降级为 `WAKE_MODE_LOCAL`，轮询与桌面/车机歌词感知亮息屏并动态降频，全站宿主接入 `collectAsStateWithLifecycle`，收紧后台扫描与着色器分配，迁移周期性 VIP 任务为按需单次任务。
+- **播放视觉与交互全维精修**：
+  - 恢复圆角封面 7 层色散柔光晕与 4 层棱镜流光框的离屏一次烘焙；将「律动光晕」升级为无限连续 OKLab 声浪并移除纯黑背景（保留 4 款高定背景）；统一全站对称临界阻尼物理弹簧、手机端 `416.8dp` 视觉缩放与顶部自动淡出轻提示；音质选择弹窗与播放页分享抽屉全面接入 `CoverColorRoles` WCAG AA 深浅主题动态色彩适配，单曲操作抽屉与底栏/迷你播放条同步退场编排，歌词海报退场起始瞬间恢复封面旋转消除停顿；重做播放队列顶栏（移除 3 枚冗余情绪胶囊，集成播放模式、高潮速刷与一键定位）。
+- **三端正式安装包无损精简与架构分级**：
+  - 开启 `jniLibs.useLegacyPackaging = true` 压缩打包 `libffmpegJNI.so`（规避 Android 15+ 16KB 页直映兼容风险），Release 构建剔除桌面模拟器 x86/x86_64 原生库与冗余依赖签名块：手机版与平板版收敛为纯 64 位 `arm64-v8a`，车机独立版保留双 ARM（`arm64-v8a + armeabi-v7a`）兼顾老旧 32 位车机。
+
+### 修复 (Fixed)
+- **彻底根治多端登录互踢、在线设备识别与收藏歌单曲目丢失**：
+  - 消除多端登录异常互踢并重构 `KugouLoginDevicesApi` 在线设备列表解析；修复收藏歌单曲目去重与 `relate_goods` 元数据覆盖导致的曲目丢失，新增 `/v4/get_list_all_file_v3` 补全通道并在曲目部分屏蔽时保留权威 `trackCount`；修复 `20010/20018` 会话过期导致的用户资产、关注歌手与播放链接解析失败。
+- **修复多渠道听歌时长云同步、评论数角标与精准帧级歌词点播**：
+  - 联合校准标准版（`1005`）与概念版（`3116`）`/v2/get_grade_info` 双通道听歌时长并修复冷启动与分钟回退偏差；修复播放页评论数角标路由（`sum.comment.service.kugou.com`）；ExoPlayer 切换 `SeekParameters.EXACT` + MP3 索引彻底解决 FLAC/VBR 点击歌词跳转卡顿或回弹至 10 秒关键帧；补齐关注歌手本地缓存与下拉刷新。
+- **统一桌面歌词与独立歌词页逐字流光管线，根治 HWUI 串色与拖尾**：
+  - 抽出全表面共享 `LyricMotionEngine.drawKaraokePhraseRun()` 并严格隔离发光阴影与渐变前景画笔，根治 Android HWUI `BlurDrawLooper + LinearGradient` 导致的已唱词珊瑚晕染、未唱词白晕及尾扫闪烁，同步修复桌面歌词行宽溢出平移与负时间戳清洗。
+- **全面解除全站 7 处分页硬上限与交互边界缺陷**：
+  - 解除歌手详情页 100 首歌曲 / 50 张专辑上限（修复分页协程自取消并补齐页内搜索自动回填），同步解除用户歌单、关注歌手、专辑曲目、搜索歌手/专辑/歌单分栏、已购曲库、最近听歌游标与云端黑名单分页硬上限；修复发现页刷新「猜你喜欢」卡片意外自动起播问题；新增无版权曲目防死循环自动跳过与 64-bit DSP 零爆音软限幅。
+- **跨 176 文件完成 6 阶段全链路稳定性加固**：
+  - 补齐 FGS 5 秒前台契约、车机防伪点火窗口、MP4/FLAC/MP3 32 位溢出与死循环防御、KRC 确定性 `Inflater.end()`、DSP NaN/混响自愈、多账号 ViewModel 隔离、MediaController 断线重连、小组件 `<450KB` Binder 预算与 `goAsync` 防超时、评论树/WebView/裁剪/海报崩溃防御与 API ≤ 30 圆形悬浮按钮八边形阴影瑕疵修复。
+
+### 安全 (Security)
+- **Fail-Safe 硬件加密、33 模型原子持久化与 12 项权限全闭环**：
+  - 强化 KeyStore 会话 Fail-Safe 容错与 33 个核心模型 `AtomicFilePersistence`（损坏自动 `.corrupt.*.bak` 留存与反序列化类型安全清洗）；完成 12 项权限闭环并按手机（12）/ 平板（11）/ 车机（10）变体严格隔离可见权限；移除硬编码测试 UID、强化图片 Fail-Closed 校验与切网自动失效 DNS 缓存。
+- **在线更新严格过滤预发布版与 Gradle USB 单用户安装保护**：
+  - `AppUpdateChecker` 在单对象与数组响应上统一过滤 `draft` 与 `prerelease` 版本，停止探测未发版源码或 Tag 防止降级预发布版误推送；`app/build.gradle.kts` 默认限定 Gradle USB 安装至 `--user 0`，杜绝误触发 `INSTALL_ALL_USERS` 污染系统分身/多用户空间导致回退失败。
+
+---
+
 ## [1.5.6] - 2026-12-04
 
 ### 新增 (Added)
@@ -293,7 +347,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...v1.6.0
 [1.5.6]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.3...v1.5.4
