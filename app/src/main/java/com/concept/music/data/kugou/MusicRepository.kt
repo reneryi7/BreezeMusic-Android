@@ -843,12 +843,6 @@ class MusicApiRepository(
             rankLatestVolFetchedAtMap.keys.removeIf { it.startsWith(prefix) }
         }
     }
-    suspend fun singerRankList(type: Int = 0, sexType: Int = 0, hotSize: Int = 100, musician: Int = 0): List<ArtistItem> =
-        singerRankListImpl(type, sexType, hotSize, musician)
-    suspend fun topNewAlbums(page: Int = 1, pageSize: Int = 30): List<AlbumItem> =
-        topNewAlbumsImpl(page, pageSize)
-    suspend fun albumShopSections(): List<com.concept.music.data.model.AlbumShopSection> =
-        albumShopSectionsImpl()
     suspend fun playlistTags(): List<com.concept.music.data.model.PlaylistTagItem> =
         playlistTagsImpl()
     suspend fun topSpecialPlaylists(categoryId: Int = 0, sort: Int = 1, page: Int = 1, pageSize: Int = 30): List<PlaylistItem> =
@@ -877,14 +871,6 @@ class MusicApiRepository(
         pageSize: Int = 24
     ): List<PlaylistItem> =
         sceneRankPlaylistsImpl(sceneId, sort, tagId, page, pageSize)
-    suspend fun ipZoneList(): List<com.concept.music.data.model.IpZoneItem> =
-        ipZoneListImpl()
-    suspend fun ipZonePlaylists(ipId: Int, page: Int = 1, pageSize: Int = 24): List<PlaylistItem> =
-        ipZonePlaylistsImpl(ipId, page, pageSize)
-    suspend fun longAudioRankSections(): List<com.concept.music.data.model.LongAudioRankSection> =
-        longAudioRankSectionsImpl()
-    suspend fun sheetMusicRankList(instrument: Int = 1, level: Int = 0, page: Int = 1, pageSize: Int = 30): List<com.concept.music.data.model.SheetRankItem> =
-        sheetMusicRankListImpl(instrument, level, page, pageSize)
     suspend fun newSongExpress(
     periodKey: String = "CHINESE",
     size: Int = 200,

@@ -16,6 +16,7 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "data/kugou/MusicRepoSearchApi.kt",
         "data/kugou/MusicRepoCatalogApi.kt",
         "data/kugou/MusicRepoDiscoverAndRankApi.kt",
+        "data/kugou/MusicRepoDiscoverCurationApi.kt",
         "data/kugou/MusicRepoFmAndRecommendApi.kt",
         "data/kugou/MusicRepoUserAssetsApi.kt",
         "data/kugou/MusicRepoCommentsApi.kt",
@@ -85,7 +86,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     "ui/home/HomeScreen.kt" to listOf(
         "ui/home/DailyRecommendScreen.kt",
         "ui/home/PersonalFmStageCard.kt",
-        "ui/home/HomeSectionCards.kt"
+        "ui/home/HomeSectionCards.kt",
+        "ui/home/DiscoverPlaylistCurationSection.kt"
     ),
     "ui/home/RankAndNewSongScreens.kt" to listOf(
         "ui/home/NewSongExpressScreen.kt",

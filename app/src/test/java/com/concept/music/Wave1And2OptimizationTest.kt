@@ -17,6 +17,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -251,23 +252,15 @@ class Wave1And2OptimizationTest {
     }
 
     @Test
-    fun wave4_rankPlazaTabOrderingPrioritizesCoreAndDefersSecondary() {
-        val tabs = com.concept.music.data.model.RankPlazaTab.entries
-        assertEquals(8, tabs.size)
-        // 前 4 核心优先
-        assertEquals(
-            listOf("单曲榜", "歌手榜", "新碟·专辑", "精选歌单"),
-            tabs.take(4).map { it.label }
-        )
-        assertTrue(tabs.take(4).none { it.isSecondary })
-        // 后 4 后置不优先
-        assertEquals(
-            listOf("场景热榜", "IP 专区", "听书榜", "曲谱榜"),
-            tabs.drop(4).map { it.label }
-        )
-        assertTrue(tabs.drop(4).all { it.isSecondary })
+    fun discoverCuration_tabsSongRankingAndLiveSchemaParsersContract() {
+        val tabs = com.concept.music.data.model.DiscoverCurationTab.entries
+        assertEquals(2, tabs.size)
+        assertEquals(listOf("精选歌单", "场景热榜"), tabs.map { it.label })
+        assertEquals(com.concept.music.data.model.DiscoverCurationTab.PLAYLISTS, com.concept.music.data.model.DiscoverCurationTab.fromKey("playlists"))
+        assertEquals(com.concept.music.data.model.DiscoverCurationTab.SCENES, com.concept.music.data.model.DiscoverCurationTab.fromKey("SCENES"))
+        assertEquals(com.concept.music.data.model.DiscoverCurationTab.PLAYLISTS, com.concept.music.data.model.DiscoverCurationTab.fromKey("unknown"))
 
-        // 验证单曲成绩单免登录概要解析（同时覆盖真实酷狗官方 schema 与兼容 mock schema）
+        // 1. 单曲成绩单免登录概要解析（同时覆盖真实酷狗官方 schema 与兼容 mock schema，供歌曲详情页使用）
         val raw = com.google.gson.JsonParser.parseString(
             """{"status":1,"data":{"rank_count":5,"list":[{"rank_name":"酷狗TOP500","rank":12},{"rank_name":"飙升榜","rank":3}]}}"""
         ).asJsonObject
@@ -286,31 +279,8 @@ class Wave1And2OptimizationTest {
         assertTrue(officialSummary.headline.contains("已上榜 3/17"))
         assertEquals(6548, officialSummary.rankCount)
         assertTrue(officialSummary.badges.any { it.contains("酷狗音乐") && it.contains("12榜") })
-    }
 
-    @Test
-    fun rankPlaza_officialKugouLiveSchemaParsersAndButtonOrder() {
-        // 1. top_album 分语种桶 chn/eur/jpn/kor
-        val newAlbumJson = JsonParser.parseString(
-            """{"status":1,"data":{"chn":[{"albumid":101,"albumname":"新歌A","singername":"歌手甲","publishtime":"2026-12-09 00:00:00","imgurl":"http://imge.kugou.com/{size}/a.jpg"}],"jpn":[{"albumid":102,"albumname":"新歌J","singername":"YOASOBI","publishtime":"2026-12-08 00:00:00"}]}}"""
-        ).asJsonObject
-        val albums = com.concept.music.data.kugou.parseNewAlbumsFromJson(newAlbumJson)
-        assertEquals(2, albums.size)
-        assertEquals("华语", albums[0].company)
-        assertEquals("日本", albums[1].company)
-        assertEquals("2026-12-09", albums[0].publishDate)
-
-        // 2. album_shop 单对象 album_list + media_id + price(分)
-        val shopJson = JsonParser.parseString(
-            """{"status":1,"data":{"title":"最新上架","has_more":1,"album_list":[{"media_id":217090226,"album_name":"WINDMILL","singer_name":"Mark Lee","price":2600,"pic":"https://ep.kugou.com/cover.png"}]}}"""
-        ).asJsonObject
-        val shopSections = com.concept.music.data.kugou.parseAlbumShopFromJson(shopJson)
-        assertEquals(1, shopSections.size)
-        assertEquals("最新上架", shopSections[0].title)
-        assertEquals("217090226", shopSections[0].albums[0].id)
-        assertTrue(shopSections[0].albums[0].intro.contains("¥26"))
-
-        // 3. playlist_tags JsonArray data + son[]
+        // 2. playlist_tags JsonArray data + son[]
         val tagsJson = JsonParser.parseString(
             """{"status":1,"data":[{"tag_id":"5","tag_name":"场景","son":[{"tag_id":"587","tag_name":"学习"},{"tag_id":"588","tag_name":"助眠"}]}]}"""
         ).asJsonObject
@@ -318,65 +288,43 @@ class Wave1And2OptimizationTest {
         assertTrue(tags.size >= 4)
         assertTrue(tags.any { it.id == 587 && it.name == "学习" && it.category == "场景" })
 
-        // 4. singer_list 仅取 "热门" 分组，不混入 A~Z 字母目录，区分 heat/fanscount/sortoffset
-        val singerJson = JsonParser.parseString(
-            """{"status":1,"data":{"info":[{"title":"热门","singer":[{"singerid":3520,"singername":"周杰伦","heat":57097,"fanscount":26048511,"sortoffset":19}]},{"title":"A","singer":[{"singerid":9999,"singername":"A-Lin"}]}]}}"""
+        // 3. playlist item 规范全局 ID 与播放量解析
+        val plJson = JsonParser.parseString(
+            """{"global_collection_id":"collection_3_100_200_0","specialname":"深夜漫游歌单","imgurl":"http://imge.kugou.com/{size}/p.jpg","playcount":128500,"songcount":32,"nickname":"官方精选"}"""
         ).asJsonObject
-        val singers = com.concept.music.data.kugou.parseSingerRankFromJson(singerJson)
-        assertEquals(1, singers.size)
-        assertEquals("周杰伦", singers[0].name)
-        assertTrue(singers[0].intro.contains("热度"))
-        assertTrue(singers[0].intro.contains("粉丝"))
-        assertTrue(singers[0].intro.contains("↑19"))
+        val parsedPl = com.concept.music.data.kugou.parsePlaylistItemFromJson(plJson)
+        assertNotNull(parsedPl)
+        assertEquals("collection_3_100_200_0", parsedPl!!.id)
+        assertEquals("深夜漫游歌单", parsedPl.name)
+        assertEquals(128500L, parsedPl.playCount)
+        assertEquals(32, parsedPl.trackCount)
+        assertTrue(parsedPl.coverUrl.startsWith("https://"))
 
-        // 5. longaudio JsonArray data + albums[]
-        val longAudioJson = JsonParser.parseString(
-            """{"status":1,"data":[{"rank_name":"免费小说","albums":[{"album_id":216925825,"album_name":"剑来第十季","author_name":"声娱文化","play_count":81612,"audio_total":31,"publish_date":"2026-11-30","sizable_cover_source":"http://imge.kugou.com/{size}/x.jpg"}]}]}"""
-        ).asJsonObject
-        val longSections = com.concept.music.data.kugou.parseLongAudioRanksFromJson(longAudioJson)
-        assertEquals(1, longSections.size)
-        assertEquals("剑来第十季", longSections[0].items[0].title)
-        assertTrue(longSections[0].items[0].playCountText.contains("31集"))
-
-        // 6. sheet_rank song_cover + 嵌套 list[0].opern_id / display_count / original_tune / date
-        val sheetJson = JsonParser.parseString(
-            """{"status":1,"data":{"date":"2026-12-09","list":[{"song_name":"晴天","singer_name":"周杰伦","song_cover":"http://imge.kugou.com/{size}/q.jpg","opern_nums":6,"list":[{"opern_id":"32100650_7_332349","display_count":60829,"opern_type_name":"AI弹唱谱","original_tune":"G"}]}]}}"""
-        ).asJsonObject
-        val sheets = com.concept.music.data.kugou.parseSheetMusicRanksFromJson(sheetJson, "吉他", "中级")
-        assertEquals(1, sheets.size)
-        assertEquals("32100650_7_332349", sheets[0].id)
-        assertEquals(60829L, sheets[0].playCount)
-        assertEquals(6, sheets[0].sheetCount)
-        assertEquals("G", sheets[0].tune)
-        assertEquals("2026-12-09", sheets[0].updateDate)
-        assertTrue(sheets[0].coverUrl.startsWith("https://"))
-
-        // 7. rank_vol 真实日期字段 volname2 / voltime
+        // 4. rank_vol 真实日期字段 volname2 / voltime
         val volJson = JsonParser.parseString(
             """{"status":1,"data":{"info":[{"year":2026,"vols":[{"volid":999,"volname":"342期","volname2":"12月8日","voltime":"2026-12-08 08:30:01"}]}]}}"""
         ).asJsonObject
         assertEquals("12月8日", parseRankVolumeYearGroups(volJson)[0].volumes[0].dateText)
 
-        // 8. 巅峰排行榜按钮顺序：「全部榜单」纯 UI 图标在左，「榜单广场」在右
+        // 5. 榜单广场彻底移除不留痕迹，「灵感歌单」位于发现页电台模块正下方
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").exists() }
+        assertFalse("RankPlazaScreen.kt 应已彻底删除", File(root, "app/src/main/java/com/concept/music/ui/home/RankPlazaScreen.kt").exists())
+        assertFalse("ExtendedRankModels.kt 应已清理", File(root, "app/src/main/java/com/concept/music/data/model/ExtendedRankModels.kt").exists())
+        assertFalse("MusicRepoExtendedRankApi.kt 应已清理", File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoExtendedRankApi.kt").exists())
+
         val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
-        val peakStart = homeSrc.indexOf("text = \"巅峰排行榜\"")
-        val peakBlock = homeSrc.substring(peakStart, (peakStart + 2800).coerceAtMost(homeSrc.length))
-        val gridIdx = peakBlock.indexOf("Icons.Rounded.GridView")
-        val plazaIdx = peakBlock.indexOf("text = \"榜单广场\"")
-        assertTrue("全部榜单应改为 GridView 图标按钮", gridIdx > 0)
-        assertTrue("榜单广场入口应保留", plazaIdx > 0)
-        assertTrue("全部榜单图标按钮必须在榜单广场左侧", gridIdx < plazaIdx)
-        assertFalse("全部榜单不再以文字显示", peakBlock.contains("text = \"全部榜单\""))
+        assertFalse("发现页严禁残留榜单广场入口", homeSrc.contains("榜单广场") || homeSrc.contains("onOpenRankPlaza"))
+        val fmIdx = homeSrc.indexOf("discover_fm_channels")
+        val curationIdx = homeSrc.indexOf("discoverCurationSectionItems(")
+        assertTrue("发现页应保留精选场景电台并在其下方挂载灵感歌单模块", fmIdx > 0 && curationIdx > fmIdx)
+
+        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertFalse("主导航图严禁残留 rank_plaza 路由与 RankPlazaScreen 引用", scaffoldSrc.contains("rank_plaza") || scaffoldSrc.contains("RankPlazaScreen"))
 
         val rankDetailSrc = File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
-        val detailStart = rankDetailSrc.indexOf("text = \"巅峰榜单\"")
-        val detailBlock = rankDetailSrc.substring(detailStart, (detailStart + 4200).coerceAtMost(rankDetailSrc.length))
-        val detailGridIdx = detailBlock.indexOf("Icons.Rounded.GridView")
-        val detailPlazaIdx = detailBlock.indexOf("Icons.Rounded.Explore")
-        assertTrue(detailGridIdx > 0 && detailPlazaIdx > 0 && detailGridIdx < detailPlazaIdx)
-        assertFalse("巅峰榜单详情页顶栏全部榜单不再显示文字", detailBlock.contains("text = \"全部榜单\""))
+        assertFalse("巅峰榜单详情页严禁残留榜单广场入口", rankDetailSrc.contains("榜单广场") || rankDetailSrc.contains("onOpenRankPlaza"))
+        assertTrue("巅峰榜单详情页顶栏应保留全部榜单入口", rankDetailSrc.contains("text = \"全部榜单\""))
     }
 
     @Test

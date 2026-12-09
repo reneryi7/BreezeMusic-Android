@@ -1074,7 +1074,6 @@ internal fun MainAppScaffold(
         currentRoute == "daily_recommend" ||
         currentRoute == "new_song_express" ||
         currentRoute.startsWith("rank_detail") ||
-        currentRoute.startsWith("rank_plaza") ||
         currentRoute.startsWith("radio_station") ||
         currentRoute == "search" ||
         currentRoute == "audio_recognize" ||
@@ -1134,12 +1133,19 @@ internal fun MainAppScaffold(
             onOpenRank = { rankId ->
                 safeNavigate("rank_detail/$rankId")
             },
-            onOpenRankPlaza = {
-                safeNavigate("rank_plaza")
-            },
             onOpenRadio = { channelId ->
                 val target = com.concept.music.util.SecurityGuards.encodeSafeNavSegment(channelId.ifBlank { "all" }, "all")
                 safeNavigate("radio_station/$target")
+            },
+            onOpenPlaylist = { playlistId ->
+                safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId)}")
+            },
+            onSearchKeyword = { keyword ->
+                val clean = keyword.trim()
+                if (clean.isNotEmpty()) {
+                    searchViewModel.search(clean)
+                    safeNavigate("search")
+                }
             },
             currentSong = currentSong,
             isPlaying = isPlaying,
@@ -1433,40 +1439,6 @@ internal fun MainAppScaffold(
                         },
                         onSyncActiveQueue = { sourceKey, songs ->
                             musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
-                        },
-                        currentSong = currentSong,
-                        onSongMoreClick = { song ->
-                            openSongActionSheet(song, null)
-                        },
-                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it },
-                        onOpenRankPlaza = { safeNavigate("rank_plaza") }
-                    )
-                }
-
-                // 官方衍生实体榜单广场独立页（Wave 4：单曲/歌手/新碟/歌单优先，场景/IP/听书/曲谱后置）
-                spatialComposable("rank_plaza") { backStackEntry ->
-                    com.concept.music.ui.home.RankPlazaScreen(
-                        viewModel = homeViewModel,
-                        onBack = { safePopForEntry(backStackEntry.id) },
-                        onOpenRank = { rankId -> safeNavigate("rank_detail/$rankId") },
-                        onOpenArtist = { artistId ->
-                            safeNavigate("artist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(artistId)}")
-                        },
-                        onOpenAlbum = { albumId ->
-                            safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
-                        },
-                        onOpenPlaylist = { playlistId ->
-                            safeNavigate("playlist_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(playlistId)}")
-                        },
-                        onSearchKeyword = { keyword ->
-                            val clean = keyword.trim()
-                            if (clean.isNotEmpty()) {
-                                searchViewModel.search(clean)
-                                safeNavigate("search")
-                            }
-                        },
-                        onPlaySong = { song, list ->
-                            musicPlayerViewModel.playSong(song, list)
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
