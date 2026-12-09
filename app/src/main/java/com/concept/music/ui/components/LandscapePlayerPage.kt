@@ -2,15 +2,19 @@ package com.concept.music.ui.components
 
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -46,6 +50,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -74,6 +80,7 @@ import com.concept.music.ui.viewmodel.LyricAlignment
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -184,6 +191,7 @@ internal fun LandscapePlayerPage(
     onToggleTranslation: () -> Unit,
     onTogglePhonetic: () -> Unit,
     onOpenLyricSettings: () -> Unit,
+    onSelectCoverStyle: (CoverStyle) -> Unit = {},
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit = {},
     onLongPressCover: () -> Unit = {},
     onQualityClick: () -> Unit = {},
@@ -193,12 +201,31 @@ internal fun LandscapePlayerPage(
     onOpenAudioEffect: () -> Unit = {},
     onOpenComments: () -> Unit = {},
     onOpenMoreSheet: () -> Unit = {},
+    onCoverStagePositioned: (LayoutCoordinates) -> Unit = {},
+    onVinylSwipeActiveChanged: (Boolean) -> Unit = {},
     isRenderActive: Boolean = true
 ) {
     val context = LocalContext.current
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val isTabletLandscape = adaptiveInfo.isLargeScreenDevice
     var showBgPickerMenu by remember { mutableStateOf(false) }
+    var lastNonVinylStyle by remember {
+        mutableStateOf(if (coverStyle == CoverStyle.IMMERSIVE) CoverStyle.IMMERSIVE else CoverStyle.SQUARE)
+    }
+    LaunchedEffect(coverStyle) {
+        if (coverStyle != CoverStyle.VINYL) {
+            lastNonVinylStyle = coverStyle
+        }
+    }
+    var coverSwitchHintText by remember { mutableStateOf<String?>(null) }
+    var coverSwitchHintSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(coverSwitchHintSeq) {
+        if (coverSwitchHintSeq > 0) {
+            delay(1350L)
+            coverSwitchHintText = null
+        }
+    }
+    val topBarHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     val readableAccentPrimary = remember(accentPrimary) { accentPrimary.readableOnDarkSurface(0.46f) }
     val readableAccentSecondary = remember(accentSecondary) { accentSecondary.readableOnDarkSurface(0.50f) }
@@ -214,8 +241,10 @@ internal fun LandscapePlayerPage(
         Color(lyricHighlightTheme.secondaryHex)
     }
 
-    // 横屏圆角封面边缘色散光晕与流光框连续相位动画（100% 延迟至 graphicsLayer/drawBehind 读取，消除 120Hz 整屏重组）
-    val isUsingRoundedLandscapeCover = !(isTabletLandscape && coverStyle == CoverStyle.VINYL)
+    // 横屏同时支持手机与平板在「拟真黑胶唱盘」与「圆角立体封面」之间一键平滑切换；
+    // 处于黑胶态时自动挂起圆角封面色散动画，避免无意义的后台帧循环
+    val isVinylLandscapeCover = coverStyle == CoverStyle.VINYL
+    val isUsingRoundedLandscapeCover = !isVinylLandscapeCover
     val coverMotionState = rememberRoundedCoverMotionState(
         isPlaying = isPlaying,
         songKey = song.id.ifBlank { song.coverUrl },
@@ -270,12 +299,29 @@ internal fun LandscapePlayerPage(
                         visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                     )
                 }
+                val landVinylDiscAlpha = remember { Animatable(1f) }
+                var isLandVinylDragging by remember { mutableStateOf(false) }
+                var isLandVinylSwapping by remember { mutableStateOf(false) }
+                var landVinylSwapJob by remember { mutableStateOf<Job?>(null) }
+                val latestIsVinylLandscape by rememberUpdatedState(isVinylLandscapeCover)
+                val latestLandOnNext by rememberUpdatedState(onNext)
+                val latestLandOnPrevious by rememberUpdatedState(onPrevious)
+                val isLandVinylTonearmLifted = isVinylLandscapeCover && (isLandVinylDragging || isLandVinylSwapping)
+                val latestOnLandVinylSwipeActiveChanged by rememberUpdatedState(onVinylSwipeActiveChanged)
+                LaunchedEffect(isLandVinylTonearmLifted) {
+                    latestOnLandVinylSwipeActiveChanged(isLandVinylTonearmLifted)
+                }
+                DisposableEffect(Unit) {
+                    onDispose { latestOnLandVinylSwipeActiveChanged(false) }
+                }
                 val landDensity = LocalDensity.current
                 val landHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                 val landSwipeThresholdPx = remember(landDensity) { with(landDensity) { 64.dp.toPx() } }
                 val landSwipeMaxPx = remember(landDensity) { with(landDensity) { 104.dp.toPx() } }
+                val landVinylSlideOutPx = remember(landDensity) { with(landDensity) { 184.dp.toPx() } }
+                val landVinylSlideInPx = remember(landDensity) { with(landDensity) { 148.dp.toPx() } }
                 LaunchedEffect(song.id) {
-                    if (abs(landCoverDragX.value) > 0.1f) {
+                    if (!isLandVinylSwapping && abs(landCoverDragX.value) > 0.1f) {
                         landCoverDragX.animateTo(
                             targetValue = 0f,
                             animationSpec = ConceptMotion.gentleBounceSpring(
@@ -284,12 +330,24 @@ internal fun LandscapePlayerPage(
                         )
                     }
                 }
+                LaunchedEffect(isVinylLandscapeCover) {
+                    if (!isVinylLandscapeCover) {
+                        landVinylSwapJob?.cancel()
+                        landVinylSwapJob = null
+                        isLandVinylDragging = false
+                        isLandVinylSwapping = false
+                        if (landVinylDiscAlpha.value < 0.99f) {
+                            landVinylDiscAlpha.snapTo(1f)
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .widthIn(max = if (isTabletLandscape) 460.dp else 360.dp)
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 4.dp)
+                        .onGloballyPositioned(onCoverStagePositioned)
                         .pointerInput(song.id) {
                             detectTapGestures(
                                 onDoubleTap = {
@@ -306,6 +364,15 @@ internal fun LandscapePlayerPage(
                                 onDragStart = {
                                     rawDx = 0f
                                     crossed = false
+                                    if (latestIsVinylLandscape) {
+                                        landVinylSwapJob?.cancel()
+                                        landVinylSwapJob = null
+                                        isLandVinylSwapping = false
+                                        isLandVinylDragging = true
+                                        landCoverSwipeScope.launch {
+                                            if (landVinylDiscAlpha.value < 0.99f) landVinylDiscAlpha.snapTo(1f)
+                                        }
+                                    }
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
@@ -330,24 +397,74 @@ internal fun LandscapePlayerPage(
                                                 visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                                             )
                                         )
+                                        isLandVinylDragging = false
                                     }
                                 },
                                 onDragEnd = {
                                     val finalDx = landCoverDragX.value
                                     rawDx = 0f
                                     crossed = false
-                                    if (finalDx < -landSwipeThresholdPx) {
-                                        onNext()
-                                    } else if (finalDx > landSwipeThresholdPx) {
-                                        onPrevious()
-                                    }
-                                    landCoverSwipeScope.launch {
-                                        landCoverDragX.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = ConceptMotion.gentleBounceSpring(
-                                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                    if (latestIsVinylLandscape) {
+                                        if (finalDx < -landSwipeThresholdPx || finalDx > landSwipeThresholdPx) {
+                                            val dir = if (finalDx < 0f) -1f else 1f
+                                            isLandVinylSwapping = true
+                                            isLandVinylDragging = false
+                                            landVinylSwapJob?.cancel()
+                                            landVinylSwapJob = landCoverSwipeScope.launch {
+                                                try {
+                                                    val fadeOutJob = launch {
+                                                        landVinylDiscAlpha.animateTo(0f, tween(145, easing = FastOutSlowInEasing))
+                                                    }
+                                                    landCoverDragX.animateTo(
+                                                        targetValue = landVinylSlideOutPx * dir,
+                                                        animationSpec = tween(150, easing = FastOutSlowInEasing)
+                                                    )
+                                                    fadeOutJob.join()
+                                                    if (dir < 0f) latestLandOnNext() else latestLandOnPrevious()
+                                                    landCoverDragX.snapTo(-landVinylSlideInPx * dir)
+                                                    val fadeInJob = launch {
+                                                        landVinylDiscAlpha.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
+                                                    }
+                                                    landCoverDragX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = ConceptMotion.gentleBounceSpring(
+                                                            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                        )
+                                                    )
+                                                    fadeInJob.join()
+                                                    delay(40L)
+                                                } finally {
+                                                    if (landVinylDiscAlpha.value < 0.99f) {
+                                                        landVinylDiscAlpha.snapTo(1f)
+                                                    }
+                                                    isLandVinylSwapping = false
+                                                }
+                                            }
+                                        } else {
+                                            landCoverSwipeScope.launch {
+                                                landCoverDragX.animateTo(
+                                                    targetValue = 0f,
+                                                    animationSpec = ConceptMotion.gentleBounceSpring(
+                                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                    )
+                                                )
+                                                isLandVinylDragging = false
+                                            }
+                                        }
+                                    } else {
+                                        if (finalDx < -landSwipeThresholdPx) {
+                                            latestLandOnNext()
+                                        } else if (finalDx > landSwipeThresholdPx) {
+                                            latestLandOnPrevious()
+                                        }
+                                        landCoverSwipeScope.launch {
+                                            landCoverDragX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = ConceptMotion.gentleBounceSpring(
+                                                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                )
                                             )
-                                        )
+                                        }
                                     }
                                 }
                             )
@@ -359,12 +476,21 @@ internal fun LandscapePlayerPage(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val dx = landCoverDragX.value
-                                translationX = dx
-                                rotationZ = (dx / 40f).coerceIn(-6f, 6f)
-                                val s = (1f - (abs(dx) / 2400f)).coerceIn(0.95f, 1f)
-                                scaleX = s
-                                scaleY = s
+                                if (isVinylLandscapeCover) {
+                                    // 横屏黑胶外层静止，确保唱臂云台固定在机身，仅由唱盘内部平移黑胶盘体
+                                    translationX = 0f
+                                    rotationZ = 0f
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                } else {
+                                    val dx = landCoverDragX.value
+                                    translationX = dx
+                                    rotationZ = (dx / 40f).coerceIn(-6f, 6f)
+                                    val s = (1f - (abs(dx) / 2400f)).coerceIn(0.95f, 1f)
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                clip = false
                             }
                     ) {
                         val coverSide = if (isTabletLandscape) {
@@ -372,10 +498,18 @@ internal fun LandscapePlayerPage(
                         } else {
                             minOf(maxWidth * 0.74f, maxHeight * 0.88f).coerceIn(152.dp, 238.dp)
                         }
-                        val vinylScale = minOf(
-                            (maxWidth * 0.86f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
-                            (maxHeight * 0.94f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
-                        ).coerceIn(0.50f, 1.08f)
+                        // 圆心严格居中对齐横屏圆角封面中心（alignDiscToCenter = true）：按配重锤顶部(204dp)与右托架(180dp)等比约束缩放
+                        val vinylScale = if (isTabletLandscape) {
+                            minOf(
+                                (maxWidth * 0.88f) / 360.dp,
+                                (maxHeight * 0.96f) / 408.dp
+                            ).coerceIn(0.50f, 1.06f)
+                        } else {
+                            minOf(
+                                (maxWidth * 0.96f) / 360.dp,
+                                (maxHeight * 1.00f) / 408.dp
+                            ).coerceIn(0.45f, 0.96f)
+                        }
                         val cornerRadiusDp = if (isTabletLandscape) 30.dp else 26.dp
                         val quantizedLandscapeVinylProgress by remember(rawPositionProvider, durationMs) {
                             derivedStateOf {
@@ -387,89 +521,106 @@ internal fun LandscapePlayerPage(
                             }
                         }
 
-                        if (isTabletLandscape && coverStyle == CoverStyle.VINYL) {
-                            // 平板横屏合并播放页直接复用手机版带精密液压平衡唱臂的 MasterVinylTurntableView，
-                            // 并传入基于当前可用宽高动态计算的等比 scale，确保黑胶在任何屏幕/分屏/旋转窗口下 100% 保持正圆不压扁！
-                            MasterVinylTurntableView(
-                                coverUrl = song.coverUrl,
-                                isPlaying = isPlaying,
-                                accentColor = accentPrimary,
-                                rotationProvider = rotationProvider,
-                                scale = vinylScale,
-                                progressProvider = { quantizedLandscapeVinylProgress }
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(coverSide)
-                                    .graphicsLayer {
-                                        val phase = coverMotionState.dispersionPhase
-                                        val pt = coverMotionState.playTransition
-                                        val tilt = sin(phase) * (0.55f + 1.05f * pt)
-                                        val cScale = coverPlayScaleState.value
-                                        rotationY = tilt
-                                        rotationX = -tilt * 0.50f
-                                        scaleX = cScale
-                                        scaleY = cScale
-                                        cameraDistance = 14f * density
-                                        clip = false
-                                    }
-                                    .drawBehind {
-                                        drawRoundedCoverEdgeDispersionHalo(
-                                            cornerPx = cornerRadiusDp.toPx(),
-                                            accentPrimary = accentPrimary,
-                                            accentSecondary = accentSecondary,
-                                            dispersionPhase = coverMotionState.dispersionPhase,
-                                            haloPulse = coverMotionState.haloPulse,
-                                            isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition,
-                                            shaderCache = coverMotionState.shaderCache
-                                        )
-                                    }
-                                    .clip(RoundedCornerShape(cornerRadiusDp))
-                                    .background(Color(0xFF151A26))
-                                    .drawWithContent {
-                                        drawContent()
-                                        drawRoundedCoverPrismaticRim(
-                                            cornerPx = cornerRadiusDp.toPx(),
-                                            accentPrimary = accentPrimary,
-                                            accentSecondary = accentSecondary,
-                                            dispersionPhase = coverMotionState.dispersionPhase,
-                                            isPlaying = isPlaying,
-                                            playTransition = coverMotionState.playTransition,
-                                            shaderCache = coverMotionState.shaderCache
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Crossfade(
-                                    targetState = song.coverUrl,
-                                    animationSpec = tween(durationMillis = 320, easing = ConceptMotion.EmphasizedDecelerate),
-                                    label = "landscapeCoverCrossfade"
-                                ) { activeCoverUrl ->
-                                    val landCoverModel = rememberOptimizedAsyncImageModel(
-                                        rawUrl = activeCoverUrl,
-                                        sizePx = 640,
-                                        targetCdnSize = "480"
-                                    )
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (landCoverModel != null) {
-                                            AsyncImage(
-                                                model = landCoverModel,
-                                                contentDescription = song.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
+                        AnimatedContent(
+                            targetState = isVinylLandscapeCover,
+                            transitionSpec = {
+                                ((fadeIn(tween(260, easing = ConceptMotion.EmphasizedDecelerate)) +
+                                    scaleIn(initialScale = 0.88f, animationSpec = ConceptMotion.expressiveSpring())) togetherWith
+                                    (fadeOut(tween(170)) +
+                                        scaleOut(targetScale = 0.90f, animationSpec = tween(170))))
+                                    .using(SizeTransform(clip = false))
+                            },
+                            contentAlignment = Alignment.Center,
+                            label = "landscapeCoverStyleMorph"
+                        ) { showVinylStage ->
+                            if (showVinylStage) {
+                                // 手机/平板横屏统一复用带精密液压平衡唱臂的 MasterVinylTurntableView：
+                                // 圆心与圆角封面 100% 重合，且滑动切歌时唱臂固定抬起避让、仅唱片平滑滑移
+                                MasterVinylTurntableView(
+                                    coverUrl = song.coverUrl,
+                                    isPlaying = isPlaying,
+                                    accentColor = accentPrimary,
+                                    rotationProvider = rotationProvider,
+                                    scale = vinylScale,
+                                    progressProvider = { quantizedLandscapeVinylProgress },
+                                    alignDiscToCenter = true,
+                                    discDragXProvider = { landCoverDragX.value },
+                                    discAlphaProvider = { landVinylDiscAlpha.value },
+                                    tonearmForceLifted = isLandVinylTonearmLifted
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(coverSide)
+                                        .graphicsLayer {
+                                            val phase = coverMotionState.dispersionPhase
+                                            val pt = coverMotionState.playTransition
+                                            val tilt = sin(phase) * (0.55f + 1.05f * pt)
+                                            val cScale = coverPlayScaleState.value
+                                            rotationY = tilt
+                                            rotationX = -tilt * 0.50f
+                                            scaleX = cScale
+                                            scaleY = cScale
+                                            cameraDistance = 14f * density
+                                            clip = false
+                                        }
+                                        .drawBehind {
+                                            drawRoundedCoverEdgeDispersionHalo(
+                                                cornerPx = cornerRadiusDp.toPx(),
+                                                accentPrimary = accentPrimary,
+                                                accentSecondary = accentSecondary,
+                                                dispersionPhase = coverMotionState.dispersionPhase,
+                                                haloPulse = coverMotionState.haloPulse,
+                                                isPlaying = isPlaying,
+                                                playTransition = coverMotionState.playTransition,
+                                                shaderCache = coverMotionState.shaderCache
                                             )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MusicNote,
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.4f),
-                                                modifier = Modifier.size(52.dp)
+                                        }
+                                        .clip(RoundedCornerShape(cornerRadiusDp))
+                                        .background(Color(0xFF151A26))
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRoundedCoverPrismaticRim(
+                                                cornerPx = cornerRadiusDp.toPx(),
+                                                accentPrimary = accentPrimary,
+                                                accentSecondary = accentSecondary,
+                                                dispersionPhase = coverMotionState.dispersionPhase,
+                                                isPlaying = isPlaying,
+                                                playTransition = coverMotionState.playTransition,
+                                                shaderCache = coverMotionState.shaderCache
                                             )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Crossfade(
+                                        targetState = song.coverUrl,
+                                        animationSpec = tween(durationMillis = 320, easing = ConceptMotion.EmphasizedDecelerate),
+                                        label = "landscapeCoverCrossfade"
+                                    ) { activeCoverUrl ->
+                                        val landCoverModel = rememberOptimizedAsyncImageModel(
+                                            rawUrl = activeCoverUrl,
+                                            sizePx = 640,
+                                            targetCdnSize = "480"
+                                        )
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (landCoverModel != null) {
+                                                AsyncImage(
+                                                    model = landCoverModel,
+                                                    contentDescription = song.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.4f),
+                                                    modifier = Modifier.size(52.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -725,31 +876,7 @@ internal fun LandscapePlayerPage(
                         }
                     }
 
-                    val landscapeEdgeFadeMod = if (playerBackgroundStyle == com.concept.music.ui.viewmodel.PlayerBackgroundStyle.DEEP_OLED) {
-                        // 纯黑 OLED 背景直接叠加实黑渐变羽化，免去 8~12MB 120Hz Offscreen FBO，视觉 100% 一致
-                        Modifier.drawWithCache {
-                            val fadeH = (size.height * 0.14f).coerceIn(24.dp.toPx(), 64.dp.toPx())
-                            val baseBg = Color(0xFF04060A)
-                            val topFadeBrush = Brush.verticalGradient(
-                                0.0f to baseBg,
-                                1.0f to Color.Transparent,
-                                startY = 0f,
-                                endY = fadeH
-                            )
-                            val bottomStartY = (size.height - fadeH).coerceAtLeast(0f)
-                            val bottomFadeBrush = Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                1.0f to baseBg,
-                                startY = bottomStartY,
-                                endY = size.height
-                            )
-                            onDrawWithContent {
-                                drawContent()
-                                drawRect(brush = topFadeBrush, size = Size(size.width, fadeH))
-                                drawRect(brush = bottomFadeBrush, topLeft = Offset(0f, bottomStartY), size = Size(size.width, fadeH))
-                            }
-                        }
-                    } else if (Build.VERSION.SDK_INT > 30) {
+                    val landscapeEdgeFadeMod = if (Build.VERSION.SDK_INT > 30) {
                         Modifier
                             .graphicsLayer {
                                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
@@ -1078,28 +1205,91 @@ internal fun LandscapePlayerPage(
             )
         }
 
-        if (coverStyle != CoverStyle.IMMERSIVE) {
+        // 顶部居中轻提示胶囊（切换黑胶 / 圆角封面时 1.35s 柔和显隐，替代生硬系统 Toast）
+        AnimatedVisibility(
+            visible = coverSwitchHintText != null,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = ConceptMotion.expressiveSpring()),
+            exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.94f, animationSpec = tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 6.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC0D1422)
+            ) {
+                Text(
+                    text = coverSwitchHintText.orEmpty(),
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        // 右上角沉浸式视觉定制双按钮组（黑胶/圆角一键切换 + 动态背景选择）
         Column(
             modifier = Modifier.align(Alignment.TopEnd),
             horizontalAlignment = Alignment.End
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .softClickable(
-                        pressScale = 0.82f,
-                        onClick = { showBgPickerMenu = !showBgPickerMenu }
-                    ),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                LandscapeBackgroundPrismCanvasIcon(
-                    accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
-                    secondaryColor = readableAccentSecondary
-                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .softClickable(
+                            pressScale = 0.82f,
+                            onClick = {
+                                topBarHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                showBgPickerMenu = false
+                                val targetStyle = if (isVinylLandscapeCover) lastNonVinylStyle else CoverStyle.VINYL
+                                onSelectCoverStyle(targetStyle)
+                                coverSwitchHintText = if (targetStyle == CoverStyle.VINYL) "已切换为黑胶唱片" else "已切换为圆角封面"
+                                coverSwitchHintSeq++
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LandscapeVinylToggleCanvasIcon(
+                        isVinyl = isVinylLandscapeCover,
+                        accentColor = readableAccentPrimary,
+                        secondaryColor = readableAccentSecondary
+                    )
+                    if (isVinylLandscapeCover) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 5.dp)
+                                .size(width = 10.dp, height = 2.dp)
+                                .clip(CircleShape)
+                                .background(readableAccentPrimary)
+                        )
+                    }
+                }
+
+                if (coverStyle != CoverStyle.IMMERSIVE) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .softClickable(
+                                pressScale = 0.82f,
+                                onClick = { showBgPickerMenu = !showBgPickerMenu }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LandscapeBackgroundPrismCanvasIcon(
+                            accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
+                            secondaryColor = readableAccentSecondary
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(
-                visible = showBgPickerMenu,
+                visible = showBgPickerMenu && coverStyle != CoverStyle.IMMERSIVE,
                 enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.90f, animationSpec = ConceptMotion.expressiveSpring()),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.90f, animationSpec = ConceptMotion.spatialSheetSpring())
             ) {
@@ -1134,7 +1324,6 @@ internal fun LandscapePlayerPage(
                     }
                 }
             }
-        }
         }
 
         Column(

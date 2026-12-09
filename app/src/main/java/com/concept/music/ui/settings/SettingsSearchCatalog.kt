@@ -61,9 +61,9 @@ internal object SettingsSearchCatalog {
         SettingsSearchEntry(
             id = "player_bg",
             title = "播放页背景效果",
-            subtitle = "封面虚化、流体极光、律动光晕、暗夜星尘、OLED纯黑",
+            subtitle = "封面虚化、流体极光、律动光晕、暗夜星尘",
             breadcrumb = "外观与播放样式",
-            keywords = listOf("背景", "虚化", "极光", "光晕", "星尘", "纯黑", "oled", "动态背景", "background"),
+            keywords = listOf("背景", "虚化", "极光", "光晕", "星尘", "律动", "动态背景", "background"),
             category = SettingsCategory.APPEARANCE,
             targetSectionIndex = 1,
             icon = Icons.Rounded.Wallpaper,

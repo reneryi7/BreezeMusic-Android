@@ -7,9 +7,12 @@ import com.concept.music.data.model.LyricLine
 import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.data.model.LyricWord
 import com.concept.music.ui.components.AmbientBackgroundSimulation
+import com.concept.music.ui.components.argbToOklab
 import com.concept.music.ui.components.evaluateInterludeDotState
+import com.concept.music.ui.components.lerpOklabToArgb
 import com.concept.music.ui.components.resolveAmbientBackgroundTargetFps
 import com.concept.music.ui.components.sampleInterludeDotColorAt
+import com.concept.music.ui.components.wrapDeg
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -285,5 +288,141 @@ class InterludeAndAmbientBackgroundTest {
 
         val carRootCode = File(root, "app/src/car/java/com/concept/music/ui/car/CarCockpitRoot.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("车机端 CarCockpitRoot 应向动态背景传递遮挡门控 renderActive", carRootCode.contains("renderActive = isCarBgRenderActive"))
+    }
+
+    @Test
+    fun `律动光晕六层仿真满足防频闪冷却门控、单调扫光角与暂停0FPS收敛`() {
+        val sim = AmbientBackgroundSimulation(seed = 20261209)
+        val dt = 1f / 60f
+
+        // 1. 预热播放动量并模拟连续密集节拍冲击（验证 WCAG 2.3.1 防频闪冷却门控：每秒发射 ≤ 4 枚，绝不狂刷）
+        var spawnedCount = 0
+        var prevActiveCount = 0
+        var prevInnerDeg = sim.rhythmInnerSweepDeg
+        for (frame in 1..(6 * 60)) {
+            // 每隔 6 帧 (100ms) 制造一次高能上升沿，测试 300ms 冷却门控是否有效拦截
+            val isSpike = (frame % 6 == 0)
+            val rawBeat = if (isSpike) 0.92f else 0.10f
+            val rawMid = if (frame % 30 < 15) 0.85f else 0.12f
+            sim.step(
+                dtSec = dt,
+                isPlaying = true,
+                style = PlayerBackgroundStyle.RHYTHM_HALO,
+                telemetryActive = true,
+                rawTelemetryBass = 0.72f,
+                rawTelemetryMid = rawMid,
+                rawTelemetryHigh = 0.58f,
+                rawTelemetryBeat = rawBeat
+            )
+            // 验证内扫光角严格正向单调无界累加且非整数倍频叶节点取模绝无定时回跳
+            val forwardDelta = sim.rhythmInnerSweepDeg - prevInnerDeg
+            assertTrue("扫光角必须单调正向积分无倒转 (delta=$forwardDelta)", forwardDelta in 0.0..15.0)
+            prevInnerDeg = sim.rhythmInnerSweepDeg
+
+            val curActive = sim.rhythmShockwaves.count { it.active }
+            if (curActive > prevActiveCount) {
+                spawnedCount += (curActive - prevActiveCount)
+            }
+            prevActiveCount = curActive
+        }
+        // 6 秒内按 0.30s 冷却理论上限约 19~20 次，即使输入 60 次密集尖峰也应被稳妥限流
+        assertTrue("应成功触发节拍冲击波 (实际=$spawnedCount)", spawnedCount >= 3)
+        assertTrue("冷却门控应防止密集尖峰狂刷冲击波 (实际=$spawnedCount)", spawnedCount <= 22)
+
+        // 2. 验证 120 秒连续演化：无界扫光角跨过多轮 360° 后非整数倍频 (0.55 / 0.62 / 0.72 / 1.15) 逐帧平滑零回跳
+        var prevFactorAngle = wrapDeg(sim.rhythmInnerSweepDeg * 0.62 + 115.0)
+        var maxFactorJump = 0f
+        val phaseAtStart = sim.evolutionPhaseA
+        val orbitFlatAtStart = sim.rhythmOrbitFlatRatio
+        for (frame in 1..(60 * 60)) {
+            sim.step(
+                dtSec = dt,
+                isPlaying = true,
+                style = PlayerBackgroundStyle.RHYTHM_HALO,
+                telemetryActive = true,
+                rawTelemetryBass = 0.55f,
+                rawTelemetryMid = 0.48f,
+                rawTelemetryHigh = 0.42f,
+                rawTelemetryBeat = 0.20f
+            )
+            val curAngle = wrapDeg(sim.rhythmInnerSweepDeg * 0.62 + 115.0)
+            val diff = ((curAngle - prevFactorAngle + 540f) % 360f) - 180f
+            if (kotlin.math.abs(diff) > maxFactorJump) maxFactorJump = kotlin.math.abs(diff)
+            prevFactorAngle = curAngle
+        }
+        assertTrue("非整数倍频扫光角跨越 360° 边界时单帧最大变化必须连续零回跳 (实际=$maxFactorJump)", maxFactorJump < 2.0f)
+        assertTrue("4 轴无理频演化相位应持续递增", sim.evolutionPhaseA > phaseAtStart + 2.0)
+        assertTrue("3D 星轨扁平度应处于自然安全区间且持续演进", sim.rhythmOrbitFlatRatio in 0.26f..0.54f && sim.rhythmOrbitFlatRatio != orbitFlatAtStart)
+
+        // 3. 验证暂停态丝滑静泊（原位冻结相位不重置）并在 ~8 秒内彻底停帧 0 FPS，恢复后原地无缝续演
+        val frozenPhaseA = sim.evolutionPhaseA
+        var stillRunning = true
+        for (frame in 1..(10 * 60)) {
+            stillRunning = sim.step(
+                dtSec = dt,
+                isPlaying = false,
+                style = PlayerBackgroundStyle.RHYTHM_HALO,
+                telemetryActive = false
+            )
+            if (!stillRunning) break
+        }
+        assertFalse("律动光晕暂停且余晖/冲击波淡出后应返回 false 彻底停帧 0 FPS", stillRunning)
+        assertFalse("暂停停稳后不应残留活跃冲击波", sim.hasActiveRhythmShockwaves())
+        assertEquals(0f, sim.playMomentum, 0.0001f)
+        assertEquals(0.16f, sim.macroAuraBloom, 0.01f)
+        assertTrue("暂停过程相位只能向前阻尼滑停绝不重置归零", sim.evolutionPhaseA >= frozenPhaseA)
+
+        // 4. 验证暂停态下双槽切歌色板过渡与 OKLab 感知混色：680ms 走完后再次自动停帧 0 FPS
+        sim.startPaletteTransition()
+        assertTrue(sim.isPaletteTransitioning())
+        var pausedTransitionRunning = true
+        for (frame in 1..(2 * 60)) {
+            pausedTransitionRunning = sim.step(
+                dtSec = dt,
+                isPlaying = false,
+                style = PlayerBackgroundStyle.RHYTHM_HALO,
+                telemetryActive = false
+            )
+            if (!pausedTransitionRunning) break
+        }
+        assertFalse("暂停态完成 680ms 切歌溶色后应自动回落至 0 FPS", pausedTransitionRunning)
+        assertFalse(sim.isPaletteTransitioning())
+
+        val labCyan = FloatArray(3)
+        val labOrange = FloatArray(3)
+        argbToOklab(0xFF00E5FF.toInt(), labCyan, 0)
+        argbToOklab(0xFFFF7A18.toInt(), labOrange, 0)
+        val midArgb = lerpOklabToArgb(labCyan, 0, labOrange, 0, 0.5f)
+        val midR = (midArgb ushr 16) and 0xFF
+        val midG = (midArgb ushr 8) and 0xFF
+        val midB = midArgb and 0xFF
+        assertTrue("OKLab 互补色中段应保持通透感知明度避免灰暗塌陷 (RGB=$midR,$midG,$midB)", (midR + midG + midB) / 3 > 130)
+    }
+
+    @Test
+    fun `极简纯黑已移除且横竖屏黑胶圆心对齐与滑切唱针避让契约检验`() {
+        assertEquals(4, PlayerBackgroundStyle.entries.size)
+        assertTrue(PlayerBackgroundStyle.entries.none { it.name == "DEEP_OLED" || it.label.contains("纯黑") })
+
+        val root = File(".").canonicalFile.let { dir ->
+            if (File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val landscapeCode = File(root, "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("横屏播放页应提供 onSelectCoverStyle 回调", landscapeCode.contains("onSelectCoverStyle: (CoverStyle) -> Unit"))
+        assertTrue("横屏播放页应接入无框矢量黑胶切换按钮", landscapeCode.contains("LandscapeVinylToggleCanvasIcon"))
+        assertTrue("横屏播放页黑胶舞台不应再限制仅平板可用", !landscapeCode.contains("if (isTabletLandscape && coverStyle == CoverStyle.VINYL)"))
+        assertTrue("横屏封面切换动画应禁用裁剪以保留外发光", landscapeCode.contains("SizeTransform(clip = false)"))
+        assertTrue("横屏黑胶应启用 alignDiscToCenter = true 与圆角封面同轴", landscapeCode.contains("alignDiscToCenter = true"))
+        assertTrue("横屏黑胶滑动应接入 tonearmForceLifted 防御性抬针与仅唱片平移", landscapeCode.contains("tonearmForceLifted = isLandVinylTonearmLifted"))
+
+        val portraitCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingPortraitSections.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("竖屏黑胶应启用 alignDiscToCenter = true 与圆角封面同轴", portraitCode.contains("alignDiscToCenter = true"))
+        assertTrue("竖屏黑胶滑动应接入 tonearmForceLifted 防御性抬针与仅唱片平移", portraitCode.contains("tonearmForceLifted = isVinylTonearmLifted"))
+        assertTrue("竖屏封面舞台应回传实测中心坐标以锁死光晕圆心", portraitCode.contains("onGloballyPositioned(onCoverStagePositioned)"))
+
+        val sheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("NowPlayingSheet 应向 LandscapePlayerPage 透传 onSelectCoverStyle", sheetCode.contains("onSelectCoverStyle = onSelectCoverStyle"))
+        assertTrue("NowPlayingSheet 应实测封面舞台中心并零重组透传给动态背景", sheetCode.contains("focalNormCenterProvider = { measuredCoverFocalNormState.value }"))
+        assertTrue("NowPlayingSheet 滑动黑胶切歌期间应原位暂停旋转", sheetCode.contains("!isVinylSwipeActive"))
     }
 }

@@ -45,11 +45,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -654,11 +657,12 @@ fun NowPlayingSheet(
     }
     val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
 
-    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页或熄屏、开启减弱动态效果时自动挂起旋转循环
+    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页、熄屏、开启减弱动态效果、或正在滑动切歌时自动原位挂起旋转
+    var isVinylSwipeActive by remember { mutableStateOf(false) }
     val rotationAnim = remember(song.id) { Animatable(0f) }
     var wasVinylPlaying by remember(song.id) { mutableStateOf(isPlaying) }
-    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && !playerReducedMotion && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL
-    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, playerReducedMotion, song.id, coverStyle) {
+    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && !playerReducedMotion && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL && !isVinylSwipeActive
+    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, playerReducedMotion, song.id, coverStyle, isVinylSwipeActive) {
         if (coverStyle == CoverStyle.VINYL) {
             if (shouldSpinVinyl) {
                 wasVinylPlaying = true
@@ -669,7 +673,7 @@ fun NowPlayingSheet(
                         animationSpec = tween(durationMillis = 20000, easing = LinearEasing)
                     )
                 }
-            } else if (wasVinylPlaying && !isPlaying && isPlayerRenderActive && (!showLyricView || effectiveLandscape)) {
+            } else if (wasVinylPlaying && !isPlaying && !isVinylSwipeActive && isPlayerRenderActive && (!showLyricView || effectiveLandscape)) {
                 wasVinylPlaying = false
                 // 物理摩擦惯性减速停转：
                 // 播放态恒定角速度 ω0 = 360° / 20000ms = 18°/s；
@@ -848,6 +852,31 @@ fun NowPlayingSheet(
         }
     }
 
+    // 实测根背景容器与当前封面舞台（竖屏/横屏/强制旋转平板）的精确局部中心，零重组馈送给律动光晕，实现圆角封面=黑胶圆心=光晕圆心 0px 偏移
+    var rootBgCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val measuredCoverFocalNormState = remember { mutableStateOf<Offset?>(null) }
+    val onCoverStagePositioned: (LayoutCoordinates) -> Unit = remember {
+        { stageCoords ->
+            val root = rootBgCoordinates
+            if (root != null && root.isAttached && stageCoords.isAttached) {
+                val rw = root.size.width.toFloat()
+                val rh = root.size.height.toFloat()
+                if (rw > 2f && rh > 2f) {
+                    val localCenter = root.localPositionOf(
+                        stageCoords,
+                        Offset(stageCoords.size.width * 0.5f, stageCoords.size.height * 0.5f)
+                    )
+                    val nx = (localCenter.x / rw).coerceIn(0.10f, 0.90f)
+                    val ny = (localCenter.y / rh).coerceIn(0.12f, 0.88f)
+                    val prev = measuredCoverFocalNormState.value
+                    if (prev == null || abs(prev.x - nx) > 0.001f || abs(prev.y - ny) > 0.001f) {
+                        measuredCoverFocalNormState.value = Offset(nx, ny)
+                    }
+                }
+            }
+        }
+    }
+
     CompositionLocalProvider(
         LocalConfiguration provides effectiveConfiguration,
         com.concept.music.ui.theme.LocalConceptAdaptiveInfo provides effectiveAdaptiveInfo
@@ -887,6 +916,7 @@ fun NowPlayingSheet(
                     Modifier
                 }
             )
+            .onGloballyPositioned { rootBgCoordinates = it }
             .graphicsLayer {
                 translationY = if (isForcedRotatedTabletLandscape) 0f else verticalDragAnim.value.coerceAtLeast(0f)
             }
@@ -920,6 +950,7 @@ fun NowPlayingSheet(
             } else {
                 IsolatedNowPlayingBackgroundHost(
                     coverUrl = song.coverUrl,
+                    songKey = song.id,
                     backgroundStyle = playerBackgroundStyle,
                     isPlaying = isPlaying,
                     showLyricView = showLyricView || effectiveLandscape,
@@ -927,9 +958,12 @@ fun NowPlayingSheet(
                     targetMeshPrimary = extractedPalette.meshPrimary,
                     targetMeshSecondary = extractedPalette.meshSecondary,
                     targetMeshTertiary = extractedPalette.meshTertiary,
-                    accentPrimary = activeAccentColorState.value,
-                    accentSecondary = activeSecondaryAccentState.value,
+                    targetAccentPrimary = targetImmersiveAccentPrimary,
+                    targetAccentSecondary = targetImmersiveAccentSecondary,
                     targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
+                    animatedAccentPrimaryProvider = { activeAccentColorState.value },
+                    animatedAccentSecondaryProvider = { activeSecondaryAccentState.value },
+                    focalNormCenterProvider = { measuredCoverFocalNormState.value },
                     renderActive = isPlayerRenderActive
                 )
             }
@@ -997,6 +1031,7 @@ fun NowPlayingSheet(
                     onToggleTranslation = onToggleTranslation,
                     onTogglePhonetic = onTogglePhonetic,
                     onOpenLyricSettings = { showLyricSettingsDialog = true },
+                    onSelectCoverStyle = onSelectCoverStyle,
                     onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
                     onLongPressCover = { showCoverPreviewDialog = true },
                     onQualityClick = { showQualityDialog = true },
@@ -1008,6 +1043,8 @@ fun NowPlayingSheet(
                     onOpenAudioEffect = openViperAction,
                     onOpenComments = onOpenComments,
                     onOpenMoreSheet = { showMoreControlSheet = true },
+                    onCoverStagePositioned = onCoverStagePositioned,
+                    onVinylSwipeActiveChanged = { isVinylSwipeActive = it },
                     isRenderActive = isPlayerRenderActive
                 )
             } else {
@@ -1338,6 +1375,8 @@ fun NowPlayingSheet(
                             onOpenQueue = { showQueueSheet = true },
                             onOpenComments = onOpenComments,
                             onLongPressCover = { showCoverPreviewDialog = true },
+                            onCoverStagePositioned = onCoverStagePositioned,
+                            onVinylSwipeActiveChanged = { isVinylSwipeActive = it },
                             isRenderActive = isPlayerRenderActive && !showLyricView
                         )
                         }
@@ -1367,7 +1406,6 @@ fun NowPlayingSheet(
                             dynamicCoverAccent = activeAccentColorState.value,
                             dynamicCoverSecondary = activeSecondaryAccentState.value,
                             isRenderActive = isPlayerRenderActive && showLyricView,
-                            useSolidBlackEdgeFade = playerBackgroundStyle == PlayerBackgroundStyle.DEEP_OLED,
                             onLineClick = onSeekToLyricLine,
                             onReturnToCover = { showLyricView = false },
                             onTogglePlay = onTogglePlay,
@@ -1649,6 +1687,7 @@ fun NowPlayingSheet(
 @Composable
 private fun IsolatedNowPlayingBackgroundHost(
     coverUrl: String,
+    songKey: String,
     backgroundStyle: PlayerBackgroundStyle,
     isPlaying: Boolean,
     showLyricView: Boolean,
@@ -1656,11 +1695,35 @@ private fun IsolatedNowPlayingBackgroundHost(
     targetMeshPrimary: Color,
     targetMeshSecondary: Color,
     targetMeshTertiary: Color,
-    accentPrimary: Color,
-    accentSecondary: Color,
+    targetAccentPrimary: Color,
+    targetAccentSecondary: Color,
     targetAccentTertiary: Color,
+    animatedAccentPrimaryProvider: () -> Color,
+    animatedAccentSecondaryProvider: () -> Color,
+    focalNormCenterProvider: () -> Offset?,
     renderActive: Boolean
 ) {
+    // 律动光晕内置 120fps 双槽 OKLab 零阶梯溶色引擎：直接透传离散目标色板且不订阅 120Hz 动画色状态，切歌全程 0 次中间态重组；
+    // 其余静态/单槽背景保持原有柔和 animateColorAsState 过渡
+    if (backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO) {
+        NowPlayingSelectableBackground(
+            coverUrl = coverUrl,
+            backgroundStyle = backgroundStyle,
+            isPlaying = isPlaying,
+            showLyricView = showLyricView,
+            dimAlpha = dimAlpha,
+            meshColorPrimary = targetMeshPrimary,
+            meshColorSecondary = targetMeshSecondary,
+            meshColorTertiary = targetMeshTertiary,
+            accentPrimary = targetAccentPrimary,
+            accentSecondary = targetAccentSecondary,
+            accentTertiary = targetAccentTertiary,
+            renderActive = renderActive,
+            songKey = songKey,
+            focalNormCenterProvider = focalNormCenterProvider
+        )
+        return
+    }
     val meshColorPrimary by animateColorAsState(
         targetValue = targetMeshPrimary,
         animationSpec = tween(durationMillis = 520),
@@ -1690,10 +1753,12 @@ private fun IsolatedNowPlayingBackgroundHost(
         meshColorPrimary = meshColorPrimary,
         meshColorSecondary = meshColorSecondary,
         meshColorTertiary = meshColorTertiary,
-        accentPrimary = accentPrimary,
-        accentSecondary = accentSecondary,
+        accentPrimary = animatedAccentPrimaryProvider(),
+        accentSecondary = animatedAccentSecondaryProvider(),
         accentTertiary = activeTertiaryAccent,
-        renderActive = renderActive
+        renderActive = renderActive,
+        songKey = songKey,
+        focalNormCenterProvider = focalNormCenterProvider
     )
 }
 

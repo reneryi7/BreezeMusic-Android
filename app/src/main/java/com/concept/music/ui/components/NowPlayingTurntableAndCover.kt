@@ -287,30 +287,37 @@ internal fun MasterVinylTurntableView(
     accentColor: Color,
     rotationProvider: () -> Float,
     scale: Float = 1f,
-    progressProvider: () -> Float = { 0.32f }
+    progressProvider: () -> Float = { 0.32f },
+    alignDiscToCenter: Boolean = false,
+    discDragXProvider: () -> Float = { 0f },
+    discAlphaProvider: () -> Float = { 1f },
+    tonearmForceLifted: Boolean = false
 ) {
     val s = scale.coerceIn(0.45f, 1.60f)
     // 硅油液压阻尼唱臂动画（Hydraulic Cueing Tonearm）：
     // - 使用 engageState ∈ [0f, 1f] 驱动落针/抬针，实际播放角度在 Draw 阶段结合实时进度 progressProvider() 零重组计算；
-    // - 暂停态平滑退至唱片外缘外侧 1.19R 停泊托架，播放态沉稳落入黑胶调制沟槽带 [0.68R, 0.89R]。
+    // - 当处于切歌滑动/换碟态（tonearmForceLifted = true）时，唱臂以干脆的 260ms 防御性抬针动作迅捷离盘避让，
+    //   滑动过程中云台底座与唱臂绝对静止不动，仅下方黑胶盘体横向抽离滑切，松手落位后再以液压阻尼平稳落针；
+    // - 暂停态平滑退至唱片外缘外侧 1.155R 停泊托架，播放态沉稳落入黑胶调制沟槽带 [0.68R, 0.89R]。
     val hydraulicPlayEasing = remember { CubicBezierEasing(0.20f, 0.88f, 0.24f, 1.0f) }
     val hydraulicPauseEasing = remember { CubicBezierEasing(0.40f, 0.04f, 0.22f, 1.0f) }
+    val effectiveTonearmEngaged = isPlaying && !tonearmForceLifted
     val engageProgressState = animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = if (isPlaying) {
-            tween(durationMillis = 680, easing = hydraulicPlayEasing)
-        } else {
-            tween(durationMillis = 1080, easing = hydraulicPauseEasing)
+        targetValue = if (effectiveTonearmEngaged) 1f else 0f,
+        animationSpec = when {
+            effectiveTonearmEngaged -> tween(durationMillis = 640, easing = hydraulicPlayEasing)
+            tonearmForceLifted -> tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            else -> tween(durationMillis = 1040, easing = hydraulicPauseEasing)
         },
         label = "masterTonearmEngage"
     )
     // 抬臂高度状态（0f = 落针贴轨，1f = 抬针离盘）：驱动高度耦合动态投影与针尖接触闭塞影
     val stylusLiftState = animateFloatAsState(
-        targetValue = if (isPlaying) 0f else 1f,
-        animationSpec = if (isPlaying) {
-            tween(durationMillis = 520, easing = FastOutSlowInEasing)
-        } else {
-            tween(durationMillis = 580, easing = FastOutSlowInEasing)
+        targetValue = if (effectiveTonearmEngaged) 0f else 1f,
+        animationSpec = when {
+            effectiveTonearmEngaged -> tween(durationMillis = 480, easing = FastOutSlowInEasing)
+            tonearmForceLifted -> tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            else -> tween(durationMillis = 560, easing = FastOutSlowInEasing)
         },
         label = "masterStylusLift"
     )
@@ -321,9 +328,16 @@ internal fun MasterVinylTurntableView(
     val discCenterOffsetX = ((169f - VINYL_STAGE_BASE_WIDTH_DP * 0.5f) * s).dp
     val discCenterOffsetY = ((210f - VINYL_STAGE_BASE_HEIGHT_DP * 0.5f) * s).dp
     val coverDiameter = (VINYL_DISC_BASE_DIAMETER_DP * VINYL_COVER_RATIO * s).dp
+    // 当 alignDiscToCenter = true 时，整座唱盘以零占位微调抵消 (-9, +22)dp 偏置，
+    // 使黑胶唱片圆心与同舞台圆角方形封面中心 100% 像素级重合（横竖屏与律动光晕完全同轴）
+    val stageAlignOffsetX = if (alignDiscToCenter) -discCenterOffsetX else 0.dp
+    val stageAlignOffsetY = if (alignDiscToCenter) -discCenterOffsetY else 0.dp
 
     Box(
-        modifier = Modifier.size(width = stageW, height = stageH),
+        modifier = Modifier
+            .size(width = stageW, height = stageH)
+            .offset(x = stageAlignOffsetX, y = stageAlignOffsetY)
+            .graphicsLayer { clip = false },
         contentAlignment = Alignment.Center
     ) {
         // ==================== L0：静止底座背光、双层悬浮投影与极淡烟熏托盘环 ====================
@@ -393,12 +407,28 @@ internal fun MasterVinylTurntableView(
                 }
         )
 
-        // ==================== L1：随盘匀速旋转的黑胶实体与中心纸质专辑标签 ====================
+        // ==================== L1 + L2 独立滑动唱片总成（切歌时仅黑胶盘体与盘面光学反射跟手滑移，底座与唱臂严格固定不动） ====================
         val bakedVinylBitmap = remember { getOrBakeVinylDiscTexture() }
         Box(
             modifier = Modifier
                 .offset(x = discCenterOffsetX, y = discCenterOffsetY)
                 .size(discDiameter)
+                .graphicsLayer {
+                    val dx = discDragXProvider()
+                    translationX = dx
+                    rotationZ = (dx / 56f).coerceIn(-4.5f, 4.5f)
+                    val dragScale = (1f - (kotlin.math.abs(dx) / 2800f)).coerceIn(0.95f, 1f)
+                    scaleX = dragScale
+                    scaleY = dragScale
+                    alpha = discAlphaProvider().coerceIn(0f, 1f)
+                    clip = false
+                },
+            contentAlignment = Alignment.Center
+        ) {
+        // ==================== L1：随盘匀速旋转的黑胶实体与中心纸质专辑标签 ====================
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
                 .graphicsLayer { rotationZ = rotationProvider() },
             contentAlignment = Alignment.Center
         ) {
@@ -501,12 +531,12 @@ internal fun MasterVinylTurntableView(
         }
 
         // ==================== L2：静止光学反射层（蝴蝶结各向异性高光 + 菲涅尔倒角边 + 金属中心主轴） ====================
-        // 严格静止不随唱片旋转；采用环形 Stroke 将蝴蝶结反光严格限定在黑胶沟槽环带（0.562R..0.992R），
+        // 严格静止不随唱片旋转，但位于滑动唱片总成内部以跟随盘体水平滑移（避免唱片滑出后光斑悬空穿帮）；
+        // 采用环形 Stroke 将蝴蝶结反光严格限定在黑胶沟槽环带（0.562R..0.992R），
         // 既实现 0 Offscreen FBO 开销，又完全保护中心哑光专辑封面的清晰度与通透感！
         Spacer(
             modifier = Modifier
-                .offset(x = discCenterOffsetX, y = discCenterOffsetY)
-                .size(discDiameter)
+                .fillMaxSize()
                 .drawWithCache {
                     val unitPx = s.dp.toPx()
                     val centerPt = Offset(size.width * 0.5f, size.height * 0.5f)
@@ -616,6 +646,7 @@ internal fun MasterVinylTurntableView(
                     }
                 }
         )
+        } // end sliding vinyl disc + static gloss assembly
 
         // ==================== L3 & L4：精密正超距 S 形拉丝钛银唱臂与高度耦合动态投影 ====================
         Spacer(

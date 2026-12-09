@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -62,6 +63,7 @@ import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -118,6 +120,8 @@ internal fun CoverPlayerPageContent(
     onOpenQueue: () -> Unit,
     onOpenComments: () -> Unit,
     onLongPressCover: () -> Unit = {},
+    onCoverStagePositioned: (LayoutCoordinates) -> Unit = {},
+    onVinylSwipeActiveChanged: (Boolean) -> Unit = {},
     isRenderActive: Boolean = true
 ) {
     val favBurstAnim = remember { Animatable(1f) }
@@ -136,20 +140,42 @@ internal fun CoverPlayerPageContent(
         }
     }
     val coverSwipeScope = rememberCoroutineScope()
-    val coverDragX = remember { Animatable(0f) }
+    val coverDragX = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+        )
+    }
+    val vinylDiscAlpha = remember { Animatable(1f) }
+    var isVinylDragging by remember { mutableStateOf(false) }
+    var isVinylSwapping by remember { mutableStateOf(false) }
+    var vinylSwapJob by remember { mutableStateOf<Job?>(null) }
+    val latestCoverStyle by rememberUpdatedState(coverStyle)
+    val latestOnNext by rememberUpdatedState(onNext)
+    val latestOnPrevious by rememberUpdatedState(onPrevious)
+    val isVinylTonearmLifted = coverStyle == CoverStyle.VINYL && (isVinylDragging || isVinylSwapping)
+    val latestOnVinylSwipeActiveChanged by rememberUpdatedState(onVinylSwipeActiveChanged)
+    LaunchedEffect(isVinylTonearmLifted) {
+        latestOnVinylSwipeActiveChanged(isVinylTonearmLifted)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnVinylSwipeActiveChanged(false) }
+    }
     var scrubPreviewPositionMs by remember { mutableStateOf<Long?>(null) }
 
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. 封面大舞台（扩大点击触发进入歌词范围至整个中央舞台区域）
+        // 1. 封面大舞台（扩大点击触发进入歌词范围至整个中央舞台区域；黑胶模式下唱针固定抬起避让，仅唱片跟手滑切）
         val coverSwipeDensity = LocalDensity.current
         val coverSwipeHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         val coverSwipeThresholdPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 64.dp.toPx() } }
         val coverSwipeMaxPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 110.dp.toPx() } }
+        val vinylSlideOutPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 196.dp.toPx() } }
+        val vinylSlideInPx = remember(coverSwipeDensity) { with(coverSwipeDensity) { 156.dp.toPx() } }
         LaunchedEffect(song.id) {
-            if (abs(coverDragX.value) > 0.1f) {
+            if (!isVinylSwapping && abs(coverDragX.value) > 0.1f) {
                 coverDragX.animateTo(
                     targetValue = 0f,
                     animationSpec = ConceptMotion.gentleBounceSpring(
@@ -158,10 +184,22 @@ internal fun CoverPlayerPageContent(
                 )
             }
         }
+        LaunchedEffect(coverStyle) {
+            if (coverStyle != CoverStyle.VINYL) {
+                vinylSwapJob?.cancel()
+                vinylSwapJob = null
+                isVinylDragging = false
+                isVinylSwapping = false
+                if (vinylDiscAlpha.value < 0.99f) {
+                    vinylDiscAlpha.snapTo(1f)
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onGloballyPositioned(onCoverStagePositioned)
                 .pointerInput(song.id, isFavorite) {
                     detectTapGestures(
                         onTap = { onOpenLyricView() },
@@ -179,6 +217,16 @@ internal fun CoverPlayerPageContent(
                         onDragStart = {
                             rawDragDx = 0f
                             crossedThreshold = false
+                            if (latestCoverStyle == CoverStyle.VINYL) {
+                                // 支持随时打断上一轮换碟，立即平稳接管拖拽并防御性抬针
+                                vinylSwapJob?.cancel()
+                                vinylSwapJob = null
+                                isVinylSwapping = false
+                                isVinylDragging = true
+                                coverSwipeScope.launch {
+                                    if (vinylDiscAlpha.value < 0.99f) vinylDiscAlpha.snapTo(1f)
+                                }
+                            }
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
@@ -205,24 +253,74 @@ internal fun CoverPlayerPageContent(
                                         visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                                     )
                                 )
+                                isVinylDragging = false
                             }
                         },
                         onDragEnd = {
                             val finalDx = coverDragX.value
                             rawDragDx = 0f
                             crossedThreshold = false
-                            if (finalDx < -coverSwipeThresholdPx) {
-                                onNext()
-                            } else if (finalDx > coverSwipeThresholdPx) {
-                                onPrevious()
-                            }
-                            coverSwipeScope.launch {
-                                coverDragX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = ConceptMotion.gentleBounceSpring(
-                                        visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                            if (latestCoverStyle == CoverStyle.VINYL) {
+                                if (finalDx < -coverSwipeThresholdPx || finalDx > coverSwipeThresholdPx) {
+                                    val dir = if (finalDx < 0f) -1f else 1f
+                                    isVinylSwapping = true
+                                    isVinylDragging = false
+                                    vinylSwapJob?.cancel()
+                                    vinylSwapJob = coverSwipeScope.launch {
+                                        try {
+                                            val fadeOutJob = launch {
+                                                vinylDiscAlpha.animateTo(0f, tween(145, easing = FastOutSlowInEasing))
+                                            }
+                                            coverDragX.animateTo(
+                                                targetValue = vinylSlideOutPx * dir,
+                                                animationSpec = tween(150, easing = FastOutSlowInEasing)
+                                            )
+                                            fadeOutJob.join()
+                                            if (dir < 0f) latestOnNext() else latestOnPrevious()
+                                            coverDragX.snapTo(-vinylSlideInPx * dir)
+                                            val fadeInJob = launch {
+                                                vinylDiscAlpha.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
+                                            }
+                                            coverDragX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = ConceptMotion.gentleBounceSpring(
+                                                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                                )
+                                            )
+                                            fadeInJob.join()
+                                            delay(40L)
+                                        } finally {
+                                            if (vinylDiscAlpha.value < 0.99f) {
+                                                vinylDiscAlpha.snapTo(1f)
+                                            }
+                                            isVinylSwapping = false
+                                        }
+                                    }
+                                } else {
+                                    coverSwipeScope.launch {
+                                        coverDragX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = ConceptMotion.gentleBounceSpring(
+                                                visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                            )
+                                        )
+                                        isVinylDragging = false
+                                    }
+                                }
+                            } else {
+                                if (finalDx < -coverSwipeThresholdPx) {
+                                    latestOnNext()
+                                } else if (finalDx > coverSwipeThresholdPx) {
+                                    latestOnPrevious()
+                                }
+                                coverSwipeScope.launch {
+                                    coverDragX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = ConceptMotion.gentleBounceSpring(
+                                            visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     )
@@ -241,27 +339,38 @@ internal fun CoverPlayerPageContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val dx = coverDragX.value
-                        translationX = dx
-                        rotationZ = (dx / 38f).coerceIn(-6.5f, 6.5f)
-                        rotationY = (-dx / 28f).coerceIn(-9f, 9f)
-                        val s = (1f - (abs(dx) / 2400f)).coerceIn(0.94f, 1f)
-                        scaleX = s
-                        scaleY = s
-                        cameraDistance = 14f * density
+                        if (coverStyle == CoverStyle.VINYL) {
+                            // 黑胶模式外层容器严禁平移，确保唱臂与底座严格固定，仅由 MasterVinylTurntableView 内部平移黑胶盘体
+                            translationX = 0f
+                            rotationZ = 0f
+                            rotationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                        } else {
+                            val dx = coverDragX.value
+                            translationX = dx
+                            rotationZ = (dx / 38f).coerceIn(-6.5f, 6.5f)
+                            rotationY = (-dx / 28f).coerceIn(-9f, 9f)
+                            val s = (1f - (abs(dx) / 2400f)).coerceIn(0.94f, 1f)
+                            scaleX = s
+                            scaleY = s
+                            cameraDistance = 14f * density
+                        }
+                        clip = false
                     },
                 contentAlignment = Alignment.Center
             ) {
+                // 圆心严格居中对齐圆角封面中心（alignDiscToCenter = true）：按圆心距顶部配重锤(204dp)与右托架(180dp)等比约束缩放，零裁切
                 val vinylScale = if (isLargeScreen) {
                     minOf(
-                        (maxWidth * 0.82f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
-                        (maxHeight * 0.88f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
-                    ).coerceIn(0.92f, 1.36f)
+                        (maxWidth * 0.86f) / 360.dp,
+                        (maxHeight * 0.92f) / 408.dp
+                    ).coerceIn(0.86f, 1.32f)
                 } else {
                     minOf(
-                        (maxWidth * 0.98f) / VINYL_STAGE_BASE_WIDTH_DP.dp,
-                        (maxHeight * 0.90f) / VINYL_STAGE_BASE_HEIGHT_DP.dp
-                    ).coerceIn(0.84f, 1.08f)
+                        (maxWidth * 0.96f) / 360.dp,
+                        (maxHeight * 0.96f) / 408.dp
+                    ).coerceIn(0.78f, 1.04f)
                 }
                 val squareCoverSize = if (isLargeScreen) {
                     minOf(maxWidth * 0.72f, maxHeight * 0.84f).coerceIn(276.dp, 392.dp)
@@ -286,7 +395,11 @@ internal fun CoverPlayerPageContent(
                             accentColor = accentPrimary,
                             rotationProvider = rotationProvider,
                             scale = vinylScale,
-                            progressProvider = { quantizedVinylProgress }
+                            progressProvider = { quantizedVinylProgress },
+                            alignDiscToCenter = true,
+                            discDragXProvider = { coverDragX.value },
+                            discAlphaProvider = { vinylDiscAlpha.value },
+                            tonearmForceLifted = isVinylTonearmLifted
                         )
                     }
                     CoverStyle.SQUARE, CoverStyle.IMMERSIVE -> {

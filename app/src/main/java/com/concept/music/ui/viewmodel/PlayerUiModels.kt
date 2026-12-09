@@ -28,14 +28,13 @@ enum class CoverStyle(val label: String) {
 }
 
 /**
- * 封面播放页五款高定背景视觉模式
+ * 封面播放页四款高定背景视觉模式
  */
 enum class PlayerBackgroundStyle(val label: String, val subtitle: String) {
     COVER_BLUR("封面虚化", "柔和色彩弥散"),
     FLUID_AURORA("流体极光", "动态多核流光"),
-    RHYTHM_HALO("律动光晕", "呼吸感同心光环"),
-    STARLIGHT_NEBULA("暗夜星尘", "深邃微光星云"),
-    DEEP_OLED("极简纯黑", "纯粹暗黑画布")
+    RHYTHM_HALO("律动光晕", "光环声浪律动"),
+    STARLIGHT_NEBULA("暗夜星尘", "深邃微光星云")
 }
 
 enum class LyricAlignment(val label: String) {

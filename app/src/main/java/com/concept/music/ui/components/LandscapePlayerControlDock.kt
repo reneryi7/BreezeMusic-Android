@@ -783,6 +783,88 @@ private fun LandscapeCompactControlRow(
 }
 
 /**
+ * 自研横屏右上角「拟真黑胶 / 圆角封面」一键切换无框矢量图标：
+ * 与相邻的流光棱镜背景图标保持一致的 20dp 光学尺寸与 1.8dp 描边语汇，
+ * 激活黑胶态时盘芯与唱臂以封面动态流光色点亮，非激活态保持克制半透纯白。
+ */
+@Composable
+internal fun LandscapeVinylToggleCanvasIcon(
+    isVinyl: Boolean,
+    accentColor: Color,
+    secondaryColor: Color
+) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.75.dp.toPx()
+        val discCenter = Offset(w * 0.45f, h * 0.54f)
+        val discR = w * 0.36f
+        val discColor = if (isVinyl) accentColor else Color.White.copy(alpha = 0.86f)
+        val armColor = if (isVinyl) secondaryColor else Color.White.copy(alpha = 0.86f)
+
+        // 1. 黑胶外圈
+        drawCircle(
+            color = discColor,
+            radius = discR,
+            center = discCenter,
+            style = Stroke(width = stroke)
+        )
+
+        // 2. 盘面微沟槽高光弧（上下对称微弧，强化唱片识别度）
+        val grooveR = discR * 0.64f
+        val grooveTopLeft = Offset(discCenter.x - grooveR, discCenter.y - grooveR)
+        val grooveSize = Size(grooveR * 2f, grooveR * 2f)
+        drawArc(
+            color = discColor.copy(alpha = if (isVinyl) 0.68f else 0.48f),
+            startAngle = 128f,
+            sweepAngle = 56f,
+            useCenter = false,
+            topLeft = grooveTopLeft,
+            size = grooveSize,
+            style = Stroke(width = stroke * 0.62f, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = discColor.copy(alpha = if (isVinyl) 0.68f else 0.48f),
+            startAngle = -52f,
+            sweepAngle = 46f,
+            useCenter = false,
+            topLeft = grooveTopLeft,
+            size = grooveSize,
+            style = Stroke(width = stroke * 0.62f, cap = StrokeCap.Round)
+        )
+
+        // 3. 中心标签圆环与主轴微点
+        drawCircle(
+            color = if (isVinyl) secondaryColor else Color.White.copy(alpha = 0.88f),
+            radius = discR * 0.28f,
+            center = discCenter,
+            style = Stroke(width = stroke * 0.85f)
+        )
+        drawCircle(
+            color = if (isVinyl) Color.White else Color.White.copy(alpha = 0.72f),
+            radius = w * 0.042f,
+            center = discCenter
+        )
+
+        // 4. 右上精密唱臂与转轴（激活态呈现落针姿态，非激活态略微外扬）
+        val pivot = Offset(w * 0.85f, h * 0.18f)
+        val stylus = if (isVinyl) Offset(w * 0.72f, h * 0.49f) else Offset(w * 0.82f, h * 0.48f)
+        drawCircle(
+            color = armColor,
+            radius = w * 0.068f,
+            center = pivot
+        )
+        drawLine(
+            color = armColor,
+            start = pivot,
+            end = stylus,
+            strokeWidth = stroke * 0.86f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
  * 自研横屏右上角「流光棱镜背景切换」无框矢量图标
  */
 @Composable
