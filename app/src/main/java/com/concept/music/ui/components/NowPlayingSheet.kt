@@ -176,6 +176,31 @@ internal fun hasDeviceMotionOrientationPermission(appToggleEnabled: Boolean): Bo
         )
 }
 
+internal const val LYRIC_POSTER_ENTER_OPAQUE_DELAY_MS = 220L
+internal const val LYRIC_POSTER_ENTER_OPAQUE_REDUCED_MOTION_DELAY_MS = 110L
+
+/**
+ * 判定播放页内部弹层当前是否真正完全不透明遮蔽整个播放舞台（用于门控 0 FPS 后台停帧与屏幕常亮释放）：
+ * - 仅当全屏原生弹窗（回退音效页 / 高清封面预览）开启，或**手机端**全屏歌词海报已完成淡入完全遮蔽且尚未开始退场时返回 `true`；
+ * - 歌词海报入场淡入期、点击关闭/系统返回触发 `onDismissStart` 退场首帧起（避免 `ConceptAnimatedOverlaySheet`
+ *   约 475ms 弹簧尾帧期间导致黑胶与圆角封面在退场后明显定格），以及平板端居中浮窗形态均返回 `false`，
+ *   确保退出歌词海报时与退出评论/音效页一样呈现丝滑不停转的封面旋转动画。
+ */
+internal fun shouldInnerOverlaySuspendPlayerRender(
+    showAudioEffectScreen: Boolean,
+    showCoverPreviewDialog: Boolean,
+    showLyricPosterDialog: Boolean,
+    isLyricPosterDismissing: Boolean,
+    isLyricPosterOpaqueCovered: Boolean,
+    isLargeScreen: Boolean
+): Boolean {
+    if (showAudioEffectScreen || showCoverPreviewDialog) return true
+    return showLyricPosterDialog &&
+        !isLargeScreen &&
+        !isLyricPosterDismissing &&
+        isLyricPosterOpaqueCovered
+}
+
 /**
  * 全播放页（竖屏封面页 + 歌词页 + 横屏页）播放中屏幕常亮判定：
  * 仅在播放页真实前台无遮挡可见、用户开启常亮且音频正在播放时保持常亮；
@@ -320,6 +345,13 @@ fun NowPlayingSheet(
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showSpeedPitchDialog by remember { mutableStateOf(false) }
     var showLyricPosterDialog by remember { mutableStateOf(false) }
+    var isLyricPosterDismissing by remember { mutableStateOf(false) }
+    var isLyricPosterOpaqueCovered by remember { mutableStateOf(false) }
+    val openLyricPoster: () -> Unit = {
+        isLyricPosterDismissing = false
+        isLyricPosterOpaqueCovered = false
+        showLyricPosterDialog = true
+    }
     var showShareSongSheet by remember { mutableStateOf(false) }
     var showDoubleTapHeart by remember { mutableStateOf(false) }
     var showMoreControlSheet by remember { mutableStateOf(false) }
@@ -378,8 +410,36 @@ fun NowPlayingSheet(
     //    以及内部全屏弹窗遮挡，统一生成 isPlayerRenderActive，确保不在播放页、被遮挡或熄屏时全部 0 FPS 彻底停渲；
     // 2. 横放进横屏仅在封面播放页 (!showLyricView) 且无弹窗遮挡时触发。
     var showCarQuickControlSheet by remember { mutableStateOf(false) }
+    val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
+    val lyricPosterEnterCoverDelayMs = if (playerReducedMotion) {
+        LYRIC_POSTER_ENTER_OPAQUE_REDUCED_MOTION_DELAY_MS
+    } else {
+        LYRIC_POSTER_ENTER_OPAQUE_DELAY_MS
+    }
+    LaunchedEffect(showLyricPosterDialog, isLyricPosterDismissing, isLargeScreen, lyricPosterEnterCoverDelayMs) {
+        if (!showLyricPosterDialog) {
+            isLyricPosterDismissing = false
+            isLyricPosterOpaqueCovered = false
+            return@LaunchedEffect
+        }
+        if (isLyricPosterDismissing || isLargeScreen) {
+            isLyricPosterOpaqueCovered = false
+            return@LaunchedEffect
+        }
+        delay(lyricPosterEnterCoverDelayMs)
+        if (showLyricPosterDialog && !isLyricPosterDismissing && !isLargeScreen) {
+            isLyricPosterOpaqueCovered = true
+        }
+    }
     val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
-    val isInnerFullScreenOverlayOpen = showAudioEffectScreen || showCoverPreviewDialog || showLyricPosterDialog
+    val isInnerFullScreenOverlayOpen = shouldInnerOverlaySuspendPlayerRender(
+        showAudioEffectScreen = showAudioEffectScreen,
+        showCoverPreviewDialog = showCoverPreviewDialog,
+        showLyricPosterDialog = showLyricPosterDialog,
+        isLyricPosterDismissing = isLyricPosterDismissing,
+        isLyricPosterOpaqueCovered = isLyricPosterOpaqueCovered,
+        isLargeScreen = isLargeScreen
+    )
     val isPlayerRenderActive = isVisibleOnScreen && isScreenActiveAndVisible && !isInnerFullScreenOverlayOpen
     val canSensorTriggerLandscape = isPlayerRenderActive &&
         !showLyricView &&
@@ -655,7 +715,6 @@ fun NowPlayingSheet(
     DisposableEffect(Unit) {
         onDispose { latestOnVerticalDragActiveChanged(false) }
     }
-    val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
 
     // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页、熄屏、开启减弱动态效果、或正在滑动切歌时自动原位挂起旋转
     var isVinylSwipeActive by remember { mutableStateOf(false) }
@@ -1041,7 +1100,7 @@ fun NowPlayingSheet(
                     onLongPressCover = { showCoverPreviewDialog = true },
                     onQualityClick = { showQualityDialog = true },
                     onAddToPlaylist = onAddToPlaylist,
-                    onOpenLyricPoster = { showLyricPosterDialog = true },
+                    onOpenLyricPoster = openLyricPoster,
                     onToggleDesktopLyric = {
                         SystemLyricBridge.toggleDesktopLyricWithPermissionCheck(context)
                     },
@@ -1308,7 +1367,7 @@ fun NowPlayingSheet(
                                 },
                                 onClearDoubleTapHeart = { showDoubleTapHeart = false },
                                 onOpenLyricView = { showLyricView = true },
-                                onOpenLyricPoster = { showLyricPosterDialog = true },
+                                onOpenLyricPoster = openLyricPoster,
                                 onToggleFavorite = onToggleFavorite,
                                 onAddToPlaylist = onAddToPlaylist,
                                 onOpenAudioEffect = openViperAction,
@@ -1363,7 +1422,7 @@ fun NowPlayingSheet(
                             },
                             onClearDoubleTapHeart = { showDoubleTapHeart = false },
                             onOpenLyricView = { showLyricView = true },
-                            onOpenLyricPoster = { showLyricPosterDialog = true },
+                            onOpenLyricPoster = openLyricPoster,
                             onToggleFavorite = onToggleFavorite,
                             onAddToPlaylist = onAddToPlaylist,
                             onOpenAudioEffect = openViperAction,
@@ -1523,13 +1582,21 @@ fun NowPlayingSheet(
         )
     }
 
-    // 高定歌词海报工坊
+    // 高定歌词海报工坊（退场首帧同步触发 onDismissStart 立即恢复播放页封面旋转与背景渲染，对齐评论/音效退场手感）
     if (showLyricPosterDialog) {
         LyricPosterDialog(
             song = song,
             lyricData = lyricData,
             currentLyricIndex = currentLyricIndex,
-            onDismiss = { showLyricPosterDialog = false }
+            onDismissStart = {
+                isLyricPosterDismissing = true
+                isLyricPosterOpaqueCovered = false
+            },
+            onDismiss = {
+                showLyricPosterDialog = false
+                isLyricPosterDismissing = false
+                isLyricPosterOpaqueCovered = false
+            }
         )
     }
 
@@ -1545,7 +1612,7 @@ fun NowPlayingSheet(
                 onDismiss = { showShareSongSheet = false },
                 onOpenLyricPoster = {
                     showShareSongSheet = false
-                    showLyricPosterDialog = true
+                    openLyricPoster()
                 }
             )
         }

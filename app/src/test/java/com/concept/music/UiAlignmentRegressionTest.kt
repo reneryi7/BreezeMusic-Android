@@ -3589,4 +3589,118 @@ class UiAlignmentRegressionTest {
                 shareBlock.contains("tertiaryAccentColor = activeTertiaryAccentState.value")
         )
     }
+
+    @Test
+    fun testLyricPosterOverlaySyncsDismissStartToKeepPlayerCoverSpinning() {
+        // 1. 纯函数真值表：验证手机端全屏海报仅在完全淡入遮蔽且未退场期间挂起底层渲染，
+        //    入场淡入期、退场首帧 (onDismissStart) 与平板居中浮窗均不得定格黑胶/圆角封面旋转动画
+        assertFalse(
+            "无内部全屏浮层时不应挂起播放页渲染",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = false,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = false,
+                isLargeScreen = false
+            )
+        )
+        assertFalse(
+            "手机端歌词海报入场淡入尚未完全遮蔽期间不应提前定格封面",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = true,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = false,
+                isLargeScreen = false
+            )
+        )
+        assertTrue(
+            "手机端歌词海报完全遮蔽且静止停留时应挂起底层 0 FPS 省电",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = true,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = true,
+                isLargeScreen = false
+            )
+        )
+        assertFalse(
+            "手机端歌词海报触发 onDismissStart 退场首帧必须立即恢复黑胶与圆角封面旋转，杜绝弹簧尾帧定格",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = true,
+                isLyricPosterDismissing = true,
+                isLyricPosterOpaqueCovered = true,
+                isLargeScreen = false
+            )
+        )
+        assertFalse(
+            "平板端歌词海报为居中浮窗形态，外围播放页可见，不应挂起底层封面与动态背景",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = true,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = true,
+                isLargeScreen = true
+            )
+        )
+        assertTrue(
+            "页内回退音效弹窗开启时仍应挂起底层渲染",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = true,
+                showCoverPreviewDialog = false,
+                showLyricPosterDialog = false,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = false,
+                isLargeScreen = false
+            )
+        )
+        assertTrue(
+            "高清封面全屏预览开启时仍应挂起底层渲染",
+            com.concept.music.ui.components.shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = false,
+                showCoverPreviewDialog = true,
+                showLyricPosterDialog = false,
+                isLyricPosterDismissing = false,
+                isLyricPosterOpaqueCovered = false,
+                isLargeScreen = false
+            )
+        )
+
+        // 2. 源码契约校验：LyricPosterDialog 必须透传 onDismissStart 至 ConceptAnimatedOverlaySheet，
+        //    且 NowPlayingSheet 必须接入 shouldInnerOverlaySuspendPlayerRender 与 onDismissStart 同步恢复
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val posterCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricPosterDialog.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "LyricPosterDialog 必须暴露 onDismissStart 回调并透传给 ConceptAnimatedOverlaySheet",
+            posterCode.contains("onDismissStart: () -> Unit = {}") &&
+                posterCode.contains("onDismissStart = onDismissStart")
+        )
+        assertTrue(
+            "手机端全屏歌词海报底色应为 100% 不透明 Color(0xFF070A10) 避免透底",
+            posterCode.contains("Color(0xFF070A10)")
+        )
+
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "NowPlayingSheet 必须通过 shouldInnerOverlaySuspendPlayerRender 计算 isInnerFullScreenOverlayOpen",
+            npCode.contains("val isInnerFullScreenOverlayOpen = shouldInnerOverlaySuspendPlayerRender(")
+        )
+        val posterHostStart = npCode.indexOf("if (showLyricPosterDialog)")
+        assertTrue("NowPlayingSheet 应包含 showLyricPosterDialog 宿主", posterHostStart > 0)
+        val posterHostBlock = npCode.substring(posterHostStart, (posterHostStart + 520).coerceAtMost(npCode.length))
+        assertTrue(
+            "NowPlayingSheet 中 LyricPosterDialog 必须接入 onDismissStart 立即解除封面旋转遮蔽门控",
+            posterHostBlock.contains("onDismissStart = {") &&
+                posterHostBlock.contains("isLyricPosterDismissing = true") &&
+                posterHostBlock.contains("isLyricPosterOpaqueCovered = false")
+        )
+    }
 }

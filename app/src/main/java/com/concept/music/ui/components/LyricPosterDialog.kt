@@ -189,12 +189,14 @@ fun LyricPosterDialog(
     song: Song,
     lyricData: LyricData,
     currentLyricIndex: Int,
+    onDismissStart: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     LyricPosterDialog(
         song = song,
         lines = lyricData.lines,
         currentIndex = currentLyricIndex,
+        onDismissStart = onDismissStart,
         onDismiss = onDismiss
     )
 }
@@ -204,6 +206,7 @@ fun LyricPosterDialog(
     song: Song,
     lines: List<LyricLine>,
     currentIndex: Int,
+    onDismissStart: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -360,6 +363,7 @@ fun LyricPosterDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = if (isTabletPoster) 0.62f else 0.72f,
         contentAlignment = Alignment.Center,
@@ -399,7 +403,7 @@ fun LyricPosterDialog(
         } else {
             Modifier
                 .fillMaxSize()
-                .background(Color(0xF5070A10))
+                .background(Color(0xFF070A10))
                 .statusBarsPadding()
                 .navigationBarsPadding()
         }
