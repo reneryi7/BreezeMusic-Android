@@ -552,7 +552,8 @@ fun ArtistSelectionFloatingDialog(
     isPlayerStyle: Boolean = false,
     accentColor: Color = ConceptPrimary,
     onSelectArtist: (artistName: String, resolvedArtistId: String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {}
 ) {
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
@@ -614,6 +615,7 @@ fun ArtistSelectionFloatingDialog(
                 onDismiss()
             }
         },
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = 0.54f,
         zIndex = 95f

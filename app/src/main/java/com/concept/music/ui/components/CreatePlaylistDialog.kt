@@ -35,6 +35,7 @@ import com.concept.music.ui.theme.softCardClickable
 fun CreatePlaylistDialog(
     onDismiss: () -> Unit,
     onConfirmWithCallback: (name: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
     title: String = "新建歌单",
     subtitle: String = "输入歌单名称，创建专属音乐集",
@@ -100,6 +101,7 @@ fun CreatePlaylistDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = if (isPlayerStyle && !isDark) 0.52f else 0.56f,
         zIndex = 95f,

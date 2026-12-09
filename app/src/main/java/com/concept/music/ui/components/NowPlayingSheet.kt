@@ -795,6 +795,11 @@ fun NowPlayingSheet(
         animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "activeSecondaryAccent"
     )
+    val activeTertiaryAccentState = animateColorAsState(
+        targetValue = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "activeTertiaryAccent"
+    )
 
     // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 animateColorAsState 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
     LaunchedEffect(extractedPalette, song.coverUrl, dynamicCoverAccentEnabled) {
@@ -1528,16 +1533,22 @@ fun NowPlayingSheet(
         )
     }
 
-    // 竖屏播放页右上角分享歌曲弹窗
+    // 竖屏播放页右上角分享歌曲弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showShareSongSheet) {
-        ShareMusicBottomSheet(
-            song = song,
-            onDismiss = { showShareSongSheet = false },
-            onOpenLyricPoster = {
-                showShareSongSheet = false
-                showLyricPosterDialog = true
-            }
-        )
+        NowPlayingAccentColorScope {
+            ShareMusicBottomSheet(
+                song = song,
+                isPlayerStyle = true,
+                accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
+                tertiaryAccentColor = activeTertiaryAccentState.value,
+                onDismiss = { showShareSongSheet = false },
+                onOpenLyricPoster = {
+                    showShareSongSheet = false
+                    showLyricPosterDialog = true
+                }
+            )
+        }
     }
 
     // 车载座舱声学快捷控制面板（仅手机端车载激活时由顶部胶囊呼出）

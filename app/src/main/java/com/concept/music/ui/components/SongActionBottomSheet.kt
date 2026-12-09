@@ -52,6 +52,7 @@ fun SongActionBottomSheet(
     isFavorite: Boolean,
     onDismiss: () -> Unit,
     onDismissStart: () -> Unit = {},
+    zIndex: Float = 88f,
     onPlayNow: () -> Unit,
     onPlayNext: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -71,6 +72,7 @@ fun SongActionBottomSheet(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     var pendingActionAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var suppressDismissStartForChainedOverlay by remember { mutableStateOf(false) }
 
     val initialAlbumName = remember(song) {
         runCatching { VipManager.music.peekCachedAlbumName(song) }.getOrDefault(song.album.trim())
@@ -135,15 +137,21 @@ fun SongActionBottomSheet(
     val sheetAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     ConceptAnimatedOverlaySheet(
         onDismiss = {
+            suppressDismissStartForChainedOverlay = false
             onDismiss()
             pendingActionAfterDismiss?.invoke()
             pendingActionAfterDismiss = null
         },
-        onDismissStart = onDismissStart,
+        onDismissStart = {
+            if (!suppressDismissStartForChainedOverlay) {
+                onDismissStart()
+            }
+        },
         isLandscape = isLandscape || sheetAdaptive.isLargeScreenDevice,
-        zIndex = 88f
+        zIndex = zIndex
     ) {
-        val dismissWithAction: (() -> Unit) -> Unit = { action ->
+        val dismissWithAction: (Boolean, () -> Unit) -> Unit = { chainsToOverlay, action ->
+            suppressDismissStartForChainedOverlay = chainsToOverlay
             pendingActionAfterDismiss = action
             requestDismiss()
         }
@@ -290,10 +298,10 @@ fun SongActionBottomSheet(
                             IconButton(
                                 onClick = {
                                     if (onShareSong != null) {
-                                        dismissWithAction { onShareSong() }
+                                        dismissWithAction(true) { onShareSong() }
                                     } else {
                                         val payload = com.concept.music.data.share.KugouShareManager.buildSongSharePayload(song)
-                                        dismissWithAction {
+                                        dismissWithAction(false) {
                                             com.concept.music.data.share.KugouShareManager.shareViaSystemSheet(context, payload)
                                         }
                                     }
@@ -323,27 +331,27 @@ fun SongActionBottomSheet(
                         icon = Icons.Rounded.PlayCircleOutline,
                         title = "立即播放",
                         tint = ConceptPrimary,
-                        onClick = { dismissWithAction { onPlayNow() } }
+                        onClick = { dismissWithAction(false) { onPlayNow() } }
                     )
 
                     SongActionMenuItem(
                         icon = Icons.Rounded.QueuePlayNext,
                         title = "下一首播放",
-                        onClick = { dismissWithAction { onPlayNext() } }
+                        onClick = { dismissWithAction(false) { onPlayNext() } }
                     )
 
                     if (song.isLocalSong) {
                         SongActionMenuItem(
                             icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             title = "添加到歌单...",
-                            onClick = { dismissWithAction { onAddToPlaylist() } }
+                            onClick = { dismissWithAction(true) { onAddToPlaylist() } }
                         )
                         if (onBindLocalLyric != null) {
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Lyrics,
                                 title = "绑定独立歌词文件 (.lrc / .krc)",
                                 tint = ConceptCyanAccent,
-                                onClick = { dismissWithAction { onBindLocalLyric() } }
+                                onClick = { dismissWithAction(false) { onBindLocalLyric() } }
                             )
                         }
                         if (song.coverUrl.isNotBlank()) {
@@ -352,7 +360,7 @@ fun SongActionBottomSheet(
                                 title = "保存内嵌高清封面",
                                 tint = ConceptMintAccent,
                                 onClick = {
-                                    dismissWithAction {
+                                    dismissWithAction(false) {
                                         (onSaveSongCover ?: defaultSaveSongCoverAction).invoke()
                                     }
                                 }
@@ -366,7 +374,7 @@ fun SongActionBottomSheet(
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Info,
                                 title = "音频技术参数与文件信息",
-                                onClick = { dismissWithAction { onOpenSongDetail() } }
+                                onClick = { dismissWithAction(true) { onOpenSongDetail() } }
                             )
                         }
                         if (onRemoveFromCurrentPlaylist != null) {
@@ -379,7 +387,7 @@ fun SongActionBottomSheet(
                                 title = "从当前歌单中移除",
                                 tint = MaterialTheme.colorScheme.error,
                                 textColor = MaterialTheme.colorScheme.error,
-                                onClick = { dismissWithAction { onRemoveFromCurrentPlaylist() } }
+                                onClick = { dismissWithAction(false) { onRemoveFromCurrentPlaylist() } }
                             )
                         } else if (onRemoveLocalSong != null) {
                             HorizontalDivider(
@@ -391,7 +399,7 @@ fun SongActionBottomSheet(
                                 title = "从本地曲库列表移除（不删源文件）",
                                 tint = MaterialTheme.colorScheme.error,
                                 textColor = MaterialTheme.colorScheme.error,
-                                onClick = { dismissWithAction { onRemoveLocalSong() } }
+                                onClick = { dismissWithAction(false) { onRemoveLocalSong() } }
                             )
                         }
                     } else {
@@ -401,7 +409,7 @@ fun SongActionBottomSheet(
                                 icon = Icons.Rounded.Download,
                                 title = "下载歌曲",
                                 tint = ConceptMintAccent,
-                                onClick = { dismissWithAction { onDownloadSong() } }
+                                onClick = { dismissWithAction(true) { onDownloadSong() } }
                             )
                         }
 
@@ -410,7 +418,7 @@ fun SongActionBottomSheet(
                             title = "保存歌曲封面",
                             tint = ConceptCyanAccent,
                             onClick = {
-                                dismissWithAction {
+                                dismissWithAction(false) {
                                     (onSaveSongCover ?: defaultSaveSongCoverAction).invoke()
                                 }
                             }
@@ -420,13 +428,13 @@ fun SongActionBottomSheet(
                             icon = if (isFavorite) Icons.Rounded.HeartBroken else Icons.Rounded.FavoriteBorder,
                             title = if (isFavorite) "从「我喜欢的音乐」移除" else "收藏到「我喜欢的音乐」",
                             tint = if (isFavorite) Color(0xFFFF5252) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            onClick = { dismissWithAction { onToggleFavorite() } }
+                            onClick = { dismissWithAction(false) { onToggleFavorite() } }
                         )
 
                         SongActionMenuItem(
                             icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             title = "添加到其他歌单...",
-                            onClick = { dismissWithAction { onAddToPlaylist() } }
+                            onClick = { dismissWithAction(true) { onAddToPlaylist() } }
                         )
 
                         val hasDiscoveryGroup = onOpenComments != null ||
@@ -443,7 +451,7 @@ fun SongActionBottomSheet(
                             SongActionMenuItem(
                                 icon = Icons.AutoMirrored.Rounded.Comment,
                                 title = "查看歌曲评论",
-                                onClick = { dismissWithAction { onOpenComments() } }
+                                onClick = { dismissWithAction(true) { onOpenComments() } }
                             )
                         }
 
@@ -456,7 +464,7 @@ fun SongActionBottomSheet(
                                 } else {
                                     "查看歌手：${song.artist}"
                                 },
-                                onClick = { dismissWithAction { onOpenArtist() } }
+                                onClick = { dismissWithAction(artistNames.size >= 2) { onOpenArtist() } }
                             )
                         }
 
@@ -464,7 +472,7 @@ fun SongActionBottomSheet(
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Album,
                                 title = "查看专辑：${resolvedAlbumName.ifBlank { "未知专辑" }}",
-                                onClick = { dismissWithAction { onOpenAlbum() } }
+                                onClick = { dismissWithAction(false) { onOpenAlbum() } }
                             )
                         }
 
@@ -476,7 +484,7 @@ fun SongActionBottomSheet(
                             SongActionMenuItem(
                                 icon = Icons.Rounded.Info,
                                 title = "音频技术参数与特征码",
-                                onClick = { dismissWithAction { onOpenSongDetail() } }
+                                onClick = { dismissWithAction(true) { onOpenSongDetail() } }
                             )
                         }
 
@@ -490,7 +498,7 @@ fun SongActionBottomSheet(
                                 title = "从当前歌单中移除",
                                 tint = MaterialTheme.colorScheme.error,
                                 textColor = MaterialTheme.colorScheme.error,
-                                onClick = { dismissWithAction { onRemoveFromCurrentPlaylist() } }
+                                onClick = { dismissWithAction(false) { onRemoveFromCurrentPlaylist() } }
                             )
                         }
                     }

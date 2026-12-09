@@ -51,6 +51,7 @@ fun AddToPlaylistDialog(
     onSelectPlaylist: (Playlist) -> Unit,
     onCreateNewPlaylist: () -> Unit,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
     batchCount: Int = 1,
     headerSubtitleOverride: String? = null,
@@ -173,6 +174,7 @@ fun AddToPlaylistDialog(
                 onDismiss()
             }
         },
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = scrimAlpha,
         zIndex = 92f

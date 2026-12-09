@@ -44,6 +44,7 @@ import com.concept.music.ui.theme.*
 fun SongDownloadDialog(
     song: Song,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     onOpenDownloadSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -127,6 +128,7 @@ fun SongDownloadDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = 0.56f,
         zIndex = 92f
@@ -520,6 +522,7 @@ fun BatchSongDownloadDialog(
     songs: List<Song>,
     sourceTitle: String = "",
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     onOpenDownloadSettings: (() -> Unit)? = null,
     onEnqueued: (Int) -> Unit = {}
 ) {
@@ -560,6 +563,7 @@ fun BatchSongDownloadDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = 0.56f,
         zIndex = 92f

@@ -186,6 +186,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         }
         AnimatedVisibility(
             visible = showNowPlaying && currentSong != null,
+            modifier = Modifier.zIndex(40f),
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
@@ -220,6 +221,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     reopenNowPlayingSameRouteEntryId = null
                 },
                 onAddToPlaylist = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                     overlayState.addToPlaylistStyleFromPlayerState.value = true
                     songToAddToPlaylist = it
                 },
@@ -245,6 +247,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         // 从播放页进入的独立全屏「蝰蛇音效与专业均衡器」页面（零离屏 FBO 纯流体物理弹簧推入）
         AnimatedVisibility(
             visible = showViperEffectOverlay,
+            modifier = Modifier.zIndex(45f),
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
@@ -271,6 +274,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         // 独立全屏评论浮层（零离屏 FBO 流体物理弹簧垂直滑入滑出，退场期自动释放 BackHandler）
         AnimatedVisibility(
             visible = showCommentsScreen,
+            modifier = Modifier.zIndex(50f),
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
@@ -307,6 +311,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         }
         AnimatedVisibility(
             visible = activeResourceCommentTarget != null,
+            modifier = Modifier.zIndex(55f),
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
             } else {
@@ -345,9 +350,14 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             SongActionBottomSheet(
                 song = targetSong,
                 isFavorite = isTargetLiked,
-                // 歌曲操作菜单支持连环跳转分享/加入歌单/下载/详情抽屉：
-                // 退场期间保持菜单占位直到 onDismiss 与后续弹窗同步提交，彻底杜绝底栏与迷你条在切换间隙闪现。
-                onDismissStart = {},
+                // 恒定静态层级 zIndex(10f)：严格高于 NavHost 页内抽屉（如猜你喜欢抽屉 0f），
+                // 又位于主底栏 (20f) 与悬浮播放条 (21f) 之下；普通退出/非连环动作在退场首帧立即同步通知
+                // onGlobalSheetDismissStart(ACTION_SHEET)，让底栏与悬浮播放条与「猜你喜欢」抽屉一致丝滑同步浮现，
+                // 而连环跳转分享/加入歌单/下载/详情/评论/多歌手弹窗时内部自动抑制该回调防止切换间隙闪现。
+                zIndex = 10f,
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.ACTION_SHEET)
+                },
                 onDismiss = {
                     overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ACTION_SHEET)
                     actionSheetSong = null
@@ -366,6 +376,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     }
                 },
                 onAddToPlaylist = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                     overlayState.addToPlaylistStyleFromPlayerState.value = false
                     songToAddToPlaylist = targetSong
                 },
@@ -374,6 +385,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     songToShare = targetSong
                 },
                 onDownloadSong = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.SONG_DOWNLOAD)
                     songToDownload = targetSong
                 },
                 onOpenComments = {
@@ -385,6 +397,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 } else null,
                 onOpenAlbum = { navigateToSongAlbum(targetSong) },
                 onOpenSongDetail = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.SONG_DETAIL)
                     detailSheetSong = targetSong
                 },
                 onRemoveFromCurrentPlaylist = actionSheetRemoveCallback,
@@ -502,6 +515,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     "将创建纯本地歌单，不同步云端"
                 } else null,
                 onSelectPlaylist = { targetPl ->
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                     songToAddToPlaylist = null
                     overlayState.addToPlaylistStyleFromPlayerState.value = false
                     libraryViewModel.addSongToPlaylist(targetPl, targetSong) { _, msg ->
@@ -509,9 +523,14 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     }
                 },
                 onCreateNewPlaylist = {
+                    overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.CREATE_PLAYLIST)
                     showCreatePlaylistFromGlobal = true
                 },
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
+                },
                 onDismiss = {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                     songToAddToPlaylist = null
                     if (!showCreatePlaylistFromGlobal) {
                         overlayState.addToPlaylistStyleFromPlayerState.value = false
@@ -542,7 +561,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 isPlayerStyle = addDialogFromPlayer,
                 accentColor = syncCreatePalette?.dominantAccent ?: playerDialogPrimaryAccent,
                 secondaryAccentColor = syncCreatePalette?.secondaryAccent ?: playerDialogSecondaryAccent,
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.CREATE_PLAYLIST)
+                },
                 onDismiss = {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.CREATE_PLAYLIST)
                     showCreatePlaylistFromGlobal = false
                     if (songToAddToPlaylist == null) {
                         overlayState.addToPlaylistStyleFromPlayerState.value = false
@@ -555,6 +578,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                             initialSongs = listOfNotNull(pendingSong),
                             onCreatedPlaylist = { createdPl ->
                                 if (createdPl != null) {
+                                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                                     songToAddToPlaylist = null
                                     overlayState.addToPlaylistStyleFromPlayerState.value = false
                                 }
@@ -569,6 +593,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                             name = name,
                             onCreatedPlaylist = { createdPl ->
                                 if (createdPl != null && pendingSong != null) {
+                                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
                                     songToAddToPlaylist = null
                                     overlayState.addToPlaylistStyleFromPlayerState.value = false
                                     libraryViewModel.addSongToPlaylist(createdPl, pendingSong) { _, addMsg ->
@@ -594,14 +619,26 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             }
             SongDetailSheet(
                 detail = detail,
-                onDismiss = { detailSheetSong = null }
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.SONG_DETAIL)
+                },
+                onDismiss = {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.SONG_DETAIL)
+                    detailSheetSong = null
+                }
             )
         }
 
         if (songToDownload != null) {
             com.concept.music.ui.components.SongDownloadDialog(
                 song = songToDownload!!,
-                onDismiss = { songToDownload = null },
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.SONG_DOWNLOAD)
+                },
+                onDismiss = {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.SONG_DOWNLOAD)
+                    songToDownload = null
+                },
                 onOpenDownloadSettings = {
                     overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                     showNowPlaying = false
@@ -614,6 +651,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val shareTarget = songToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 song = shareTarget,
+                zIndex = 14f,
                 onDismissStart = {
                     overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.SONG_SHARE)
                 },
@@ -628,6 +666,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             val sharePlaylistTarget = playlistToShare!!
             com.concept.music.ui.components.ShareMusicBottomSheet(
                 playlist = sharePlaylistTarget,
+                zIndex = 14f,
                 onDismissStart = {
                     overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.PLAYLIST_SHARE)
                 },
@@ -678,10 +717,17 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 artistNames = artistNames,
                 isPlayerStyle = false,
                 onSelectArtist = { chosenName, resolvedId ->
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.MULTI_ARTIST_PICKER)
                     multiArtistPickerSong = null
                     navigateToSingleArtist(chosenName, resolvedId)
                 },
-                onDismiss = { multiArtistPickerSong = null }
+                onDismissStart = {
+                    overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.MULTI_ARTIST_PICKER)
+                },
+                onDismiss = {
+                    overlayState.onGlobalSheetDismissed(GlobalDismissableSheetKey.MULTI_ARTIST_PICKER)
+                    multiArtistPickerSong = null
+                }
             )
         }
 
@@ -1097,7 +1143,8 @@ private fun IsolatedDesktopLyricHost(
         onPrevious = { viewModel.skipToPrevious() },
         onNext = { viewModel.skipToNext() },
         onCyclePlayMode = { viewModel.cyclePlayMode() },
-        onClickCapsule = onOpenPlayer
+        onClickCapsule = onOpenPlayer,
+        modifier = Modifier.zIndex(100f)
     )
 }
 

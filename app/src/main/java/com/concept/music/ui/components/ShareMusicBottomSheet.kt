@@ -16,8 +16,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -36,13 +38,177 @@ import com.concept.music.data.vip.VipManager
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptVioletAccent
+import com.concept.music.ui.theme.CoverColorRoles
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
+import com.concept.music.ui.theme.isConceptDarkTheme
+import com.concept.music.ui.theme.rememberCoverColorRoles
 import com.concept.music.ui.theme.softCardClickable
+import com.concept.music.ui.theme.toCoverColorRoles
+
+@Immutable
+internal data class ShareMusicSheetPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val shadowColor: Color,
+    val dragHandleColor: Color,
+    val coverPlaceholderBg: Color,
+    val coverPlaceholderTint: Color,
+    val typeBadgeBg: Color,
+    val typeBadgeText: Color,
+    val closeButtonBg: Color,
+    val closeButtonTint: Color,
+    val dividerColor: Color,
+    val sectionLabelColor: Color,
+    val selectedEditionBg: Color,
+    val selectedEditionText: Color,
+    val unselectedEditionBg: Color,
+    val actionCardBg: Color,
+    val primaryActionIconBg: Color,
+    val primaryActionIconTint: Color,
+    val copyActionIconBg: Color,
+    val copyActionIconTint: Color,
+    val copyDisabledActionIconBg: Color,
+    val copyDisabledActionIconTint: Color,
+    val posterActionIconBg: Color,
+    val posterActionIconTint: Color,
+    val actionChevronTint: Color
+)
+
+internal fun resolveShareMusicSheetPalette(
+    isPlayerStyle: Boolean,
+    isDark: Boolean,
+    baseBg: Color,
+    elevatedSurfaceColor: Color,
+    surfaceVariantColor: Color,
+    onSurfaceColor: Color,
+    onSurfaceVariantColor: Color,
+    outlineVariantColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles,
+    tertiaryRoles: CoverColorRoles,
+    warningRoles: CoverColorRoles
+): ShareMusicSheetPalette {
+    if (!isPlayerStyle) {
+        return ShareMusicSheetPalette(
+            panelTopColor = baseBg,
+            panelMidColor = baseBg,
+            panelBottomColor = baseBg,
+            shadowColor = Color.Black,
+            dragHandleColor = onSurfaceColor.copy(alpha = 0.22f),
+            coverPlaceholderBg = surfaceVariantColor,
+            coverPlaceholderTint = ConceptPrimary,
+            typeBadgeBg = ConceptPrimary.copy(alpha = 0.14f),
+            typeBadgeText = ConceptPrimary,
+            closeButtonBg = Color.Transparent,
+            closeButtonTint = onSurfaceVariantColor,
+            dividerColor = outlineVariantColor.copy(alpha = 0.25f),
+            sectionLabelColor = onSurfaceVariantColor,
+            selectedEditionBg = ConceptPrimary.copy(alpha = 0.22f),
+            selectedEditionText = ConceptPrimary,
+            unselectedEditionBg = elevatedSurfaceColor,
+            actionCardBg = elevatedSurfaceColor,
+            primaryActionIconBg = ConceptPrimary.copy(alpha = 0.15f),
+            primaryActionIconTint = ConceptPrimary,
+            copyActionIconBg = ConceptMintAccent.copy(alpha = 0.15f),
+            copyActionIconTint = ConceptMintAccent,
+            copyDisabledActionIconBg = ConceptAmberAccent.copy(alpha = 0.15f),
+            copyDisabledActionIconTint = ConceptAmberAccent,
+            posterActionIconBg = ConceptVioletAccent.copy(alpha = 0.15f),
+            posterActionIconTint = ConceptVioletAccent,
+            actionChevronTint = onSurfaceVariantColor
+        )
+    }
+
+    val panelTopColor = if (isDark) {
+        primaryRoles.primaryContainer.copy(alpha = 0.56f).compositeOver(baseBg)
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.72f).compositeOver(baseBg)
+    }
+    val panelMidColor = if (isDark) {
+        secondaryRoles.primaryContainer.copy(alpha = 0.22f).compositeOver(baseBg)
+    } else {
+        secondaryRoles.primaryContainer.copy(alpha = 0.28f).compositeOver(baseBg)
+    }
+    val cardSurface = if (isDark) {
+        Color.White.copy(alpha = 0.06f)
+            .compositeOver(primaryRoles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseBg))
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseBg)
+    }
+
+    return ShareMusicSheetPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        shadowColor = if (isDark) Color.Black else primaryRoles.palette.tone30.copy(alpha = 0.22f),
+        dragHandleColor = primaryRoles.primary.copy(alpha = if (isDark) 0.45f else 0.36f),
+        coverPlaceholderBg = primaryRoles.secondaryContainer,
+        coverPlaceholderTint = primaryRoles.onSecondaryContainer,
+        typeBadgeBg = primaryRoles.secondaryContainer,
+        typeBadgeText = primaryRoles.onSecondaryContainer,
+        closeButtonBg = if (isDark) Color.White.copy(alpha = 0.08f) else primaryRoles.secondaryContainer.copy(alpha = 0.62f),
+        closeButtonTint = if (isDark) onSurfaceVariantColor else primaryRoles.onSecondaryContainer,
+        dividerColor = primaryRoles.primary.copy(alpha = if (isDark) 0.16f else 0.14f),
+        sectionLabelColor = primaryRoles.primary,
+        selectedEditionBg = primaryRoles.primaryContainer,
+        selectedEditionText = primaryRoles.onPrimaryContainer,
+        unselectedEditionBg = cardSurface,
+        actionCardBg = cardSurface,
+        primaryActionIconBg = primaryRoles.primaryContainer,
+        primaryActionIconTint = primaryRoles.onPrimaryContainer,
+        copyActionIconBg = secondaryRoles.primaryContainer,
+        copyActionIconTint = secondaryRoles.onPrimaryContainer,
+        copyDisabledActionIconBg = warningRoles.primaryContainer,
+        copyDisabledActionIconTint = warningRoles.onPrimaryContainer,
+        posterActionIconBg = tertiaryRoles.primaryContainer,
+        posterActionIconTint = tertiaryRoles.onPrimaryContainer,
+        actionChevronTint = primaryRoles.primary.copy(alpha = if (isDark) 0.74f else 0.68f)
+    )
+}
+
+internal fun resolveShareMusicSheetPaletteFromSeeds(
+    isPlayerStyle: Boolean,
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    tertiaryAccentColor: Color = ConceptVioletAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    elevatedSurfaceColor: Color = if (isDark) Color(0xFF1C263B) else Color(0xFFEBF3FC),
+    surfaceVariantColor: Color = if (isDark) Color(0xFF1A2336) else Color(0xFFE6EFFA),
+    onSurfaceColor: Color = if (isDark) Color(0xFFEEF3FA) else Color(0xFF0F1D33),
+    onSurfaceVariantColor: Color = if (isDark) Color(0xFF94A3B8) else Color(0xFF526580),
+    outlineVariantColor: Color = if (isDark) Color(0xFF28354E) else Color(0xFFD5E1F0)
+): ShareMusicSheetPalette {
+    val primaryRoles = (if (isPlayerStyle) accentColor else ConceptPrimary)
+        .toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = (if (isPlayerStyle) secondaryAccentColor else ConceptCyanAccent)
+        .toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val tertiaryRoles = (if (isPlayerStyle) tertiaryAccentColor else ConceptVioletAccent)
+        .toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val warningRoles = ConceptAmberAccent
+        .toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolveShareMusicSheetPalette(
+        isPlayerStyle = isPlayerStyle,
+        isDark = isDark,
+        baseBg = baseBg,
+        elevatedSurfaceColor = elevatedSurfaceColor,
+        surfaceVariantColor = surfaceVariantColor,
+        onSurfaceColor = onSurfaceColor,
+        onSurfaceVariantColor = onSurfaceVariantColor,
+        outlineVariantColor = outlineVariantColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles,
+        tertiaryRoles = tertiaryRoles,
+        warningRoles = warningRoles
+    )
+}
 
 @Composable
 fun ShareMusicBottomSheet(
@@ -50,7 +216,12 @@ fun ShareMusicBottomSheet(
     playlist: Playlist? = null,
     onDismiss: () -> Unit,
     onDismissStart: () -> Unit = {},
-    onOpenLyricPoster: (() -> Unit)? = null
+    onOpenLyricPoster: (() -> Unit)? = null,
+    isPlayerStyle: Boolean = false,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    tertiaryAccentColor: Color = ConceptVioletAccent,
+    zIndex: Float = 94f
 ) {
     val enrichedSong by produceState(initialValue = song, key1 = song) {
         if (song != null) {
@@ -81,6 +252,56 @@ fun ShareMusicBottomSheet(
     var selectedEdition by remember { mutableStateOf(ShareTargetEdition.STANDARD_EDITION) }
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    val isDark = isConceptDarkTheme()
+    val baseBg = conceptSheetContainerColor()
+    val elevatedSurfaceColor = conceptElevatedSurfaceColor()
+    val surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
+    val primaryRoles = rememberCoverColorRoles(if (isPlayerStyle) accentColor else ConceptPrimary)
+    val secondaryRoles = rememberCoverColorRoles(if (isPlayerStyle) secondaryAccentColor else ConceptCyanAccent)
+    val tertiaryRoles = rememberCoverColorRoles(if (isPlayerStyle) tertiaryAccentColor else ConceptVioletAccent)
+    val warningRoles = rememberCoverColorRoles(ConceptAmberAccent)
+    val palette = remember(
+        isPlayerStyle,
+        isDark,
+        baseBg,
+        elevatedSurfaceColor,
+        surfaceVariantColor,
+        onSurfaceColor,
+        onSurfaceVariantColor,
+        outlineVariantColor,
+        primaryRoles,
+        secondaryRoles,
+        tertiaryRoles,
+        warningRoles
+    ) {
+        resolveShareMusicSheetPalette(
+            isPlayerStyle = isPlayerStyle,
+            isDark = isDark,
+            baseBg = baseBg,
+            elevatedSurfaceColor = elevatedSurfaceColor,
+            surfaceVariantColor = surfaceVariantColor,
+            onSurfaceColor = onSurfaceColor,
+            onSurfaceVariantColor = onSurfaceVariantColor,
+            outlineVariantColor = outlineVariantColor,
+            primaryRoles = primaryRoles,
+            secondaryRoles = secondaryRoles,
+            tertiaryRoles = tertiaryRoles,
+            warningRoles = warningRoles
+        )
+    }
+    val panelBrush = remember(isPlayerStyle, palette) {
+        if (isPlayerStyle) {
+            Brush.verticalGradient(
+                listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+            )
+        } else {
+            null
+        }
+    }
+
     val panelShape = if (useCenteredCompactDialog) {
         RoundedCornerShape(24.dp)
     } else {
@@ -95,18 +316,14 @@ fun ShareMusicBottomSheet(
         },
         onDismissStart = onDismissStart,
         isLandscape = useCenteredCompactDialog,
-        zIndex = 94f
+        zIndex = zIndex
     ) {
         val dismissWithAction: (() -> Unit) -> Unit = { action ->
             pendingAfterDismiss = action
             requestDismiss()
         }
 
-        Surface(
-            shape = panelShape,
-            color = conceptSheetContainerColor(),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 24.dp,
+        Box(
             modifier = (if (useCenteredCompactDialog) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -120,12 +337,25 @@ fun ShareMusicBottomSheet(
                     .fillMaxWidth()
                     .wrapContentHeight()
                     .heightIn(max = (configuration.screenHeightDp * 0.86f).dp)
-            }).clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+            })
+                .shadow(
+                    elevation = if (isPlayerStyle && isDark) 28.dp else 24.dp,
+                    shape = panelShape,
+                    ambientColor = palette.shadowColor,
+                    spotColor = palette.shadowColor
+                )
+                .clip(panelShape)
+                .then(
+                    if (panelBrush != null) Modifier.background(panelBrush)
+                    else Modifier.background(baseBg)
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
+            CompositionLocalProvider(LocalContentColor provides onSurfaceColor) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -146,7 +376,7 @@ fun ShareMusicBottomSheet(
                                 .width(40.dp)
                                 .height(4.dp),
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                            color = palette.dragHandleColor
                         ) {}
                     } else {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -163,16 +393,21 @@ fun ShareMusicBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
+                            val shareCoverModel = rememberOptimizedAsyncImageModel(
+                                rawUrl = payload.coverUrl,
+                                sizePx = 162,
+                                targetCdnSize = "240"
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    .background(palette.coverPlaceholderBg),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (payload.coverUrl.isNotBlank()) {
+                                if (shareCoverModel != null) {
                                     AsyncImage(
-                                        model = payload.coverUrl,
+                                        model = shareCoverModel,
                                         contentDescription = payload.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -181,7 +416,7 @@ fun ShareMusicBottomSheet(
                                     Icon(
                                         imageVector = if (payload.isPlaylist) Icons.AutoMirrored.Rounded.QueueMusic else Icons.Rounded.MusicNote,
                                         contentDescription = null,
-                                        tint = ConceptPrimary,
+                                        tint = palette.coverPlaceholderTint,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -193,13 +428,13 @@ fun ShareMusicBottomSheet(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = ConceptPrimary.copy(alpha = 0.14f)
+                                        color = palette.typeBadgeBg
                                     ) {
                                         Text(
                                             text = if (payload.isPlaylist) "分享歌单" else "分享单曲",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = ConceptPrimary,
+                                            color = palette.typeBadgeText,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -208,7 +443,7 @@ fun ShareMusicBottomSheet(
                                         text = payload.title,
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = onSurfaceColor,
                                             fontSize = 15.8.sp
                                         ),
                                         maxLines = 1,
@@ -219,7 +454,7 @@ fun ShareMusicBottomSheet(
                                 Text(
                                     text = payload.subtitle,
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = onSurfaceVariantColor
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -227,17 +462,23 @@ fun ShareMusicBottomSheet(
                             }
                         }
 
-                        IconButton(onClick = requestDismiss, modifier = Modifier.size(32.dp)) {
+                        IconButton(
+                            onClick = requestDismiss,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(palette.closeButtonBg)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "关闭",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = palette.closeButtonTint,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    HorizontalDivider(color = palette.dividerColor)
                 }
 
                 // 2. 唤醒协议模式切换与分享动作区
@@ -252,7 +493,7 @@ fun ShareMusicBottomSheet(
                         text = "目标唤醒版本选择",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = palette.sectionLabelColor
                         )
                     )
 
@@ -265,9 +506,9 @@ fun ShareMusicBottomSheet(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) {
-                                    ConceptPrimary.copy(alpha = 0.22f)
+                                    palette.selectedEditionBg
                                 } else {
-                                    conceptElevatedSurfaceColor()
+                                    palette.unselectedEditionBg
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -284,7 +525,7 @@ fun ShareMusicBottomSheet(
                                         text = edition.shortBadge,
                                         fontSize = 11.8.sp,
                                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        color = if (selected) ConceptPrimary else MaterialTheme.colorScheme.onSurface,
+                                        color = if (selected) palette.selectedEditionText else onSurfaceColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -296,7 +537,7 @@ fun ShareMusicBottomSheet(
                     Text(
                         text = selectedEdition.description,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = onSurfaceVariantColor,
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp
                     )
@@ -306,7 +547,10 @@ fun ShareMusicBottomSheet(
                         icon = Icons.Rounded.Share,
                         title = "发送给微信 / QQ / 系统分享",
                         subtitle = "携带${selectedEdition.shortBadge}官方唤醒链接，对方点击即可唤起对应酷狗 App",
-                        accentColor = ConceptPrimary,
+                        cardBackgroundColor = palette.actionCardBg,
+                        iconContainerColor = palette.primaryActionIconBg,
+                        iconTint = palette.primaryActionIconTint,
+                        chevronTint = palette.actionChevronTint,
                         onClick = {
                             dismissWithAction {
                                 KugouShareManager.shareViaSystemSheet(context, payload, selectedEdition)
@@ -326,7 +570,18 @@ fun ShareMusicBottomSheet(
                         } else {
                             "已在「设置 - 权限管理」中关闭剪贴板读写权限，点击将提示开启"
                         },
-                        accentColor = if (permissionState.clipboardAccessEnabled) ConceptMintAccent else ConceptAmberAccent,
+                        cardBackgroundColor = palette.actionCardBg,
+                        iconContainerColor = if (permissionState.clipboardAccessEnabled) {
+                            palette.copyActionIconBg
+                        } else {
+                            palette.copyDisabledActionIconBg
+                        },
+                        iconTint = if (permissionState.clipboardAccessEnabled) {
+                            palette.copyActionIconTint
+                        } else {
+                            palette.copyDisabledActionIconTint
+                        },
+                        chevronTint = palette.actionChevronTint,
                         onClick = {
                             val copied = KugouShareManager.copyShareText(context, payload, selectedEdition)
                             if (copied) {
@@ -340,7 +595,10 @@ fun ShareMusicBottomSheet(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "生成 2K 高清歌词海报",
                             subtitle = "挑选精选歌词生成无损高定视觉卡片保存或分享",
-                            accentColor = ConceptVioletAccent,
+                            cardBackgroundColor = palette.actionCardBg,
+                            iconContainerColor = palette.posterActionIconBg,
+                            iconTint = palette.posterActionIconTint,
+                            chevronTint = palette.actionChevronTint,
                             onClick = {
                                 dismissWithAction { onOpenLyricPoster() }
                             }
@@ -349,6 +607,7 @@ fun ShareMusicBottomSheet(
 
                     Spacer(modifier = Modifier.height(6.dp))
                 }
+            }
             }
         }
     }
@@ -359,12 +618,15 @@ private fun ShareActionRowCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    accentColor: Color,
+    cardBackgroundColor: Color,
+    iconContainerColor: Color,
+    iconTint: Color,
+    chevronTint: Color,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = conceptElevatedSurfaceColor(),
+        color = cardBackgroundColor,
         modifier = Modifier
             .fillMaxWidth()
             .softCardClickable(shape = RoundedCornerShape(16.dp), onClick = onClick)
@@ -379,13 +641,13 @@ private fun ShareActionRowCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.15f)),
+                    .background(iconContainerColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
-                    tint = accentColor,
+                    tint = iconTint,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -415,7 +677,7 @@ private fun ShareActionRowCard(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = chevronTint,
                 modifier = Modifier.size(18.dp)
             )
         }

@@ -41,7 +41,8 @@ import com.concept.music.ui.theme.softClickable
 @Composable
 fun SongDetailSheet(
     detail: SongDetailInfo,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -70,6 +71,7 @@ fun SongDetailSheet(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = isLandscape,
         zIndex = 90f
     ) {

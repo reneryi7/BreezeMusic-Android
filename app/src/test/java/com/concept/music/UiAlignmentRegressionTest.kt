@@ -3410,4 +3410,183 @@ class UiAlignmentRegressionTest {
             )
         )
     }
+
+    @Test
+    fun testSongActionSheetExitSyncAndLayeringMatchesPersonalFmDrawer() {
+        // 1. 验证 MainOverlayStateHolder 在三点更多抽屉退出首帧即释放活跃计数（0ms 同步浮现底栏与悬浮播放条）
+        val holder = com.concept.music.ui.navigation.MainOverlayStateHolder()
+        val dummySong = com.concept.music.data.model.Song(id = "s1", title = "晴天", artist = "周杰伦")
+        assertEquals(0, holder.activeUndismissingGlobalSheetCount())
+
+        holder.onGlobalSheetOpened(com.concept.music.ui.navigation.GlobalDismissableSheetKey.ACTION_SHEET)
+        holder.actionSheetSongState.value = dummySong
+        assertEquals(1, holder.activeUndismissingGlobalSheetCount())
+
+        holder.onGlobalSheetDismissStart(com.concept.music.ui.navigation.GlobalDismissableSheetKey.ACTION_SHEET)
+        assertEquals(
+            "歌曲更多弹窗进入退场首帧时应立即将活跃抽屉计数归零，使底栏与悬浮播放条同步丝滑浮现",
+            0,
+            holder.activeUndismissingGlobalSheetCount()
+        )
+
+        // 2. 验证连环跳转子弹窗（如加入歌单 -> 新建歌单）期间底栏绝不误闪，且子弹窗退出首帧同样同步释放
+        holder.onGlobalSheetDismissed(com.concept.music.ui.navigation.GlobalDismissableSheetKey.ACTION_SHEET)
+        holder.actionSheetSongState.value = null
+        holder.onGlobalSheetOpened(com.concept.music.ui.navigation.GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
+        holder.songToAddToPlaylistState.value = dummySong
+        holder.onGlobalSheetOpened(com.concept.music.ui.navigation.GlobalDismissableSheetKey.CREATE_PLAYLIST)
+        holder.showCreatePlaylistFromGlobalState.value = true
+        assertEquals(2, holder.activeUndismissingGlobalSheetCount())
+
+        holder.onGlobalSheetDismissStart(com.concept.music.ui.navigation.GlobalDismissableSheetKey.CREATE_PLAYLIST)
+        assertEquals("关闭上层新建歌单弹窗但下层加入歌单仍在时应维持活跃计数 >= 1", 1, holder.activeUndismissingGlobalSheetCount())
+
+        holder.onGlobalSheetDismissed(com.concept.music.ui.navigation.GlobalDismissableSheetKey.CREATE_PLAYLIST)
+        holder.showCreatePlaylistFromGlobalState.value = false
+        holder.onGlobalSheetDismissStart(com.concept.music.ui.navigation.GlobalDismissableSheetKey.ADD_TO_PLAYLIST)
+        assertEquals("关闭最后一个全局弹窗首帧应立即归零", 0, holder.activeUndismissingGlobalSheetCount())
+
+        holder.songToAddToPlaylistState.value = null
+        holder.pruneStaleDismissingSheets()
+        assertTrue("清理后不应残留陈旧退场标记", holder.dismissingGlobalSheetsState.value.isEmpty())
+
+        // 3. 源码契约校验：杜绝 SongActionBottomSheet 退化为 onDismissStart = {}，且静态层级与猜你喜欢抽屉对齐
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        assertFalse(
+            "MainGlobalOverlaysHost 中 SongActionBottomSheet 严禁把 onDismissStart 置为空回调 {}",
+            overlaysCode.contains("onDismissStart = {}")
+        )
+        assertTrue(
+            "SongActionBottomSheet 应接入 onGlobalSheetDismissStart(ACTION_SHEET) 与静态 zIndex = 10f",
+            overlaysCode.contains("overlayState.onGlobalSheetDismissStart(GlobalDismissableSheetKey.ACTION_SHEET)") &&
+                overlaysCode.contains("zIndex = 10f")
+        )
+
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "底栏与悬浮播放条应使用静态层级 zIndex(20f) / zIndex(21f) 位于更多抽屉(10f)之上、全屏播放页(40f)之下",
+            scaffoldCode.contains(".zIndex(20f)") &&
+                scaffoldCode.contains(".zIndex(21f)") &&
+                overlaysCode.contains(".zIndex(40f)")
+        )
+
+        val songActionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongActionBottomSheet.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "SongActionBottomSheet 应仅在连环跳转后续弹窗时抑制 onDismissStart，普通退出立即同步回调",
+            songActionCode.contains("suppressDismissStartForChainedOverlay") &&
+                songActionCode.contains("if (!suppressDismissStartForChainedOverlay)")
+        )
+    }
+
+    @Test
+    fun testPlayerShareSheetAdaptsDynamicCoverColorRolesInLightAndDarkThemes() {
+        val sampleSeeds = listOf(
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFF1A4DFF),
+                androidx.compose.ui.graphics.Color(0xFF00C4A7),
+                androidx.compose.ui.graphics.Color(0xFF7B61FF)
+            ),
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFFD93829),
+                androidx.compose.ui.graphics.Color(0xFFF59E0B),
+                androidx.compose.ui.graphics.Color(0xFF9C4DCC)
+            ),
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFFEAB308),
+                androidx.compose.ui.graphics.Color(0xFF10B981),
+                androidx.compose.ui.graphics.Color(0xFF3B82F6)
+            ),
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFF10B981),
+                androidx.compose.ui.graphics.Color(0xFF06B6D4),
+                androidx.compose.ui.graphics.Color(0xFF6366F1)
+            ),
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFF22242A),
+                androidx.compose.ui.graphics.Color(0xFF475569),
+                androidx.compose.ui.graphics.Color(0xFF64748B)
+            )
+        )
+
+        for (isDark in listOf(true, false)) {
+            val baseBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF111826) else androidx.compose.ui.graphics.Color(0xFFF8FBFF)
+            val onSurface = if (isDark) androidx.compose.ui.graphics.Color(0xFFEEF3FA) else androidx.compose.ui.graphics.Color(0xFF0F1D33)
+            val onSurfaceVariant = if (isDark) androidx.compose.ui.graphics.Color(0xFF94A3B8) else androidx.compose.ui.graphics.Color(0xFF526580)
+
+            val nonPlayerPalette = com.concept.music.ui.components.resolveShareMusicSheetPaletteFromSeeds(
+                isPlayerStyle = false,
+                isDark = isDark
+            )
+            assertEquals(baseBg, nonPlayerPalette.panelTopColor)
+            assertEquals(com.concept.music.ui.theme.ConceptPrimary, nonPlayerPalette.selectedEditionText)
+
+            sampleSeeds.forEach { (primarySeed, secondarySeed, tertiarySeed) ->
+                val palette = com.concept.music.ui.components.resolveShareMusicSheetPaletteFromSeeds(
+                    isPlayerStyle = true,
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed,
+                    tertiaryAccentColor = tertiarySeed
+                )
+                val themeLabel = if (isDark) "深色主题" else "浅色主题"
+
+                // 1. 面板顶部渐变色与容器色应为 100% 不透明且随封面种子色动态变化
+                assertEquals("$themeLabel panelTopColor 应为 100% 不透明", 1f, palette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel panelMidColor 应为 100% 不透明", 1f, palette.panelMidColor.alpha, 0.001f)
+                assertEquals("$themeLabel actionCardBg 应为 100% 不透明", 1f, palette.actionCardBg.alpha, 0.001f)
+                assertEquals("$themeLabel selectedEditionBg 应为 100% 不透明", 1f, palette.selectedEditionBg.alpha, 0.001f)
+                assertTrue(
+                    "$themeLabel 播放页分享弹窗顶部渐变应融入封面动态主色而非纯静态底色",
+                    palette.panelTopColor != baseBg
+                )
+
+                // 2. 明暗两套主题关键交互元素 WCAG AA 对比度校验 (>= 4.5:1)
+                val editionContrast = palette.selectedEditionText.wcagContrastRatio(palette.selectedEditionBg)
+                assertTrue("$themeLabel 选中版本胶囊文字对比度应 >= 4.5: $editionContrast", editionContrast >= 4.5f)
+
+                val badgeContrast = palette.typeBadgeText.wcagContrastRatio(palette.typeBadgeBg)
+                assertTrue("$themeLabel 分享单曲徽章对比度应 >= 4.5: $badgeContrast", badgeContrast >= 4.5f)
+
+                val primaryIconContrast = palette.primaryActionIconTint.wcagContrastRatio(palette.primaryActionIconBg)
+                assertTrue("$themeLabel 主分享按钮图标对比度应 >= 4.5: $primaryIconContrast", primaryIconContrast >= 4.5f)
+
+                val copyIconContrast = palette.copyActionIconTint.wcagContrastRatio(palette.copyActionIconBg)
+                assertTrue("$themeLabel 复制链接图标对比度应 >= 4.5: $copyIconContrast", copyIconContrast >= 4.5f)
+
+                val copyDisabledContrast = palette.copyDisabledActionIconTint.wcagContrastRatio(palette.copyDisabledActionIconBg)
+                assertTrue("$themeLabel 剪贴板关闭警示图标对比度应 >= 4.5: $copyDisabledContrast", copyDisabledContrast >= 4.5f)
+
+                val posterIconContrast = palette.posterActionIconTint.wcagContrastRatio(palette.posterActionIconBg)
+                assertTrue("$themeLabel 歌词海报图标对比度应 >= 4.5: $posterIconContrast", posterIconContrast >= 4.5f)
+
+                val sectionLabelOnMidContrast = palette.sectionLabelColor.wcagContrastRatio(palette.panelMidColor)
+                assertTrue("$themeLabel 分区标题在动态渐变底上对比度应 >= 4.0: $sectionLabelOnMidContrast", sectionLabelOnMidContrast >= 4.0f)
+
+                val cardTitleContrast = onSurface.wcagContrastRatio(palette.actionCardBg)
+                val cardSubtitleContrast = onSurfaceVariant.wcagContrastRatio(palette.actionCardBg)
+                assertTrue("$themeLabel 操作卡主标题对比度应 >= 7.0: $cardTitleContrast", cardTitleContrast >= 7.0f)
+                assertTrue("$themeLabel 操作卡副标题对比度应 >= 4.5: $cardSubtitleContrast", cardSubtitleContrast >= 4.5f)
+            }
+        }
+
+        // 3. 源码契约校验：播放页 NowPlayingSheet 呼出 ShareMusicBottomSheet 必须透传封面动态三色
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val shareStart = npCode.indexOf("if (showShareSongSheet)")
+        assertTrue("NowPlayingSheet 应包含 showShareSongSheet 分享弹窗宿主", shareStart > 0)
+        val shareBlock = npCode.substring(shareStart, (shareStart + 700).coerceAtMost(npCode.length))
+        assertTrue(
+            "播放页分享弹窗必须启用 isPlayerStyle = true 并透传封面主/辅/第三动态取色",
+            shareBlock.contains("NowPlayingAccentColorScope") &&
+                shareBlock.contains("isPlayerStyle = true") &&
+                shareBlock.contains("accentColor = activeAccentColorState.value") &&
+                shareBlock.contains("secondaryAccentColor = activeSecondaryAccentState.value") &&
+                shareBlock.contains("tertiaryAccentColor = activeTertiaryAccentState.value")
+        )
+    }
 }

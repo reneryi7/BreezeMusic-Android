@@ -331,7 +331,12 @@ internal enum class GlobalDismissableSheetKey {
     ACTION_SHEET,
     PLAYLIST_SORT,
     SONG_SHARE,
-    PLAYLIST_SHARE
+    PLAYLIST_SHARE,
+    ADD_TO_PLAYLIST,
+    CREATE_PLAYLIST,
+    SONG_DETAIL,
+    SONG_DOWNLOAD,
+    MULTI_ARTIST_PICKER
 }
 
 internal fun resolveSongByPendingManualLyricId(
@@ -423,6 +428,11 @@ internal class MainOverlayStateHolder(
                 GlobalDismissableSheetKey.PLAYLIST_SORT -> globalPlaylistSortIsCreatedByMeState.value != null
                 GlobalDismissableSheetKey.SONG_SHARE -> songToShareState.value != null
                 GlobalDismissableSheetKey.PLAYLIST_SHARE -> playlistToShareState.value != null
+                GlobalDismissableSheetKey.ADD_TO_PLAYLIST -> songToAddToPlaylistState.value != null
+                GlobalDismissableSheetKey.CREATE_PLAYLIST -> showCreatePlaylistFromGlobalState.value
+                GlobalDismissableSheetKey.SONG_DETAIL -> detailSheetSongState.value != null
+                GlobalDismissableSheetKey.SONG_DOWNLOAD -> songToDownloadState.value != null
+                GlobalDismissableSheetKey.MULTI_ARTIST_PICKER -> multiArtistPickerSongState.value != null
             }
         }.toSet()
         if (cleaned != current) {
@@ -441,12 +451,12 @@ internal class MainOverlayStateHolder(
         if (globalPlaylistSortIsCreatedByMeState.value != null && GlobalDismissableSheetKey.PLAYLIST_SORT !in dismissing) count++
         if (songToShareState.value != null && GlobalDismissableSheetKey.SONG_SHARE !in dismissing) count++
         if (playlistToShareState.value != null && GlobalDismissableSheetKey.PLAYLIST_SHARE !in dismissing) count++
-        if (songToAddToPlaylistState.value != null) count++
-        if (showCreatePlaylistFromGlobalState.value) count++
-        if (detailSheetSongState.value != null) count++
-        if (songToDownloadState.value != null) count++
+        if (songToAddToPlaylistState.value != null && GlobalDismissableSheetKey.ADD_TO_PLAYLIST !in dismissing) count++
+        if (showCreatePlaylistFromGlobalState.value && GlobalDismissableSheetKey.CREATE_PLAYLIST !in dismissing) count++
+        if (detailSheetSongState.value != null && GlobalDismissableSheetKey.SONG_DETAIL !in dismissing) count++
+        if (songToDownloadState.value != null && GlobalDismissableSheetKey.SONG_DOWNLOAD !in dismissing) count++
         if (detectedSharedTargetState.value != null) count++
-        if (multiArtistPickerSongState.value != null) count++
+        if (multiArtistPickerSongState.value != null && GlobalDismissableSheetKey.MULTI_ARTIST_PICKER !in dismissing) count++
         return count
     }
 
@@ -655,7 +665,17 @@ internal fun MainAppScaffold(
     }
 
     val hasGlobalExtendedSheet = globalPlaylistSortIsCreatedByMe != null
-    LaunchedEffect(actionSheetSong, globalPlaylistSortIsCreatedByMe, songToShare, playlistToShare) {
+    LaunchedEffect(
+        actionSheetSong,
+        globalPlaylistSortIsCreatedByMe,
+        songToShare,
+        playlistToShare,
+        songToAddToPlaylist,
+        showCreatePlaylistFromGlobal,
+        detailSheetSong,
+        songToDownload,
+        multiArtistPickerSong
+    ) {
         overlayState.pruneStaleDismissingSheets()
     }
     val hasActiveGlobalSheet = overlayState.activeUndismissingGlobalSheetCount() > 0
@@ -970,6 +990,7 @@ internal fun MainAppScaffold(
     val navigateToSongArtist: (Song) -> Unit = { targetSong ->
         val artistNames = com.concept.music.ui.components.parseSongArtistNames(targetSong.artist)
         if (artistNames.size >= 2) {
+            overlayState.onGlobalSheetOpened(GlobalDismissableSheetKey.MULTI_ARTIST_PICKER)
             multiArtistPickerSong = targetSong
         } else {
             val singleName = artistNames.firstOrNull() ?: targetSong.artist.trim()
@@ -1852,11 +1873,15 @@ internal fun MainAppScaffold(
             }
         }
 
-        // 「发现 / 我的」主导航栏：进出场对称临界阻尼物理弹簧，手机端贴底栏纯垂直滑入滑出零离屏 FBO，退场期冻结毛玻璃采帧复用纹理
+        // 「发现 / 我的」主导航栏：进出场对称临界阻尼物理弹簧，手机端贴底栏纯垂直滑入滑出零离屏 FBO，退场期冻结毛玻璃采帧复用纹理；
+        // 恒定静态层级 zIndex(20f) 与悬浮播放条 zIndex(21f) 位于页内/歌曲更多抽屉 (0f..14f) 之上、全屏浮层 (40f+) 之下，
+        // 使歌曲更多抽屉退出时与「猜你喜欢」抽屉保持完全一致的前景同步浮现体验。
         val isBottomNavVisibleNow = showBottomNavBar && !isMainSubSheetOpen
         AnimatedVisibility(
             visible = isBottomNavVisibleNow,
-            modifier = Modifier.align(if (adaptiveInfo.isLargeScreenDevice) Alignment.CenterStart else Alignment.BottomCenter),
+            modifier = Modifier
+                .align(if (adaptiveInfo.isLargeScreenDevice) Alignment.CenterStart else Alignment.BottomCenter)
+                .zIndex(20f),
             enter = if (reducedMotion) {
                 fadeIn(tween(100))
             } else if (adaptiveInfo.isLargeScreenDevice) {
@@ -1928,6 +1953,7 @@ internal fun MainAppScaffold(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .zIndex(21f)
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(bottom = 10.dp)
