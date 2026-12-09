@@ -167,6 +167,18 @@ class MainActivity : ComponentActivity() {
     private val idleRefreshReleaseRunnable = Runnable {
         hasInteractionBoostForRefresh = false
         applyDynamicRefreshRateVote()
+        // 当 12s 无交互且无连续高刷动效租约（如首页静置仅迷你条 30fps 旋转）时，同步释放 AndroidComposeView
+        // 的显式 120f 投票为 Float.NaN (CATEGORY_DEFAULT)，避免 30fps 重绘反复续命 ViewRootImpl 100ms 计时器锁死 120Hz 耗电；
+        // 一旦手指 ACTION_DOWN 或进入全屏播放页即零布局开销异步秒恢复 120f。
+        if (!com.concept.music.ui.theme.DisplayRefreshRateVoting.shouldVoteHighRefreshRate(
+                isPointerDown = isPointerDownForRefresh,
+                hasInteractionBoost = false,
+                continuousMotionLeases = com.concept.music.ui.theme.DisplayRefreshRateVoting.currentLeaseCount(),
+                isPowerSaveMode = isPowerSaveModeCached
+            )
+        ) {
+            syncComposeViewFrameRateVote(isForeground = false)
+        }
     }
     private val powerSaveModeReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
@@ -322,6 +334,7 @@ class MainActivity : ComponentActivity() {
                     // 动效刚刚停止（如暂停播放）后短暂延续 450ms 以覆盖收敛弹簧尾帧，再放行 LTPO 降频
                     boostHighRefreshForInteraction(450L)
                 } else {
+                    syncComposeViewFrameRateVote(isForeground = true)
                     applyDynamicRefreshRateVote()
                 }
             }
@@ -442,6 +455,7 @@ class MainActivity : ComponentActivity() {
         com.concept.music.ui.theme.DisplayRefreshRateVoting.markActiveInteractionWindow(holdMs)
         hasInteractionBoostForRefresh = true
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
+        syncComposeViewFrameRateVote(isForeground = true)
         if (lastAppliedHighRefreshVote != true) {
             applyDynamicRefreshRateVote()
         }
@@ -511,8 +525,13 @@ class MainActivity : ComponentActivity() {
         if (sameAsLast) return
         val contentRoot = runCatching {
             findViewById<android.view.ViewGroup>(android.R.id.content)?.getChildAt(0)
-        }.getOrNull() ?: return
-        com.concept.music.ui.theme.DisplayRefreshRateVoting.applyViewRequestedFrameRate(contentRoot, targetRate)
+        }.getOrNull()
+        val activeComposeView = com.concept.music.ui.theme.DisplayRefreshRateVoting.activeComposeView()
+        val primaryTarget = activeComposeView ?: contentRoot ?: return
+        com.concept.music.ui.theme.DisplayRefreshRateVoting.applyViewRequestedFrameRate(primaryTarget, targetRate)
+        if (contentRoot != null && contentRoot !== primaryTarget) {
+            com.concept.music.ui.theme.DisplayRefreshRateVoting.applyViewRequestedFrameRate(contentRoot, targetRate)
+        }
         lastAppliedComposeViewVoteRate = targetRate
     }
 }

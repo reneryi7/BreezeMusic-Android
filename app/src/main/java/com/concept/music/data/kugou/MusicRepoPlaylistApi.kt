@@ -872,12 +872,14 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
         specialIdHint = playlist.specialId
     )
 
-    // 2. 收藏歌单（isFavorite && listId > 0）：若公共 pubsongs 返回为空、分页不完整、或条数少于歌单标称总数，
-    //    主动补查云歌单权威接口 /v4/get_list_all_file_v3(listid, type=1) 补齐缺失曲目，绝不丢歌。
+    // 2. 收藏歌单（isFavorite && listId > 0）：若公共 pubsongs 返回为空、分页不完整、或扣除已识别下架/屏蔽槽位后仍少于歌单标称总数，
+    //    主动补查云歌单权威接口 /v4/get_list_all_file_v3(listid, type=1) 补齐缺失曲目，绝不丢歌；
+    //    若已完整覆盖标称总槽位（songs.size + shieldedCount >= trackCount 或 rawSlotCount >= trackCount），则跳过重复双倍全量拉取。
+    val accountedTrackSlots = maxOf(result.songs.size + result.shieldedCount, result.rawSlotCount)
     val needsCloudSupplement = playlist.isFavorite &&
         !playlist.isCreatedByMe &&
         playlist.listId > 0L &&
-        (result.songs.isEmpty() || !result.isComplete || (playlist.trackCount > 0 && result.songs.size < playlist.trackCount))
+        (result.songs.isEmpty() || !result.isComplete || (playlist.trackCount > 0 && accountedTrackSlots < playlist.trackCount))
     if (needsCloudSupplement) {
         val cloudFav = suspendRunCatching {
             fetchCloudPlaylistTracksDetailed(

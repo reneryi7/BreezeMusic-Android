@@ -246,16 +246,37 @@ class LoadingAndSmoothnessOptimizationTest {
         assertTrue("圆角软影应通过 getOrBakeSoftRoundRectShadow 预烘焙并缓存", popupCode.contains("getOrBakeSoftRoundRectShadow("))
         assertTrue("全版本圆形软影应走 GPU Brush.radialGradient", popupCode.contains("val circleShadowBrush = if (isCircle"))
 
-        // 4. Theme / MainActivity: Android 15+ 帧率投票必须直接绑定到 AndroidComposeView（非 DecorView）
+        // 4. Theme / MainActivity: Android 15+ 帧率投票必须直接绑定到 AndroidComposeView（非 DecorView / 父 ComposeView）
         val themeCode = File(root, "app/src/main/java/com/concept/music/ui/theme/Theme.kt").readText(Charsets.UTF_8)
         assertTrue(
-            "ConceptMusicTheme 应将帧率投票绑定至 LocalView.current (AndroidComposeView)",
-            themeCode.contains("DisplayRefreshRateVoting.applyViewRequestedFrameRate(view, targetRate)")
+            "ConceptMusicTheme 应注册并直接向 LocalView.current (AndroidComposeView) 投票",
+            themeCode.contains("DisplayRefreshRateVoting.registerActiveComposeView(view)") &&
+                themeCode.contains("DisplayRefreshRateVoting.applyViewRequestedFrameRate(view, targetRate)")
         )
         val mainActivityCode = File(root, "app/src/main/java/com/concept/music/MainActivity.kt").readText(Charsets.UTF_8)
         assertFalse(
             "MainActivity 不再对不传递子树的 DecorView 调用旧反射 setRequestedFrameRate(0f)",
             mainActivityCode.contains("window.decorView, targetRefreshRate")
         )
+        assertTrue(
+            "MainActivity 空闲释放定时器到期后应直接针对注册的 AndroidComposeView 释放 120f 强锁放行 LTPO 省电",
+            mainActivityCode.contains("syncComposeViewFrameRateVote(isForeground = false)") &&
+                mainActivityCode.contains("DisplayRefreshRateVoting.activeComposeView()")
+        )
+
+        // 5. 共享 60Hz 嵌套毛玻璃相位对齐契约：同帧 (<4ms) 内外协同捕获，隔帧 (4..15ms) 协同跳过
+        com.concept.music.ui.theme.ConceptBackdropState.sharedLastCoalesceNanos = 0L
+        val t0 = 1_000_000_000L
+        assertFalse(com.concept.music.ui.theme.ConceptBackdropState.shouldSkipForSharedCoalesce(t0, 0L))
+        com.concept.music.ui.theme.ConceptBackdropState.recordSharedCoalesceTimestamp(t0)
+        assertFalse(
+            "同帧 (<4ms) 内层嵌套 Backdrop 应协同捕获，避免与外层相位错拍",
+            com.concept.music.ui.theme.ConceptBackdropState.shouldSkipForSharedCoalesce(t0 + 1_500_000L, 0L)
+        )
+        assertTrue(
+            "120Hz 奇帧 (8.3ms) 内外层应协同命中零重录跳过快路径",
+            com.concept.music.ui.theme.ConceptBackdropState.shouldSkipForSharedCoalesce(t0 + 8_333_000L, 0L)
+        )
+        com.concept.music.ui.theme.ConceptBackdropState.sharedLastCoalesceNanos = 0L
     }
 }

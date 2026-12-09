@@ -52,7 +52,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -820,21 +820,26 @@ fun NowPlayingSheet(
     }
     val hostView = androidx.compose.ui.platform.LocalView.current
     val appIsDarkTheme = com.concept.music.ui.theme.LocalIsDarkTheme.current
-    DisposableEffect(isImmersivePortraitCover, immersiveInkPalette.useDarkTopInk, immersiveInkPalette.useDarkBottomInk, appIsDarkTheme, hostView) {
+    val isImmersivePortraitSystemBarsActive = isImmersivePortraitCover && isVisibleOnScreen
+    LaunchedEffect(isImmersivePortraitSystemBarsActive, immersiveInkPalette.useDarkTopInk, immersiveInkPalette.useDarkBottomInk, hostView) {
+        if (!isImmersivePortraitSystemBarsActive || hostView.isInEditMode) return@LaunchedEffect
+        val hostActivity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+        hostActivity?.window?.let { win ->
+            val controller = androidx.core.view.WindowCompat.getInsetsController(win, hostView)
+            controller.isAppearanceLightStatusBars = immersiveInkPalette.useDarkTopInk
+            controller.isAppearanceLightNavigationBars = immersiveInkPalette.useDarkBottomInk
+        }
+    }
+    DisposableEffect(isImmersivePortraitSystemBarsActive, appIsDarkTheme, hostView) {
         val hostActivity = if (!hostView.isInEditMode) {
             generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
                 .filterIsInstance<android.app.Activity>()
                 .firstOrNull()
         } else null
-        if (isImmersivePortraitCover) {
-            hostActivity?.window?.let { win ->
-                val controller = androidx.core.view.WindowCompat.getInsetsController(win, hostView)
-                controller.isAppearanceLightStatusBars = immersiveInkPalette.useDarkTopInk
-                controller.isAppearanceLightNavigationBars = immersiveInkPalette.useDarkBottomInk
-            }
-        }
         onDispose {
-            if (isImmersivePortraitCover) {
+            if (isImmersivePortraitSystemBarsActive) {
                 hostActivity?.window?.let { win ->
                     val controller = androidx.core.view.WindowCompat.getInsetsController(win, hostView)
                     controller.isAppearanceLightStatusBars = !appIsDarkTheme
@@ -916,12 +921,12 @@ fun NowPlayingSheet(
         }
     }
 
-    // 实测根背景容器与当前封面舞台（竖屏/横屏/强制旋转平板）的精确局部中心，零重组馈送给律动光晕，实现圆角封面=黑胶圆心=光晕圆心 0px 偏移
-    var rootBgCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // 实测根背景容器与当前封面舞台（竖屏/横屏/强制旋转平板）的精确局部中心，使用非 Snapshot 槽位 + onPlaced 零重组馈送给律动光晕
+    val rootBgCoordsRef = remember { arrayOf<LayoutCoordinates?>(null) }
     val measuredCoverFocalNormState = remember { mutableStateOf<Offset?>(null) }
     val onCoverStagePositioned: (LayoutCoordinates) -> Unit = remember {
         { stageCoords ->
-            val root = rootBgCoordinates
+            val root = rootBgCoordsRef[0]
             if (root != null && root.isAttached && stageCoords.isAttached) {
                 val rw = root.size.width.toFloat()
                 val rh = root.size.height.toFloat()
@@ -980,7 +985,7 @@ fun NowPlayingSheet(
                     Modifier
                 }
             )
-            .onGloballyPositioned { rootBgCoordinates = it }
+            .onPlaced { rootBgCoordsRef[0] = it }
             .graphicsLayer {
                 translationY = if (isForcedRotatedTabletLandscape) 0f else verticalDragAnim.value.coerceAtLeast(0f)
             }

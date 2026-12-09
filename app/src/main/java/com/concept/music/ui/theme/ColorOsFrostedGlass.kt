@@ -348,6 +348,35 @@ class ConceptBackdropState {
         // 15ms 节拍对齐 120Hz 隔帧（每 2 个 8.33ms 周期更新 1 次 22-26dp 背景源，奇帧 0 变更直出缓存 GPU 纹理）
         internal const val BLUR_COALESCE_INTERVAL_NS: Long = 15_000_000L
         internal const val BLUR_TRAILING_SETTLE_MS: Long = 22L
+        // 同一渲染帧内嵌套的内外双层 Backdrop 共享捕获相位窗（4ms 内视为同帧），避免外层偶帧/内层奇帧错拍击穿 60Hz 合批
+        private const val SHARED_COALESCE_SAME_FRAME_NS: Long = 4_000_000L
+
+        @Volatile
+        internal var isGlobalImmersiveOverlayActive: Boolean = false
+
+        @Volatile
+        internal var sharedLastCoalesceNanos: Long = 0L
+
+        internal fun shouldSkipForSharedCoalesce(nowNs: Long, ownLastCaptureNanos: Long): Boolean {
+            if ((nowNs - ownLastCaptureNanos) < BLUR_COALESCE_INTERVAL_NS) return true
+            val shared = sharedLastCoalesceNanos
+            if (shared > 0L) {
+                val delta = nowNs - shared
+                // 若全局刚刚在 <4ms 前的同一帧开启了外层捕获，放行内层同帧协同捕获；
+                // 若全局在 4ms..15ms 前（上一帧）捕获过，则协同跳过本帧以维持整屏严格 60Hz 隔帧节奏
+                if (delta >= SHARED_COALESCE_SAME_FRAME_NS && delta < BLUR_COALESCE_INTERVAL_NS) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        internal fun recordSharedCoalesceTimestamp(nowNs: Long) {
+            val prev = sharedLastCoalesceNanos
+            if (prev == 0L || (nowNs - prev) >= SHARED_COALESCE_SAME_FRAME_NS) {
+                sharedLastCoalesceNanos = nowNs
+            }
+        }
     }
 }
 
@@ -368,7 +397,8 @@ fun rememberConceptBackdropState(): ConceptBackdropState {
  */
 fun Modifier.conceptBackdropSource(
     state: ConceptBackdropState,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    isGlobalHost: Boolean = false
 ): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         state.markCaptureBypassed()
@@ -397,6 +427,13 @@ fun Modifier.conceptBackdropSource(
                 drawContent()
                 return@drawWithContent
             }
+            // 全屏播放页/评论/音效浮层展开与退场过渡期间自动冻结所有 NavHost 内部子页局部毛玻璃捕获，
+            // 零重录零模糊，杜绝转场 420ms 期间底层双层空录拖高 P95 帧耗时
+            if (!isGlobalHost && ConceptBackdropState.isGlobalImmersiveOverlayActive) {
+                state.freezeLastCaptureOrBypass()
+                drawContent()
+                return@drawWithContent
+            }
             val prevCanvas = drawContext.canvas
             val prevNative = prevCanvas.nativeCanvas
             val w = size.width.roundToInt()
@@ -414,7 +451,7 @@ fun Modifier.conceptBackdropSource(
                 existingNode.hasDisplayList() &&
                 state.sourceWidth == w &&
                 state.sourceHeight == h &&
-                (nowNs - state.lastCaptureNanos) < ConceptBackdropState.BLUR_COALESCE_INTERVAL_NS
+                ConceptBackdropState.shouldSkipForSharedCoalesce(nowNs, state.lastCaptureNanos)
 
             if (canSkipCapture) {
                 // 120Hz 奇帧快路径：零 RenderNode 重录直绘内容；sourceNode 保持零变更，
@@ -450,6 +487,7 @@ fun Modifier.conceptBackdropSource(
                 state.sourceWidth = w
                 state.sourceHeight = h
                 state.lastCaptureNanos = nowNs
+                ConceptBackdropState.recordSharedCoalesceTimestamp(nowNs)
 
                 // 多磨砂条（如底栏 + 悬浮播放条）同屏时，将底缘窄带按 0.20× 统一单次光栅化进共享 stripNode，
                 // 杜绝每个消费端各自二次遍历整棵 NavHost 显示列表（RenderThread Issue 直降 40%+）

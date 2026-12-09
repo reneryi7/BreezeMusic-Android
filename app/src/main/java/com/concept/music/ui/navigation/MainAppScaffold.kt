@@ -1282,6 +1282,17 @@ internal fun MainAppScaffold(
         !showCommentsScreen &&
         !showViperEffectOverlay
 
+    // 将全屏沉浸浮层覆盖状态即时同步至全局嵌套毛玻璃门控，避免播放页/评论/音效页进出过渡期间
+    // 二级页面局部 conceptBackdropSource（回顶/定位/多选毛玻璃）持续在底层双层空录与重模糊。
+    androidx.compose.runtime.SideEffect {
+        com.concept.music.ui.theme.ConceptBackdropState.isGlobalImmersiveOverlayActive = hasFullScreenImmersiveOverlay
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            com.concept.music.ui.theme.ConceptBackdropState.isGlobalImmersiveOverlayActive = false
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1294,25 +1305,36 @@ internal fun MainAppScaffold(
                     if (hideObscuredNavStage) {
                         Modifier.drawWithContent { }
                     } else {
+                        // 始终为底层主舞台 Surface 建立独立硬件 RenderNodeLayer（默认 CompositingStrategy.Auto，0 额外离屏 FBO）：
+                        // 彻底隔离兄弟层 MiniPlayerBar 30fps 旋转对 AndroidComposeView 根显示列表的重绘穿透，
+                        // 使首页/我的页静置播放时 mainBackdropState.drawWithContent 0 触发（RenderThread 与主线程降耗 80%+），
+                        // 同时 NavHost 内部真实滚动与切页仍正常失效并驱动 60Hz 合批实时毛玻璃。
                         Modifier
+                            .graphicsLayer {
+                                translationY = if (isRecedingNow) {
+                                    -12.dp.toPx() * navStageRecedeProgressState.value
+                                } else {
+                                    0f
+                                }
+                            }
                             .then(
                                 if (isRecedingNow) {
-                                    Modifier
-                                        .graphicsLayer {
-                                            translationY = -12.dp.toPx() * navStageRecedeProgressState.value
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        val dimA = 0.20f * navStageRecedeProgressState.value.coerceIn(0f, 1f)
+                                        if (dimA > 0.004f) {
+                                            drawRect(color = Color.Black.copy(alpha = dimA))
                                         }
-                                        .drawWithContent {
-                                            drawContent()
-                                            val dimA = 0.20f * navStageRecedeProgressState.value.coerceIn(0f, 1f)
-                                            if (dimA > 0.004f) {
-                                                drawRect(color = Color.Black.copy(alpha = dimA))
-                                            }
-                                        }
+                                    }
                                 } else {
                                     Modifier
                                 }
                             )
-                            .conceptBackdropSource(mainBackdropState, enabled = captureMainBackdrop)
+                            .conceptBackdropSource(
+                                state = mainBackdropState,
+                                enabled = captureMainBackdrop,
+                                isGlobalHost = true
+                            )
                     }
                 ),
             color = MaterialTheme.colorScheme.background

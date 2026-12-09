@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -31,6 +32,9 @@ object DisplayRefreshRateVoting {
     private val activeInteractionUntilUptimeMs = AtomicLong(0L)
 
     @Volatile
+    private var activeComposeViewRef: WeakReference<View> = WeakReference(null)
+
+    @Volatile
     private var cachedPeakRefreshRateHz: Float = 0f
 
     @Volatile
@@ -54,6 +58,17 @@ object DisplayRefreshRateVoting {
     fun hasActiveContinuousMotionLease(): Boolean = continuousMotionLeaseCount.get() > 0
 
     fun currentPeakRefreshRateHz(): Float = cachedPeakRefreshRateHz
+
+    /**
+     * 注册真正承载 Compose 绘制的 `AndroidComposeView` (`LocalView.current`)：
+     * Android 15/16 官方 ARR 规范中 `ViewGroup.setRequestedFrameRate()` 不会向下传播到子 View，
+     * 因此必须对注册的 `AndroidComposeView` 直接执行 120f 激活与 `Float.NaN` 空闲释放，才能真正放行 LTPO 省电。
+     */
+    fun registerActiveComposeView(view: View?) {
+        activeComposeViewRef = WeakReference(view)
+    }
+
+    fun activeComposeView(): View? = activeComposeViewRef.get()
 
     internal fun updatePeakRefreshRateHz(rateHz: Float) {
         if (rateHz >= 60f) {
@@ -159,6 +174,7 @@ object DisplayRefreshRateVoting {
     internal fun resetForTest() {
         continuousMotionLeaseCount.set(0)
         activeInteractionUntilUptimeMs.set(0L)
+        activeComposeViewRef = WeakReference(null)
         cachedPeakRefreshRateHz = 0f
         onMotionLeaseEdgeChanged = null
         onTransientMotionPulse = null

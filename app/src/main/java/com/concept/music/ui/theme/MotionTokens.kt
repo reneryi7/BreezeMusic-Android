@@ -250,8 +250,9 @@ internal fun computeSoftCategoryBlurPx(
     if (p <= 0.01f || p >= 0.85f) return 0f
     val normalized = (p / 0.85f).coerceIn(0f, 1f)
     val envelope = kotlin.math.sin(normalized * kotlin.math.PI.toFloat()).coerceIn(0f, 1f)
-    val blurPx = envelope * maxBlurDp * density
-    return if (blurPx < 0.55f) 0f else blurPx.coerceAtMost(16f)
+    val blurPx = envelope * maxBlurDp.coerceAtMost(3.5f) * density
+    // 柔和封顶 10px：保持丝滑水平微虚化同时避免 Skia 触发 1/2+1/4 多级降采样链造成全屏 80MB+ Scratch RT 暴涨
+    return if (blurPx < 0.85f) 0f else blurPx.coerceAtMost(10f)
 }
 
 // 缓存量化后的 GPU RenderEffect（0.5px 粒度，64 项 LRU），消除 120Hz 过渡帧高频 JNI 创建
@@ -272,12 +273,14 @@ internal fun GraphicsLayerScope.applyQuantizedSymmetricalBlur(blurDp: Float) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val radiusPx = (blurDp * density).coerceIn(0f, 24f)
         if (radiusPx > 0.45f) {
-            val q = kotlin.math.round(radiusPx.coerceAtLeast(0.5f) * 2f).toInt()
-            val key = (q shl 8) or q
+            // 2.0px 离散量化映射 4 档柔和景深（2/4/6/8px），显著收敛 Skia 歌词多行 Scratch RenderTarget 碎片
+            val q = kotlin.math.round((radiusPx.coerceAtLeast(1.5f) / 2.0f)).toInt().coerceAtLeast(1)
+            val quantizedPx = (q * 2.0f).coerceAtMost(24f)
+            val key = (0x4000 or (q shl 8) or q)
             renderEffect = synchronized(directionalBlurEffectLock) {
                 directionalBlurEffectCache[key] ?: AndroidRenderEffect.createBlurEffect(
-                    q * 0.5f,
-                    q * 0.5f,
+                    quantizedPx,
+                    quantizedPx,
                     Shader.TileMode.CLAMP
                 ).asComposeRenderEffect().also { directionalBlurEffectCache[key] = it }
             }
@@ -289,24 +292,24 @@ internal fun GraphicsLayerScope.applyQuantizedSymmetricalBlur(blurDp: Float) {
 
 /**
  * 120Hz RenderNode 硬件加速方向性动态虚化 (Directional Motion Blur)：
- * - 仅在运动过渡途中 (`blurX > 0.45f || blurY > 0.45f`) 挂载 GPU RenderEffect；
- * - 动画静止后立即恢复 `renderEffect = null`，确保常规浏览时 0 离屏模糊开销。
+ * - 仅在运动过渡途中 (`blurX > 0.8f || blurY > 0.8f`) 挂载 GPU RenderEffect（保证至少一轴 >= 2f，绝不传入双 0f 崩溃）；
+ * - 采用 2.0px 离散量化 + 纯水平 1D 单轴分离模糊（`blurY == 0f` 时传精确 `0f`，Skia 跳过整个 Y 轴全屏 Pass 与一半 Scratch RT）。
  */
 fun GraphicsLayerScope.applyDirectionalMotionBlur(
     blurX: Float,
-    blurY: Float = 0.8f
+    blurY: Float = 0.0f
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val bx = blurX.coerceIn(0f, 28f)
         val by = blurY.coerceIn(0f, 20f)
-        renderEffect = if (bx > 0.45f || by > 0.45f) {
-            val qx = kotlin.math.round(bx.coerceAtLeast(0.5f) * 2f).toInt()
-            val qy = kotlin.math.round(by.coerceAtLeast(0.5f) * 2f).toInt()
+        renderEffect = if (bx > 0.8f || by > 0.8f) {
+            val qx = if (bx > 0.8f) (kotlin.math.round(bx / 2f).toInt().coerceAtLeast(1)) else 0
+            val qy = if (by > 0.8f) (kotlin.math.round(by / 2f).toInt().coerceAtLeast(1)) else 0
             val key = (qx shl 8) or qy
             synchronized(directionalBlurEffectLock) {
                 directionalBlurEffectCache[key] ?: AndroidRenderEffect.createBlurEffect(
-                    qx * 0.5f,
-                    qy * 0.5f,
+                    if (qx > 0) qx * 2f else 0f,
+                    if (qy > 0) qy * 2f else 0f,
                     Shader.TileMode.CLAMP
                 ).asComposeRenderEffect().also { directionalBlurEffectCache[key] = it }
             }

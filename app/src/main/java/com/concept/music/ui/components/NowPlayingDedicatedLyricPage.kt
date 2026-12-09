@@ -447,15 +447,19 @@ internal fun RedesignedDedicatedLyricPage(
                                 .fillMaxWidth()
                                 .graphicsLayer {
                                     val s = lineScaleState.value
+                                    val blurVal = if (supportsHardwareBlur && depthBlurState != null) depthBlurState.value else 0f
                                     scaleX = s
                                     scaleY = s
                                     alpha = distanceAlphaState.value
-                                    if (!supportsHardwareBlur) {
-                                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                    // 无硬件景深模糊时使用 ModulateAlpha，杜绝拖动/当前行/关模糊态创建离屏 Scratch RenderTarget
+                                    compositingStrategy = if (blurVal * density > 0.45f) {
+                                        androidx.compose.ui.graphics.CompositingStrategy.Auto
+                                    } else {
+                                        androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                                     }
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(transformOriginX, 0.5f)
                                     if (supportsHardwareBlur && depthBlurState != null) {
-                                        applyQuantizedSymmetricalBlur(depthBlurState.value)
+                                        applyQuantizedSymmetricalBlur(blurVal)
                                     }
                                 }
                                 .clip(RoundedCornerShape(14.dp))

@@ -51,7 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -347,7 +347,7 @@ internal fun LandscapePlayerPage(
                         .widthIn(max = if (isTabletLandscape) 460.dp else 360.dp)
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 4.dp)
-                        .onGloballyPositioned(onCoverStagePositioned)
+                        .onPlaced(onCoverStagePositioned)
                         .pointerInput(song.id) {
                             detectTapGestures(
                                 onDoubleTap = {
@@ -410,7 +410,8 @@ internal fun LandscapePlayerPage(
                                             isLandVinylSwapping = true
                                             isLandVinylDragging = false
                                             landVinylSwapJob?.cancel()
-                                            landVinylSwapJob = landCoverSwipeScope.launch {
+                                            lateinit var launchedLandSwapJob: kotlinx.coroutines.Job
+                                            launchedLandSwapJob = landCoverSwipeScope.launch {
                                                 try {
                                                     val fadeOutJob = launch {
                                                         landVinylDiscAlpha.animateTo(0f, tween(145, easing = FastOutSlowInEasing))
@@ -434,12 +435,17 @@ internal fun LandscapePlayerPage(
                                                     fadeInJob.join()
                                                     delay(40L)
                                                 } finally {
-                                                    if (landVinylDiscAlpha.value < 0.99f) {
-                                                        landVinylDiscAlpha.snapTo(1f)
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                                        if (landVinylSwapJob === launchedLandSwapJob) {
+                                                            if (landVinylDiscAlpha.value < 0.99f) {
+                                                                landVinylDiscAlpha.snapTo(1f)
+                                                            }
+                                                            isLandVinylSwapping = false
+                                                        }
                                                     }
-                                                    isLandVinylSwapping = false
                                                 }
                                             }
+                                            landVinylSwapJob = launchedLandSwapJob
                                         } else {
                                             landCoverSwipeScope.launch {
                                                 landCoverDragX.animateTo(
@@ -986,15 +992,18 @@ internal fun LandscapePlayerPage(
                                     .fillMaxWidth()
                                     .graphicsLayer {
                                         val s = lineScaleState.value
+                                        val blurVal = if (supportsHardwareBlur && depthBlurState != null) depthBlurState.value else 0f
                                         scaleX = s
                                         scaleY = s
                                         alpha = if (isCurrent) 1f else distanceAlphaState.value
-                                        if (!supportsHardwareBlur) {
-                                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                        compositingStrategy = if (blurVal * this.density > 0.45f) {
+                                            androidx.compose.ui.graphics.CompositingStrategy.Auto
+                                        } else {
+                                            androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                                         }
                                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(alignLayout.transformOriginX, 0.5f)
                                         if (supportsHardwareBlur && depthBlurState != null) {
-                                            applyQuantizedSymmetricalBlur(depthBlurState.value)
+                                            applyQuantizedSymmetricalBlur(blurVal)
                                         }
                                     }
                                     .clip(RoundedCornerShape(12.dp))

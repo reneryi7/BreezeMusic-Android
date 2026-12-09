@@ -299,7 +299,8 @@ object ListeningGradeManager {
     private const val AUTO_SYNC_PENDING_THRESHOLD_SEC = 180L
     private const val MIN_AUTO_SYNC_COOLDOWN_MS = 60_000L
     private const val MAX_AUTO_SYNC_COOLDOWN_MS = 300_000L
-    private const val FOREGROUND_STALE_RESYNC_MS = 45_000L
+    // 放宽前台自动重同步节流至 3 分钟（手动「同步云端」与本地累积上报仍即时触发），避免切回前台高频 5 路 RSA 并发射频唤醒
+    private const val FOREGROUND_STALE_RESYNC_MS = 180_000L
     private var lastAutoSyncAttemptMs: Long = 0L
     @Volatile
     private var lastCloudSyncWallMs: Long = 0L

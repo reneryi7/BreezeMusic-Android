@@ -37,7 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -64,9 +64,11 @@ import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -199,7 +201,7 @@ internal fun CoverPlayerPageContent(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onGloballyPositioned(onCoverStagePositioned)
+                .onPlaced(onCoverStagePositioned)
                 .pointerInput(song.id, isFavorite) {
                     detectTapGestures(
                         onTap = { onOpenLyricView() },
@@ -266,7 +268,8 @@ internal fun CoverPlayerPageContent(
                                     isVinylSwapping = true
                                     isVinylDragging = false
                                     vinylSwapJob?.cancel()
-                                    vinylSwapJob = coverSwipeScope.launch {
+                                    lateinit var launchedSwapJob: Job
+                                    launchedSwapJob = coverSwipeScope.launch {
                                         try {
                                             val fadeOutJob = launch {
                                                 vinylDiscAlpha.animateTo(0f, tween(145, easing = FastOutSlowInEasing))
@@ -290,12 +293,17 @@ internal fun CoverPlayerPageContent(
                                             fadeInJob.join()
                                             delay(40L)
                                         } finally {
-                                            if (vinylDiscAlpha.value < 0.99f) {
-                                                vinylDiscAlpha.snapTo(1f)
+                                            withContext(NonCancellable) {
+                                                if (vinylSwapJob === launchedSwapJob) {
+                                                    if (vinylDiscAlpha.value < 0.99f) {
+                                                        vinylDiscAlpha.snapTo(1f)
+                                                    }
+                                                    isVinylSwapping = false
+                                                }
                                             }
-                                            isVinylSwapping = false
                                         }
                                     }
+                                    vinylSwapJob = launchedSwapJob
                                 } else {
                                     coverSwipeScope.launch {
                                         coverDragX.animateTo(

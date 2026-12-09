@@ -458,7 +458,7 @@ fun rememberCategorySwitchGraphicModifier(
                 0f
             }
             compositingStrategy = if (blurX > 0f) CompositingStrategy.Auto else CompositingStrategy.ModulateAlpha
-            applyDirectionalMotionBlur(blurX = blurX, blurY = if (blurX > 0f) 0.5f else 0f)
+            applyDirectionalMotionBlur(blurX = blurX, blurY = 0f)
         } else {
             translationX = 0f
             translationY = 0f

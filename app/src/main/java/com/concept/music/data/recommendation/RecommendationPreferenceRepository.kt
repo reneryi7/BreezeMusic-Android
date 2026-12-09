@@ -711,13 +711,13 @@ open class RecommendationPreferenceRepository(
         meta: SongTagMeta,
         preference: StructuredListeningPreference,
         inactiveLower: Set<String>,
-        precomputedArtistsLower: List<String>? = null
+        precomputedArtistsLower: List<String>? = null,
+        checkRawMultiArtist: Boolean = true
     ): Boolean {
         if (LocalBlacklistFilter.isBlocked(song)) return true
         if (inactiveLower.isNotEmpty() && song.artist.isNotBlank()) {
             if (precomputedArtistsLower != null) {
-                val rawTrimmed = song.artist.trim()
-                if (precomputedArtistsLower.size > 1 && rawTrimmed.lowercase(Locale.ROOT) in inactiveLower) {
+                if (checkRawMultiArtist && precomputedArtistsLower.size > 1 && song.artist.trim().lowercase(Locale.ROOT) in inactiveLower) {
                     return true
                 }
                 for (i in 0 until precomputedArtistsLower.size) {

@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -421,6 +422,19 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                 }
         ) {
             if (resolvedArtworkUrl.isNotBlank()) {
+                val featherMaskBrush = remember {
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.06f to Color.Black.copy(alpha = 0.16f),
+                        0.14f to Color.Black.copy(alpha = 0.68f),
+                        0.21f to Color.Black,
+                        0.67f to Color.Black,
+                        0.77f to Color.Black.copy(alpha = 0.72f),
+                        0.86f to Color.Black.copy(alpha = 0.32f),
+                        0.94f to Color.Black.copy(alpha = 0.08f),
+                        1.00f to Color.Transparent
+                    )
+                }
                 Crossfade(
                     targetState = resolvedArtworkUrl,
                     animationSpec = tween(durationMillis = if (reducedMotion) 80 else 420),
@@ -442,17 +456,7 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                             drawContent()
                             // 上下双端宽幅平滑 S 曲线柔雾羽化：上缘在顶栏下方轻柔浮现，下缘在歌词上方云雾消融
                             drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.06f to Color.Black.copy(alpha = 0.16f),
-                                    0.14f to Color.Black.copy(alpha = 0.68f),
-                                    0.21f to Color.Black,
-                                    0.67f to Color.Black,
-                                    0.77f to Color.Black.copy(alpha = 0.72f),
-                                    0.86f to Color.Black.copy(alpha = 0.32f),
-                                    0.94f to Color.Black.copy(alpha = 0.08f),
-                                    1.00f to Color.Transparent
-                                ),
+                                brush = featherMaskBrush,
                                 blendMode = BlendMode.DstIn
                             )
                         }
@@ -464,6 +468,11 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                     val request = remember(url, managedLocal) {
                         ImageRequest.Builder(context)
                             .data(managedLocal ?: url)
+                            .size(720, 720)
+                            .precision(coil.size.Precision.INEXACT)
+                            .memoryCacheKey("${url}_s720")
+                            .diskCacheKey(url)
+                            .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                             .crossfade(false)
                             .build()
                     }
@@ -471,6 +480,7 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                         model = request,
                         contentDescription = "沉浸渐变封面",
                         contentScale = ContentScale.Crop,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -539,11 +549,16 @@ internal fun ImmersivePortraitTopBar(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val carState by com.concept.music.service.CarSessionManager.state.collectAsState()
+    val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
-    var outputRouteLabel by remember { mutableStateOf(detectAudioOutputRouteLabel(context)) }
+    var outputRouteLabel by remember { mutableStateOf("立体声扬声器") }
+    LaunchedEffect(context) {
+        outputRouteLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            detectAudioOutputRouteLabel(context)
+        }
+    }
     DisposableEffect(context) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val callback = object : android.media.AudioDeviceCallback() {

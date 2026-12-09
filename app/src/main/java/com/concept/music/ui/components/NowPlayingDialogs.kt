@@ -171,11 +171,10 @@ internal fun QualitySelectDialog(
                 .fillMaxWidth()
                 .wrapContentHeight()
                 .heightIn(max = maxDialogHeight)
-                .shadow(
-                    elevation = if (isDark) 28.dp else 24.dp,
-                    shape = panelShape,
-                    ambientColor = palette.shadowColor,
-                    spotColor = palette.shadowColor
+                .conceptSoftPopupShadow(
+                    cornerRadius = 26.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
                 )
                 .clip(panelShape)
                 .background(panelBrush)

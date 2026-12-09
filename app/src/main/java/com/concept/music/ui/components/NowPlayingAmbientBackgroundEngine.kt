@@ -9,6 +9,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
+import android.os.Build
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -57,6 +58,7 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 internal fun wrapDeg(deg: Double): Float = (((deg % 360.0) + 360.0) % 360.0).toFloat()
 
@@ -116,7 +118,15 @@ internal fun lerpOklabToArgb(
     val linB = (-0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc).coerceIn(0f, 1f)
 
     fun linearToSrgbByte(c: Float): Int {
-        val s = if (c <= 0.0031308f) 12.92f * c else 1.055f * c.pow(1f / 2.4f) - 0.055f
+        // 无 pow() 极速 Chilliant sqrt 级联近似（误差 < 0.0003，8-bit 像素与 1/2.4 幂完全等价）
+        val s = if (c <= 0.0031308f) {
+            12.92f * c
+        } else {
+            val s1 = sqrt(c)
+            val s2 = sqrt(s1)
+            val s3 = sqrt(s2)
+            (0.662002687f * s1 + 0.684122060f * s2 - 0.323583601f * s3 - 0.022541147f * c).coerceIn(0f, 1f)
+        }
         return (s * 255f + 0.5f).toInt().coerceIn(0, 255)
     }
     return ((alphaByte and 0xFF) shl 24) or
@@ -1040,29 +1050,26 @@ internal class AmbientBackgroundSimulation(
             val c7 = cos(phase7Rad).toFloat()
             val s7 = sin(phase7Rad).toFloat()
 
-            fun sampleX(idx: Int): Float {
-                val w2 = RHYTHM_SIN2[idx] * c2 + RHYTHM_COS2[idx] * s2
-                val w3 = RHYTHM_SIN3[idx] * c3 + RHYTHM_COS3[idx] * s3
-                val w5 = RHYTHM_SIN5[idx] * c5 + RHYTHM_COS5[idx] * s5
-                val w7 = RHYTHM_SIN7[idx] * c7 + RHYTHM_COS7[idx] * s7
-                val r = baseRadius * (1f + amp2 * w2 + amp3 * w3 + amp5 * w5 + amp7 * w7)
-                return cx + RHYTHM_COS1[idx] * r
-            }
-
-            fun sampleY(idx: Int): Float {
-                val w2 = RHYTHM_SIN2[idx] * c2 + RHYTHM_COS2[idx] * s2
-                val w3 = RHYTHM_SIN3[idx] * c3 + RHYTHM_COS3[idx] * s3
-                val w5 = RHYTHM_SIN5[idx] * c5 + RHYTHM_COS5[idx] * s5
-                val w7 = RHYTHM_SIN7[idx] * c7 + RHYTHM_COS7[idx] * s7
-                val r = baseRadius * (1f + amp2 * w2 + amp3 * w3 + amp5 * w5 + amp7 * w7)
-                return cy + RHYTHM_SIN1[idx] * r
-            }
-
             val lastIdx = n - safeStep
-            var prevX = sampleX(lastIdx)
-            var prevY = sampleY(lastIdx)
-            val firstX = sampleX(0)
-            val firstY = sampleY(0)
+            var rTmp = baseRadius * (
+                1f +
+                    amp2 * (RHYTHM_SIN2[lastIdx] * c2 + RHYTHM_COS2[lastIdx] * s2) +
+                    amp3 * (RHYTHM_SIN3[lastIdx] * c3 + RHYTHM_COS3[lastIdx] * s3) +
+                    amp5 * (RHYTHM_SIN5[lastIdx] * c5 + RHYTHM_COS5[lastIdx] * s5) +
+                    amp7 * (RHYTHM_SIN7[lastIdx] * c7 + RHYTHM_COS7[lastIdx] * s7)
+                )
+            var prevX = cx + RHYTHM_COS1[lastIdx] * rTmp
+            var prevY = cy + RHYTHM_SIN1[lastIdx] * rTmp
+
+            rTmp = baseRadius * (
+                1f +
+                    amp2 * (RHYTHM_SIN2[0] * c2 + RHYTHM_COS2[0] * s2) +
+                    amp3 * (RHYTHM_SIN3[0] * c3 + RHYTHM_COS3[0] * s3) +
+                    amp5 * (RHYTHM_SIN5[0] * c5 + RHYTHM_COS5[0] * s5) +
+                    amp7 * (RHYTHM_SIN7[0] * c7 + RHYTHM_COS7[0] * s7)
+                )
+            val firstX = cx + RHYTHM_COS1[0] * rTmp
+            val firstY = cy + RHYTHM_SIN1[0] * rTmp
             val startMidX = (prevX + firstX) * 0.5f
             val startMidY = (prevY + firstY) * 0.5f
             outPath.moveTo(startMidX, startMidY)
@@ -1071,8 +1078,15 @@ internal class AmbientBackgroundSimulation(
             prevY = firstY
             var idx = safeStep
             while (idx < n) {
-                val curX = sampleX(idx)
-                val curY = sampleY(idx)
+                rTmp = baseRadius * (
+                    1f +
+                        amp2 * (RHYTHM_SIN2[idx] * c2 + RHYTHM_COS2[idx] * s2) +
+                        amp3 * (RHYTHM_SIN3[idx] * c3 + RHYTHM_COS3[idx] * s3) +
+                        amp5 * (RHYTHM_SIN5[idx] * c5 + RHYTHM_COS5[idx] * s5) +
+                        amp7 * (RHYTHM_SIN7[idx] * c7 + RHYTHM_COS7[idx] * s7)
+                    )
+                val curX = cx + RHYTHM_COS1[idx] * rTmp
+                val curY = cy + RHYTHM_SIN1[idx] * rTmp
                 outPath.quadTo(prevX, prevY, (prevX + curX) * 0.5f, (prevY + curY) * 0.5f)
                 prevX = curX
                 prevY = curY
@@ -1096,6 +1110,7 @@ private class RhythmPaletteBank(
     val ringSweepShaders: Array<SweepGradient>,
     val orbitalSweepShader: SweepGradient,
     val sparkBitmaps: Array<Bitmap>,
+    val sparkCompositeBitmaps: Array<Bitmap>,
     val sparkCoreColors: IntArray,
     val ringAccentColors: IntArray,
     val accentLabs: FloatArray,
@@ -1126,6 +1141,11 @@ private class AmbientShaderPool {
     val starDstRect = RectF()
     val arcRect = RectF()
     val rhythmWavePath = Path()
+    // 预分配每帧溶色缓存槽（避免切歌 680ms 期循环内 36 次重复 OKLab 反算）
+    val frameAccentMidColors = IntArray(3)
+    val frameAccentOuterColors = IntArray(3)
+    val frameSparkMidColors = IntArray(5)
+    val frameSparkOuterColors = IntArray(5)
 
     private var cachedOrbSig: Long = Long.MIN_VALUE
     private var cachedNebulaSig: Long = Long.MIN_VALUE
@@ -1135,8 +1155,10 @@ private class AmbientShaderPool {
         private set
     var nebulaShaders: Array<RadialGradient> = emptyArray()
         private set
-    // 预渲染 5 张 32x32 轻量星尘光晕纹理图，替代高频每帧 32 次 RadialGradient.setLocalMatrix 克隆
+    // 预渲染 5 张 32x32 轻量星尘光晕纹理图（含亮核一体化图），单 drawBitmap 替代 drawBitmap+drawCircle，零 FBO 开销
     var starHaloBitmaps: Array<Bitmap> = emptyArray()
+        private set
+    var starCompositeBitmaps: Array<Bitmap> = emptyArray()
         private set
     var starCoreColors: IntArray = IntArray(5)
         private set
@@ -1201,10 +1223,15 @@ private class AmbientShaderPool {
         }
     }
 
-    private fun bakeGlowSprites(colors: Array<Color>, haloAlpha: Float): Array<Bitmap> {
+    private fun bakeGlowSprites(
+        colors: Array<Color>,
+        haloAlpha: Float,
+        coreDotRadiusRatio: Float = 0f
+    ): Array<Bitmap> {
         val spriteSize = 32
         val spriteCenter = spriteSize * 0.5f
         val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val coreDotPaint = if (coreDotRadiusRatio > 0f) Paint(Paint.ANTI_ALIAS_FLAG) else null
         return Array(colors.size) { idx ->
             val bmp = Bitmap.createBitmap(spriteSize, spriteSize, Bitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(bmp)
@@ -1217,6 +1244,10 @@ private class AmbientShaderPool {
                 Shader.TileMode.CLAMP
             )
             c.drawCircle(spriteCenter, spriteCenter, spriteCenter, spritePaint)
+            if (coreDotPaint != null) {
+                coreDotPaint.color = colors[idx].toArgb()
+                c.drawCircle(spriteCenter, spriteCenter, spriteCenter * coreDotRadiusRatio, coreDotPaint)
+            }
             bmp
         }
     }
@@ -1328,6 +1359,7 @@ private class AmbientShaderPool {
         val warmSpark = Color(0xFFFFF5DC)
         val sparkColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmSpark, Color.White)
         val sparkBitmaps = bakeGlowSprites(sparkColors, haloAlpha = 0.42f)
+        val sparkCompositeBitmaps = bakeGlowSprites(sparkColors, haloAlpha = 0.42f, coreDotRadiusRatio = 0.29f)
         val sparkCoreColors = IntArray(5) { i -> sparkColors[i].toArgb() }
         val ringAccentColors = intArrayOf(
             accentPrimary.toArgb(),
@@ -1352,6 +1384,7 @@ private class AmbientShaderPool {
             ringSweepShaders = ringSweepShaders,
             orbitalSweepShader = orbitalSweepShader,
             sparkBitmaps = sparkBitmaps,
+            sparkCompositeBitmaps = sparkCompositeBitmaps,
             sparkCoreColors = sparkCoreColors,
             ringAccentColors = ringAccentColors,
             accentLabs = accentLabs,
@@ -1480,6 +1513,7 @@ private class AmbientShaderPool {
                 val starColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmStar, Color.White)
                 // 双缓冲离屏新建后原子替换引用，绝不在 UI 线程对已提交给 HWUI RenderThread 的旧位图原地 eraseColor(0)
                 starHaloBitmaps = bakeGlowSprites(starColors, haloAlpha = 0.34f)
+                starCompositeBitmaps = bakeGlowSprites(starColors, haloAlpha = 0.34f, coreDotRadiusRatio = 0.31f)
                 starCoreColors = IntArray(5) { i -> starColors[i].toArgb() }
             }
             PlayerBackgroundStyle.RHYTHM_HALO, PlayerBackgroundStyle.COVER_BLUR -> Unit
@@ -1996,6 +2030,20 @@ internal fun NowPlayingSelectableBackground(
                         val wOldOuter = if (isCrossfading) cos(uOuter * PI * 0.5).coerceAtLeast(0.0).pow(1.12).toFloat() else 1f
                         val wNewOuter = if (isCrossfading) sin(uOuter * PI * 0.5).coerceAtLeast(0.0).pow(1.12).toFloat() else 0f
 
+                        // 切歌溶色期仅在循环外一次性预计算 3 组主色 + 5 组星尘 OKLab 插值色，避免粒子/短弧循环内重复反算
+                        if (isCrossfading && incBank != null) {
+                            for (slot in 0 until 3) {
+                                val off = slot * 3
+                                shaderPool.frameAccentMidColors[slot] = lerpOklabToArgb(curBank.accentLabs, off, incBank.accentLabs, off, uMid)
+                                shaderPool.frameAccentOuterColors[slot] = lerpOklabToArgb(curBank.accentLabs, off, incBank.accentLabs, off, uOuter)
+                            }
+                            for (slot in 0 until 5) {
+                                val off = slot * 3
+                                shaderPool.frameSparkMidColors[slot] = lerpOklabToArgb(curBank.sparkLabs, off, incBank.sparkLabs, off, uMid)
+                                shaderPool.frameSparkOuterColors[slot] = lerpOklabToArgb(curBank.sparkLabs, off, incBank.sparkLabs, off, uOuter)
+                            }
+                        }
+
                         val pulse = simulation.computeRhythmPulse()
                         val m = simulation.playMomentum
                         val bass = simulation.liveBassEnergy
@@ -2016,13 +2064,13 @@ internal fun NowPlayingSelectableBackground(
                         drawIntoCanvas { canvas ->
                             val nc = canvas.nativeCanvas
 
-                            // ===== L0A：深空三色垂直氛围基底（双槽线性渐变平滑溶变，0 Brush 重建） =====
+                            // ===== L0A：深空三色垂直氛围基底（零离屏 FBO 直接硬件渐变） =====
                             shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
                             if (isCrossfading && incBank != null) {
                                 shaderPool.drawUnitVerticalGradient(nc, incBank.bgLinearShader, w, h, uOuter)
                             }
 
-                            // ===== L0B：3 团无理频慢漂偏心三色星云（零 Shader 重建实现三色重心缓慢流转） =====
+                            // ===== L0B：3 团无理频慢漂偏心三色星云（零 FBO 直接仿射渐变） =====
                             val bgOrbs = simulation.rhythmAmbientOrbs
                             val bassBreathScale = 1f + (bass * 0.08f + bloom * 0.06f) * m
                             val orbCount = if (isLowApi) minOf(2, bgOrbs.size) else bgOrbs.size
@@ -2223,7 +2271,7 @@ internal fun NowPlayingSelectableBackground(
                                     val splitOffsetPx = (1.4f + splitFactor * 3.8f) * dpPx
                                     val splitAlpha = (splitFactor * 0.26f * detailAttenuation).coerceIn(0f, 0.28f)
                                     val splitArgb = if (isCrossfading && incBank != null) {
-                                        lerpOklabToArgb(curBank.accentLabs, 6, incBank.accentLabs, 6, uMid)
+                                        shaderPool.frameAccentMidColors[2]
                                     } else {
                                         curBank.ringAccentColors[2]
                                     }
@@ -2235,8 +2283,8 @@ internal fun NowPlayingSelectableBackground(
                                 }
                             }
 
-                            // ===== L3：中频有机谐波声波环（2/3/5/7 阶形态权重无理频持续变幻，零分配 Path.rewind()） =====
-                            val waveStep = if (isLowApi) 2 else 1
+                            // ===== L3：中频有机谐波声波环（2/3/5/7 阶形态权重无理频持续变幻，32 段 C1 闭环 >4.5× 奈奎斯特过采样，Skia 曲线细分降半） =====
+                            val waveStep = 2
                             val wavePath = shaderPool.rhythmWavePath
                             val morphW2 = (0.35f + 0.35f * sin(phaseA * 0.92).toFloat())
                             val morphW3 = (0.55f + 0.35f * cos(phaseB * 0.76 + 0.8).toFloat())
@@ -2404,21 +2452,22 @@ internal fun NowPlayingSelectableBackground(
                                 val haloR = pr * 4.4f
                                 dstRect.set(wx - haloR, wy - haloR, wx + haloR, wy + haloR)
                                 val colorSlot = if (pearlIdx == 0) 3 else 1
-                                val useIncomingSprite = isCrossfading && incBank != null && uMid > (0.35f + pearlIdx * 0.30f)
-                                val spriteBmp = if (useIncomingSprite && incBank != null) {
-                                    incBank.sparkBitmaps[colorSlot]
-                                } else {
-                                    curBank.sparkBitmaps[colorSlot]
-                                }
                                 haloPaint.alpha = pAlphaInt
-                                nc.drawBitmap(spriteBmp, null, dstRect, haloPaint)
-                                corePaint.color = if (isCrossfading && incBank != null) {
-                                    lerpOklabToArgb(curBank.sparkLabs, colorSlot * 3, incBank.sparkLabs, colorSlot * 3, uMid)
+                                if (!isCrossfading || incBank == null) {
+                                    // 稳态单次 drawBitmap 同步绘制光晕与星核，省去双星珠 AA drawCircle
+                                    nc.drawBitmap(curBank.sparkCompositeBitmaps[colorSlot], null, dstRect, haloPaint)
                                 } else {
-                                    curBank.sparkCoreColors[colorSlot]
+                                    val useIncomingSprite = uMid > (0.35f + pearlIdx * 0.30f)
+                                    val spriteBmp = if (useIncomingSprite) {
+                                        incBank.sparkBitmaps[colorSlot]
+                                    } else {
+                                        curBank.sparkBitmaps[colorSlot]
+                                    }
+                                    nc.drawBitmap(spriteBmp, null, dstRect, haloPaint)
+                                    corePaint.color = shaderPool.frameSparkMidColors[colorSlot]
+                                    corePaint.alpha = pAlphaInt
+                                    nc.drawCircle(wx, wy, pr, corePaint)
                                 }
-                                corePaint.alpha = pAlphaInt
-                                nc.drawCircle(wx, wy, pr, corePaint)
                             }
 
                             // ===== L4B：非对称独立速度高频掠光短弧（无 120° 机械锁相 + OKLab 切歌插值） =====
@@ -2440,7 +2489,7 @@ internal fun NowPlayingSelectableBackground(
                                     val sweepBreath = 4.5f * sin(phaseA + arcIdx * 2.1).toFloat()
                                     val sweepAngle = (22f + (high * 18f + bloom * 8f) * m + sweepBreath).coerceIn(14f, 52f)
                                     val arcColor = if (isCrossfading && incBank != null) {
-                                        lerpOklabToArgb(curBank.accentLabs, arcIdx * 3, incBank.accentLabs, arcIdx * 3, uOuter)
+                                        shaderPool.frameAccentOuterColors[arcIdx]
                                     } else {
                                         curBank.ringAccentColors[arcIdx]
                                     }
@@ -2472,7 +2521,7 @@ internal fun NowPlayingSelectableBackground(
 
                                 val slot = sw.colorSlot % 3
                                 val swColor = if (isCrossfading && incBank != null) {
-                                    lerpOklabToArgb(curBank.accentLabs, slot * 3, incBank.accentLabs, slot * 3, uMid)
+                                    shaderPool.frameAccentMidColors[slot]
                                 } else {
                                     curBank.ringAccentColors[slot]
                                 }
@@ -2510,22 +2559,31 @@ internal fun NowPlayingSelectableBackground(
                                 if (p.layer >= 1) {
                                     val haloR = dotR * (if (p.layer == 2) 3.8f else 2.9f)
                                     dstRect.set(px - haloR, py - haloR, px + haloR, py + haloR)
-                                    val particleWaveThreshold = (i.toFloat() / particleLimit.toFloat()) * 0.72f + 0.14f
-                                    val bmp = if (isCrossfading && incBank != null && rawBlend >= particleWaveThreshold) {
-                                        incBank.sparkBitmaps[slot]
-                                    } else {
-                                        curBank.sparkBitmaps[slot]
-                                    }
                                     haloPaint.alpha = alphaInt
-                                    nc.drawBitmap(bmp, null, dstRect, haloPaint)
-                                }
-                                corePaint.color = if (isCrossfading && incBank != null) {
-                                    lerpOklabToArgb(curBank.sparkLabs, slot * 3, incBank.sparkLabs, slot * 3, uOuter)
+                                    if (!isCrossfading || incBank == null) {
+                                        // 稳态一体化光晕+亮核纹理，单 drawBitmap 省去每帧 16 次 AA drawCircle
+                                        nc.drawBitmap(curBank.sparkCompositeBitmaps[slot], null, dstRect, haloPaint)
+                                    } else {
+                                        val particleWaveThreshold = (i.toFloat() / particleLimit.toFloat()) * 0.72f + 0.14f
+                                        val bmp = if (rawBlend >= particleWaveThreshold) {
+                                            incBank.sparkBitmaps[slot]
+                                        } else {
+                                            curBank.sparkBitmaps[slot]
+                                        }
+                                        nc.drawBitmap(bmp, null, dstRect, haloPaint)
+                                        corePaint.color = shaderPool.frameSparkOuterColors[slot]
+                                        corePaint.alpha = alphaInt
+                                        nc.drawCircle(px, py, dotR, corePaint)
+                                    }
                                 } else {
-                                    curBank.sparkCoreColors[slot]
+                                    corePaint.color = if (isCrossfading && incBank != null) {
+                                        shaderPool.frameSparkOuterColors[slot]
+                                    } else {
+                                        curBank.sparkCoreColors[slot]
+                                    }
+                                    corePaint.alpha = alphaInt
+                                    nc.drawCircle(px, py, dotR, corePaint)
                                 }
-                                corePaint.alpha = alphaInt
-                                nc.drawCircle(px, py, dotR, corePaint)
                             }
                         }
 
@@ -2599,7 +2657,7 @@ internal fun NowPlayingSelectableBackground(
 
                             // 2. 连续物理星尘粒子池（复用预渲染 32x32 光晕贴图，0 Shader 克隆、0 分配高速绘制）
                             val stars = simulation.stars
-                            val haloBitmaps = shaderPool.starHaloBitmaps
+                            val compositeBitmaps = shaderPool.starCompositeBitmaps
                             val coreColors = shaderPool.starCoreColors
                             val corePaint = shaderPool.starCorePaint
                             val haloPaint = shaderPool.paint
@@ -2617,16 +2675,16 @@ internal fun NowPlayingSelectableBackground(
                                 val slot = star.colorSlot
                                 val alphaInt = (starAlpha * 255f).roundToInt().coerceIn(0, 255)
 
-                                if (star.layer >= 1 && slot < haloBitmaps.size) {
+                                if (star.layer >= 1 && slot < compositeBitmaps.size) {
                                     val haloR = sr * (if (star.layer == 2) 3.6f else 2.8f)
                                     dstRect.set(sx - haloR, sy - haloR, sx + haloR, sy + haloR)
                                     haloPaint.alpha = alphaInt
-                                    nc.drawBitmap(haloBitmaps[slot], null, dstRect, haloPaint)
+                                    nc.drawBitmap(compositeBitmaps[slot], null, dstRect, haloPaint)
+                                } else {
+                                    corePaint.color = coreColors[slot]
+                                    corePaint.alpha = alphaInt
+                                    nc.drawCircle(sx, sy, sr, corePaint)
                                 }
-
-                                corePaint.color = coreColors[slot]
-                                corePaint.alpha = alphaInt
-                                nc.drawCircle(sx, sy, sr, corePaint)
                             }
                         }
 

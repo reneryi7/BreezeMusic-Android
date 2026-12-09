@@ -291,7 +291,7 @@ fun LibraryScreen(
 
     LaunchedEffect(isLoggedIn, account.currentId, isOverlayOpen) {
         if (isLoggedIn && !isOverlayOpen) {
-            com.concept.music.data.vip.ListeningGradeManager.syncIfStale(minIntervalMs = 30_000L)
+            com.concept.music.data.vip.ListeningGradeManager.syncIfStale(minIntervalMs = 120_000L)
         }
     }
 

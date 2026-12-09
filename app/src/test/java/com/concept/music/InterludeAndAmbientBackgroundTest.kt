@@ -418,11 +418,13 @@ class InterludeAndAmbientBackgroundTest {
         val portraitCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingPortraitSections.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("竖屏黑胶应启用 alignDiscToCenter = true 与圆角封面同轴", portraitCode.contains("alignDiscToCenter = true"))
         assertTrue("竖屏黑胶滑动应接入 tonearmForceLifted 防御性抬针与仅唱片平移", portraitCode.contains("tonearmForceLifted = isVinylTonearmLifted"))
-        assertTrue("竖屏封面舞台应回传实测中心坐标以锁死光晕圆心", portraitCode.contains("onGloballyPositioned(onCoverStagePositioned)"))
+        assertTrue("竖屏封面舞台应通过 onPlaced 回传实测中心坐标以锁死光晕圆心并避免每帧全局遍历", portraitCode.contains("onPlaced(onCoverStagePositioned)") && !portraitCode.contains("onGloballyPositioned"))
+        assertTrue("横屏封面舞台应使用 onPlaced 替代 onGloballyPositioned", landscapeCode.contains("onPlaced(onCoverStagePositioned)") && !landscapeCode.contains("onGloballyPositioned"))
 
         val sheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应向 LandscapePlayerPage 透传 onSelectCoverStyle", sheetCode.contains("onSelectCoverStyle = onSelectCoverStyle"))
         assertTrue("NowPlayingSheet 应实测封面舞台中心并零重组透传给动态背景", sheetCode.contains("focalNormCenterProvider = { measuredCoverFocalNormState.value }"))
+        assertTrue("NowPlayingSheet 应使用 onPlaced 替代 onGloballyPositioned", !sheetCode.contains("onGloballyPositioned"))
         assertTrue("NowPlayingSheet 滑动黑胶切歌期间应原位暂停旋转", sheetCode.contains("!isVinylSwipeActive"))
     }
 }

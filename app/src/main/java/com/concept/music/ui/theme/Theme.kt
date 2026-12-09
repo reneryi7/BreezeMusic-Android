@@ -834,6 +834,7 @@ fun ConceptMusicTheme(
         // 动效/滚动绘制期直接绕过 FrameRateCategoryRate {normal=60, high=90} 封顶并零 requestLayout() 稳锁满帧 120Hz，
         // 界面静止无重绘后 100ms/750ms 由系统 ViewRootImpl 自动清除并放行 LTPO 省电。
         LaunchedEffect(view, sharedScreenActive, sharedPowerSave) {
+            DisplayRefreshRateVoting.registerActiveComposeView(view)
             var peakHz = DisplayRefreshRateVoting.currentPeakRefreshRateHz()
             if (peakHz < 60f) {
                 peakHz = runCatching {

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -247,7 +248,7 @@ fun ShareMusicBottomSheet(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val useCenteredCompactDialog = isLandscape || adaptiveInfo.isLargeScreenDevice
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
 
     var selectedEdition by remember { mutableStateOf(ShareTargetEdition.STANDARD_EDITION) }
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -338,11 +339,10 @@ fun ShareMusicBottomSheet(
                     .wrapContentHeight()
                     .heightIn(max = (configuration.screenHeightDp * 0.86f).dp)
             })
-                .shadow(
-                    elevation = if (isPlayerStyle && isDark) 28.dp else 24.dp,
-                    shape = panelShape,
-                    ambientColor = palette.shadowColor,
-                    spotColor = palette.shadowColor
+                .conceptSoftPopupShadow(
+                    cornerRadius = 26.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isPlayerStyle && isDark) 1.0f else 0.88f
                 )
                 .clip(panelShape)
                 .then(

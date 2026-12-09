@@ -99,7 +99,7 @@ fun MiniPlayerBar(
     // 仅在真正出声（!isLoading）时驱动黑胶旋转，缓冲连接阶段保持静止配合外圈流光弧明确传达「加载缓冲中」
     val effectiveMiniPlaying = isPlaying && !isLoading && isLifecycleStarted && isVisibleOnScreen && !reducedMotion
     val scope = rememberCoroutineScope()
-    val rotationAnim = remember { Animatable(0f) }
+    val rotationDegState = remember { mutableFloatStateOf(0f) }
     var wasMiniVinylPlaying by remember { mutableStateOf(effectiveMiniPlaying) }
     val dragOffsetX = remember {
         Animatable(
@@ -109,16 +109,24 @@ fun MiniPlayerBar(
     }
 
     // 30fps 柔和相位旋转（GPU 纯矩阵 rotationZ，16s/圈 = 22.5°/s，36dp 迷你封面约 0.75°/帧 ≈ 0.69px/帧，
-    // 仅节流本圆盘角度更新协程，绝不影响页面 120Hz 滚动/转场/全屏播放页；保留起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
+    // 直接驱动 mutableFloatStateOf 零 Animatable.snapTo MutatorMutex 开销；保留起转 480ms 二次加速 + 暂停 380ms 惯性收尾）
     LaunchedEffect(effectiveMiniPlaying, isPlaying, isLifecycleStarted, isVisibleOnScreen, reducedMotion) {
         if (effectiveMiniPlaying) {
             // 从静止起转时先执行 480ms 二次加速（末速度精准匹配 360°/16s = 22.5°/s，C1 角速度连续零顿挫）
             if (!wasMiniVinylPlaying) {
                 wasMiniVinylPlaying = true
-                rotationAnim.animateTo(
-                    targetValue = rotationAnim.value + 5.4f,
-                    animationSpec = tween(durationMillis = 480, easing = Easing { f -> f * f })
-                )
+                val startDeg = rotationDegState.floatValue
+                var startNanos = 0L
+                val accelDurationNs = 480_000_000f
+                while (isActive) {
+                    val done = withFrameNanos { now ->
+                        if (startNanos == 0L) startNanos = now
+                        val f = ((now - startNanos) / accelDurationNs).coerceIn(0f, 1f)
+                        rotationDegState.floatValue = (startDeg + 5.4f * f * f) % 360f
+                        f >= 1f
+                    }
+                    if (done) break
+                }
             }
             val throttleSleepMs = 26L // 精准对齐 60/120Hz VSYNC → 33.3ms (30fps)，避免发现/我的页静置播放时 120Hz Choreographer 空唤醒
             var lastNanos = 0L
@@ -132,7 +140,7 @@ fun MiniPlayerBar(
                     deg
                 }
                 if (deltaDeg > 0f) {
-                    rotationAnim.snapTo((rotationAnim.value + deltaDeg) % 360f)
+                    rotationDegState.floatValue = (rotationDegState.floatValue + deltaDeg) % 360f
                 }
                 if (!com.concept.music.ui.theme.DisplayRefreshRateVoting.isInActiveInteractionWindow()) {
                     kotlinx.coroutines.delay(throttleSleepMs)
@@ -140,10 +148,19 @@ fun MiniPlayerBar(
             }
         } else if (wasMiniVinylPlaying && isLifecycleStarted && isVisibleOnScreen && !reducedMotion) {
             wasMiniVinylPlaying = false
-            rotationAnim.animateTo(
-                targetValue = rotationAnim.value + 11f,
-                animationSpec = tween(durationMillis = 380, easing = ConceptMotion.EmphasizedDecelerate)
-            )
+            val startDeg = rotationDegState.floatValue
+            var startNanos = 0L
+            val decelDurationNs = 380_000_000f
+            while (isActive) {
+                val done = withFrameNanos { now ->
+                    if (startNanos == 0L) startNanos = now
+                    val f = ((now - startNanos) / decelDurationNs).coerceIn(0f, 1f)
+                    val eased = ConceptMotion.EmphasizedDecelerate.transform(f)
+                    rotationDegState.floatValue = (startDeg + 11f * eased) % 360f
+                    f >= 1f
+                }
+                if (done) break
+            }
         } else {
             wasMiniVinylPlaying = false
         }
@@ -296,12 +313,13 @@ fun MiniPlayerBar(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .then(
-                                if (isLegacyGpu) Modifier
-                                else Modifier.shadow(4.dp, CircleShape, spotColor = ConceptPrimary.copy(alpha = 0.30f))
-                            )
                             .clip(CircleShape)
                             .background(vinylRimBrush)
+                            .border(
+                                width = 0.75.dp,
+                                color = ConceptPrimary.copy(alpha = if (isDark) 0.24f else 0.18f),
+                                shape = CircleShape
+                            )
                             .padding(3.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -314,10 +332,9 @@ fun MiniPlayerBar(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    rotationZ = rotationAnim.value % 360f
+                                    rotationZ = rotationDegState.floatValue
                                     shape = CircleShape
                                     clip = true
-                                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                                 }
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center

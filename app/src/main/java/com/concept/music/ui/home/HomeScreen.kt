@@ -309,17 +309,28 @@ fun HomeScreen(
         // 仅当「灵感歌单」模块进入屏幕可视区时启用 L2 横滑，且在滑过模块头进入歌单网格后自动归零上界
         val isCurationOnScreen by remember(homeListState) {
             derivedStateOf {
-                homeListState.layoutInfo.visibleItemsInfo.any {
-                    val k = it.key.toString()
-                    k.startsWith("discover_curation_") || k.startsWith("curation_")
+                val visible = homeListState.layoutInfo.visibleItemsInfo
+                for (i in visible.indices) {
+                    val k = visible[i].key as? String ?: continue
+                    if (k.startsWith("discover_curation_") || k.startsWith("curation_")) return@derivedStateOf true
                 }
+                false
             }
         }
         val isCurationHeaderScrolledPastTop by remember(homeListState) {
             derivedStateOf {
                 val visible = homeListState.layoutInfo.visibleItemsInfo
-                visible.none { it.key == "discover_curation_header" } &&
-                    visible.any { it.key.toString().startsWith("curation_") }
+                var hasHeader = false
+                var hasCurationRow = false
+                for (i in visible.indices) {
+                    val k = visible[i].key as? String ?: continue
+                    if (k == "discover_curation_header") {
+                        hasHeader = true
+                        break
+                    }
+                    if (k.startsWith("curation_")) hasCurationRow = true
+                }
+                !hasHeader && hasCurationRow
             }
         }
         LaunchedEffect(isCurationHeaderScrolledPastTop) {
