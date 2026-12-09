@@ -1626,16 +1626,20 @@ fun NowPlayingSheet(
         )
     }
 
-    // 音质选择弹窗
+    // 音质选择弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showQualityDialog) {
-        QualitySelectDialog(
-            availableQualities = song.effectiveQualities,
-            currentQualityLabel = currentQualityLabel,
-            onDismiss = { showQualityDialog = false },
-            onSelectQuality = {
-                onSelectQuality(it)
-            }
-        )
+        NowPlayingAccentColorScope {
+            QualitySelectDialog(
+                availableQualities = song.effectiveQualities,
+                currentQualityLabel = currentQualityLabel,
+                accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
+                onDismiss = { showQualityDialog = false },
+                onSelectQuality = {
+                    onSelectQuality(it)
+                }
+            )
+        }
     }
 
     // 独立蝰蛇音效与专业均衡器页面

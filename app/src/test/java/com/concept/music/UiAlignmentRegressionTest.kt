@@ -3703,4 +3703,62 @@ class UiAlignmentRegressionTest {
                 posterHostBlock.contains("isLyricPosterOpaqueCovered = false")
         )
     }
+
+    @Test
+    fun testQualitySelectDialogAdaptsDynamicCoverColorRolesInLightAndDarkThemes() {
+        val sampleSeeds = listOf(
+            androidx.compose.ui.graphics.Color(0xFF1A4DFF) to androidx.compose.ui.graphics.Color(0xFF00C4A7),
+            androidx.compose.ui.graphics.Color(0xFFD93829) to androidx.compose.ui.graphics.Color(0xFFF59E0B),
+            androidx.compose.ui.graphics.Color(0xFFEAB308) to androidx.compose.ui.graphics.Color(0xFF10B981),
+            androidx.compose.ui.graphics.Color(0xFF10B981) to androidx.compose.ui.graphics.Color(0xFF06B6D4),
+            androidx.compose.ui.graphics.Color(0xFF22242A) to androidx.compose.ui.graphics.Color(0xFF475569)
+        )
+
+        for (isDark in listOf(true, false)) {
+            val baseBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF111826) else androidx.compose.ui.graphics.Color(0xFFF8FBFF)
+            val themeLabel = if (isDark) "深色主题" else "浅色主题"
+
+            sampleSeeds.forEach { (primarySeed, secondarySeed) ->
+                val palette = com.concept.music.ui.components.resolveQualitySelectDialogPaletteFromSeeds(
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+
+                assertEquals("$themeLabel 音质弹窗顶部渐变应为 100% 不透明", 1f, palette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 音质弹窗中部渐变应为 100% 不透明", 1f, palette.panelMidColor.alpha, 0.001f)
+                assertEquals("$themeLabel 选中音质行背景应为 100% 不透明", 1f, palette.selectedRowBg.alpha, 0.001f)
+                assertTrue("$themeLabel 音质弹窗顶部应融入封面动态色", palette.panelTopColor != baseBg)
+
+                val headerIconContrast = palette.headerIconTint.wcagContrastRatio(palette.headerIconBg)
+                assertTrue("$themeLabel 音质弹窗标题图标对比度应 >= 4.5: $headerIconContrast", headerIconContrast >= 4.5f)
+
+                val selectedTitleContrast = palette.selectedTitleColor.wcagContrastRatio(palette.selectedRowBg)
+                assertTrue("$themeLabel 选中音质标题对比度应 >= 4.5: $selectedTitleContrast", selectedTitleContrast >= 4.5f)
+
+                val selectedDescContrast = palette.selectedDescColor.wcagContrastRatio(palette.selectedRowBg)
+                assertTrue("$themeLabel 选中音质说明对比度应 >= 4.0: $selectedDescContrast", selectedDescContrast >= 4.0f)
+
+                val selectedRadioContrast = palette.selectedRadioColor.wcagContrastRatio(palette.selectedRowBg)
+                assertTrue("$themeLabel 选中单选框对比度应 >= 4.5: $selectedRadioContrast", selectedRadioContrast >= 4.5f)
+
+                val cancelBtnContrast = palette.cancelButtonTextColor.wcagContrastRatio(palette.panelBottomColor)
+                assertTrue("$themeLabel 取消按钮文字对比度应 >= 4.5: $cancelBtnContrast", cancelBtnContrast >= 4.5f)
+            }
+        }
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val qualityStart = npCode.indexOf("if (showQualityDialog)")
+        assertTrue("NowPlayingSheet 应包含 showQualityDialog 音质弹窗宿主", qualityStart > 0)
+        val qualityBlock = npCode.substring(qualityStart, (qualityStart + 520).coerceAtMost(npCode.length))
+        assertTrue(
+            "播放页音质选择弹窗必须包裹 NowPlayingAccentColorScope 并透传封面主/辅动态取色",
+            qualityBlock.contains("NowPlayingAccentColorScope") &&
+                qualityBlock.contains("accentColor = activeAccentColorState.value") &&
+                qualityBlock.contains("secondaryAccentColor = activeSecondaryAccentState.value")
+        )
+    }
 }

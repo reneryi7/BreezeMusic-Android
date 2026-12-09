@@ -34,12 +34,16 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.CoverColorRoles
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
+import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberCoverColorRoles
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.toCoverColorRoles
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -47,10 +51,83 @@ import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 
 private val ARTIST_MULTI_SPLIT_REGEX = Regex("\\s*(?:、|/|&|，|,|\\b(?:[fF]eat|[fF]t)\\b\\.?)\\s*")
 
+@Immutable
+internal data class QualitySelectDialogPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val shadowColor: Color,
+    val headerIconBg: Color,
+    val headerIconTint: Color,
+    val closeButtonBg: Color,
+    val closeButtonTint: Color,
+    val selectedRowBg: Color,
+    val selectedRadioColor: Color,
+    val unselectedRadioColor: Color,
+    val selectedTitleColor: Color,
+    val selectedDescColor: Color,
+    val cancelButtonTextColor: Color
+)
+
+internal fun resolveQualitySelectDialogPalette(
+    isDark: Boolean,
+    baseBg: Color,
+    onSurfaceVariantColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles
+): QualitySelectDialogPalette {
+    val panelTopColor = if (isDark) {
+        primaryRoles.primaryContainer.copy(alpha = 0.56f).compositeOver(baseBg)
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.72f).compositeOver(baseBg)
+    }
+    val panelMidColor = if (isDark) {
+        secondaryRoles.primaryContainer.copy(alpha = 0.22f).compositeOver(baseBg)
+    } else {
+        secondaryRoles.primaryContainer.copy(alpha = 0.28f).compositeOver(baseBg)
+    }
+    return QualitySelectDialogPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        shadowColor = if (isDark) Color.Black else primaryRoles.palette.tone30.copy(alpha = 0.22f),
+        headerIconBg = primaryRoles.secondaryContainer,
+        headerIconTint = primaryRoles.onSecondaryContainer,
+        closeButtonBg = if (isDark) Color.White.copy(alpha = 0.08f) else primaryRoles.secondaryContainer.copy(alpha = 0.62f),
+        closeButtonTint = if (isDark) onSurfaceVariantColor else primaryRoles.onSecondaryContainer,
+        selectedRowBg = primaryRoles.primaryContainer,
+        selectedRadioColor = primaryRoles.onPrimaryContainer,
+        unselectedRadioColor = onSurfaceVariantColor.copy(alpha = 0.78f),
+        selectedTitleColor = primaryRoles.onPrimaryContainer,
+        selectedDescColor = primaryRoles.onPrimaryContainerSubtle,
+        cancelButtonTextColor = primaryRoles.primary
+    )
+}
+
+internal fun resolveQualitySelectDialogPaletteFromSeeds(
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    onSurfaceVariantColor: Color = if (isDark) Color(0xFF94A3B8) else Color(0xFF526580)
+): QualitySelectDialogPalette {
+    val primaryRoles = accentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolveQualitySelectDialogPalette(
+        isDark = isDark,
+        baseBg = baseBg,
+        onSurfaceVariantColor = onSurfaceVariantColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles
+    )
+}
+
 @Composable
 internal fun QualitySelectDialog(
     availableQualities: List<AudioQuality>,
     currentQualityLabel: String,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onDismiss: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit
 ) {
@@ -58,108 +135,174 @@ internal fun QualitySelectDialog(
     val validQualities = availableQualities.ifEmpty { listOf(AudioQuality.STANDARD) }
     val configuration = LocalConfiguration.current
     val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
+    val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryRoles = rememberCoverColorRoles(accentColor)
+    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val palette = remember(isDark, baseSheetBg, textSecondary, primaryRoles, secondaryRoles) {
+        resolveQualitySelectDialogPalette(
+            isDark = isDark,
+            baseBg = baseSheetBg,
+            onSurfaceVariantColor = textSecondary,
+            primaryRoles = primaryRoles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val panelBrush = remember(palette) {
+        Brush.verticalGradient(
+            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+        )
+    }
     val panelShape = RoundedCornerShape(26.dp)
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
         isLandscape = true,
-        scrimAlpha = 0.54f
+        scrimAlpha = if (isDark) 0.56f else 0.52f
     ) {
-        Surface(
-            shape = panelShape,
-            color = baseSheetBg.copy(alpha = 0.98f),
-            contentColor = textPrimary,
-            shadowElevation = 24.dp,
+        Box(
             modifier = Modifier
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 400.dp)
                 .fillMaxWidth()
+                .wrapContentHeight()
                 .heightIn(max = maxDialogHeight)
+                .shadow(
+                    elevation = if (isDark) 28.dp else 24.dp,
+                    shape = panelShape,
+                    ambientColor = palette.shadowColor,
+                    spotColor = palette.shadowColor
+                )
+                .clip(panelShape)
+                .background(panelBrush)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
         ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            CompositionLocalProvider(LocalContentColor provides textPrimary) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.HighQuality, contentDescription = null, tint = ConceptPrimary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("选择音质档位", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = textPrimary)
-                    }
-                    IconButton(onClick = requestDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    validQualities.forEach { quality ->
-                        val desc = when (quality) {
-                            AudioQuality.HI_RES -> "Hi-Res (24bit 高解析度无损)"
-                            AudioQuality.LOSSLESS -> "SQ 无损 (16bit FLAC)"
-                            AudioQuality.HIGH -> "HQ 高品 (320kbps)"
-                            AudioQuality.STANDARD -> "标准 (128kbps)"
-                        }
-                        val isSelected = currentQualityLabel.contains(quality.label.take(2))
-                        val onSelect = {
-                            onSelectQuality(quality)
-                            Toast.makeText(context, "已切换音质：${quality.label}", Toast.LENGTH_SHORT).show()
-                            requestDismiss()
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) ConceptPrimary.copy(alpha = 0.14f) else Color.Transparent)
-                                .softClickable { onSelect() }
-                                .padding(vertical = 8.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { onSelect() }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.headerIconBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HighQuality,
+                                    contentDescription = null,
+                                    tint = palette.headerIconTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Text(
+                                text = "选择音质档位",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 17.sp,
+                                color = textPrimary
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = quality.label,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) ConceptPrimary else textPrimary
+                        }
+                        IconButton(
+                            onClick = requestDismiss,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(palette.closeButtonBg)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = palette.closeButtonTint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        validQualities.forEach { quality ->
+                            val desc = when (quality) {
+                                AudioQuality.HI_RES -> "Hi-Res (24bit 高解析度无损)"
+                                AudioQuality.LOSSLESS -> "SQ 无损 (16bit FLAC)"
+                                AudioQuality.HIGH -> "HQ 高品 (320kbps)"
+                                AudioQuality.STANDARD -> "标准 (128kbps)"
+                            }
+                            val isSelected = currentQualityLabel.contains(quality.label.take(2))
+                            val onSelect = {
+                                onSelectQuality(quality)
+                                Toast.makeText(context, "已切换音质：${quality.label}", Toast.LENGTH_SHORT).show()
+                                requestDismiss()
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSelected) palette.selectedRowBg else Color.Transparent)
+                                    .softClickable { onSelect() }
+                                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { onSelect() },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = palette.selectedRadioColor,
+                                        unselectedColor = palette.unselectedRadioColor
                                     )
                                 )
-                                Text(
-                                    text = desc,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = textSecondary,
-                                        fontSize = 11.sp
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = quality.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) palette.selectedTitleColor else textPrimary
+                                        )
                                     )
-                                )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = if (isSelected) palette.selectedDescColor else textSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = requestDismiss) { Text("取消") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = requestDismiss,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = palette.cancelButtonTextColor
+                            )
+                        ) {
+                            Text("取消", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }
