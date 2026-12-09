@@ -738,15 +738,21 @@ fun NowPlayingSheet(
             )
         }
     }
+    val targetImmersiveAccentPrimary = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary
+    val targetImmersiveAccentSecondary = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent
     val immersiveInkPalette = remember(
         extractedPalette.immersiveTopColor,
         extractedPalette.immersiveBottomColor,
-        extractedPalette.immersiveBottomDeepColor
+        extractedPalette.immersiveBottomDeepColor,
+        targetImmersiveAccentPrimary,
+        targetImmersiveAccentSecondary
     ) {
         resolveImmersiveInkPalette(
             topColor = extractedPalette.immersiveTopColor,
             bottomColor = extractedPalette.immersiveBottomColor,
-            bottomDeepColor = extractedPalette.immersiveBottomDeepColor
+            bottomDeepColor = extractedPalette.immersiveBottomDeepColor,
+            accentPrimary = targetImmersiveAccentPrimary,
+            accentSecondary = targetImmersiveAccentSecondary
         )
     }
     val hostView = androidx.compose.ui.platform.LocalView.current
@@ -904,6 +910,9 @@ fun NowPlayingSheet(
                     targetTopColor = extractedPalette.immersiveTopColor,
                     targetBottomColor = extractedPalette.immersiveBottomColor,
                     targetBottomDeepColor = extractedPalette.immersiveBottomDeepColor,
+                    targetAccentPrimary = targetImmersiveAccentPrimary,
+                    targetAccentSecondary = targetImmersiveAccentSecondary,
+                    dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
                     showFullBleedArtwork = !showLyricView && !effectiveLandscape,
                     lyricDarkScrimAlpha = lyricBackgroundDim.coerceIn(0.60f, 0.88f),
                     coverDragXProvider = { immersiveCoverDragX.value }
@@ -1077,21 +1086,30 @@ fun NowPlayingSheet(
                 ) {
                     if (isImmersivePortraitCover) {
                         ImmersivePortraitTopBar(
+                            title = song.title,
+                            artist = song.artist,
+                            qualityLabel = currentQualityLabel,
                             ink = immersiveInkPalette,
+                            isRenderActive = isPlayerRenderActive,
                             climaxModeEnabled = climaxModeEnabled,
                             climaxUnlocked = climaxUnlockedForCurrentSong,
                             sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
                             sleepRemainingSec = sleepTimerRemainingSec,
                             onDismiss = onDismiss,
-                            onOpenLyricView = { showLyricView = true },
+                            onQualityClick = {
+                                if (song.isLocalSong) {
+                                    showDetailSheet = true
+                                } else {
+                                    showQualityDialog = true
+                                }
+                            },
                             onUnlockFullTrack = {
                                 onUnlockFullTrack()
                                 Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
                             },
                             onOpenSleepTimer = { showSleepTimerDialog = true },
                             onOpenCarControl = { showCarQuickControlSheet = true },
-                            onShareClick = { showShareSongSheet = true },
-                            onOpenMoreSheet = { showMoreControlSheet = true }
+                            onShareClick = { showShareSongSheet = true }
                         )
                     } else {
                         RedesignedTopHeaderBar(
@@ -1219,7 +1237,6 @@ fun NowPlayingSheet(
                             ImmersivePortraitCoverContent(
                                 song = song,
                                 isPlaying = isPlaying,
-                                qualityLabel = currentQualityLabel,
                                 ink = immersiveInkPalette,
                                 lyricData = lyricData,
                                 currentLyricIndex = currentLyricIndex,
@@ -1240,8 +1257,7 @@ fun NowPlayingSheet(
                                 desktopLyricEnabled = systemLyricState.floatingCapsuleEnabled,
                                 climaxStartMs = song.effectiveClimaxStartMs,
                                 climaxEndMs = song.effectiveClimaxEndMs,
-                                accentPrimary = activeAccentColorState.value,
-                                accentSecondary = activeSecondaryAccentState.value,
+                                highlightClimaxRange = climaxModeEnabled && !climaxUnlockedForCurrentSong,
                                 showDoubleTapHeart = showDoubleTapHeart,
                                 coverDragXAnim = immersiveCoverDragX,
                                 onTriggerDoubleTapHeart = {
@@ -1253,18 +1269,12 @@ fun NowPlayingSheet(
                                 onOpenLyricPoster = { showLyricPosterDialog = true },
                                 onToggleFavorite = onToggleFavorite,
                                 onAddToPlaylist = onAddToPlaylist,
-                                onOpenQuality = {
-                                    if (song.isLocalSong) {
-                                        showDetailSheet = true
-                                    } else {
-                                        showQualityDialog = true
-                                    }
-                                },
                                 onOpenAudioEffect = openViperAction,
                                 onToggleDesktopLyric = {
                                     SystemLyricBridge.toggleDesktopLyricWithPermissionCheck(context)
                                 },
                                 onEnterLandscape = { enterLandscape(false) },
+                                onOpenMoreSheet = { showMoreControlSheet = true },
                                 onSeekTo = onSeekTo,
                                 onTogglePlay = onTogglePlay,
                                 onPrevious = onPrevious,

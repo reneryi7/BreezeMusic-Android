@@ -11,6 +11,7 @@ import com.concept.music.data.model.Song
 import com.concept.music.service.CarAvrcpLyricFormatter
 import com.concept.music.ui.lyric.LyricMotionEngine
 import com.concept.music.ui.lyric.LyricMotionSpec
+import com.concept.music.ui.theme.wcagContrastRatio
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
@@ -380,23 +381,39 @@ class Wave1And2OptimizationTest {
 
     @Test
     fun immersiveFadeCover_adaptiveContrastAndBgExclusion() {
-        // 模拟酷狗 Rooftop 封面：上缘柔粉紫（深底白字）+ 下缘晴空蓝（浅底深墨字）
+        // 模拟 Rooftop 风格封面：上缘柔粉紫（深底白字）+ 下缘晴空蓝（浅底深墨字）+ 玫粉封面动态主色
         val rooftopInk = com.concept.music.ui.components.resolveImmersiveInkPalette(
             topColor = androidx.compose.ui.graphics.Color(0xFFBE6F9A),
             bottomColor = androidx.compose.ui.graphics.Color(0xFFA6BFE4),
-            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF9ED5F0)
+            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF9ED5F0),
+            accentPrimary = androidx.compose.ui.graphics.Color(0xFFE03A9D),
+            accentSecondary = androidx.compose.ui.graphics.Color(0xFF42A5F5)
         )
         assertFalse("柔粉紫顶栏应使用白色前景", rooftopInk.useDarkTopInk)
         assertTrue("晴空蓝底区应使用深色前景", rooftopInk.useDarkBottomInk)
+        assertTrue(
+            "浅底动态取色主色应满足 WCAG AA >= 4.5:1 对比度",
+            rooftopInk.bottomAccentPrimary.wcagContrastRatio(rooftopInk.bottomColorRef) >= 4.5f
+        )
+        assertTrue(
+            "浅底动态取色渐变播放键内部图标应高对比清晰",
+            rooftopInk.playButtonIconTint.wcagContrastRatio(rooftopInk.playButtonPrimary) >= 4.5f
+        )
 
-        // 模拟深海夜色封面：上下均使用白色前景
+        // 模拟深海夜色封面：上下均使用白色前景 + 清亮封面动态主色
         val nightInk = com.concept.music.ui.components.resolveImmersiveInkPalette(
             topColor = androidx.compose.ui.graphics.Color(0xFF1F2F45),
             bottomColor = androidx.compose.ui.graphics.Color(0xFF162231),
-            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF0E1824)
+            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFF0E1824),
+            accentPrimary = androidx.compose.ui.graphics.Color(0xFF3898FF),
+            accentSecondary = androidx.compose.ui.graphics.Color(0xFF00E5FF)
         )
         assertFalse(nightInk.useDarkTopInk)
         assertFalse(nightInk.useDarkBottomInk)
+        assertTrue(
+            "深底动态取色主色应满足 WCAG AA >= 4.5:1 对比度",
+            nightInk.bottomAccentPrimary.wcagContrastRatio(nightInk.bottomColorRef) >= 4.5f
+        )
 
         // 像素取色提取上下边缘融色
         val pixels = IntArray(16 * 16) { idx ->
@@ -417,6 +434,21 @@ class Wave1And2OptimizationTest {
         assertTrue(moreSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
         val settingsSrc = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
         assertTrue(settingsSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
+
+        // 确认沉浸渐变样式回归微风原创图标与动态取色体系、封面下移居中且彻底删除顶部双页指示点
+        val immSrc = File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        assertFalse("顶栏不得再出现酷狗双页指示点", immSrc.contains("双页指示"))
+        assertFalse("顶栏不得再使用原生 MoreVert 替代微风手绘三点", immSrc.contains("Icons.Rounded.MoreVert"))
+        assertFalse("封面不得再贴顶 Alignment.TopCenter 渲染", immSrc.contains(".align(Alignment.TopCenter)"))
+        assertTrue("封面必须按屏幕比例下移居中定位", immSrc.contains(".offset(y = artTop)"))
+        assertTrue("必须接入微风手绘横屏图标", immSrc.contains("PlumpLandscapeModeCanvasIcon("))
+        assertTrue("必须接入微风手绘桌词图标", immSrc.contains("PlumpDesktopLyricCanvasIcon("))
+        assertTrue("必须接入微风手绘音效波纹图标", immSrc.contains("PlumpAudioWaveCanvasIcon("))
+        assertTrue("必须接入微风手绘加歌单图标", immSrc.contains("PlumpPlaylistAddCanvasIcon("))
+        assertTrue("必须接入微风手绘歌词海报图标", immSrc.contains("PlumpPosterSparkleCanvasIcon("))
+        assertTrue("必须接入微风手绘更多三点图标", immSrc.contains("PlumpMoreDotsCanvasIcon("))
+        assertTrue("必须接入微风自然光学彗星拖尾进度条", immSrc.contains("CometTailProgressBar("))
+        assertTrue("居中播放键必须恢复微风动态封面渐变与呼吸光环（softCircleFill = null）", immSrc.contains("softCircleFill = null"))
     }
 
     @Test
