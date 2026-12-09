@@ -221,7 +221,11 @@ data class VipBenefit(val type: String, val active: Boolean, val expiresAt: Inst
     fun display(): String = if (!active) "$label：未开通" else "$label：有效 · " +
         (expiresAt?.atZone(CHINA_ZONE)?.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) ?: "到期时间未知")
 }
-data class VipSnapshot(val benefits: List<VipBenefit> = emptyList(), val checked: Boolean = false) {
+data class VipSnapshot(
+    val benefits: List<VipBenefit> = emptyList(),
+    val checked: Boolean = false,
+    val vipType: Int = 0
+) {
     val isVip: Boolean get() = benefits.any { it.active }
     fun active(type: String): Boolean = benefits.any { it.type == type && it.active }
     companion object {
@@ -229,18 +233,61 @@ data class VipSnapshot(val benefits: List<VipBenefit> = emptyList(), val checked
             val hasBusiArray = data.get("busi_vip")?.isJsonArray == true
             val hasExplicitNonVip = data.has("is_vip") || data.has("vip_type") || data.has("user_type")
             check(hasBusiArray || hasExplicitNonVip) { "会员响应缺少权益列表，无法确认会员状态" }
+            val now = clock.instant()
             val items = data.objects("busi_vip")
-            return VipSnapshot(listOf("tvip", "svip").map { type ->
+            val topIsVip = data.number("is_vip") == 1
+            val topVipType = data.number("vip_type") ?: 0
+            val topRawExpiry = data.nonBlankText("vip_end_time")
+                ?: data.nonBlankText("su_vip_end_time")
+                ?: data.nonBlankText("svip_end_time")
+                ?: data.nonBlankText("m_end_time")
+            val topExpiry = parseExpiry(topRawExpiry)
+            val topActive = topIsVip && (topExpiry == null || topExpiry.isAfter(now))
+
+            val parsedBenefits = listOf("tvip", "svip").map { type ->
                 val matching = items.filter {
                     val pt = it.text("product_type")?.lowercase().orEmpty()
                     if (type == "tvip") pt == "tvip" || pt == "dvip" || pt == "qvip"
                     else pt == type
                 }
-                val item = matching.firstOrNull { it.number("is_vip") == 1 } ?: matching.firstOrNull()
-                val raw = item?.text("vip_end_time")
-                val expiry = parseExpiry(raw)
-                VipBenefit(type, item?.number("is_vip") == 1 && (expiry == null || expiry.isAfter(clock.instant())), expiry, raw)
-            }, checked = true)
+                val activeMatches = matching.mapNotNull { candidate ->
+                    if (candidate.number("is_vip") != 1) return@mapNotNull null
+                    val raw = candidate.text("vip_end_time")
+                    val expiry = parseExpiry(raw)
+                    if (expiry == null || expiry.isAfter(now)) {
+                        Triple(candidate, expiry, raw)
+                    } else null
+                }
+                val chosenActive = activeMatches.maxWithOrNull(
+                    compareBy<Triple<JsonObject, Instant?, String?>> { it.second != null }
+                        .thenBy { it.second ?: Instant.MAX }
+                )
+                if (chosenActive != null) {
+                    VipBenefit(type, true, chosenActive.second, chosenActive.third)
+                } else {
+                    val fallbackItem = matching.firstOrNull { it.number("is_vip") == 1 } ?: matching.firstOrNull()
+                    val raw = fallbackItem?.text("vip_end_time")
+                    val expiry = parseExpiry(raw)
+                    val isBusiActive = fallbackItem?.number("is_vip") == 1 && (expiry == null || expiry.isAfter(now))
+                    // 兜底：若 busi_vip 未包含该条目但顶层明确标记 is_vip=1，则按 vip_type 映射权益状态，防止正式 VIP 误报未开通
+                    val matchesTopFallback = !isBusiActive && fallbackItem == null && topActive && (
+                        (type == "svip" && topVipType == 6) ||
+                            (type == "tvip" && topVipType != 6)
+                        )
+                    if (matchesTopFallback) {
+                        VipBenefit(type, true, topExpiry, topRawExpiry)
+                    } else {
+                        VipBenefit(type, isBusiActive, expiry, raw)
+                    }
+                }
+            }
+            val resolvedVipType = when {
+                topVipType > 0 -> topVipType
+                parsedBenefits.any { it.type == "svip" && it.active } -> 6
+                parsedBenefits.any { it.active } -> 1
+                else -> 0
+            }
+            return VipSnapshot(parsedBenefits, checked = true, vipType = resolvedVipType)
         }
         fun parseExpiry(value: String?): Instant? {
             if (value.isNullOrBlank()) return null

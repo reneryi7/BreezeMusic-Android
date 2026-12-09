@@ -506,126 +506,139 @@ internal suspend fun MusicApiRepository.userGradeInfoImpl(dSec: Long? = null, di
 // 云端最近播放
 
 internal suspend fun MusicApiRepository.latestListenSongsImpl(pageSize: Int = 50): List<Song> {
-    val session = accounts.context()?.session ?: return emptyList()
-    val targetCount = pageSize.coerceAtLeast(1)
-    val maxCursorPages = if (targetCount > 50) 5 else 1
+    if (accounts.context()?.session == null) return emptyList()
+    return suspendRunCatching {
+        auth { ctx ->
+            val session = ctx.session
+            val targetCount = pageSize.coerceAtLeast(1)
+            val maxCursorPages = if (targetCount > 50) 5 else 1
 
-    val historyCollected = mutableListOf<Song>()
-    val seenKeys = HashSet<String>()
-    var cursorBp: String? = null
-    for (round in 1..maxCursorPages) {
-        currentCoroutineContext().ensureActive()
-        val bodyObj = json(
-            "userid" to (session.userId.toLongOrNull() ?: 0L),
-            "token" to session.token,
-            "source_classify" to "app",
-            "to_subdivide_sr" to 1
-        ).apply {
-            cursorBp?.takeIf { it.isNotBlank() }?.let { addProperty("bp", it) }
-        }
-        val response = suspendRunCatching {
-            transport.call(
-                path = "/playhistory/v1/get_songs",
-                session = session,
-                method = "POST",
-                body = bodyObj,
-                idempotent = true
-            )
-        }.getOrNull() ?: break
-        val pageSongs = parseSongs(response.data)
-        if (pageSongs.isEmpty()) break
-        var added = 0
-        for (song in pageSongs) {
-            val key = song.hash.ifBlank { song.id }.lowercase()
-            if (seenKeys.add(key)) {
-                historyCollected.add(song)
-                added++
+            val historyCollected = mutableListOf<Song>()
+            val seenKeys = HashSet<String>()
+            var cursorBp: String? = null
+            for (round in 1..maxCursorPages) {
+                currentCoroutineContext().ensureActive()
+                val bodyObj = json(
+                    "userid" to (session.userId.toLongOrNull() ?: 0L),
+                    "token" to session.token,
+                    "source_classify" to "app",
+                    "to_subdivide_sr" to 1
+                ).apply {
+                    cursorBp?.takeIf { it.isNotBlank() }?.let { addProperty("bp", it) }
+                }
+                val response = suspendRunCatching {
+                    transport.call(
+                        path = "/playhistory/v1/get_songs",
+                        session = session,
+                        method = "POST",
+                        body = bodyObj,
+                        idempotent = true
+                    ).throwIfInvalidSession()
+                }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull() ?: break
+                val pageSongs = parseSongs(response.data)
+                if (pageSongs.isEmpty()) break
+                var added = 0
+                for (song in pageSongs) {
+                    val key = song.hash.ifBlank { song.id }.lowercase()
+                    if (seenKeys.add(key)) {
+                        historyCollected.add(song)
+                        added++
+                    }
+                }
+                if (added == 0 || historyCollected.size >= targetCount) break
+                val dataObj = response.data.obj("data") ?: response.data
+                val nextBp = (dataObj.text("bp") ?: response.data.text("bp") ?: response.body.text("bp"))?.trim()
+                if (nextBp.isNullOrBlank() || nextBp == cursorBp) break
+                cursorBp = nextBp
+            }
+
+            if (historyCollected.isNotEmpty()) {
+                val trimmed = if (historyCollected.size > targetCount) historyCollected.take(targetCount) else historyCollected
+                val enrichedHistory = suspendRunCatching { enrichSongsPrivilegeLite(trimmed) }.getOrDefault(trimmed)
+                recordUserTasteSeeds(enrichedHistory)
+                return@auth enrichedHistory
+            }
+
+            val fallbackSongs = suspendRunCatching {
+                val response = transport.call(
+                    path = "/playque/devque/v1/get_latest_songs",
+                    session = session,
+                    method = "POST",
+                    body = json(
+                        "area_code" to "1",
+                        "sources" to listOf("pc", "mobile", "tv", "car"),
+                        "userid" to (session.userId.toLongOrNull() ?: 0L),
+                        "ret_info" to 1,
+                        "token" to session.token,
+                        "pagesize" to targetCount.coerceIn(1, 100)
+                    ),
+                    idempotent = true
+                ).throwIfInvalidSession()
+                parseSongs(response.data)
+            }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrDefault(emptyList())
+            if (fallbackSongs.isNotEmpty()) {
+                suspendRunCatching { enrichSongsPrivilegeLite(fallbackSongs) }.getOrDefault(fallbackSongs)
+            } else {
+                emptyList()
             }
         }
-        if (added == 0 || historyCollected.size >= targetCount) break
-        val dataObj = response.data.obj("data") ?: response.data
-        val nextBp = (dataObj.text("bp") ?: response.data.text("bp") ?: response.body.text("bp"))?.trim()
-        if (nextBp.isNullOrBlank() || nextBp == cursorBp) break
-        cursorBp = nextBp
-    }
-
-    if (historyCollected.isNotEmpty()) {
-        val trimmed = if (historyCollected.size > targetCount) historyCollected.take(targetCount) else historyCollected
-        val enrichedHistory = suspendRunCatching { enrichSongsPrivilegeLite(trimmed) }.getOrDefault(trimmed)
-        recordUserTasteSeeds(enrichedHistory)
-        return enrichedHistory
-    }
-
-    return suspendRunCatching {
-        val response = transport.call(
-            path = "/playque/devque/v1/get_latest_songs",
-            session = session,
-            method = "POST",
-            body = json(
-                "area_code" to "1",
-                "sources" to listOf("pc", "mobile", "tv", "car"),
-                "userid" to (session.userId.toLongOrNull() ?: 0L),
-                "ret_info" to 1,
-                "token" to session.token,
-                "pagesize" to targetCount.coerceIn(1, 100)
-            ),
-            idempotent = true
-        )
-        parseSongs(response.data)
     }.getOrDefault(emptyList())
 }
 
 // 同步上报听歌历史至酷狗官方云端
 
 internal suspend fun MusicApiRepository.uploadPlayHistoryImpl(song: Song): Boolean {
-    val session = accounts.context()?.session ?: return false
-    var mxid = song.albumAudioId.takeIf { it > 0L }
-        ?: song.audioId.takeIf { it > 0L }
-        ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L }
-        ?: song.id.toLongOrNull() ?: 0L
-
-    if (mxid <= 0L && song.hash.isNotBlank()) {
-        suspendRunCatching {
-            val infoResp = transport.callAdvanced(
-                path = "/app/i/getSongInfo.php",
-                host = "https://m.kugou.com",
-                query = mapOf("cmd" to "playInfo", "hash" to song.hash.lowercase()),
-                sign = false,
-                includeDefaultParams = false
-            )
-            val resolvedId = infoResp.data.longVal("album_audio_id")
-                ?: infoResp.data.longVal("mixsongid")
-                ?: infoResp.data.longVal("audio_id")
-                ?: infoResp.data.longVal("songid") ?: 0L
-            if (resolvedId > 0L) mxid = resolvedId
-        }
-    }
-
-    if (mxid <= 0L) return false
-
+    if (accounts.context()?.session == null) return false
     return suspendRunCatching {
-        val songEntry = JsonObject().apply {
-            addProperty("mxid", mxid)
-            addProperty("op", 1)
-            addProperty("ot", System.currentTimeMillis() / 1000)
-            addProperty("pc", 1)
-        }
-        val songsArray = JsonArray().apply { add(songEntry) }
-        val body = JsonObject().apply {
-            add("songs", songsArray)
-            addProperty("token", session.token)
-            addProperty("userid", session.userId.toLongOrNull() ?: 0L)
-            addProperty("source_classify", "app")
-        }
+        auth { ctx ->
+            val session = ctx.session
+            var mxid = song.albumAudioId.takeIf { it > 0L }
+                ?: song.audioId.takeIf { it > 0L }
+                ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L }
+                ?: song.id.toLongOrNull() ?: 0L
 
-        val response = transport.call(
-            path = "/playhistory/v1/upload_songs",
-            session = session,
-            method = "POST",
-            query = mapOf("plat" to "3", "userid" to session.userId, "token" to session.token),
-            body = body
-        )
-        response.status == 1 || response.code == 0 || response.data.number("status") == 1
+            if (mxid <= 0L && song.hash.isNotBlank()) {
+                suspendRunCatching {
+                    val infoResp = transport.callAdvanced(
+                        path = "/app/i/getSongInfo.php",
+                        host = "https://m.kugou.com",
+                        query = mapOf("cmd" to "playInfo", "hash" to song.hash.lowercase()),
+                        sign = false,
+                        includeDefaultParams = false
+                    )
+                    val resolvedId = infoResp.data.longVal("album_audio_id")
+                        ?: infoResp.data.longVal("mixsongid")
+                        ?: infoResp.data.longVal("audio_id")
+                        ?: infoResp.data.longVal("songid") ?: 0L
+                    if (resolvedId > 0L) mxid = resolvedId
+                }
+            }
+
+            if (mxid <= 0L) return@auth false
+
+            val songEntry = JsonObject().apply {
+                addProperty("mxid", mxid)
+                addProperty("op", 1)
+                addProperty("ot", System.currentTimeMillis() / 1000)
+                addProperty("pc", 1)
+            }
+            val songsArray = JsonArray().apply { add(songEntry) }
+            val body = JsonObject().apply {
+                add("songs", songsArray)
+                addProperty("token", session.token)
+                addProperty("userid", session.userId.toLongOrNull() ?: 0L)
+                addProperty("source_classify", "app")
+            }
+
+            val response = transport.call(
+                path = "/playhistory/v1/upload_songs",
+                session = session,
+                method = "POST",
+                query = mapOf("plat" to "3", "userid" to session.userId, "token" to session.token),
+                body = body
+            ).throwIfInvalidSession()
+            response.status == 1 || response.code == 0 || response.data.number("status") == 1
+        }
     }.getOrDefault(false)
 }
 
@@ -663,85 +676,93 @@ internal fun MusicApiRepository.extractPurchasedJsonArray(root: JsonObject): Jso
 // 已购单曲 (严格对齐 KuGouMusicApi: /openapi/copyright/v1/audio/get_goods + 分页拉取与批量补全音质标签)
 
 internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pageSize: Int = 50): List<PurchasedSongItem> {
-    val session = accounts.context()?.session ?: return emptyList()
-    val userIdNum = session.userId.toLongOrNull() ?: return emptyList()
+    if (accounts.context()?.session == null) return emptyList()
     val safePageSize = pageSize.coerceIn(1, 50)
     return suspendRunCatching {
-        val allRawObjects = mutableListOf<JsonObject>()
-        val seenRawSongKeys = HashSet<String>()
-        val pagesToFetch = if (page <= 1) (1..100) else (page..page)
-        for (curPage in pagesToFetch) {
-            currentCoroutineContext().ensureActive()
-            val response = transport.callAdvanced(
-                path = "/openapi/copyright/v1/audio/get_goods",
-                method = "POST",
-                session = session,
-                body = json(
-                    "appid" to KugouSigner.APP_ID,
-                    "userid" to userIdNum,
-                    "token" to session.token,
-                    "page" to curPage,
-                    "pagesize" to safePageSize,
-                    "clientver" to KugouSigner.CLIENT_VERSION.toString(),
-                    "deleted" to 0,
-                    "need_audio_info" to 1,
-                    "area_code" to "1"
-                ),
-                sign = true,
-                includeDefaultParams = true,
-                idempotent = true
-            )
-            val list = extractPurchasedJsonArray(response.data) ?: break
-            val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
-            if (pageObjs.isEmpty()) break
-            var addedInPage = 0
-            for (rawObj in pageObjs) {
-                val inner = rawObj.obj("audio_info") ?: rawObj.obj("song_info") ?: rawObj
-                val key = (inner.text("audio_id") ?: inner.text("songid") ?: inner.text("hash")
-                    ?: rawObj.text("audio_id") ?: rawObj.text("goods_id") ?: rawObj.toString()).trim()
-                if (seenRawSongKeys.add(key)) {
-                    allRawObjects.add(rawObj)
-                    addedInPage++
+        auth { ctx ->
+            val session = ctx.session
+            val userIdNum = session.userId.toLongOrNull() ?: return@auth emptyList()
+            val allRawObjects = mutableListOf<JsonObject>()
+            val seenRawSongKeys = HashSet<String>()
+            val pagesToFetch = if (page <= 1) (1..100) else (page..page)
+            for (curPage in pagesToFetch) {
+                currentCoroutineContext().ensureActive()
+                val response = transport.callAdvanced(
+                    path = "/openapi/copyright/v1/audio/get_goods",
+                    method = "POST",
+                    session = session,
+                    body = json(
+                        "appid" to KugouSigner.APP_ID,
+                        "userid" to userIdNum,
+                        "token" to session.token,
+                        "page" to curPage,
+                        "pagesize" to safePageSize,
+                        "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                        "deleted" to 0,
+                        "need_audio_info" to 1,
+                        "area_code" to "1"
+                    ),
+                    sign = true,
+                    includeDefaultParams = true,
+                    idempotent = true
+                ).throwIfInvalidSession()
+                val list = extractPurchasedJsonArray(response.data) ?: break
+                val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
+                if (pageObjs.isEmpty()) break
+                var addedInPage = 0
+                for (rawObj in pageObjs) {
+                    val inner = rawObj.obj("audio_info") ?: rawObj.obj("song_info") ?: rawObj
+                    val key = (inner.text("audio_id") ?: inner.text("songid") ?: inner.text("hash")
+                        ?: rawObj.text("audio_id") ?: rawObj.text("goods_id") ?: rawObj.toString()).trim()
+                    if (seenRawSongKeys.add(key)) {
+                        allRawObjects.add(rawObj)
+                        addedInPage++
+                    }
                 }
+                if (addedInPage == 0 || pageObjs.size < safePageSize) break
             }
-            if (addedInPage == 0 || pageObjs.size < safePageSize) break
-        }
-        if (allRawObjects.isEmpty()) return emptyList()
+            if (allRawObjects.isEmpty()) return@auth emptyList()
 
-        val rawItems = allRawObjects.mapNotNull { rawObj ->
-            val o = rawObj.obj("audio_info") ?: rawObj.obj("song_info") ?: rawObj
-            val song = parseSong(o)
-            val id = o.text("audio_id") ?: o.text("songid") ?: o.text("mixsongid")
-                ?: rawObj.text("audio_id") ?: rawObj.text("goods_id") ?: song.id
-            if (id.isBlank() && song.hash.isBlank()) return@mapNotNull null
+            val rawItems = allRawObjects.mapNotNull { rawObj ->
+                val o = rawObj.obj("audio_info") ?: rawObj.obj("song_info") ?: rawObj
+                val song = parseSong(o)
+                val id = o.text("audio_id") ?: o.text("songid") ?: o.text("mixsongid")
+                    ?: rawObj.text("audio_id") ?: rawObj.text("goods_id") ?: song.id
+                if (id.isBlank() && song.hash.isBlank()) return@mapNotNull null
 
-            val name = o.text("songname") ?: o.text("song_name") ?: o.text("audio_name")
-                ?: rawObj.text("goods_name") ?: song.title.ifBlank { "已购单曲" }
-            val singer = o.text("singername") ?: o.text("singer_name") ?: o.text("author_name")
-                ?: rawObj.text("singer_name") ?: song.artist.ifBlank { "未知歌手" }
-            val time = rawObj.text("buy_time") ?: rawObj.text("create_time") ?: rawObj.text("pay_time")
-                ?: rawObj.text("add_time") ?: o.text("buy_time") ?: ""
+                val name = o.text("songname") ?: o.text("song_name") ?: o.text("audio_name")
+                    ?: rawObj.text("goods_name") ?: song.title.ifBlank { "已购单曲" }
+                val singer = o.text("singername") ?: o.text("singer_name") ?: o.text("author_name")
+                    ?: rawObj.text("singer_name") ?: song.artist.ifBlank { "未知歌手" }
+                val time = rawObj.text("buy_time") ?: rawObj.text("create_time") ?: rawObj.text("pay_time")
+                    ?: rawObj.text("add_time") ?: o.text("buy_time") ?: ""
 
-            val mergedSong = if (song.title == "未知歌曲" && name.isNotBlank()) {
-                song.copy(id = id.ifBlank { song.id }, title = name, artist = singer)
-            } else {
-                song.copy(id = song.id.ifBlank { id })
+                val mergedSong = if (song.title == "未知歌曲" && name.isNotBlank()) {
+                    song.copy(id = id.ifBlank { song.id }, title = name, artist = singer)
+                } else {
+                    song.copy(id = song.id.ifBlank { id })
+                }
+                PurchasedSongItem(
+                    songId = id.ifBlank { mergedSong.id },
+                    songName = mergedSong.title.ifBlank { name },
+                    singerName = mergedSong.artist.ifBlank { singer },
+                    buyTime = time,
+                    song = mergedSong
+                )
+            }.distinctBy { it.songId.ifBlank { it.song?.hash.orEmpty() } }
+
+            // 按严格位置对齐回填 enrichSongsPrivilegeLite 结果，避免 s.id 为空时 primaryHash 变更导致查表失配
+            val indexedSongs = rawItems.mapIndexedNotNull { idx, item -> item.song?.let { idx to it } }
+            val enrichedSongs = suspendRunCatching {
+                enrichSongsPrivilegeLite(indexedSongs.map { it.second })
+            }.getOrDefault(indexedSongs.map { it.second })
+            val enrichedByIndex = HashMap<Int, Song>(indexedSongs.size)
+            indexedSongs.forEachIndexed { pos, (rawIdx, origSong) ->
+                enrichedByIndex[rawIdx] = enrichedSongs.getOrNull(pos) ?: origSong
             }
-            PurchasedSongItem(
-                songId = id.ifBlank { mergedSong.id },
-                songName = mergedSong.title.ifBlank { name },
-                singerName = mergedSong.artist.ifBlank { singer },
-                buyTime = time,
-                song = mergedSong
-            )
-        }.distinctBy { it.songId.ifBlank { it.song?.hash.orEmpty() } }
-
-        val songsToEnrich = rawItems.mapNotNull { it.song }
-        val enrichedSongs = suspendRunCatching { enrichSongsPrivilegeLite(songsToEnrich) }.getOrDefault(songsToEnrich)
-        val enrichedMap = enrichedSongs.associateBy { it.id.ifBlank { it.hash } }
-        rawItems.map { item ->
-            val updatedSong = item.song?.let { s -> enrichedMap[s.id.ifBlank { s.hash }] ?: s }
-            item.copy(song = updatedSong)
+            rawItems.mapIndexed { idx, item ->
+                item.copy(song = enrichedByIndex[idx] ?: item.song)
+            }
         }
     }.getOrDefault(emptyList())
 }
@@ -749,108 +770,111 @@ internal suspend fun MusicApiRepository.userPurchasedSongsImpl(page: Int = 1, pa
 // 已购专辑 (严格对齐 KuGouMusicApi: /openapi/v1/copyright/get_album_goods，pagesize 上限为 20，采用多页分页 + 并发补全详情)
 
 internal suspend fun MusicApiRepository.userPurchasedAlbumsImpl(page: Int = 1, pageSize: Int = 20): List<PurchasedAlbumItem> {
-    val session = accounts.context()?.session ?: return emptyList()
-    val userIdNum = session.userId.toLongOrNull() ?: return emptyList()
+    if (accounts.context()?.session == null) return emptyList()
     val safePageSize = pageSize.coerceIn(1, 20)
     return suspendRunCatching {
-        val allRawObjects = mutableListOf<JsonObject>()
-        val seenRawAlbumIds = HashSet<String>()
-        val pagesToFetch = if (page <= 1) (1..100) else (page..page)
-        for (curPage in pagesToFetch) {
-            currentCoroutineContext().ensureActive()
-            val response = transport.callAdvanced(
-                path = "/openapi/v1/copyright/get_album_goods",
-                method = "POST",
-                session = session,
-                body = json(
-                    "appid" to KugouSigner.APP_ID,
-                    "userid" to userIdNum,
-                    "token" to session.token,
-                    "page" to curPage,
-                    "pagesize" to safePageSize,
-                    "clientver" to KugouSigner.CLIENT_VERSION.toString(),
-                    "deleted" to 0
-                ),
-                sign = true,
-                includeDefaultParams = true,
-                idempotent = true
-            )
-            val list = extractPurchasedJsonArray(response.data) ?: break
-            val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
-            if (pageObjs.isEmpty()) break
-            var addedInPage = 0
-            for (rawObj in pageObjs) {
-                val inner = rawObj.obj("album_info") ?: rawObj.obj("goods_info") ?: rawObj
-                val key = (inner.text("album_id") ?: inner.text("albumid") ?: inner.text("AlbumID")
-                    ?: rawObj.text("album_id") ?: rawObj.text("goods_id") ?: rawObj.text("id") ?: rawObj.toString()).trim()
-                if (seenRawAlbumIds.add(key)) {
-                    allRawObjects.add(rawObj)
-                    addedInPage++
-                }
-            }
-            if (addedInPage == 0 || pageObjs.size < safePageSize) break
-        }
-        if (allRawObjects.isEmpty()) return emptyList()
-
-        val parsedDrafts = allRawObjects.mapNotNull { rawObj ->
-            val o = rawObj.obj("album_info") ?: rawObj.obj("goods_info") ?: rawObj
-            val id = o.text("album_id") ?: o.text("albumid") ?: o.text("AlbumID")
-                ?: rawObj.text("album_id") ?: rawObj.text("albumid") ?: rawObj.text("target_id")
-                ?: rawObj.text("res_id") ?: rawObj.text("goods_id") ?: rawObj.text("id") ?: ""
-            if (id.isBlank()) return@mapNotNull null
-
-            val name = o.text("album_name") ?: o.text("AlbumName") ?: o.text("albumname") ?: o.text("name")
-                ?: rawObj.text("album_name") ?: rawObj.text("goods_name") ?: ""
-            val singer = o.text("author_name") ?: o.text("singer_name") ?: o.text("singername")
-                ?: o.text("artist_name") ?: rawObj.text("author_name") ?: rawObj.text("singer_name") ?: ""
-            val coverRaw = o.text("sizable_cover") ?: o.text("album_img") ?: o.text("img")
-                ?: o.text("imgurl") ?: o.text("cover") ?: o.text("pic") ?: o.text("cover_url")
-                ?: rawObj.text("sizable_cover") ?: rawObj.text("album_img") ?: rawObj.text("img")
-                ?: rawObj.text("cover")
-            val coverUrl = imageUrl(coverRaw)
-            val count = o.number("song_count") ?: o.number("songcount") ?: o.number("audio_count")
-                ?: rawObj.number("song_count") ?: rawObj.number("audio_count") ?: 0
-            val time = rawObj.text("buy_time") ?: rawObj.text("create_time") ?: rawObj.text("pay_time")
-                ?: rawObj.text("add_time") ?: o.text("buy_time") ?: ""
-
-            PurchasedAlbumItem(
-                albumId = id,
-                albumName = name,
-                singerName = singer,
-                coverUrl = coverUrl,
-                songCount = count,
-                buyTime = time
-            )
-        }.distinctBy { it.albumId }
-
-        // 受限 3 路并发补全缺失专辑基础信息；严禁为了统计曲目数对每张专辑发起灾难性 N+1 albumSongs() 全曲目抓取
-        val detailSemaphore = kotlinx.coroutines.sync.Semaphore(3)
-        coroutineScope {
-            parsedDrafts.map { draft ->
-                async {
-                    var name = draft.albumName
-                    var singer = draft.singerName
-                    var coverUrl = draft.coverUrl
-                    var count = draft.songCount
-                    if (name.isBlank() || coverUrl.isBlank() || singer.isBlank()) {
-                        val detail = detailSemaphore.withPermit {
-                            suspendRunCatching { albumDetail(draft.albumId) }.getOrNull()
-                        }
-                        if (detail != null) {
-                            if (name.isBlank() && detail.name.isNotBlank()) name = detail.name
-                            if (singer.isBlank() && detail.artist.isNotBlank()) singer = detail.artist
-                            if (coverUrl.isBlank() && detail.coverUrl.isNotBlank()) coverUrl = detail.coverUrl
-                            if (count <= 0 && detail.songCount > 0) count = detail.songCount
-                        }
+        auth { ctx ->
+            val session = ctx.session
+            val userIdNum = session.userId.toLongOrNull() ?: return@auth emptyList()
+            val allRawObjects = mutableListOf<JsonObject>()
+            val seenRawAlbumIds = HashSet<String>()
+            val pagesToFetch = if (page <= 1) (1..100) else (page..page)
+            for (curPage in pagesToFetch) {
+                currentCoroutineContext().ensureActive()
+                val response = transport.callAdvanced(
+                    path = "/openapi/v1/copyright/get_album_goods",
+                    method = "POST",
+                    session = session,
+                    body = json(
+                        "appid" to KugouSigner.APP_ID,
+                        "userid" to userIdNum,
+                        "token" to session.token,
+                        "page" to curPage,
+                        "pagesize" to safePageSize,
+                        "clientver" to KugouSigner.CLIENT_VERSION.toString(),
+                        "deleted" to 0
+                    ),
+                    sign = true,
+                    includeDefaultParams = true,
+                    idempotent = true
+                ).throwIfInvalidSession()
+                val list = extractPurchasedJsonArray(response.data) ?: break
+                val pageObjs = list.filter { it.isJsonObject }.map { it.asJsonObject }
+                if (pageObjs.isEmpty()) break
+                var addedInPage = 0
+                for (rawObj in pageObjs) {
+                    val inner = rawObj.obj("album_info") ?: rawObj.obj("goods_info") ?: rawObj
+                    val key = (inner.text("album_id") ?: inner.text("albumid") ?: inner.text("AlbumID")
+                        ?: rawObj.text("album_id") ?: rawObj.text("goods_id") ?: rawObj.text("id") ?: rawObj.toString()).trim()
+                    if (seenRawAlbumIds.add(key)) {
+                        allRawObjects.add(rawObj)
+                        addedInPage++
                     }
-                    draft.copy(
-                        albumName = name.ifBlank { "数字专辑" },
-                        singerName = singer.ifBlank { "群星" },
-                        coverUrl = coverUrl,
-                        songCount = count
-                    )
                 }
-            }.map { it.await() }
+                if (addedInPage == 0 || pageObjs.size < safePageSize) break
+            }
+            if (allRawObjects.isEmpty()) return@auth emptyList()
+
+            val parsedDrafts = allRawObjects.mapNotNull { rawObj ->
+                val o = rawObj.obj("album_info") ?: rawObj.obj("goods_info") ?: rawObj
+                val id = o.text("album_id") ?: o.text("albumid") ?: o.text("AlbumID")
+                    ?: rawObj.text("album_id") ?: rawObj.text("albumid") ?: rawObj.text("target_id")
+                    ?: rawObj.text("res_id") ?: rawObj.text("goods_id") ?: rawObj.text("id") ?: ""
+                if (id.isBlank()) return@mapNotNull null
+
+                val name = o.text("album_name") ?: o.text("AlbumName") ?: o.text("albumname") ?: o.text("name")
+                    ?: rawObj.text("album_name") ?: rawObj.text("goods_name") ?: ""
+                val singer = o.text("author_name") ?: o.text("singer_name") ?: o.text("singername")
+                    ?: o.text("artist_name") ?: rawObj.text("author_name") ?: rawObj.text("singer_name") ?: ""
+                val coverRaw = o.text("sizable_cover") ?: o.text("album_img") ?: o.text("img")
+                    ?: o.text("imgurl") ?: o.text("cover") ?: o.text("pic") ?: o.text("cover_url")
+                    ?: rawObj.text("sizable_cover") ?: rawObj.text("album_img") ?: rawObj.text("img")
+                    ?: rawObj.text("cover")
+                val coverUrl = imageUrl(coverRaw)
+                val count = o.number("song_count") ?: o.number("songcount") ?: o.number("audio_count")
+                    ?: rawObj.number("song_count") ?: rawObj.number("audio_count") ?: 0
+                val time = rawObj.text("buy_time") ?: rawObj.text("create_time") ?: rawObj.text("pay_time")
+                    ?: rawObj.text("add_time") ?: o.text("buy_time") ?: ""
+
+                PurchasedAlbumItem(
+                    albumId = id,
+                    albumName = name,
+                    singerName = singer,
+                    coverUrl = coverUrl,
+                    songCount = count,
+                    buyTime = time
+                )
+            }.distinctBy { it.albumId }
+
+            // 受限 3 路并发补全缺失专辑基础信息；严禁为了统计曲目数对每张专辑发起灾难性 N+1 albumSongs() 全曲目抓取
+            val detailSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+            coroutineScope {
+                parsedDrafts.map { draft ->
+                    async {
+                        var name = draft.albumName
+                        var singer = draft.singerName
+                        var coverUrl = draft.coverUrl
+                        var count = draft.songCount
+                        if (name.isBlank() || coverUrl.isBlank() || singer.isBlank()) {
+                            val detail = detailSemaphore.withPermit {
+                                suspendRunCatching { albumDetail(draft.albumId) }.getOrNull()
+                            }
+                            if (detail != null) {
+                                if (name.isBlank() && detail.name.isNotBlank()) name = detail.name
+                                if (singer.isBlank() && detail.artist.isNotBlank()) singer = detail.artist
+                                if (coverUrl.isBlank() && detail.coverUrl.isNotBlank()) coverUrl = detail.coverUrl
+                                if (count <= 0 && detail.songCount > 0) count = detail.songCount
+                            }
+                        }
+                        draft.copy(
+                            albumName = name.ifBlank { "数字专辑" },
+                            singerName = singer.ifBlank { "群星" },
+                            coverUrl = coverUrl,
+                            songCount = count
+                        )
+                    }
+                }.map { it.await() }
+            }
         }
     }.getOrDefault(emptyList())
 }

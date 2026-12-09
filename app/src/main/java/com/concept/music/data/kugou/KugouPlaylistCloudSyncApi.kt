@@ -14,6 +14,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -148,25 +149,34 @@ internal fun sortCloudPlaylistTracksToOfficialOrder(tracks: List<Song>): List<So
         .map { it.value }
 }
 
-/**
- * 通过私有云歌单权威接口 /v4/get_list_all_file_v3 获取歌单实时 list_ver 与包含真实 fileid、addtime、sort 的完整歌曲列表：
- * - 彻底解决公共 CDN /pubsongs 接口不返回 fileid 导致自定义排序为空、以及修改排序后 CDN 缓存延迟不刷新的问题；
- * - 按官方云端排序规则（sort 升序 + 同组 addtime/fileId 降序）输出默认顺序。
- */
-suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
+internal data class CloudPlaylistTracksFetchResult(
+    val listVer: Long = 0L,
+    val songs: List<Song> = emptyList(),
+    val reportedTotal: Int = 0,
+    val rawSlotCount: Int = 0,
+    val shieldedCount: Int = 0,
+    val isComplete: Boolean = true
+)
+
+internal suspend fun MusicApiRepository.fetchCloudPlaylistTracksDetailed(
     listId: Long,
     type: Int = 0,
     sessionOverride: KugouSession? = null,
     onProgress: ((List<Song>) -> Unit)? = null
-): Pair<Long, List<Song>> {
-    if (listId <= 0L) return 0L to emptyList()
+): CloudPlaylistTracksFetchResult {
+    if (listId <= 0L) return CloudPlaylistTracksFetchResult()
 
-    suspend fun fetchWithSession(session: KugouSession): Pair<Long, List<Song>> {
-        if (session.token.isBlank()) return 0L to emptyList()
+    suspend fun fetchWithSession(session: KugouSession): CloudPlaylistTracksFetchResult {
+        if (session.token.isBlank()) return CloudPlaylistTracksFetchResult()
         val allSongs = mutableListOf<Song>()
         val seenTrackKeys = HashSet<String>()
         var resolvedListVer = 0L
+        var expectedCount = 0
+        var rawTotalSeen = 0
+        var totalShielded = 0
+        var anyPageFailed = false
         val pageSize = 300
+        var effectivePageSize = pageSize
         for (page in 1..40) {
             currentCoroutineContext().ensureActive()
             val body = json(
@@ -180,19 +190,48 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
                 "show_cover" to 1,
                 "token" to session.token
             )
-            val resp = suspendRunCatching {
-                transport.callAdvanced(
-                    path = "/v4/get_list_all_file_v3",
-                    session = session,
-                    method = "POST",
-                    body = body,
-                    headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
-                    sign = true,
-                    includeDefaultParams = true,
-                    idempotent = true
-                ).throwIfInvalidSession()
-            }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull() ?: break
-            if (!resp.success) break
+            var resp: ApiResponse? = null
+            var lastTransientFailure = false
+            for (attempt in 0..2) {
+                currentCoroutineContext().ensureActive()
+                val callResult = suspendRunCatching {
+                    transport.callAdvanced(
+                        path = "/v4/get_list_all_file_v3",
+                        session = session,
+                        method = "POST",
+                        body = body,
+                        headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
+                        sign = true,
+                        includeDefaultParams = true,
+                        idempotent = true
+                    ).throwIfInvalidSession()
+                }
+                val ex = callResult.exceptionOrNull()
+                if (ex is ApiFailure && ex.invalidSession) throw ex
+                val candidate = callResult.getOrNull()
+                if (candidate != null && candidate.success) {
+                    resp = candidate
+                    lastTransientFailure = false
+                    break
+                }
+                val isTransient = ex != null ||
+                    candidate == null ||
+                    candidate.httpCode in setOf(408, 429, 500, 502, 503, 504) ||
+                    (candidate.httpCode in 200..299 && candidate.body.entrySet().isEmpty())
+                if (!isTransient) {
+                    resp = candidate
+                    lastTransientFailure = false
+                    break
+                }
+                lastTransientFailure = true
+                if (attempt < 2) {
+                    delay(if (attempt == 0) 200L else 500L)
+                }
+            }
+            if (resp == null || !resp.success) {
+                if (lastTransientFailure) anyPageFailed = true
+                break
+            }
 
             val dataObj = resp.data.obj("data") ?: resp.data
             val ver = dataObj.longVal("list_ver")
@@ -200,7 +239,8 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
                 ?: resp.data.longVal("list_ver")
                 ?: 0L
             if (ver > resolvedListVer) resolvedListVer = ver
-            val expectedCount = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
+            val pageExpected = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
+            if (pageExpected > expectedCount) expectedCount = pageExpected
             val arr = dataObj.arr("info")
                 ?: dataObj.arr("list")
                 ?: dataObj.arr("lists")
@@ -210,13 +250,25 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
                 ?: break
             if (arr.size() == 0) break
 
+            if (page == 1 && arr.size() in 1 until pageSize && expectedCount > arr.size()) {
+                effectivePageSize = arr.size()
+            }
+            rawTotalSeen += arr.size()
+
             val rawPageSongs = mutableListOf<Song>()
-            val pageCloudMeta = ArrayList<Triple<Long, Long, Long>>(arr.size())
+            val pageCloudMeta = ArrayList<PlaylistTrackOriginMeta>(arr.size())
             for (el in arr) {
                 val obj = el.asSafeJsonObject() ?: continue
                 val fid = obj.longVal("fileid") ?: obj.longVal("file_id") ?: 0L
+                val isShielded = isShieldedPlaylistEntry(obj)
+                if (isShielded) {
+                    totalShielded++
+                    continue
+                }
                 val addSec = normalizePlaylistEpochSec(
-                    obj.longVal("addtime") ?: obj.longVal("add_time") ?: obj.longVal("inlist_time") ?: obj.longVal("create_time")
+                    obj.longVal("addtime") ?: obj.longVal("add_time")
+                        ?: obj.longVal("collecttime") ?: obj.longVal("collect_time")
+                        ?: obj.longVal("inlist_time") ?: obj.longVal("create_time")
                 )
                 val sortVal = (obj.longVal("sort") ?: obj.longVal("sort_id") ?: obj.longVal("order") ?: 0L).coerceAtLeast(0L)
                 val parsed = parseSong(obj).let { s ->
@@ -228,45 +280,84 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
                         cloudSortOrder = if (sortVal > 0L) sortVal else s.cloudSortOrder
                     )
                 }
-                if (parsed.title.isNotBlank() || parsed.hash.isNotBlank()) {
+                if ((parsed.title.isNotBlank() && parsed.title != "未知歌曲") || parsed.hash.isNotBlank()) {
                     rawPageSongs.add(parsed)
-                    pageCloudMeta.add(Triple(parsed.fileId, parsed.addTimeSec, parsed.cloudSortOrder))
+                    pageCloudMeta.add(
+                        PlaylistTrackOriginMeta(
+                            fileId = parsed.fileId,
+                            mixSongId = parsed.albumAudioId,
+                            rawHash = parsed.hash128.ifBlank { parsed.hash },
+                            addTimeSec = parsed.addTimeSec,
+                            cloudSortOrder = parsed.cloudSortOrder
+                        )
+                    )
                 }
             }
-            if (rawPageSongs.isEmpty()) break
-            val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
-            var addedInPage = 0
-            enriched.forEachIndexed { idx, s ->
-                val meta = pageCloudMeta.getOrNull(idx)
-                val origFid = meta?.first ?: s.fileId
-                val origAddSec = meta?.second ?: s.addTimeSec
-                val origSort = meta?.third ?: s.cloudSortOrder
-                val restored = s.copy(
-                    title = stripKnownAudioFileExtension(s.title),
-                    fileId = if (origFid > 0L) origFid else s.fileId,
-                    addTimeSec = if (origAddSec > 0L) origAddSec else s.addTimeSec,
-                    cloudSortOrder = if (origSort > 0L) origSort else s.cloudSortOrder
-                )
-                val dedupeKey = if (origFid > 0L) "fid_$origFid" else restored.hash.ifBlank { restored.id }.lowercase(Locale.ROOT)
-                if (seenTrackKeys.add(dedupeKey)) {
-                    allSongs.add(restored)
-                    addedInPage++
+            if (rawPageSongs.isNotEmpty()) {
+                val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
+                var addedInPage = 0
+                enriched.forEachIndexed { idx, s ->
+                    val meta = pageCloudMeta.getOrNull(idx)
+                    val origFid = meta?.fileId ?: s.fileId
+                    val origMix = meta?.mixSongId ?: s.albumAudioId
+                    val origRawHash = meta?.rawHash ?: s.hash128.ifBlank { s.hash }
+                    val origAddSec = meta?.addTimeSec ?: s.addTimeSec
+                    val origSort = meta?.cloudSortOrder ?: s.cloudSortOrder
+                    val restored = s.copy(
+                        title = stripKnownAudioFileExtension(s.title),
+                        fileId = if (origFid > 0L) origFid else s.fileId,
+                        addTimeSec = if (origAddSec > 0L) origAddSec else s.addTimeSec,
+                        cloudSortOrder = if (origSort > 0L) origSort else s.cloudSortOrder
+                    )
+                    val dedupeKey = playlistTrackDedupKey(restored, origFid, origMix, origRawHash)
+                    if (seenTrackKeys.add(dedupeKey)) {
+                        allSongs.add(restored)
+                        addedInPage++
+                    }
                 }
+                if (addedInPage > 0) {
+                    onProgress?.invoke(sortCloudPlaylistTracksToOfficialOrder(allSongs))
+                }
+                if (addedInPage == 0 && (expectedCount <= 0 || rawTotalSeen >= expectedCount)) break
             }
-            if (addedInPage > 0) {
-                onProgress?.invoke(sortCloudPlaylistTracksToOfficialOrder(allSongs))
-            }
-            if (addedInPage == 0 || arr.size() < pageSize) break
-            if (expectedCount > 0 && allSongs.size >= expectedCount) break
+            if (expectedCount > 0 && rawTotalSeen >= expectedCount) break
+            if (arr.size() < effectivePageSize && (expectedCount <= 0 || rawTotalSeen >= expectedCount)) break
         }
-        return resolvedListVer to sortCloudPlaylistTracksToOfficialOrder(allSongs)
+        return CloudPlaylistTracksFetchResult(
+            listVer = resolvedListVer,
+            songs = sortCloudPlaylistTracksToOfficialOrder(allSongs),
+            reportedTotal = expectedCount,
+            rawSlotCount = rawTotalSeen,
+            shieldedCount = totalShielded,
+            isComplete = !anyPageFailed
+        )
     }
 
     if (sessionOverride != null) {
         return fetchWithSession(sessionOverride)
     }
-    if (accounts.context()?.session?.token.isNullOrBlank()) return 0L to emptyList()
+    if (accounts.context()?.session?.token.isNullOrBlank()) return CloudPlaylistTracksFetchResult()
     return auth { ctx -> fetchWithSession(ctx.session) }
+}
+
+/**
+ * 通过私有云歌单权威接口 /v4/get_list_all_file_v3 获取歌单实时 list_ver 与包含真实 fileid、addtime、sort 的完整歌曲列表：
+ * - 彻底解决公共 CDN /pubsongs 接口不返回 fileid 导致自定义排序为空、以及修改排序后 CDN 缓存延迟不刷新的问题；
+ * - 按官方云端排序规则（sort 升序 + 同组 addtime/fileId 降序）输出默认顺序。
+ */
+suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
+    listId: Long,
+    type: Int = 0,
+    sessionOverride: KugouSession? = null,
+    onProgress: ((List<Song>) -> Unit)? = null
+): Pair<Long, List<Song>> {
+    val detailed = fetchCloudPlaylistTracksDetailed(
+        listId = listId,
+        type = type,
+        sessionOverride = sessionOverride,
+        onProgress = onProgress
+    )
+    return detailed.listVer to detailed.songs
 }
 
 // =========================================================================

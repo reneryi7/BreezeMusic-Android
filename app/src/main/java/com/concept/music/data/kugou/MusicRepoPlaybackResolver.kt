@@ -163,11 +163,38 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
             }
 
             var latestKnownNoCopyright = effectiveSong.copyrightUnavailable
+            var activeSession = session
+            var sessionRefreshAttempted = false
+
+            suspend fun attemptResolveWithSessionAutoRefresh(targetSong: Song): PlaybackResult? {
+                val invalidFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                val firstTry = suspendRunCatching {
+                    resolvePlaybackInternal(targetSong, activeSession, preferredQuality, invalidSessionFlag = invalidFlag)
+                }.getOrNull()
+                if (firstTry != null && firstTry.url.isNotBlank() && !firstTry.isFreePart) {
+                    return firstTry
+                }
+                if (invalidFlag.get() && !sessionRefreshAttempted && lockedCtx != null && isSameAccountScope()) {
+                    sessionRefreshAttempted = true
+                    val refreshed = suspendRunCatching {
+                        accounts.refreshSession(lockedCtx, onInvalidSession = true)
+                    }.getOrNull()
+                    if (refreshed != null && refreshed.token.isNotBlank()) {
+                        activeSession = refreshed
+                        val retryTry = suspendRunCatching {
+                            resolvePlaybackInternal(targetSong, activeSession, preferredQuality)
+                        }.getOrNull()
+                        if (retryTry != null && retryTry.url.isNotBlank()) {
+                            return retryTry
+                        }
+                    }
+                }
+                return firstTry
+            }
 
             // 第一阶段：使用当前已知曲目 Hash 走概念版 VIP 专属通道 (/v6/priv_url) 与多级回退 (/v5/url)
-            val directAttempt = suspendRunCatching {
-                resolvePlaybackInternal(effectiveSong, session, preferredQuality)
-            }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
+            val directAttempt = attemptResolveWithSessionAutoRefresh(effectiveSong)
+                ?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = targetHash) else it }
             if (directAttempt != null && directAttempt.url.isNotBlank()) {
                 if (isSameAccountScope()) {
                     putCachedPlayback(cacheKey, directAttempt, baseSongHashAliasKey)
@@ -191,9 +218,8 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                         !enrichedSong.hashHiRes.equals(effectiveSong.hashHiRes, ignoreCase = true)
                     )
                 if (enrichedSong != null && enrichedSong.hasCopyright && hasNewHashes) {
-                    val enrichedAttempt = suspendRunCatching {
-                        resolvePlaybackInternal(enrichedSong, session, preferredQuality)
-                    }.getOrNull()?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = enrichedSong.hash.ifBlank { targetHash }) else it }
+                    val enrichedAttempt = attemptResolveWithSessionAutoRefresh(enrichedSong)
+                        ?.let { if (it.resolvedHash.isBlank()) it.copy(resolvedHash = enrichedSong.hash.ifBlank { targetHash }) else it }
                     if (enrichedAttempt != null && enrichedAttempt.url.isNotBlank()) {
                         if (isSameAccountScope()) {
                             putCachedPlayback(cacheKey, enrichedAttempt, baseSongHashAliasKey)
@@ -217,7 +243,7 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
                         var resolved: PlaybackResult? = null
                         for (altCandidate in strictCandidates) {
                             val candidateRes = suspendRunCatching {
-                                resolvePlaybackInternal(altCandidate, session, preferredQuality)
+                                resolvePlaybackInternal(altCandidate, activeSession, preferredQuality)
                             }.getOrNull()?.let {
                                 if (it.resolvedHash.isBlank()) it.copy(resolvedHash = altCandidate.hash.ifBlank { targetHash }) else it
                             }
@@ -254,14 +280,15 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
 internal suspend fun MusicApiRepository.resolvePlaybackInternal(
     song: Song,
     session: KugouSession?,
-    preferredQuality: AudioQuality
+    preferredQuality: AudioQuality,
+    invalidSessionFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 ): PlaybackResult {
     // 对齐 MakcRe/KuGouMusicApi song_url_new.js：无论是否已登录均优先尝试 /v6/priv_url 概念版直连解析
-    val privResult = suspendRunCatching { resolveVipPrivResult(song, session, preferredQuality) }.getOrNull()
+    val privResult = suspendRunCatching { resolveVipPrivResult(song, session, preferredQuality, invalidSessionFlag) }.getOrNull()
     if (privResult != null && privResult.url.isNotBlank() && !privResult.isFreePart) {
         return privResult
     }
-    return resolveFallbackResult(song, session, preferredQuality, previewFallback = privResult)
+    return resolveFallbackResult(song, session, preferredQuality, previewFallback = privResult, invalidSessionFlag = invalidSessionFlag)
 }
 
 internal suspend fun MusicApiRepository.matchAccompanyHashImpl(song: Song): String {
@@ -378,7 +405,8 @@ internal fun MusicApiRepository.deduceQualityImpl(
 internal suspend fun MusicApiRepository.resolveVipPrivResult(
     song: Song,
     session: KugouSession?,
-    preferredQuality: AudioQuality
+    preferredQuality: AudioQuality,
+    invalidSessionFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 ): PlaybackResult? {
     val d = device()
     val effectiveDfid = resolveEffectiveDfid()
@@ -400,6 +428,12 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
         val h = song.hashForQuality(tier).ifBlank { cachedSpecs[tier]?.hash.orEmpty() }.trim().lowercase()
         if (h.isNotBlank()) {
             candidateTiers.putIfAbsent(h, tier)
+        }
+        if (tier == AudioQuality.STANDARD) {
+            val mp3Fallback = song.mp3Hash128.trim().lowercase()
+            if (mp3Fallback.isNotBlank()) {
+                candidateTiers.putIfAbsent(mp3Fallback, AudioQuality.STANDARD)
+            }
         }
     }
     if (song.hash.isNotBlank()) {
@@ -491,7 +525,7 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
             "content-type" to "application/json; charset=utf-8"
         )
 
-        val response = suspendRunCatching {
+        val gatewayPrivResp = suspendRunCatching {
             transport.callAdvanced(
                 path = "/v6/priv_url",
                 host = "https://gateway.kugou.com",
@@ -504,7 +538,10 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
                 includeDefaultParams = false,
                 idempotent = true
             )
-        }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+        }.getOrNull()?.also {
+            if (it.code in SESSION_EXPIRED_ERROR_CODES) invalidSessionFlag?.set(true)
+        }
+        val response = gatewayPrivResp?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
             transport.callAdvanced(
                 path = "/v6/priv_url",
                 host = "https://tracker.kugou.com",
@@ -517,7 +554,9 @@ internal suspend fun MusicApiRepository.resolveVipPrivResult(
                 includeDefaultParams = false,
                 idempotent = true
             )
-        }.getOrNull() ?: continue
+        }.getOrNull()?.also {
+            if (it.code in SESSION_EXPIRED_ERROR_CODES) invalidSessionFlag?.set(true)
+        } ?: continue
 
         val data = response.data
         val playUrl = extractPlayUrl(data) ?: continue
@@ -656,7 +695,8 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
     song: Song,
     session: KugouSession?,
     preferredQuality: AudioQuality,
-    previewFallback: PlaybackResult? = null
+    previewFallback: PlaybackResult? = null,
+    invalidSessionFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 ): PlaybackResult {
     val d = device()
     val effectiveDfid = resolveEffectiveDfid()
@@ -699,6 +739,8 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 if (specStd.isNotBlank()) candidates.add(specStd.lowercase() to "128")
                 val std = song.hash128.ifBlank { song.hash }.lowercase()
                 if (std.isNotBlank()) candidates.add(std to "128")
+                val mp3Std = song.mp3Hash128.trim().lowercase()
+                if (mp3Std.isNotBlank()) candidates.add(mp3Std to "128")
             }
         }
     }
@@ -771,7 +813,9 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+        }.getOrNull()?.also {
+            if (it.code in SESSION_EXPIRED_ERROR_CODES) invalidSessionFlag?.set(true)
+        }?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
             transport.callAdvanced(
                 path = "/v5/url",
                 host = "https://tracker.kugou.com",
@@ -781,7 +825,9 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
+        }.getOrNull()?.also {
+            if (it.code in SESSION_EXPIRED_ERROR_CODES) invalidSessionFlag?.set(true)
+        }?.takeIf { extractPlayUrl(it.data) != null } ?: suspendRunCatching {
             transport.callAdvanced(
                 path = "/i/v2/",
                 host = "http://trackercdn.kugou.com",
@@ -791,7 +837,9 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
                 sign = false,
                 includeDefaultParams = false
             )
-        }.getOrNull()
+        }.getOrNull()?.also {
+            if (it.code in SESSION_EXPIRED_ERROR_CODES) invalidSessionFlag?.set(true)
+        }
 
         response?.let {
             val url = extractPlayUrl(it.data)
@@ -823,7 +871,10 @@ internal suspend fun MusicApiRepository.resolveFallbackResult(
     }
 
     // 5. 若整轨因版权或数字专辑需要购买限制，平滑降级至试听流 (is_free_part=1 & IsFreePart=1)
-    val defaultHash = song.hash128.ifBlank { song.hash }.lowercase()
+    val defaultHash = song.hash128.ifBlank { song.mp3Hash128.ifBlank { song.hash.ifBlank { song.hash320 } } }.lowercase()
+    if (defaultHash.isBlank()) {
+        throw ApiFailure(null, "该歌曲暂未获取到播放链接")
+    }
     val freeKeyRaw = "${defaultHash}185672dd44712f60bb1736df5a377e823116${d.mid}$userId"
     val freePartQuery = linkedMapOf(
         "album_id" to (song.albumId.ifBlank { "0" }),

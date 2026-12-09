@@ -767,6 +767,10 @@ class MusicApiRepository(
     playlist: Playlist,
     onProgress: ((List<Song>) -> Unit)? = null
 ): List<Song> = playlistSongsImpl(playlist, onProgress)
+    internal suspend fun playlistSongsDetailed(
+    playlist: Playlist,
+    onProgress: ((List<Song>) -> Unit)? = null
+): PlaylistSongsFetchResult = playlistSongsDetailedImpl(playlist, onProgress)
     suspend fun fetchPlaylistSongsAll(
     collectionId: String,
     session: KugouSession? = accounts.context()?.session,
@@ -774,6 +778,13 @@ class MusicApiRepository(
     specialIdHint: String = "",
     maxPages: Int = 100
 ): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint, maxPages)
+    internal suspend fun fetchPlaylistSongsAllDetailed(
+    collectionId: String,
+    session: KugouSession? = accounts.context()?.session,
+    onProgress: ((List<Song>) -> Unit)? = null,
+    specialIdHint: String = "",
+    maxPages: Int = 100
+): PlaylistSongsFetchResult = fetchPlaylistSongsAllDetailedImpl(collectionId, session, onProgress, specialIdHint, maxPages)
     suspend fun playlistInfo(playlistId: String): Playlist? = playlistInfoImpl(playlistId)
     suspend fun enrichSongsPrivilegeLite(songs: List<Song>): List<Song> = enrichSongsPrivilegeLiteImpl(songs)
     suspend fun enrichSongsAlbumNamesBatch(songs: List<Song>): List<Song> = enrichSongsAlbumNamesBatchImpl(songs)

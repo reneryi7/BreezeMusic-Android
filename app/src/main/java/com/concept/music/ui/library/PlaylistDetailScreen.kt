@@ -85,7 +85,11 @@ import java.util.Locale
 /**
  * 歌单内排序模式（6 项竖向弹窗展示，无门槛直接标配；「我喜欢」与自建歌单云端自定义排序保存后直接作为「默认排序」呈现）
  */
-private fun Song.selectionKey(): String = "${id}_${hash}"
+private fun Song.selectionKey(): String = when {
+    fileId > 0L -> "fid_${fileId}_${id}_${hash}"
+    albumAudioId > 0L -> "aaid_${albumAudioId}_${id}_${hash}"
+    else -> "${id}_${hash}"
+}
 
 enum class PlaylistSortMode(val label: String) {
     DEFAULT("默认排序"),

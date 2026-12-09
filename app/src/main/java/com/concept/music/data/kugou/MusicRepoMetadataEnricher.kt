@@ -107,17 +107,23 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                         )
                         val dataArr = resp.body.arr("data") ?: resp.data.arr("data") ?: resp.data.arr("resource")
                         val items = dataArr?.filter { it.isJsonObject }?.map { it.asJsonObject }.orEmpty()
+                        // 两阶段写入：优先锁定每首曲目自身的直接响应 hash，再以 putIfAbsent 回填 relate_goods 关联档位，
+                        // 防止同批不同专辑/版本的曲目共享同一 FLAC/Hi-Res relate_goods 时互相覆盖专辑与版权元数据
                         items.forEach { item ->
                             val h = (item.text("hash") ?: "").lowercase()
                             if (h.isNotBlank()) {
                                 enrichedByHash[h] = item
                                 privilegeLiteObjCache[h] = item
                             }
+                        }
+                        items.forEach { item ->
                             item.objects("relate_goods").forEach { rg ->
                                 val rgH = (rg.text("hash") ?: "").lowercase()
                                 if (rgH.isNotBlank()) {
-                                    enrichedByHash[rgH] = item
-                                    privilegeLiteObjCache[rgH] = item
+                                    enrichedByHash.putIfAbsent(rgH, item)
+                                    if (privilegeLiteObjCache[rgH] == null) {
+                                        privilegeLiteObjCache[rgH] = item
+                                    }
                                 }
                             }
                         }

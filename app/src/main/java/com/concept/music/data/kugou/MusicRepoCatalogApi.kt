@@ -27,39 +27,54 @@ internal suspend fun MusicApiRepository.albumSongsImpl(albumId: String): List<So
     var expectedTotal = 0
     while (page <= 50) {
         currentCoroutineContext().ensureActive()
-        val response = suspendRunCatching {
-            transport.callAdvanced(
-                path = "/v1/album_audio/lite",
-                method = "POST",
-                session = session,
-                body = json(
-                    "album_id" to albumId,
-                    "is_buy" to "",
-                    "page" to page,
-                    "pagesize" to pageSize,
-                    "area_code" to 1
-                ),
-                headers = mapOf(
-                    "x-router" to "openapi.kugou.com",
-                    "kg-tid" to "255"
-                ),
-                sign = true,
-                includeDefaultParams = true,
-                idempotent = true
-            ).requireSuccess()
-        }.getOrNull() ?: break
-
-        val dataObj = response.data.obj("data") ?: response.data
-        if (expectedTotal <= 0) {
-            expectedTotal = dataObj.number("total") ?: response.data.number("total") ?: 0
+        var response: ApiResponse? = null
+        for (attempt in 0..1) {
+            currentCoroutineContext().ensureActive()
+            val callRes = suspendRunCatching {
+                transport.callAdvanced(
+                    path = "/v1/album_audio/lite",
+                    method = "POST",
+                    session = session,
+                    body = json(
+                        "album_id" to albumId,
+                        "is_buy" to "",
+                        "page" to page,
+                        "pagesize" to pageSize,
+                        "area_code" to 1
+                    ),
+                    headers = mapOf(
+                        "x-router" to "openapi.kugou.com",
+                        "kg-tid" to "255"
+                    ),
+                    sign = true,
+                    includeDefaultParams = true,
+                    idempotent = true
+                )
+            }
+            val resp = callRes.getOrNull()
+            if (resp != null && resp.success) {
+                response = resp
+                break
+            }
+            val isTransient = callRes.exceptionOrNull() != null ||
+                resp == null ||
+                resp.httpCode in setOf(408, 429, 500, 502, 503, 504)
+            if (!isTransient) break
+            if (attempt == 0) kotlinx.coroutines.delay(200L)
         }
-        val batch = parseSongs(response.data).map {
+        val okResponse = response ?: break
+
+        val dataObj = okResponse.data.obj("data") ?: okResponse.data
+        if (expectedTotal <= 0) {
+            expectedTotal = dataObj.number("total") ?: okResponse.data.number("total") ?: 0
+        }
+        val batch = parseSongs(okResponse.data).map {
             if (it.albumId.isBlank()) it.copy(albumId = albumId) else it
         }
         if (batch.isEmpty()) break
         var added = 0
         for (s in batch) {
-            if (seenKeys.add(s.hash.ifBlank { s.id }.lowercase())) {
+            if (seenKeys.add(playlistTrackDedupKey(s))) {
                 allSongs.add(s)
                 added++
             }
@@ -566,75 +581,75 @@ internal suspend fun MusicApiRepository.artistAlbumsImpl(artistId: String, page:
 internal suspend fun MusicApiRepository.followedArtistsImpl(page: Int = 1, pageSize: Int = 50): List<FollowedArtist> {
     val ctx = accounts.context()
     if (ctx == null) return localFollowedArtistsMap.values.toList()
-    val session = suspendRunCatching { accounts.authenticated(ctx) { it } }.getOrNull() ?: ctx.session
     if (!accounts.isCurrent(ctx)) return emptyList()
-
-    val clientTime = System.currentTimeMillis() / 1000
-    val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
-    val pEncrypted = suspendRunCatching { KugouSigner.rsa(pJson).uppercase() }.getOrDefault("")
 
     val safePageSize = pageSize.coerceAtLeast(20)
     val pagesToFetch = if (page <= 1) (1..50) else (page..page)
-    val fromV4 = mutableListOf<FollowedArtist>()
-    val seenFollowKeys = HashSet<String>()
-    for (curPage in pagesToFetch) {
-        currentCoroutineContext().ensureActive()
-        if (!accounts.isCurrent(ctx)) return emptyList()
-        val pageBatch = suspendRunCatching {
-            val response = transport.callAdvanced(
-                path = "/v4/follow_list",
-                method = "POST",
-                session = session,
-                query = mapOf("plat" to "1"),
-                body = json(
-                    "merge" to 2,
-                    "need_iden_type" to 1,
-                    "ext_params" to "k_pic,jumptype,singerid,score",
-                    "userid" to (session.userId.toLongOrNull() ?: session.userId),
-                    "type" to 0,
-                    "id_type" to 0,
-                    "page" to curPage,
-                    "pagesize" to safePageSize,
-                    "p" to pEncrypted
-                ),
-                headers = mapOf("x-router" to "relationuser.kugou.com"),
-                sign = true,
-                includeDefaultParams = true,
-                idempotent = true
-            )
-            if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(response.body, ctx)
-        }.getOrNull().orEmpty()
-        if (pageBatch.isEmpty()) break
-        var addedInPage = 0
-        for (artistItem in pageBatch) {
-            val dedupKey = artistItem.id.ifBlank { artistItem.name }
-            if (seenFollowKeys.add(dedupKey)) {
-                fromV4.add(artistItem)
-                addedInPage++
-            }
-        }
-        if (addedInPage == 0 || pageBatch.size < safePageSize) break
-    }
-    if (!accounts.isCurrent(ctx)) return emptyList()
+    val baseList = suspendRunCatching {
+        accounts.authenticated(ctx) { session ->
+            val clientTime = System.currentTimeMillis() / 1000
+            val pJson = KugouSigner.gson.toJson(mapOf("clienttime" to clientTime, "token" to session.token))
+            val pEncrypted = suspendRunCatching { KugouSigner.rsa(pJson).uppercase() }.getOrDefault("")
 
-    // 备用通道：若 /v4/follow_list 仍未返回，尝试从关注歌手新歌流 (/feed/v1/follownewsong_album_list, module/artist_follow_newsongs.js) 提取已关注歌手
-    val baseList = if (fromV4.isNotEmpty()) {
-        fromV4
-    } else {
-        suspendRunCatching {
-            val resp = transport.callAdvanced(
-                path = "/feed/v1/follownewsong_album_list",
-                method = "POST",
-                session = session,
-                query = mapOf("last_album_id" to "0", "page_size" to pageSize.toString(), "opt_sort" to "1"),
-                body = json("last_album_id" to 0),
-                sign = true,
-                includeDefaultParams = true,
-                idempotent = true
-            )
-            if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(resp.body, ctx)
-        }.getOrDefault(emptyList())
-    }
+            val fromV4 = mutableListOf<FollowedArtist>()
+            val seenFollowKeys = HashSet<String>()
+            for (curPage in pagesToFetch) {
+                currentCoroutineContext().ensureActive()
+                if (!accounts.isCurrent(ctx)) return@authenticated emptyList()
+                val pageBatch = suspendRunCatching {
+                    val response = transport.callAdvanced(
+                        path = "/v4/follow_list",
+                        method = "POST",
+                        session = session,
+                        query = mapOf("plat" to "1"),
+                        body = json(
+                            "merge" to 2,
+                            "need_iden_type" to 1,
+                            "ext_params" to "k_pic,jumptype,singerid,score",
+                            "userid" to (session.userId.toLongOrNull() ?: session.userId),
+                            "type" to 0,
+                            "id_type" to 0,
+                            "page" to curPage,
+                            "pagesize" to safePageSize,
+                            "p" to pEncrypted
+                        ),
+                        headers = mapOf("x-router" to "relationuser.kugou.com"),
+                        sign = true,
+                        includeDefaultParams = true,
+                        idempotent = true
+                    ).throwIfInvalidSession()
+                    if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(response.body, ctx)
+                }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull().orEmpty()
+                if (pageBatch.isEmpty()) break
+                var addedInPage = 0
+                for (artistItem in pageBatch) {
+                    val dedupKey = artistItem.id.ifBlank { artistItem.name }
+                    if (seenFollowKeys.add(dedupKey)) {
+                        fromV4.add(artistItem)
+                        addedInPage++
+                    }
+                }
+                if (addedInPage == 0 || pageBatch.size < safePageSize) break
+            }
+            if (!accounts.isCurrent(ctx)) return@authenticated emptyList()
+            if (fromV4.isNotEmpty()) return@authenticated fromV4
+
+            // 备用通道：若 /v4/follow_list 仍未返回，尝试从关注歌手新歌流 (/feed/v1/follownewsong_album_list, module/artist_follow_newsongs.js) 提取已关注歌手
+            suspendRunCatching {
+                val resp = transport.callAdvanced(
+                    path = "/feed/v1/follownewsong_album_list",
+                    method = "POST",
+                    session = session,
+                    query = mapOf("last_album_id" to "0", "page_size" to pageSize.toString(), "opt_sort" to "1"),
+                    body = json("last_album_id" to 0),
+                    sign = true,
+                    includeDefaultParams = true,
+                    idempotent = true
+                ).throwIfInvalidSession()
+                if (!accounts.isCurrent(ctx)) emptyList() else parseFollowedArtistsFromJson(resp.body, ctx)
+            }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrDefault(emptyList())
+        }
+    }.getOrDefault(emptyList())
     if (!accounts.isCurrent(ctx)) return emptyList()
 
     // 若部分关注项只有歌手昵称与酷狗 userid，缺少真实 singerid 或头像，优先复用会话缓存并以受限 3 路并发补全（防 N+1 网络风暴）

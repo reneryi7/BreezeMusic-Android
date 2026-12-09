@@ -27,7 +27,7 @@ internal fun MusicApiRepository.parseSongsImpl(root: JsonObject): List<Song> {
             obj.has("audio_info") || obj.has("song_info") || obj.has("base") ||
             obj.has("songname") || obj.has("song_name") || obj.has("SongName") ||
             obj.has("audio_name") || obj.has("filename") || obj.has("FileName") ||
-            obj.has("OriSongName") || (obj.has("name") && (obj.has("audio_id") || obj.has("album_audio_id") || obj.has("mixsongid") || obj.has("singername") || obj.has("author_name") || obj.has("relate_goods")))
+            obj.has("OriSongName") || (obj.has("name") && (obj.has("audio_id") || obj.has("album_audio_id") || obj.has("mixsongid") || obj.has("add_mixsongid") || obj.has("fileid") || obj.has("singername") || obj.has("author_name") || obj.has("relate_goods")))
     }
 
     fun extractFromElement(el: com.google.gson.JsonElement?, depth: Int) {
@@ -224,7 +224,7 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
     val audioId = (o.text("audio_id") ?: o.text("Audioid") ?: o.text("songid")
         ?: base?.text("audio_id") ?: audioInfo?.text("audio_id") ?: o.text("mixsongid") ?: o.text("MixSongID"))?.toLongOrNull() ?: 0L
     val albumAudioId = (o.text("album_audio_id") ?: o.text("AlbumAudioId") ?: o.text("AlbumAudioID")
-        ?: o.text("mixsongid") ?: o.text("MixSongID") ?: o.text("MixSongId") ?: o.text("scid")
+        ?: o.text("mixsongid") ?: o.text("MixSongID") ?: o.text("MixSongId") ?: o.text("add_mixsongid") ?: o.text("scid")
         ?: base?.text("album_audio_id") ?: audioInfo?.text("album_audio_id")
         ?: o.text("id") ?: o.text("ID"))?.toLongOrNull() ?: audioId
 
@@ -542,7 +542,8 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         )
 
     val fileId = o.text("fileid")?.toLongOrNull() ?: o.text("file_id")?.toLongOrNull() ?: 0L
-    val rawAddTime = o.text("addtime") ?: o.text("add_time") ?: o.text("inlist_time") ?: o.text("create_time")
+    val rawAddTime = o.text("addtime") ?: o.text("add_time") ?: o.text("collecttime") ?: o.text("collect_time")
+        ?: o.text("inlist_time") ?: o.text("create_time")
         ?: audioInfo?.text("addtime") ?: audioInfo?.text("add_time") ?: base?.text("addtime")
     val addTimeSec = rawAddTime?.trim()?.toLongOrNull()?.let { rawTs ->
         when {

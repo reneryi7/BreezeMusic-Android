@@ -105,8 +105,18 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
             store.saveSession(result.session)
             val list = store.accounts()
             val old = list.find { it.userId == result.session.userId }
-            val saved = (old ?: SavedAccount(result.session.userId)).copy(nickname = result.profile.nickname,
-                avatarUrl = result.profile.avatarUrl, needsLogin = false)
+            val incomingNickname = result.profile.nickname.trim()
+            val resolvedNickname = when {
+                incomingNickname.isNotBlank() && incomingNickname != "酷狗用户" -> incomingNickname
+                !old?.nickname.isNullOrBlank() && old?.nickname != "酷狗用户" -> old!!.nickname
+                else -> incomingNickname.ifBlank { "酷狗用户" }
+            }
+            val resolvedAvatar = result.profile.avatarUrl.trim().ifBlank { old?.avatarUrl.orEmpty() }
+            val saved = (old ?: SavedAccount(result.session.userId)).copy(
+                nickname = resolvedNickname,
+                avatarUrl = resolvedAvatar,
+                needsLogin = false
+            )
             store.saveAccounts(list.filterNot { it.userId == saved.userId } + saved)
             val nextGen = activeSnapshot.generation + 1L
             store.setActive(saved.userId)
@@ -289,30 +299,97 @@ class AccountRepository(private val store: SessionStore, private val auth: AuthR
                             method = "POST",
                             body = reqBody
                         )
+                    }.onFailure { ex ->
+                        if (ex is ApiFailure && ex.invalidSession) throw ex
                     }.getOrNull()
-                    when {
+                    fallbackResp?.throwIfInvalidSession()
+                    val v3Success = when {
                         fallbackResp != null && fallbackResp.success -> fallbackResp
-                        primaryResp != null -> primaryResp.requireSuccess()
-                        fallbackResp != null -> fallbackResp.requireSuccess()
-                        else -> throw (primary.exceptionOrNull() ?: java.io.IOException("个人资料加载失败"))
+                        else -> null
+                    }
+                    if (v3Success != null) {
+                        v3Success
+                    } else {
+                        // 备选官方关系资料通道 (/v1/get_my_userinfo，对齐 module/user_info.js)
+                        val relationResp = suspendRunCatching {
+                            val nowMs = clock.millis()
+                            val d = device()
+                            val pkMs = KugouSigner.rsa(
+                                KugouSigner.gson.toJson(json("clienttime" to nowMs, "token" to session.token))
+                            ).uppercase()
+                            transport.callAdvanced(
+                                path = "/v1/get_my_userinfo",
+                                host = "https://gateway.kugou.com",
+                                method = "POST",
+                                session = session,
+                                body = json(
+                                    "p" to pkMs,
+                                    "appid" to KugouSigner.APP_ID,
+                                    "mid" to d.mid,
+                                    "clientver" to KugouSigner.CLIENT_VERSION,
+                                    "source" to 0,
+                                    "clienttime" to nowMs,
+                                    "uuid" to "-",
+                                    "userid" to (session.userId.toLongOrNull() ?: 0L),
+                                    "key" to KugouSigner.paramsKey(nowMs)
+                                ),
+                                headers = mapOf("x-router" to "relation.user.kugou.com"),
+                                sign = true,
+                                includeDefaultParams = true,
+                                idempotent = true
+                            )
+                        }.onFailure { ex ->
+                            if (ex is ApiFailure && ex.invalidSession) throw ex
+                        }.getOrNull()
+                        relationResp?.throwIfInvalidSession()
+                        when {
+                            relationResp != null && relationResp.success -> relationResp
+                            primaryResp != null -> primaryResp.requireSuccess()
+                            fallbackResp != null -> fallbackResp.requireSuccess()
+                            relationResp != null -> relationResp.requireSuccess()
+                            else -> throw (primary.exceptionOrNull() ?: java.io.IOException("个人资料加载失败"))
+                        }
                     }
                 }
             }
             ensureCurrent(context)
-            val data = response.data
-            check(data.text("userid") == null || data.text("userid") == context.session.userId) { "账号资料不匹配" }
-            val profile = AccountProfile(context.session.userId, data.text("nickname") ?: state.value.profile?.nickname ?: "酷狗用户", imageUrl(data.text("pic")))
+            val data = response.data.obj("data") ?: response.data
+            val returnedUid = data.nonBlankText("userid")
+            check(returnedUid == null || returnedUid == context.session.userId) { "账号资料不匹配" }
+            val prevProfile = state.value.profile
+            val prevSaved = state.value.accounts.find { it.userId == context.session.userId }
+            val resolvedNickname = (
+                data.nonBlankText("nickname")
+                    ?: data.nonBlankText("user_name")
+                    ?: data.nonBlankText("username")
+                )?.takeIf { it != "酷狗用户" || prevProfile?.nickname.isNullOrBlank() }
+                ?: prevProfile?.nickname?.takeIf { it.isNotBlank() }
+                ?: prevSaved?.nickname?.takeIf { it.isNotBlank() }
+                ?: "酷狗用户"
+            val incomingAvatar = imageUrl(
+                data.nonBlankText("pic")
+                    ?: data.nonBlankText("avatar")
+                    ?: data.nonBlankText("user_pic")
+                    ?: data.nonBlankText("head")
+            )
+            val resolvedAvatar = incomingAvatar.ifBlank {
+                prevProfile?.avatarUrl?.takeIf { it.isNotBlank() }
+                    ?: prevSaved?.avatarUrl.orEmpty()
+            }
+            val profile = AccountProfile(context.session.userId, resolvedNickname, resolvedAvatar)
             updateCurrent { it.copy(nickname = profile.nickname, avatarUrl = profile.avatarUrl, needsLogin = false) }
             mutable.update { it.copy(profile = profile, auth = AuthState.READY, profileFresh = true, message = null) }
 
             val officialMinutes = listOfNotNull(
-                data.text("r_duration")?.toLongOrNull(),
-                data.text("duration")?.toLongOrNull(),
-                data.text("listen_duration")?.toLongOrNull(),
-                data.text("user_duration")?.toLongOrNull()
+                data.longNumber("r_duration"),
+                data.longNumber("duration"),
+                data.longNumber("dura_With_M"),
+                data.longNumber("listen_duration"),
+                data.longNumber("user_duration")
             ).maxOrNull() ?: 0L
             val officialLevel = listOfNotNull(
                 data.number("user_grade"),
+                data.number("user_y_grade"),
                 data.number("p_grade"),
                 data.number("grade")
             ).maxOrNull() ?: 0
