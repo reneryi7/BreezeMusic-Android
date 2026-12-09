@@ -479,7 +479,6 @@ fun HomeScreen(
                                 onRefreshNewBatch = {
                                     viewModel.refreshPersonalFm { loaded ->
                                         if (loaded.isNotEmpty()) {
-                                            onPlayPersonalFm(loaded.first(), loaded)
                                             Toast.makeText(context, "已按当前偏好焕新 ${loaded.size} 首推荐", Toast.LENGTH_SHORT).show()
                                         }
                                     }
@@ -583,7 +582,6 @@ fun HomeScreen(
                             onRefreshNewBatch = {
                                 viewModel.refreshPersonalFm { loaded ->
                                     if (loaded.isNotEmpty()) {
-                                        onPlayPersonalFm(loaded.first(), loaded)
                                         Toast.makeText(context, "已按当前偏好焕新 ${loaded.size} 首推荐", Toast.LENGTH_SHORT).show()
                                     }
                                 }

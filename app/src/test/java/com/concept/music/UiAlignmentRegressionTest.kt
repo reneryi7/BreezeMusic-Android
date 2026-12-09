@@ -3233,6 +3233,14 @@ class UiAlignmentRegressionTest {
             "HomeScreen 两处卡片切歌均应透传 autoAppendEnabled = personalFmAutoAppendEnabled",
             Regex("""skipToNextPersonalFm\s*\(\s*autoAppendEnabled\s*=\s*personalFmAutoAppendEnabled\s*\)""").findAll(homeCode).count() >= 2
         )
+        val cardRefreshBlocks = Regex("""onRefreshNewBatch\s*=\s*\{[\s\S]*?viewModel\.refreshPersonalFm[\s\S]*?\}\s*\n\s*\}""")
+            .findAll(homeCode)
+            .map { it.value }
+            .toList()
+        assertTrue("HomeScreen 宽屏与单列两处猜你喜欢卡片均应定义 onRefreshNewBatch 刷新回调", cardRefreshBlocks.size >= 2)
+        cardRefreshBlocks.forEach { block ->
+            assertFalse("发现页猜你喜欢卡片点击刷新仅刷新曲池，绝不可调用 onPlayPersonalFm 自动起播", block.contains("onPlayPersonalFm("))
+        }
 
         val fmSheetStart = homeCode.indexOf("if (showPersonalFmSheet && !isOverlayOpen)")
         val fmSheetEnd = homeCode.indexOf("if (quickFmStation != null && !isOverlayOpen)")
