@@ -38,7 +38,9 @@ data class ThemePlaylistItem(
     val subtitle: String = "",
     val coverUrl: String = "",
     val playCount: Long = 0L,
-    val tag: String = ""
+    val tag: String = "",
+    /** 官方推荐展示时间窗（当天分钟偏移 `0..1439` 的 `[startMin, endMin]` 列表，支持跨午夜） */
+    val showTimeWindows: List<Pair<Int, Int>> = emptyList()
 )
 
 /** 场景热榜类目（`/scene/v1/scene/list`） */
@@ -52,11 +54,54 @@ data class SceneCategoryItem(
     val songCount: Int = 0
 )
 
-/** 场景热榜官方子标签（`/scene/v1/scene/module` `content_type == 1`） */
+/** 场景热榜官方子标签（`/scene/v1/scene/module` `content_type == 1`，经结构化清洗与同名合并） */
 @Immutable
 data class SceneSubTagItem(
     val tagId: Int,
-    val name: String
+    val name: String,
+    val chipLabel: String = name,
+    val groupName: String = "",
+    val aliasTagIds: List<Int> = if (tagId > 0) listOf(tagId) else emptyList(),
+    val subtitle: String = ""
+)
+
+/** 场景热榜子标签目录（分离清洗后的可见子标签与吸收进顶层「全部」的官方总池 ID） */
+@Immutable
+data class SceneSubTagCatalog(
+    val subTags: List<SceneSubTagItem> = emptyList(),
+    val officialAllTagIds: List<Int> = emptyList()
+)
+
+/** 精选/音效歌单分页结果 */
+@Immutable
+data class CurationPlaylistPage(
+    val items: List<PlaylistItem> = emptyList(),
+    val page: Int = 1,
+    val hasMore: Boolean = false,
+    val totalCount: Int = 0,
+    val sessionToken: String = "",
+    val sourceChannel: String = "",
+    val failed: Boolean = false
+)
+
+/** 场景歌单原始条目（保留 `createTimeSec` 与 `orderIndex` 以便按 `sceneId + tagId` 共享底池本地 0ms 排序） */
+@Immutable
+data class ScenePlaylistEntry(
+    val playlist: PlaylistItem,
+    val createTimeSec: Long = 0L,
+    val orderIndex: Int = 0
+)
+
+/** 场景歌单多分组轮询分页结果 */
+@Immutable
+data class ScenePlaylistPage(
+    val entries: List<ScenePlaylistEntry> = emptyList(),
+    /** 每个待拉取分组对应的下一页页码（`groupIdx -> nextPage`）；已枯竭分组会被移除 */
+    val remainingGroupPages: Map<Int, Int> = emptyMap(),
+    /** 下一次轮询起始分组游标 */
+    val nextGroupCursor: Int = 0,
+    val hasMore: Boolean = false,
+    val failed: Boolean = false
 )
 
 /** 单曲官方在榜成绩单概要（`/grow/v1/song_ranking/play_page/ranking_info`，免登录） */

@@ -126,7 +126,7 @@ class MusicApiRepository(
     internal val rankApiTypeMap = ConcurrentHashMap<Int, Int>()
     internal val rankSongTrendCache = com.concept.music.util.BoundedLruCache<String, Map<String, com.concept.music.data.model.RankSongTrend>>(64)
     internal val songRankingSummaryCache = com.concept.music.util.BoundedLruCache<Long, com.concept.music.data.model.SongRankingSummary>(400)
-    internal val sceneSubTagsCache = com.concept.music.util.BoundedLruCache<String, List<com.concept.music.data.model.SceneSubTagItem>>(32)
+    internal val sceneSubTagCatalogCache = com.concept.music.util.BoundedLruCache<String, com.concept.music.data.model.SceneSubTagCatalog>(32)
     internal val albumPublishDateCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumLanguageCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
     internal val albumCompanyCache = com.concept.music.util.BoundedLruCache<String, String>(2500)
@@ -864,12 +864,26 @@ class MusicApiRepository(
         playlistTagsImpl()
     suspend fun topSpecialPlaylists(categoryId: Int = 0, sort: Int = 1, page: Int = 1, pageSize: Int = 30): List<PlaylistItem> =
         topSpecialPlaylistsImpl(categoryId, sort, page, pageSize)
+    suspend fun topSpecialPlaylistsPage(
+        categoryId: Int = 0,
+        sort: Int = 1,
+        page: Int = 1,
+        pageSize: Int = 30,
+        sessionToken: String = "",
+        preferredChannel: String = ""
+    ): com.concept.music.data.model.CurationPlaylistPage =
+        topSpecialPlaylistsPageImpl(categoryId, sort, page, pageSize, sessionToken, preferredChannel)
     suspend fun themePlaylists(): List<com.concept.music.data.model.ThemePlaylistItem> =
         themePlaylistsImpl()
     suspend fun themePlaylistSongs(themeId: String): List<Song> =
         themePlaylistSongsImpl(themeId)
     suspend fun soundEffectPlaylists(page: Int = 1, pageSize: Int = 30): List<PlaylistItem> =
         soundEffectPlaylistsImpl(page, pageSize)
+    suspend fun soundEffectPlaylistsPage(
+        page: Int = 1,
+        pageSize: Int = 30
+    ): com.concept.music.data.model.CurationPlaylistPage =
+        soundEffectPlaylistsPageImpl(page, pageSize)
     suspend fun songRankingSummary(song: Song): com.concept.music.data.model.SongRankingSummary? {
         val aaId = song.albumAudioId.takeIf { it > 0L }
             ?: song.mixSongId.toLongOrNull()?.takeIf { it > 0L }
@@ -878,8 +892,28 @@ class MusicApiRepository(
     }
     suspend fun sceneRankCategories(): List<com.concept.music.data.model.SceneCategoryItem> =
         sceneRankCategoriesImpl()
-    suspend fun sceneRankSubTags(sceneId: String, forceRefresh: Boolean = false): List<com.concept.music.data.model.SceneSubTagItem> =
-        sceneRankSubTagsImpl(sceneId, forceRefresh)
+    suspend fun sceneRankSubTagCatalog(
+        sceneId: String,
+        sceneTitle: String = "",
+        forceRefresh: Boolean = false
+    ): com.concept.music.data.model.SceneSubTagCatalog =
+        sceneRankSubTagCatalogImpl(sceneId, sceneTitle, forceRefresh)
+    suspend fun sceneRankSubTags(
+        sceneId: String,
+        sceneTitle: String = "",
+        forceRefresh: Boolean = false
+    ): List<com.concept.music.data.model.SceneSubTagItem> =
+        sceneRankSubTagsImpl(sceneId, sceneTitle, forceRefresh)
+    suspend fun sceneRankPlaylistsPage(
+        sceneId: String,
+        sceneTitle: String = "",
+        tagId: Int = 0,
+        catalogOverride: com.concept.music.data.model.SceneSubTagCatalog? = null,
+        remainingGroupPages: Map<Int, Int>? = null,
+        nextGroupCursor: Int = 0,
+        orderBase: Int = 0
+    ): com.concept.music.data.model.ScenePlaylistPage =
+        sceneRankPlaylistsPageImpl(sceneId, sceneTitle, tagId, catalogOverride, remainingGroupPages, nextGroupCursor, orderBase)
     suspend fun sceneRankPlaylists(
         sceneId: String,
         sort: String = "hot",

@@ -1715,17 +1715,45 @@ class HomeViewModel : ViewModel() {
         fun isFresh(ttlMs: Long): Boolean = (System.currentTimeMillis() - cachedAtMs) < ttlMs
     }
 
+    data class PagedPlaylistSnapshot(
+        val items: List<PlaylistItem> = emptyList(),
+        val loadedPage: Int = 0,
+        val hasMore: Boolean = false,
+        val totalCount: Int = 0,
+        val sessionToken: String = "",
+        val sourceChannel: String = "",
+        val cachedAtMs: Long = 0L,
+        val failed: Boolean = false,
+        val consecutiveNoNew: Int = 0
+    ) {
+        fun isFresh(ttlMs: Long): Boolean = cachedAtMs > 0L && (System.currentTimeMillis() - cachedAtMs) < ttlMs
+    }
+
+    data class PagedScenePoolSnapshot(
+        val entries: List<com.concept.music.data.model.ScenePlaylistEntry> = emptyList(),
+        val remainingGroupPages: Map<Int, Int> = emptyMap(),
+        val nextGroupCursor: Int = 0,
+        val hasMore: Boolean = false,
+        val cachedAtMs: Long = 0L,
+        val failed: Boolean = false,
+        val consecutiveNoNew: Int = 0
+    ) {
+        fun isFresh(ttlMs: Long): Boolean = cachedAtMs > 0L && (System.currentTimeMillis() - cachedAtMs) < ttlMs
+    }
+
     private val curationCacheTtlMs = 5L * 60L * 1000L
     private val curationTagsTtlMs = 30L * 60L * 1000L
 
     private var playlistTagsCache: TimedDiscoverEntry<List<com.concept.music.data.model.PlaylistTagItem>>? = null
-    private val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<PlaylistItem>>>(32)
+    private val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, PagedPlaylistSnapshot>(48)
     private var themePlaylistsCache: TimedDiscoverEntry<List<com.concept.music.data.model.ThemePlaylistItem>>? = null
     private val themeSongsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<Song>>>(16)
-    private var soundEffectPlaylistsCache: TimedDiscoverEntry<List<PlaylistItem>>? = null
+    private var soundEffectPlaylistsCache: PagedPlaylistSnapshot? = null
     private var sceneCategoriesCache: TimedDiscoverEntry<List<com.concept.music.data.model.SceneCategoryItem>>? = null
-    private val sceneSubTagsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<com.concept.music.data.model.SceneSubTagItem>>>(24)
-    private val scenePlaylistsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<PlaylistItem>>>(36)
+    private val sceneSubTagCatalogCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<com.concept.music.data.model.SceneSubTagCatalog>>(24)
+    // 场景歌单按 sceneId + tagId 共享底池，切换「最热 / 推荐 / 最新」时 0ms 本地瞬时重排，避免重复请求网络
+    private val scenePlaylistsPoolCache = com.concept.music.util.BoundedLruCache<String, PagedScenePoolSnapshot>(48)
+    private val inFlightCurationLoadMoreKeys = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private fun clearDiscoverSessionCaches() {
         rankSongsCache.clear()
@@ -1738,15 +1766,21 @@ class HomeViewModel : ViewModel() {
         themeSongsCache.clear()
         soundEffectPlaylistsCache = null
         sceneCategoriesCache = null
-        sceneSubTagsCache.clear()
-        scenePlaylistsCache.clear()
+        sceneSubTagCatalogCache.clear()
+        scenePlaylistsPoolCache.clear()
+        inFlightCurationLoadMoreKeys.clear()
     }
 
     fun peekCachedPlaylistTags(): List<com.concept.music.data.model.PlaylistTagItem> =
         playlistTagsCache?.takeIf { it.data.size > 2 }?.data.orEmpty()
 
+    fun peekCachedTopSpecialPage(categoryId: Int = 0, sort: Int = 1): PagedPlaylistSnapshot? {
+        val safeSort = com.concept.music.data.kugou.normalizeSpecialPlaylistSort(sort)
+        return topPlaylistsCache["${categoryId}_${safeSort}"]?.takeIf { it.items.isNotEmpty() }
+    }
+
     fun peekCachedTopSpecialPlaylists(categoryId: Int = 0, sort: Int = 1): List<PlaylistItem> =
-        topPlaylistsCache["${categoryId}_${sort}"]?.data.orEmpty()
+        peekCachedTopSpecialPage(categoryId, sort)?.items.orEmpty()
 
     fun peekCachedThemePlaylists(): List<com.concept.music.data.model.ThemePlaylistItem> =
         themePlaylistsCache?.data.orEmpty()
@@ -1754,17 +1788,28 @@ class HomeViewModel : ViewModel() {
     fun peekCachedThemePlaylistSongs(themeId: String): List<Song> =
         themeSongsCache[themeId]?.data.orEmpty()
 
+    fun peekCachedSoundEffectPage(): PagedPlaylistSnapshot? =
+        soundEffectPlaylistsCache?.takeIf { it.items.isNotEmpty() }
+
     fun peekCachedSoundEffectPlaylists(): List<PlaylistItem> =
-        soundEffectPlaylistsCache?.data.orEmpty()
+        peekCachedSoundEffectPage()?.items.orEmpty()
 
     fun peekCachedSceneCategories(): List<com.concept.music.data.model.SceneCategoryItem> =
         sceneCategoriesCache?.data.orEmpty()
 
-    fun peekCachedSceneSubTags(sceneId: String): List<com.concept.music.data.model.SceneSubTagItem> =
-        if (sceneId.isBlank()) emptyList() else sceneSubTagsCache[sceneId]?.data.orEmpty()
+    fun peekCachedSceneSubTagCatalog(sceneId: String): com.concept.music.data.model.SceneSubTagCatalog? =
+        if (sceneId.isBlank()) null else sceneSubTagCatalogCache[sceneId]?.data
 
-    fun peekCachedScenePlaylists(sceneId: String, sort: String = "hot", tagId: Int = 0): List<PlaylistItem> =
-        if (sceneId.isBlank()) emptyList() else scenePlaylistsCache["${sceneId}_${tagId}_${sort}"]?.data.orEmpty()
+    fun peekCachedSceneSubTags(sceneId: String): List<com.concept.music.data.model.SceneSubTagItem> =
+        peekCachedSceneSubTagCatalog(sceneId)?.subTags.orEmpty()
+
+    fun peekCachedScenePlaylistPool(sceneId: String, tagId: Int = 0): PagedScenePoolSnapshot? =
+        if (sceneId.isBlank()) null else scenePlaylistsPoolCache["${sceneId}_${tagId}"]?.takeIf { it.entries.isNotEmpty() }
+
+    fun peekCachedScenePlaylists(sceneId: String, sort: String = "hot", tagId: Int = 0): List<PlaylistItem> {
+        val pool = peekCachedScenePlaylistPool(sceneId, tagId) ?: return emptyList()
+        return com.concept.music.data.kugou.sortScenePlaylistEntries(pool.entries, sort)
+    }
 
     suspend fun loadPlaylistTags(forceRefresh: Boolean = false): List<com.concept.music.data.model.PlaylistTagItem> {
         if (!forceRefresh) {
@@ -1784,21 +1829,104 @@ class HomeViewModel : ViewModel() {
         }
     }
 
+    private fun mergePlaylistSnapshot(
+        existing: PagedPlaylistSnapshot?,
+        pageResp: com.concept.music.data.model.CurationPlaylistPage,
+        isAppend: Boolean
+    ): PagedPlaylistSnapshot {
+        val now = System.currentTimeMillis()
+        if (!isAppend || existing == null) {
+            if (pageResp.failed) {
+                return existing?.copy(failed = true) ?: PagedPlaylistSnapshot(failed = true)
+            }
+            return PagedPlaylistSnapshot(
+                items = pageResp.items,
+                loadedPage = pageResp.page.coerceAtLeast(1),
+                hasMore = pageResp.hasMore,
+                totalCount = pageResp.totalCount.coerceAtLeast(if (pageResp.hasMore) 0 else pageResp.items.size),
+                sessionToken = pageResp.sessionToken,
+                sourceChannel = pageResp.sourceChannel,
+                cachedAtMs = now,
+                failed = false,
+                consecutiveNoNew = 0
+            )
+        }
+        if (pageResp.failed) {
+            return existing.copy(failed = true)
+        }
+        val seen = existing.items.asSequence().map { it.id }.toHashSet()
+        val added = pageResp.items.filter { seen.add(it.id) }
+        val merged = if (added.isEmpty()) existing.items else existing.items + added
+        val noNewStreak = if (added.isEmpty()) existing.consecutiveNoNew + 1 else 0
+        val effectiveHasMore = pageResp.hasMore && noNewStreak < 2
+        val effectiveTotal = maxOf(existing.totalCount, pageResp.totalCount)
+            .let { if (!effectiveHasMore && merged.isNotEmpty()) merged.size else it }
+        return PagedPlaylistSnapshot(
+            items = merged,
+            loadedPage = pageResp.page.coerceAtLeast(existing.loadedPage + 1),
+            hasMore = effectiveHasMore,
+            totalCount = effectiveTotal,
+            sessionToken = pageResp.sessionToken.ifBlank { existing.sessionToken },
+            sourceChannel = pageResp.sourceChannel.ifBlank { existing.sourceChannel },
+            cachedAtMs = now,
+            failed = false,
+            consecutiveNoNew = noNewStreak
+        )
+    }
+
+    suspend fun loadTopSpecialPlaylistsPage(
+        categoryId: Int = 0,
+        sort: Int = 1,
+        loadMore: Boolean = false,
+        forceRefresh: Boolean = false
+    ): PagedPlaylistSnapshot {
+        val safeSort = com.concept.music.data.kugou.normalizeSpecialPlaylistSort(sort)
+        val key = "${categoryId}_${safeSort}"
+        val existing = topPlaylistsCache[key]
+        if (!loadMore && !forceRefresh) {
+            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.items.isNotEmpty() }?.let { return it }
+        }
+        val lockKey = "special_$key"
+        if (loadMore) {
+            if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
+            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
+                val sessionTok = if (loadMore && existing != null) existing.sessionToken else ""
+                val prefChannel = if (loadMore && existing != null) existing.sourceChannel else ""
+                val resp = suspendRunCatching {
+                    VipManager.music.topSpecialPlaylistsPage(
+                        categoryId = categoryId,
+                        sort = safeSort,
+                        page = targetPage,
+                        pageSize = 30,
+                        sessionToken = sessionTok,
+                        preferredChannel = prefChannel
+                    )
+                }.getOrElse { com.concept.music.data.model.CurationPlaylistPage(page = targetPage, failed = true) }
+                val merged = mergePlaylistSnapshot(existing, resp, isAppend = loadMore)
+                if (merged.items.isNotEmpty() && !merged.failed) {
+                    topPlaylistsCache.put(key, merged)
+                }
+                merged
+            } finally {
+                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
+            }
+        }
+    }
+
     suspend fun loadTopSpecialPlaylists(
         categoryId: Int = 0,
         sort: Int = 1,
         forceRefresh: Boolean = false
-    ): List<PlaylistItem> {
-        val key = "${categoryId}_${sort}"
-        if (!forceRefresh) {
-            topPlaylistsCache[key]?.takeIf { it.isFresh(curationCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.topSpecialPlaylists(categoryId = categoryId, sort = sort, page = 1, pageSize = 30) }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) topPlaylistsCache.put(key, TimedDiscoverEntry(it, System.currentTimeMillis())) }
-        }
-    }
+    ): List<PlaylistItem> = loadTopSpecialPlaylistsPage(
+        categoryId = categoryId,
+        sort = sort,
+        loadMore = false,
+        forceRefresh = forceRefresh
+    ).items
 
     suspend fun loadThemePlaylists(forceRefresh: Boolean = false): List<com.concept.music.data.model.ThemePlaylistItem> {
         if (!forceRefresh) {
@@ -1822,16 +1950,38 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    suspend fun loadSoundEffectPlaylists(forceRefresh: Boolean = false): List<PlaylistItem> {
-        if (!forceRefresh) {
-            soundEffectPlaylistsCache?.takeIf { it.isFresh(curationCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+    suspend fun loadSoundEffectPlaylistsPage(
+        loadMore: Boolean = false,
+        forceRefresh: Boolean = false
+    ): PagedPlaylistSnapshot {
+        val existing = soundEffectPlaylistsCache
+        if (!loadMore && !forceRefresh) {
+            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.items.isNotEmpty() }?.let { return it }
+        }
+        val lockKey = "effect"
+        if (loadMore) {
+            if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
+            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
         }
         return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.soundEffectPlaylists(page = 1, pageSize = 30) }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) soundEffectPlaylistsCache = TimedDiscoverEntry(it, System.currentTimeMillis()) }
+            try {
+                val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
+                val resp = suspendRunCatching {
+                    VipManager.music.soundEffectPlaylistsPage(page = targetPage, pageSize = 30)
+                }.getOrElse { com.concept.music.data.model.CurationPlaylistPage(page = targetPage, failed = true) }
+                val merged = mergePlaylistSnapshot(existing, resp, isAppend = loadMore)
+                if (merged.items.isNotEmpty() && !merged.failed) {
+                    soundEffectPlaylistsCache = merged
+                }
+                merged
+            } finally {
+                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
+            }
         }
     }
+
+    suspend fun loadSoundEffectPlaylists(forceRefresh: Boolean = false): List<PlaylistItem> =
+        loadSoundEffectPlaylistsPage(loadMore = false, forceRefresh = forceRefresh).items
 
     suspend fun loadSceneCategories(forceRefresh: Boolean = false): List<com.concept.music.data.model.SceneCategoryItem> {
         if (!forceRefresh) {
@@ -1844,18 +1994,122 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    suspend fun loadSceneSubTags(
+    suspend fun loadSceneSubTagCatalog(
         sceneId: String,
+        sceneTitle: String = "",
         forceRefresh: Boolean = false
-    ): List<com.concept.music.data.model.SceneSubTagItem> {
-        if (sceneId.isBlank()) return emptyList()
+    ): com.concept.music.data.model.SceneSubTagCatalog {
+        if (sceneId.isBlank()) return com.concept.music.data.model.SceneSubTagCatalog()
         if (!forceRefresh) {
-            sceneSubTagsCache[sceneId]?.takeIf { it.isFresh(curationTagsTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
+            sceneSubTagCatalogCache[sceneId]
+                ?.takeIf { it.isFresh(curationTagsTtlMs) && (it.data.subTags.isNotEmpty() || it.data.officialAllTagIds.isNotEmpty()) }
+                ?.let { return it.data }
         }
         return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.sceneRankSubTags(sceneId, forceRefresh = forceRefresh) }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) sceneSubTagsCache.put(sceneId, TimedDiscoverEntry(it, System.currentTimeMillis())) }
+            suspendRunCatching {
+                VipManager.music.sceneRankSubTagCatalog(sceneId, sceneTitle = sceneTitle, forceRefresh = forceRefresh)
+            }.getOrElse {
+                sceneSubTagCatalogCache[sceneId]?.data ?: com.concept.music.data.model.SceneSubTagCatalog()
+            }.also { cat ->
+                if (cat.subTags.isNotEmpty() || cat.officialAllTagIds.isNotEmpty()) {
+                    sceneSubTagCatalogCache.put(sceneId, TimedDiscoverEntry(cat, System.currentTimeMillis()))
+                }
+            }
+        }
+    }
+
+    suspend fun loadSceneSubTags(
+        sceneId: String,
+        sceneTitle: String = "",
+        forceRefresh: Boolean = false
+    ): List<com.concept.music.data.model.SceneSubTagItem> =
+        loadSceneSubTagCatalog(sceneId, sceneTitle, forceRefresh).subTags
+
+    suspend fun loadScenePlaylistsPage(
+        sceneId: String,
+        sceneTitle: String = "",
+        tagId: Int = 0,
+        loadMore: Boolean = false,
+        forceRefresh: Boolean = false
+    ): PagedScenePoolSnapshot {
+        if (sceneId.isBlank()) return PagedScenePoolSnapshot()
+        val key = "${sceneId}_${tagId}"
+        val existing = scenePlaylistsPoolCache[key]
+        if (!loadMore && !forceRefresh) {
+            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.entries.isNotEmpty() }?.let { return it }
+        }
+        val lockKey = "scene_$key"
+        if (loadMore) {
+            if (existing == null || !existing.hasMore) return existing ?: PagedScenePoolSnapshot()
+            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                val catalog = loadSceneSubTagCatalog(sceneId, sceneTitle = sceneTitle, forceRefresh = false)
+                var accEntries = if (loadMore && existing != null) existing.entries else emptyList()
+                val seenIds = accEntries.asSequence().map { it.playlist.id }.toHashSet()
+                var groupPages: Map<Int, Int>? = if (loadMore && existing != null) existing.remainingGroupPages else null
+                var cursor = if (loadMore && existing != null) existing.nextGroupCursor else 0
+                var hasMore = true
+                var noNewStreak = if (loadMore && existing != null) existing.consecutiveNoNew else 0
+                var failed = false
+
+                // 跨分组衔接时（例如官方总池翻尽转入细分标签）可能命中高度重叠切片，最多自动顺延 2 轮以减少空翻
+                val maxRounds = if (loadMore) 3 else 1
+                var round = 0
+                while (round < maxRounds && hasMore) {
+                    round += 1
+                    val pageResp = suspendRunCatching {
+                        VipManager.music.sceneRankPlaylistsPage(
+                            sceneId = sceneId,
+                            sceneTitle = sceneTitle,
+                            tagId = tagId,
+                            catalogOverride = catalog,
+                            remainingGroupPages = groupPages,
+                            nextGroupCursor = cursor,
+                            orderBase = accEntries.size
+                        )
+                    }.getOrElse { com.concept.music.data.model.ScenePlaylistPage(failed = true) }
+
+                    if (pageResp.failed) {
+                        failed = true
+                        break
+                    }
+                    val added = pageResp.entries.filter { seenIds.add(it.playlist.id) }
+                    if (added.isNotEmpty()) {
+                        accEntries = accEntries + added
+                        noNewStreak = 0
+                    } else {
+                        noNewStreak += 1
+                    }
+                    groupPages = pageResp.remainingGroupPages
+                    cursor = pageResp.nextGroupCursor
+                    hasMore = pageResp.hasMore && noNewStreak < 3
+                    if (added.isNotEmpty()) break
+                }
+
+                val snapshot = if (failed && accEntries.isNotEmpty()) {
+                    (existing ?: PagedScenePoolSnapshot(entries = accEntries)).copy(failed = true)
+                } else if (failed) {
+                    PagedScenePoolSnapshot(failed = true)
+                } else {
+                    PagedScenePoolSnapshot(
+                        entries = accEntries,
+                        remainingGroupPages = groupPages.orEmpty(),
+                        nextGroupCursor = cursor,
+                        hasMore = hasMore,
+                        cachedAtMs = System.currentTimeMillis(),
+                        failed = false,
+                        consecutiveNoNew = noNewStreak
+                    )
+                }
+                if (snapshot.entries.isNotEmpty() && !snapshot.failed) {
+                    scenePlaylistsPoolCache.put(key, snapshot)
+                }
+                snapshot
+            } finally {
+                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
+            }
         }
     }
 
@@ -1865,15 +2119,7 @@ class HomeViewModel : ViewModel() {
         tagId: Int = 0,
         forceRefresh: Boolean = false
     ): List<PlaylistItem> {
-        val key = "${sceneId}_${tagId}_${sort}"
-        if (!forceRefresh) {
-            scenePlaylistsCache[key]?.takeIf { it.isFresh(curationCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching {
-                VipManager.music.sceneRankPlaylists(sceneId = sceneId, sort = sort, tagId = tagId, page = 1, pageSize = 24)
-            }.getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) scenePlaylistsCache.put(key, TimedDiscoverEntry(it, System.currentTimeMillis())) }
-        }
+        val pool = loadScenePlaylistsPage(sceneId = sceneId, tagId = tagId, loadMore = false, forceRefresh = forceRefresh)
+        return com.concept.music.data.kugou.sortScenePlaylistEntries(pool.entries, sort)
     }
 }

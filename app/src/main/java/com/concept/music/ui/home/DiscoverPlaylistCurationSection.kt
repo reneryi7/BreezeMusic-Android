@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowOutward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -65,6 +66,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -84,10 +89,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.concept.music.BuildConfig
+import com.concept.music.data.kugou.normalizeSpecialPlaylistSort
+import com.concept.music.data.kugou.sortScenePlaylistEntries
 import com.concept.music.data.model.DiscoverCurationTab
 import com.concept.music.data.model.PlaylistItem
 import com.concept.music.data.model.PlaylistTagItem
 import com.concept.music.data.model.SceneCategoryItem
+import com.concept.music.data.model.ScenePlaylistEntry
 import com.concept.music.data.model.SceneSubTagItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.ThemePlaylistItem
@@ -118,16 +126,26 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal val CURATION_PLAYLIST_SORTS = listOf(
+    1 to "最热",
+    3 to "推荐",
+    5 to "最新"
+)
 
 internal val CURATION_SCENE_SORTS = listOf(
     "hot" to "最热",
     "rec" to "推荐",
     "new" to "最新"
 )
+
+private val CHIP_ROW_RIGHT_FADE_BRUSH_COLORS = listOf(Color.Black, Color.Transparent)
 
 private val CURATION_COVER_SCRIM_BRUSH = Brush.verticalGradient(
     listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))
@@ -160,6 +178,9 @@ internal fun discoverCurationTabAccent(tab: DiscoverCurationTab): Color {
 internal fun currentChinaHour(): Int =
     runCatching { ZonedDateTime.now(DISCOVER_CHINA_ZONE).hour }.getOrElse { 12 }
 
+internal fun currentChinaMinute(): Int =
+    runCatching { ZonedDateTime.now(DISCOVER_CHINA_ZONE).minute }.getOrElse { 0 }
+
 /**
  * 按当前时刻对场景氛围列表进行人性化重排（早晨优先唤醒/通勤，日间优先专注/学习/咖啡，
  * 傍晚优先运动/下班/兜风，深夜优先助眠/夜晚/独处治愈），保留原列表稳定次序。
@@ -185,28 +206,50 @@ internal fun sortSceneCategoriesForTimeOfDay(
         .map { it.first }
 }
 
+private fun isMinuteInWindow(nowMinutes: Int, startMinutes: Int, endMinutes: Int): Boolean {
+    return if (startMinutes <= endMinutes) {
+        nowMinutes in startMinutes..endMinutes
+    } else {
+        // 跨午夜时段（如 22:00-02:00）
+        nowMinutes >= startMinutes || nowMinutes <= endMinutes
+    }
+}
+
 /**
- * 按当前时刻对主题歌单做轻柔时段置顶（不丢弃任何官方主题）。
+ * 按当前时刻对主题歌单做轻柔时段置顶（优先精确命中接口自带 `show_tm` 展示时段窗，
+ * 其次按标题/标签关键词匹配，不丢弃任何官方主题）。
  */
 internal fun sortThemePlaylistsForTimeOfDay(
     themes: List<ThemePlaylistItem>,
-    hour: Int = currentChinaHour()
+    hour: Int = currentChinaHour(),
+    minute: Int = currentChinaMinute()
 ): List<ThemePlaylistItem> {
     if (themes.size <= 1) return themes
+    val nowMinutes = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
     val keywords = when (hour) {
         in 5..10 -> listOf("早", "晨", "通勤", "唤醒", "元气")
         in 11..17 -> listOf("工作", "学习", "午后", "咖啡", "专注")
         in 18..21 -> listOf("下班", "运动", "健身", "傍晚", "放松")
         else -> listOf("夜", "深夜", "助眠", "晚安", "独处", "治愈")
     }
+    data class RankedTheme(val item: ThemePlaylistItem, val tier: Int, val subRank: Int, val origIdx: Int)
     return themes
         .mapIndexed { idx, item ->
-            val hay = "${item.title} ${item.subtitle} ${item.tag}".lowercase(Locale.ROOT)
-            val hitIdx = keywords.indexOfFirst { kw -> hay.contains(kw) }
-            Triple(item, if (hitIdx >= 0) hitIdx else Int.MAX_VALUE, idx)
+            val inWindow = item.showTimeWindows.any { (beg, end) -> isMinuteInWindow(nowMinutes, beg, end) }
+            if (inWindow) {
+                RankedTheme(item, tier = 0, subRank = 0, origIdx = idx)
+            } else {
+                val hay = "${item.title} ${item.subtitle} ${item.tag}".lowercase(Locale.ROOT)
+                val hitIdx = keywords.indexOfFirst { kw -> hay.contains(kw) }
+                if (hitIdx >= 0) {
+                    RankedTheme(item, tier = 1, subRank = hitIdx, origIdx = idx)
+                } else {
+                    RankedTheme(item, tier = 2, subRank = Int.MAX_VALUE, origIdx = idx)
+                }
+            }
         }
-        .sortedWith(compareBy<Triple<ThemePlaylistItem, Int, Int>> { it.second }.thenBy { it.third })
-        .map { it.first }
+        .sortedWith(compareBy<RankedTheme> { it.tier }.thenBy { it.subRank }.thenBy { it.origIdx })
+        .map { it.item }
 }
 
 private fun <T> sliceCyclicPreviewBatch(
@@ -229,12 +272,14 @@ internal class DiscoverCurationState(
     initialTabName: String,
     initialPlaylistMode: String,
     initialTagId: Int,
+    initialPlaylistSort: Int,
     initialSceneId: String,
     initialSceneSubTagId: Int,
     initialSceneSort: String,
     private val onPersistTabName: (String) -> Unit,
     private val onPersistPlaylistMode: (String) -> Unit,
     private val onPersistTagId: (Int) -> Unit,
+    private val onPersistPlaylistSort: (Int) -> Unit,
     private val onPersistSceneId: (String) -> Unit,
     private val onPersistSceneSubTagId: (Int) -> Unit,
     private val onPersistSceneSort: (String) -> Unit
@@ -247,6 +292,8 @@ internal class DiscoverCurationState(
         private set
     var selectedTagId by mutableIntStateOf(initialTagId)
         private set
+    var playlistSort by mutableIntStateOf(normalizeSpecialPlaylistSort(initialPlaylistSort))
+        private set
     var selectedSceneId by mutableStateOf(initialSceneId)
         private set
     var selectedSceneSubTagId by mutableIntStateOf(initialSceneSubTagId)
@@ -256,12 +303,30 @@ internal class DiscoverCurationState(
 
     var playlistTags by mutableStateOf<List<PlaylistTagItem>>(emptyList())
     var specialPlaylists by mutableStateOf<List<PlaylistItem>>(emptyList())
+    var specialHasMore by mutableStateOf(false)
+    var specialTotalCount by mutableIntStateOf(0)
     var themePlaylists by mutableStateOf<List<ThemePlaylistItem>>(emptyList())
     var effectPlaylists by mutableStateOf<List<PlaylistItem>>(emptyList())
+    var effectHasMore by mutableStateOf(false)
+    var effectTotalCount by mutableIntStateOf(0)
+
+    var playlistsLoading by mutableStateOf(false)
+    var playlistsLoadingMore by mutableStateOf(false)
+    var playlistsLoadFailed by mutableStateOf(false)
+    var playlistsLoadMoreFailed by mutableStateOf(false)
 
     var sceneCategories by mutableStateOf<List<SceneCategoryItem>>(emptyList())
     var sceneSubTags by mutableStateOf<List<SceneSubTagItem>>(emptyList())
-    var scenePlaylists by mutableStateOf<List<PlaylistItem>>(emptyList())
+    var sceneHasOfficialAllPool by mutableStateOf(false)
+    var sceneRawEntries by mutableStateOf<List<ScenePlaylistEntry>>(emptyList())
+    val scenePlaylists: List<PlaylistItem> by derivedStateOf {
+        sortScenePlaylistEntries(sceneRawEntries, sceneSortKey)
+    }
+    var sceneHasMore by mutableStateOf(false)
+    var scenesLoading by mutableStateOf(false)
+    var scenesLoadingMore by mutableStateOf(false)
+    var scenesLoadFailed by mutableStateOf(false)
+    var scenesLoadMoreFailed by mutableStateOf(false)
 
     // 最近选择的歌单分类标签（用于独立页分类抽屉「最近使用」快速回切）
     var recentTagIds by mutableStateOf<List<Int>>(emptyList())
@@ -273,12 +338,13 @@ internal class DiscoverCurationState(
     var previewSceneBatchIndex by mutableIntStateOf(0)
         private set
 
-    var playlistsLoading by mutableStateOf(false)
-    var scenesLoading by mutableStateOf(false)
-
     var playlistRefreshTick by mutableIntStateOf(0)
     var sceneRefreshTick by mutableIntStateOf(0)
     var refreshSpin by mutableIntStateOf(0)
+
+    // 触底分页请求回调（由 rememberDiscoverCurationState 绑定，内含跨分类切换竞态校验）
+    internal var onRequestLoadMorePlaylists: (() -> Unit)? = null
+    internal var onRequestLoadMoreScenes: (() -> Unit)? = null
 
     // L2 内容区统一方向感知平滑切换令牌
     var contentSwitchSeq by mutableIntStateOf(0)
@@ -292,6 +358,37 @@ internal class DiscoverCurationState(
             DiscoverCurationTab.SCENES -> scenesLoading
         }
 
+    fun requestLoadMorePlaylists() {
+        onRequestLoadMorePlaylists?.invoke()
+    }
+
+    fun requestLoadMoreScenes() {
+        onRequestLoadMoreScenes?.invoke()
+    }
+
+    fun applySpecialSnapshot(snapshot: HomeViewModel.PagedPlaylistSnapshot) {
+        specialPlaylists = snapshot.items
+        specialHasMore = snapshot.hasMore
+        specialTotalCount = snapshot.totalCount
+        playlistsLoadFailed = snapshot.failed && snapshot.items.isEmpty()
+        playlistsLoadMoreFailed = snapshot.failed && snapshot.items.isNotEmpty()
+    }
+
+    fun applyEffectSnapshot(snapshot: HomeViewModel.PagedPlaylistSnapshot) {
+        effectPlaylists = snapshot.items
+        effectHasMore = snapshot.hasMore
+        effectTotalCount = snapshot.totalCount
+        playlistsLoadFailed = snapshot.failed && snapshot.items.isEmpty()
+        playlistsLoadMoreFailed = snapshot.failed && snapshot.items.isNotEmpty()
+    }
+
+    fun applyScenePoolSnapshot(snapshot: HomeViewModel.PagedScenePoolSnapshot) {
+        sceneRawEntries = snapshot.entries
+        sceneHasMore = snapshot.hasMore
+        scenesLoadFailed = snapshot.failed && snapshot.entries.isEmpty()
+        scenesLoadMoreFailed = snapshot.failed && snapshot.entries.isNotEmpty()
+    }
+
     fun selectTab(next: DiscoverCurationTab) {
         if (next == activeTab) return
         val dir = if (next.ordinal >= activeTab.ordinal) 1 else -1
@@ -303,6 +400,9 @@ internal class DiscoverCurationState(
     fun selectPlaylistMode(nextMode: String, directionHint: Int = 1) {
         if (nextMode == playlistMode) return
         playlistMode = nextMode
+        playlistsLoadFailed = false
+        playlistsLoadMoreFailed = false
+        playlistsLoadingMore = false
         onPersistPlaylistMode(nextMode)
         bumpContentSwitch(directionHint)
     }
@@ -315,12 +415,28 @@ internal class DiscoverCurationState(
         val dir = if (!modeChanged && prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) -1 else 1
         playlistMode = "special"
         selectedTagId = tagId
+        playlistsLoadFailed = false
+        playlistsLoadMoreFailed = false
+        playlistsLoadingMore = false
         onPersistPlaylistMode("special")
         onPersistTagId(tagId)
         if (recordRecent && tagId > 0) {
             recentTagIds = (listOf(tagId) + recentTagIds.filterNot { it == tagId }).take(6)
         }
         bumpContentSwitch(dir)
+    }
+
+    fun selectPlaylistSort(nextSort: Int) {
+        val normalized = normalizeSpecialPlaylistSort(nextSort)
+        if (normalized == playlistSort) return
+        val prevIdx = CURATION_PLAYLIST_SORTS.indexOfFirst { it.first == playlistSort }.coerceAtLeast(0)
+        val nextIdx = CURATION_PLAYLIST_SORTS.indexOfFirst { it.first == normalized }.coerceAtLeast(0)
+        playlistSort = normalized
+        playlistsLoadFailed = false
+        playlistsLoadMoreFailed = false
+        playlistsLoadingMore = false
+        onPersistPlaylistSort(normalized)
+        bumpContentSwitch(if (nextIdx >= prevIdx) 1 else -1)
     }
 
     fun selectSceneCategory(sceneId: String, orderedSceneIds: List<String>) {
@@ -330,6 +446,9 @@ internal class DiscoverCurationState(
         val dir = if (prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) -1 else 1
         selectedSceneId = sceneId
         selectedSceneSubTagId = 0
+        scenesLoadFailed = false
+        scenesLoadMoreFailed = false
+        scenesLoadingMore = false
         onPersistSceneId(sceneId)
         onPersistSceneSubTagId(0)
         bumpContentSwitch(dir)
@@ -348,6 +467,9 @@ internal class DiscoverCurationState(
         val nextIdx = orderedSubTagIds.indexOf(tagId)
         val dir = if (prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx) -1 else 1
         selectedSceneSubTagId = tagId
+        scenesLoadFailed = false
+        scenesLoadMoreFailed = false
+        scenesLoadingMore = false
         onPersistSceneSubTagId(tagId)
         bumpContentSwitch(dir)
     }
@@ -374,10 +496,14 @@ internal class DiscoverCurationState(
             when (activeTab) {
                 DiscoverCurationTab.PLAYLISTS -> {
                     previewPlaylistBatchIndex = 0
+                    playlistsLoadFailed = false
+                    playlistsLoadMoreFailed = false
                     playlistRefreshTick += 1
                 }
                 DiscoverCurationTab.SCENES -> {
                     previewSceneBatchIndex = 0
+                    scenesLoadFailed = false
+                    scenesLoadMoreFailed = false
                     sceneRefreshTick += 1
                 }
             }
@@ -445,11 +571,13 @@ internal fun rememberDiscoverCurationState(
     }
     var savedPlaylistMode by rememberSaveable(isPreviewMode) { mutableStateOf("special") }
     var savedTagId by rememberSaveable(isPreviewMode) { mutableIntStateOf(0) }
+    var savedPlaylistSort by rememberSaveable(isPreviewMode) { mutableIntStateOf(1) }
     var savedSceneId by rememberSaveable(initialSceneId, isPreviewMode) {
         mutableStateOf(initialSceneId)
     }
     var savedSceneSubTagId by rememberSaveable(isPreviewMode) { mutableIntStateOf(0) }
     var savedSceneSort by rememberSaveable(isPreviewMode) { mutableStateOf("hot") }
+    val loadMoreScope = androidx.compose.runtime.rememberCoroutineScope()
 
     val state = remember(isPreviewMode, initialTab, initialSceneId) {
         DiscoverCurationState(
@@ -457,19 +585,20 @@ internal fun rememberDiscoverCurationState(
             initialTabName = savedTabName,
             initialPlaylistMode = if (isPreviewMode) "special" else savedPlaylistMode,
             initialTagId = if (isPreviewMode) 0 else savedTagId,
+            initialPlaylistSort = if (isPreviewMode) 1 else savedPlaylistSort,
             initialSceneId = savedSceneId,
             initialSceneSubTagId = savedSceneSubTagId,
             initialSceneSort = savedSceneSort,
             onPersistTabName = { savedTabName = it },
             onPersistPlaylistMode = { savedPlaylistMode = it },
             onPersistTagId = { savedTagId = it },
+            onPersistPlaylistSort = { savedPlaylistSort = it },
             onPersistSceneId = { savedSceneId = it },
             onPersistSceneSubTagId = { savedSceneSubTagId = it },
             onPersistSceneSort = { savedSceneSort = it }
         ).also { s ->
-            // 同步首帧预读内存中已有缓存（进出独立页或返回发现页 0ms 瞬现、零闪烁）
-            val cachedSpecial = viewModel.peekCachedTopSpecialPlaylists(s.selectedTagId, 1)
-            if (cachedSpecial.isNotEmpty()) s.specialPlaylists = cachedSpecial
+            // 同步首帧预读内存中已有分页缓存（进出独立页或返回发现页 0ms 瞬现、零闪烁）
+            viewModel.peekCachedTopSpecialPage(s.selectedTagId, s.playlistSort)?.let(s::applySpecialSnapshot)
 
             val cachedScenes = viewModel.peekCachedSceneCategories()
             if (cachedScenes.isNotEmpty()) {
@@ -485,17 +614,95 @@ internal fun rememberDiscoverCurationState(
                 if (cachedTags.isNotEmpty()) s.playlistTags = cachedTags
                 val cachedThemes = viewModel.peekCachedThemePlaylists()
                 if (cachedThemes.isNotEmpty()) s.themePlaylists = cachedThemes
-                val cachedEffects = viewModel.peekCachedSoundEffectPlaylists()
-                if (cachedEffects.isNotEmpty()) s.effectPlaylists = cachedEffects
+                viewModel.peekCachedSoundEffectPage()?.let(s::applyEffectSnapshot)
                 if (s.selectedSceneId.isNotBlank()) {
-                    val cachedSubTags = viewModel.peekCachedSceneSubTags(s.selectedSceneId)
-                    if (cachedSubTags.isNotEmpty()) s.sceneSubTags = cachedSubTags
-                    val cachedScenePls = viewModel.peekCachedScenePlaylists(
-                        s.selectedSceneId,
-                        s.sceneSortKey,
-                        s.selectedSceneSubTagId
-                    )
-                    if (cachedScenePls.isNotEmpty()) s.scenePlaylists = cachedScenePls
+                    viewModel.peekCachedSceneSubTagCatalog(s.selectedSceneId)?.let { cat ->
+                        s.sceneSubTags = cat.subTags
+                        s.sceneHasOfficialAllPool = cat.officialAllTagIds.isNotEmpty()
+                    }
+                    viewModel.peekCachedScenePlaylistPool(s.selectedSceneId, s.selectedSceneSubTagId)
+                        ?.let(s::applyScenePoolSnapshot)
+                }
+            }
+        }
+    }
+
+    // 绑定分页追加回调（发起前锁定目标键，返回后比对防止快速切换跨类目串页）
+    state.onRequestLoadMorePlaylists = remember(state, viewModel, loadMoreScope) {
+        {
+            if (!state.isPreviewMode && !state.playlistsLoading && !state.playlistsLoadingMore) {
+                val mode = state.playlistMode
+                val tagId = state.selectedTagId
+                val sort = state.playlistSort
+                val canLoad = when (mode) {
+                    "special" -> state.specialHasMore && state.specialPlaylists.isNotEmpty()
+                    "effect" -> state.effectHasMore && state.effectPlaylists.isNotEmpty()
+                    else -> false
+                }
+                if (canLoad) {
+                    state.playlistsLoadingMore = true
+                    state.playlistsLoadMoreFailed = false
+                    loadMoreScope.launch {
+                        try {
+                            when (mode) {
+                                "special" -> {
+                                    val snap = viewModel.loadTopSpecialPlaylistsPage(
+                                        categoryId = tagId,
+                                        sort = sort,
+                                        loadMore = true
+                                    )
+                                    if (state.playlistMode == "special" && state.selectedTagId == tagId && state.playlistSort == sort) {
+                                        state.applySpecialSnapshot(snap)
+                                    }
+                                }
+                                "effect" -> {
+                                    val snap = viewModel.loadSoundEffectPlaylistsPage(loadMore = true)
+                                    if (state.playlistMode == "effect") {
+                                        state.applyEffectSnapshot(snap)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (state.playlistMode == mode && (mode != "special" || (state.selectedTagId == tagId && state.playlistSort == sort))) {
+                                state.playlistsLoadingMore = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    state.onRequestLoadMoreScenes = remember(state, viewModel, loadMoreScope) {
+        {
+            if (!state.isPreviewMode &&
+                !state.scenesLoading &&
+                !state.scenesLoadingMore &&
+                state.sceneHasMore &&
+                state.sceneRawEntries.isNotEmpty() &&
+                state.selectedSceneId.isNotBlank()
+            ) {
+                val sid = state.selectedSceneId
+                val sTitle = state.sceneCategories.firstOrNull { it.id == sid }?.name.orEmpty()
+                val subId = state.selectedSceneSubTagId
+                state.scenesLoadingMore = true
+                state.scenesLoadMoreFailed = false
+                loadMoreScope.launch {
+                    try {
+                        val snap = viewModel.loadScenePlaylistsPage(
+                            sceneId = sid,
+                            sceneTitle = sTitle,
+                            tagId = subId,
+                            loadMore = true
+                        )
+                        if (state.selectedSceneId == sid && state.selectedSceneSubTagId == subId) {
+                            state.applyScenePoolSnapshot(snap)
+                        }
+                    } finally {
+                        if (state.selectedSceneId == sid && state.selectedSceneSubTagId == subId) {
+                            state.scenesLoadingMore = false
+                        }
+                    }
                 }
             }
         }
@@ -504,13 +711,14 @@ internal fun rememberDiscoverCurationState(
     var lastConsumedPlaylistTick by remember(state) { mutableIntStateOf(state.playlistRefreshTick) }
     var lastConsumedSceneTick by remember(state) { mutableIntStateOf(state.sceneRefreshTick) }
 
-    // 1. 「精选」通道按需加载（发现页仅加载推荐歌单，独立页按需加载标签/主题/音效/分类歌单）
+    // 1. 「精选」通道按需加载（发现页仅加载推荐歌单，独立页按需加载标签/主题/音效/分类及排序歌单）
     LaunchedEffect(
         state,
         state.hasEnteredViewport,
         state.activeTab,
         state.playlistMode,
         state.selectedTagId,
+        state.playlistSort,
         state.playlistRefreshTick
     ) {
         if (!state.hasEnteredViewport || state.activeTab != DiscoverCurationTab.PLAYLISTS) return@LaunchedEffect
@@ -519,6 +727,7 @@ internal fun rememberDiscoverCurationState(
 
         val effectiveMode = if (state.isPreviewMode) "special" else state.playlistMode
         val effectiveTagId = if (state.isPreviewMode) 0 else state.selectedTagId
+        val effectiveSort = if (state.isPreviewMode) 1 else state.playlistSort
 
         if (!state.isPreviewMode && state.playlistTags.isEmpty()) {
             val cachedTags = viewModel.peekCachedPlaylistTags()
@@ -529,19 +738,42 @@ internal fun rememberDiscoverCurationState(
 
         val targetCacheHit = when (effectiveMode) {
             "special" -> {
-                val cached = viewModel.peekCachedTopSpecialPlaylists(effectiveTagId, 1)
-                if (cached.isNotEmpty()) state.specialPlaylists = cached
-                cached.isNotEmpty()
+                val cached = viewModel.peekCachedTopSpecialPage(effectiveTagId, effectiveSort)
+                if (cached != null) {
+                    state.applySpecialSnapshot(cached)
+                    true
+                } else {
+                    if (!force) {
+                        state.specialPlaylists = emptyList()
+                        state.specialHasMore = false
+                        state.specialTotalCount = 0
+                    }
+                    false
+                }
             }
             "theme" -> {
                 val cached = viewModel.peekCachedThemePlaylists()
-                if (cached.isNotEmpty()) state.themePlaylists = cached
-                cached.isNotEmpty()
+                if (cached.isNotEmpty()) {
+                    state.themePlaylists = cached
+                    state.playlistsLoadFailed = false
+                    true
+                } else {
+                    false
+                }
             }
             else -> {
-                val cached = viewModel.peekCachedSoundEffectPlaylists()
-                if (cached.isNotEmpty()) state.effectPlaylists = cached
-                cached.isNotEmpty()
+                val cached = viewModel.peekCachedSoundEffectPage()
+                if (cached != null) {
+                    state.applyEffectSnapshot(cached)
+                    true
+                } else {
+                    if (!force) {
+                        state.effectPlaylists = emptyList()
+                        state.effectHasMore = false
+                        state.effectTotalCount = 0
+                    }
+                    false
+                }
             }
         }
 
@@ -549,6 +781,12 @@ internal fun rememberDiscoverCurationState(
             (state.playlistTags.size <= 2 || (force && effectiveMode == "special"))
         if (force || !targetCacheHit) {
             state.playlistsLoading = true
+            state.playlistsLoadFailed = false
+            state.playlistsLoadMoreFailed = false
+            state.playlistsLoadingMore = false
+            if (!force && !state.isPreviewMode) {
+                delay(80L)
+            }
         }
         try {
             if (needsTagsFetch) {
@@ -557,20 +795,31 @@ internal fun rememberDiscoverCurationState(
             }
             when (effectiveMode) {
                 "special" -> {
-                    val loaded = viewModel.loadTopSpecialPlaylists(
+                    val snap = viewModel.loadTopSpecialPlaylistsPage(
                         categoryId = effectiveTagId,
-                        sort = 1,
+                        sort = effectiveSort,
+                        loadMore = false,
                         forceRefresh = force
                     )
-                    if (loaded.isNotEmpty() || !targetCacheHit) state.specialPlaylists = loaded
+                    if (snap.items.isNotEmpty() || !targetCacheHit) {
+                        state.applySpecialSnapshot(snap)
+                    }
                 }
                 "theme" -> {
                     val loaded = viewModel.loadThemePlaylists(forceRefresh = force)
-                    if (loaded.isNotEmpty() || !targetCacheHit) state.themePlaylists = loaded
+                    if (loaded.isNotEmpty() || !targetCacheHit) {
+                        state.themePlaylists = loaded
+                        state.playlistsLoadFailed = false
+                    }
                 }
                 "effect" -> {
-                    val loaded = viewModel.loadSoundEffectPlaylists(forceRefresh = force)
-                    if (loaded.isNotEmpty() || !targetCacheHit) state.effectPlaylists = loaded
+                    val snap = viewModel.loadSoundEffectPlaylistsPage(
+                        loadMore = false,
+                        forceRefresh = force
+                    )
+                    if (snap.items.isNotEmpty() || !targetCacheHit) {
+                        state.applyEffectSnapshot(snap)
+                    }
                 }
             }
         } finally {
@@ -578,14 +827,13 @@ internal fun rememberDiscoverCurationState(
         }
     }
 
-    // 2. 「场景」通道按需加载（发现页仅加载场景氛围封面，独立页额外加载子标签与场景歌单）
+    // 2. 「场景」通道按需加载（切换排序不再触发网络请求，直接对 sceneRawEntries 0ms 本地重排）
     LaunchedEffect(
         state,
         state.hasEnteredViewport,
         state.activeTab,
         state.selectedSceneId,
         state.selectedSceneSubTagId,
-        state.sceneSortKey,
         state.sceneRefreshTick
     ) {
         if (!state.hasEnteredViewport || state.activeTab != DiscoverCurationTab.SCENES) return@LaunchedEffect
@@ -625,17 +873,32 @@ internal fun rememberDiscoverCurationState(
 
         var targetSceneCacheHit = false
         if (activeId.isNotBlank()) {
-            val cachedSubs = viewModel.peekCachedSceneSubTags(activeId)
-            if (cachedSubs.isNotEmpty()) state.sceneSubTags = cachedSubs
-            val cachedPls = viewModel.peekCachedScenePlaylists(activeId, state.sceneSortKey, state.selectedSceneSubTagId)
-            if (cachedPls.isNotEmpty()) {
-                state.scenePlaylists = cachedPls
+            val cachedCat = viewModel.peekCachedSceneSubTagCatalog(activeId)
+            if (cachedCat != null) {
+                state.sceneSubTags = cachedCat.subTags
+                state.sceneHasOfficialAllPool = cachedCat.officialAllTagIds.isNotEmpty()
+            } else if (!force) {
+                state.sceneSubTags = emptyList()
+                state.sceneHasOfficialAllPool = false
+            }
+            val cachedPool = viewModel.peekCachedScenePlaylistPool(activeId, state.selectedSceneSubTagId)
+            if (cachedPool != null) {
+                state.applyScenePoolSnapshot(cachedPool)
                 targetSceneCacheHit = true
+            } else if (!force) {
+                state.sceneRawEntries = emptyList()
+                state.sceneHasMore = false
             }
         }
 
         if (force || !targetSceneCacheHit) {
             state.scenesLoading = true
+            state.scenesLoadFailed = false
+            state.scenesLoadMoreFailed = false
+            state.scenesLoadingMore = false
+            if (!force) {
+                delay(70L)
+            }
         }
         try {
             if (state.sceneCategories.isEmpty() || force) {
@@ -650,9 +913,13 @@ internal fun rememberDiscoverCurationState(
                 }
             }
             if (activeId.isNotBlank()) {
-                val loadedSubs = viewModel.loadSceneSubTags(activeId, forceRefresh = force)
-                state.sceneSubTags = loadedSubs
-                val effectiveTagId = if (state.selectedSceneSubTagId > 0 && loadedSubs.any { it.tagId == state.selectedSceneSubTagId }) {
+                val activeTitle = state.sceneCategories.firstOrNull { it.id == activeId }?.name.orEmpty()
+                val loadedCatalog = viewModel.loadSceneSubTagCatalog(activeId, sceneTitle = activeTitle, forceRefresh = force)
+                state.sceneSubTags = loadedCatalog.subTags
+                state.sceneHasOfficialAllPool = loadedCatalog.officialAllTagIds.isNotEmpty()
+                val effectiveTagId = if (state.selectedSceneSubTagId > 0 &&
+                    loadedCatalog.subTags.any { it.tagId == state.selectedSceneSubTagId }
+                ) {
                     state.selectedSceneSubTagId
                 } else {
                     0
@@ -660,14 +927,15 @@ internal fun rememberDiscoverCurationState(
                 if (effectiveTagId != state.selectedSceneSubTagId) {
                     state.resetSceneSubTagQuietly(effectiveTagId)
                 }
-                val loadedPls = viewModel.loadScenePlaylists(
+                val loadedPool = viewModel.loadScenePlaylistsPage(
                     sceneId = activeId,
-                    sort = state.sceneSortKey,
+                    sceneTitle = activeTitle,
                     tagId = effectiveTagId,
+                    loadMore = false,
                     forceRefresh = force
                 )
-                if (loadedPls.isNotEmpty() || !targetSceneCacheHit) {
-                    state.scenePlaylists = loadedPls
+                if (loadedPool.entries.isNotEmpty() || !targetSceneCacheHit) {
+                    state.applyScenePoolSnapshot(loadedPool)
                 }
             }
         } finally {
@@ -904,6 +1172,7 @@ internal fun LazyListScope.discoverCurationSectionItems(
         }
     }
 }
+
 
 @Composable
 private fun DiscoverCurationPreviewHeaderBlock(
@@ -1292,6 +1561,10 @@ internal fun DiscoverCurationChipRow(
         }
     }
 
+    val canScrollRight by remember(rowState) {
+        derivedStateOf { rowState.canScrollForward }
+    }
+
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -1300,7 +1573,27 @@ internal fun DiscoverCurationChipRow(
             state = rowState,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
+            contentPadding = PaddingValues(end = if (canScrollRight) 12.dp else 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    if (canScrollRight && size.width > 0f) {
+                        val fadeWidth = minOf(22.dp.toPx(), size.width * 0.25f)
+                        val startX = size.width - fadeWidth
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = CHIP_ROW_RIGHT_FADE_BRUSH_COLORS,
+                                startX = startX,
+                                endX = size.width
+                            ),
+                            topLeft = Offset(startX, 0f),
+                            size = Size(fadeWidth, size.height),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
         ) {
             items(
                 items = options,
@@ -1341,7 +1634,7 @@ internal fun DiscoverCurationChipRow(
                         color = textColor,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.5.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.5.dp)
                     )
                 }
             }
@@ -1782,7 +2075,7 @@ internal fun DiscoverPlaylistTagPickerSheet(
             shape = sheetShape,
             color = conceptSheetContainerColor(),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 24.dp,
+            shadowElevation = 0.dp,
             modifier = (if (useCentered) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 16.dp)
@@ -1884,12 +2177,25 @@ internal fun DiscoverPlaylistTagPickerSheet(
                     groupedTags.forEach { (cat, list) ->
                         item(key = "discover_tag_group_$cat") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = cat,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = cat,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${list.size}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                                    )
+                                }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1927,6 +2233,7 @@ internal fun DiscoverPlaylistTagPickerSheet(
     }
 }
 
+
 /**
  * 官方主题歌单曲目抽屉（缓存退场前数据防闪灭 + 渐进式曲目列表 + 队列源追踪）
  */
@@ -1958,7 +2265,7 @@ internal fun DiscoverThemePlaylistSongsSheet(
             shape = sheetShape,
             color = conceptSheetContainerColor(),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 24.dp,
+            shadowElevation = 0.dp,
             modifier = (if (useCentered) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 16.dp)
@@ -2131,6 +2438,553 @@ internal fun DiscoverThemePlaylistSongsSheet(
                                     },
                                     onMoreClick = { onSongMoreClick(song) }
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 灵感歌单底部分页状态栏（无边框轻量排版，加载中显示微进度圈，失败支持点击重试）
+ */
+@Composable
+internal fun DiscoverCurationLoadMoreFooter(
+    loadingMore: Boolean,
+    hasMore: Boolean,
+    failed: Boolean,
+    loadedCount: Int,
+    totalCount: Int = 0,
+    accent: Color,
+    onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            loadingMore -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (totalCount > loadedCount) {
+                            "正在加载更多歌单（$loadedCount/$totalCount）..."
+                        } else {
+                            "正在加载更多歌单..."
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            failed && hasMore -> {
+                FilledTonalButton(
+                    onClick = onLoadMore,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                        contentColor = accent
+                    )
+                ) {
+                    Text("加载更多失败，点击重试", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            hasMore -> {
+                val shape = RoundedCornerShape(14.dp)
+                Surface(
+                    shape = shape,
+                    color = conceptElevatedSurfaceColor(),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.softCardClickable(shape = shape, onClick = onLoadMore)
+                ) {
+                    Text(
+                        text = if (totalCount > loadedCount) {
+                            "加载更多（已加载 $loadedCount / $totalCount）"
+                        } else {
+                            "加载更多歌单"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
+            }
+            loadedCount > 0 -> {
+                Text(
+                    text = "已展示全部 $loadedCount 张歌单",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 「全部场景专区」视觉封面网格抽屉（零 DialogWindow、无边框、`shadowElevation = 0.dp`）
+ */
+@Composable
+internal fun DiscoverSceneCategoryPickerSheet(
+    scenes: List<SceneCategoryItem>,
+    selectedSceneId: String,
+    accent: Color,
+    onSelectScene: (SceneCategoryItem) -> Unit,
+    onDismissStart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val adaptive = LocalConceptAdaptiveInfo.current
+    val useCentered = adaptive.isLargeScreenDevice && adaptive.isLandscapeWindow
+    val columns = if (adaptive.isLargeScreenDevice) 3 else 2
+    val rows = remember(scenes, columns) { scenes.chunked(columns) }
+    val sheetShape = if (useCentered) RoundedCornerShape(26.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
+    ConceptAnimatedOverlaySheet(
+        onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
+        isLandscape = useCentered,
+        zIndex = 80f
+    ) {
+        Surface(
+            shape = sheetShape,
+            color = conceptSheetContainerColor(),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 0.dp,
+            modifier = (if (useCentered) {
+                Modifier
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+            } else {
+                Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+            }).clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetVerticalDragGesture()
+                        .padding(top = 8.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        modifier = Modifier.size(width = 40.dp, height = 4.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                    ) {}
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetVerticalDragGesture()
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "全部场景专区",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                        )
+                        if (scenes.isNotEmpty()) {
+                            Text(
+                                text = "${scenes.size} 个",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        }
+                    }
+                    IconButton(onClick = { requestDismiss() }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                    }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    itemsIndexed(
+                        items = rows,
+                        key = { idx, row -> "scene_picker_row_${idx}_${row.firstOrNull()?.id.orEmpty()}" },
+                        contentType = { _, _ -> "scene_picker_row" }
+                    ) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { scene ->
+                                val selected = scene.id == selectedSceneId
+                                val shape = RoundedCornerShape(18.dp)
+                                val fallbackBrush = remember(scene.name) {
+                                    Brush.linearGradient(sceneAtmosphereGradientColors(scene.name))
+                                }
+                                val coverModel = rememberOptimizedAsyncImageModel(
+                                    rawUrl = scene.coverUrl,
+                                    sizePx = 360,
+                                    targetCdnSize = "400"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1.48f)
+                                        .clip(shape)
+                                        .background(fallbackBrush)
+                                        .softCardClickable(shape = shape) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectScene(scene)
+                                            requestDismiss()
+                                        }
+                                ) {
+                                    if (coverModel != null) {
+                                        AsyncImage(
+                                            model = coverModel,
+                                            contentDescription = scene.name,
+                                            contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Low,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Headphones,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.28f),
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(32.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(PREVIEW_GALLERY_SCRIM_BRUSH)
+                                    )
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(accent),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "已选中",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    } else if (scene.viewCountText.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.Black.copy(alpha = 0.36f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = scene.viewCountText,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.5.sp,
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                color = Color.White.copy(alpha = 0.92f),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 11.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = scene.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (scene.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = scene.subtitle,
+                                                fontSize = 10.8.sp,
+                                                color = Color.White.copy(alpha = 0.84f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(columns - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 「选择细分场景」结构化分组抽屉（按官方 `groupName` 归组展示清洗后的二级分类，短列表自适应高度）
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DiscoverSceneSubTagPickerSheet(
+    sceneName: String,
+    subTags: List<SceneSubTagItem>,
+    selectedSubTagId: Int,
+    hasOfficialAllPool: Boolean,
+    accent: Color,
+    onSelectSubTag: (Int) -> Unit,
+    onDismissStart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val haptic = LocalHapticFeedback.current
+    val adaptive = LocalConceptAdaptiveInfo.current
+    val useCentered = adaptive.isLargeScreenDevice && adaptive.isLandscapeWindow
+    val sheetShape = if (useCentered) RoundedCornerShape(26.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val grouped = remember(subTags) {
+        val hasAnyNamedGroup = subTags.any { it.groupName.isNotBlank() }
+        if (!hasAnyNamedGroup) {
+            listOf("" to subTags)
+        } else {
+            val map = LinkedHashMap<String, MutableList<SceneSubTagItem>>()
+            subTags.forEach { tag ->
+                val group = tag.groupName.ifBlank { "精选细分" }
+                map.getOrPut(group) { ArrayList() }.add(tag)
+            }
+            map.entries.map { it.key to it.value.toList() }
+        }
+    }
+
+    ConceptAnimatedOverlaySheet(
+        onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
+        isLandscape = useCentered,
+        zIndex = 80f
+    ) {
+        Surface(
+            shape = sheetShape,
+            color = conceptSheetContainerColor(),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 0.dp,
+            modifier = (if (useCentered) {
+                Modifier
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .widthIn(max = 540.dp)
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .heightIn(max = 520.dp)
+            } else {
+                Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .heightIn(max = 520.dp)
+            }).clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetVerticalDragGesture()
+                        .padding(top = 8.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        modifier = Modifier.size(width = 40.dp, height = 4.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                    ) {}
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sheetVerticalDragGesture()
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (sceneName.isNotBlank()) "$sceneName · 细分分类" else "选择细分分类",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { requestDismiss() }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                    }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item(key = "scene_sub_picker_all") {
+                        val isAll = selectedSubTagId == 0
+                        val allShape = RoundedCornerShape(14.dp)
+                        Surface(
+                            shape = allShape,
+                            color = if (isAll) accent.copy(alpha = if (isDark) 0.22f else 0.14f) else conceptElevatedSurfaceColor(),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .softCardClickable(shape = allShape) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectSubTag(0)
+                                    requestDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "全部歌单",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isAll) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isAll) accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (hasOfficialAllPool) "优先汇聚官方精选总池与全部分类" else "轮询汇聚本专区全部 ${subTags.size} 个细分分类",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 11.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isAll) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选中",
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    grouped.forEach { (groupTitle, list) ->
+                        item(key = "scene_sub_group_${groupTitle.ifBlank { "flat" }}") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (groupTitle.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = groupTitle,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${list.size}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                                        )
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    list.forEach { tag ->
+                                        val selected = tag.tagId == selectedSubTagId
+                                        val chipShape = RoundedCornerShape(12.dp)
+                                        Surface(
+                                            shape = chipShape,
+                                            color = if (selected) accent.copy(alpha = if (isDark) 0.22f else 0.14f) else conceptElevatedSurfaceColor(),
+                                            shadowElevation = 0.dp,
+                                            modifier = Modifier.softCardClickable(shape = chipShape) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectSubTag(tag.tagId)
+                                                requestDismiss()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = tag.name,
+                                                fontSize = 12.6.sp,
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.5.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

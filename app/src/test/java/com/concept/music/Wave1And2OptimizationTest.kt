@@ -568,4 +568,139 @@ class Wave1And2OptimizationTest {
         assertTrue("FloatingLyricOverlay 必须复用 LyricMotionEngine.drawKaraokePhraseRun", floatingSrc.contains("LyricMotionEngine.drawKaraokePhraseRun("))
         assertFalse("FloatingLyricOverlay 严禁对 textPaint 设置 ShadowLayer", floatingSrc.contains("textPaint.setShadowLayer("))
     }
+
+    @Test
+    fun inspirationCuration_coverProtocolSceneTagCleaningBalancedQuickTagsAndContextLine() {
+        // 1. 场景封面保留多级 bssdl HTTP，修正官方缺失点号域名，同时单级 imge 维持 HTTPS
+        assertEquals(
+            "http://mobileservice.bssdl.kugou.com/abc.jpg",
+            com.concept.music.data.kugou.normalizeCurationCoverUrl("http://mobileservice.bssdl.kugou.com/abc.jpg")
+        )
+        assertEquals(
+            "http://mobileservice.bssdl.kugou.com/mood.jpg",
+            com.concept.music.data.kugou.normalizeCurationCoverUrl("http://mobileservicebssdl.kugou.com/mood.jpg")
+        )
+        assertEquals(
+            "https://imge.kugou.com/soft/collection/400/p.jpg",
+            com.concept.music.data.kugou.normalizeCurationCoverUrl("http://imge.kugou.com/soft/collection/{SIZE}/p.jpg")
+        )
+
+        // 2. global_specialid (mobilecdnbj 公开 CDN 回退格式) 正确解析为规范歌单 ID
+        val cdnPl = com.concept.music.data.kugou.parsePlaylistItemFromJson(
+            JsonParser.parseString(
+                """{"specialid":9975262,"global_specialid":"collection_3_1844277488_127_0","specialname":"伤感烟嗓","imgurl":"http://c1.kgimg.com/custom/{size}/a.jpg","playcount":1000,"username":"love9"}"""
+            ).asJsonObject
+        )
+        assertNotNull(cdnPl)
+        assertEquals("collection_3_1844277488_127_0", cdnPl!!.id)
+
+        // 3. 排序参数归一化：过滤 /v2/special_recommend 固定空回的 sort=2
+        assertEquals(1, com.concept.music.data.kugou.normalizeSpecialPlaylistSort(1))
+        assertEquals(1, com.concept.music.data.kugou.normalizeSpecialPlaylistSort(2))
+        assertEquals(3, com.concept.music.data.kugou.normalizeSpecialPlaylistSort(3))
+        assertEquals(5, com.concept.music.data.kugou.normalizeSpecialPlaylistSort(5))
+
+        // 4. 店铺专区：吸收 42379 官方总池、正牌 42383/42467 合并快捷位 42834/42843、餐饮店下「全部」重命名为「餐饮全部」
+        val shopRaw = JsonParser.parseString(
+            """{
+                "content": {
+                    "music": [
+                        {"module_id": 713, "module_style": 9, "title": "", "extra": [
+                            {"content_type": 1, "tag_id": 42834, "tag_name": "服装店"},
+                            {"content_type": 1, "tag_id": 42385, "tag_name": "咖啡厅"},
+                            {"content_type": 1, "tag_id": 42843, "tag_name": "奶茶店"}
+                        ]},
+                        {"module_id": 61, "module_style": 8, "title": "店铺精选", "extra": [
+                            {"content_type": 1, "tag_id": 42379, "tag_name": "全部"}
+                        ]},
+                        {"module_id": 63, "module_style": 8, "title": "服装店", "extra": [
+                            {"content_type": 1, "tag_id": 42383, "tag_name": "服装店"}
+                        ]},
+                        {"module_id": 65, "module_style": 8, "title": "餐饮店", "extra": [
+                            {"content_type": 1, "tag_id": 42583, "tag_name": "全部"},
+                            {"content_type": 1, "tag_id": 42385, "tag_name": "咖啡厅"},
+                            {"content_type": 1, "tag_id": 42467, "tag_name": "奶茶店"}
+                        ]}
+                    ]
+                }
+            }"""
+        ).asJsonObject
+        val shopCatalog = com.concept.music.data.kugou.parseSceneSubTagCatalogFromJson(shopRaw, sceneTitle = "店铺专区")
+        assertEquals(listOf(42379), shopCatalog.officialAllTagIds)
+        assertTrue("不应残留孤立的「全部」二级标签", shopCatalog.subTags.none { it.name == "全部" })
+        val clothing = shopCatalog.subTags.single { it.name == "服装店" }
+        assertEquals(42383, clothing.tagId)
+        assertEquals(listOf(42383, 42834), clothing.aliasTagIds)
+        val milkTea = shopCatalog.subTags.single { it.name == "奶茶店" }
+        assertEquals(42467, milkTea.tagId)
+        assertEquals(listOf(42467, 42843), milkTea.aliasTagIds)
+        val diningAll = shopCatalog.subTags.single { it.tagId == 42583 }
+        assertEquals("餐饮全部", diningAll.name)
+        assertEquals("餐饮店", diningAll.groupName)
+
+        // 5. 运动/车载/婚礼专区：43 字 SEO 垃圾名替换、日期前后缀剥离、跑步限定词前缀与双国风合并
+        val sportRaw = JsonParser.parseString(
+            """{"content":{"music":[
+                {"module_id":860,"module_style":8,"title":"跑步音乐","extra":[{"content_type":1,"tag_id":43230,"tag_name":"英文"}]},
+                {"module_id":861,"module_style":8,"title":"跑步音乐","extra":[]},
+                {"module_id":862,"module_style":8,"title":"跑步音乐","extra":[
+                    {"content_type":1,"tag_id":43231,"tag_name":"中文"},
+                    {"content_type":1,"tag_id":43232,"tag_name":"日韩"}
+                ]},
+                {"module_id":866,"module_style":8,"title":"平板支撑","extra":[
+                    {"content_type":1,"tag_id":42690,"tag_name":"平板撑平板支撑音乐腹肌训练音乐核心训练音乐平板撑语音包"}
+                ]},
+                {"module_id":513,"module_style":8,"title":"劲爆重低音","extra":[
+                    {"content_type":1,"tag_id":43130,"tag_name":"1103车载劲爆重低音"}
+                ]},
+                {"module_id":161,"module_style":8,"title":"歌单推荐","extra":[
+                    {"content_type":1,"tag_id":43221,"tag_name":"中式婚礼0210"}
+                ]}
+            ]}}"""
+        ).asJsonObject
+        val sportCatalog = com.concept.music.data.kugou.parseSceneSubTagCatalogFromJson(sportRaw, sceneTitle = "运动专区")
+        assertEquals("平板支撑", sportCatalog.subTags.single { it.tagId == 42690 }.name)
+        assertEquals("劲爆重低音", sportCatalog.subTags.single { it.tagId == 43130 }.name)
+        assertEquals("中式婚礼", sportCatalog.subTags.single { it.tagId == 43221 }.name)
+        val runCn = sportCatalog.subTags.single { it.tagId == 43231 }
+        assertEquals("中文", runCn.name)
+        assertEquals("跑步·中文", runCn.chipLabel)
+
+        // 6. 主题歌单类型映射补全与 show_tm 跨午夜时段置顶
+        assertEquals("年代记忆", com.concept.music.data.kugou.mapThemeTypeLabel("years"))
+        assertEquals("人声与人群", com.concept.music.data.kugou.mapThemeTypeLabel("persona"))
+        assertEquals("热门专题", com.concept.music.data.kugou.mapThemeTypeLabel("issiues"))
+        val tMorning = com.concept.music.data.model.ThemePlaylistItem(id = "1", title = "清晨唤醒", showTimeWindows = listOf(420 to 540))
+        val tLateNight = com.concept.music.data.model.ThemePlaylistItem(id = "2", title = "午夜漂流", showTimeWindows = listOf(1320 to 120))
+        assertEquals("2", com.concept.music.ui.home.sortThemePlaylistsForTimeOfDay(listOf(tMorning, tLateNight), hour = 23, minute = 30).first().id)
+        assertEquals("2", com.concept.music.ui.home.sortThemePlaylistsForTimeOfDay(listOf(tMorning, tLateNight), hour = 1, minute = 0).first().id)
+
+        // 7. 跨大类快捷标签均衡筛选
+        val skewedTags = listOf(
+            com.concept.music.data.model.PlaylistTagItem(0, "推荐", "精选"),
+            com.concept.music.data.model.PlaylistTagItem(11292, "Hi-Res", "精选")
+        ) + (1..10).map { com.concept.music.data.model.PlaylistTagItem(100 + it, "场景$it", "场景") } + listOf(
+            com.concept.music.data.model.PlaylistTagItem(84, "国语", "语种"),
+            com.concept.music.data.model.PlaylistTagItem(9, "流行", "风格"),
+            com.concept.music.data.model.PlaylistTagItem(1107, "怀旧", "心情")
+        )
+        val quick = com.concept.music.ui.home.selectBalancedQuickPlaylistTags(skewedTags, limit = 6)
+        assertTrue(quick.take(3).map { it.name }.containsAll(listOf("国语", "流行", "怀旧")))
+
+        // 8. 场景上下文小字随二级分类即时联动
+        val shopScene = com.concept.music.data.model.SceneCategoryItem(id = "7", name = "店铺专区", subtitle = "咖啡厅/服装店")
+        val allLine = com.concept.music.ui.home.formatSceneContextLine(shopScene, null, playlistCount = 50, hasMore = true, isLoading = false)
+        assertTrue(allLine.contains("咖啡厅/服装店") && allLine.contains("50+"))
+        val subLine = com.concept.music.ui.home.formatSceneContextLine(shopScene, milkTea, playlistCount = 95, hasMore = false, isLoading = false)
+        assertTrue("选中餐饮店下的奶茶店应联动显示分组与子标签名: $subLine", subLine.contains("餐饮店") && subLine.contains("奶茶店") && subLine.contains("95"))
+
+        // 9. 源码守卫：新增专区全览抽屉与细分分组抽屉，并消除抽屉 24.dp 硬件阴影
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { File(it, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").exists() }
+        val curationSrc = File(root, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").readText(Charsets.UTF_8)
+        assertTrue(curationSrc.contains("fun DiscoverSceneCategoryPickerSheet("))
+        assertTrue(curationSrc.contains("fun DiscoverSceneSubTagPickerSheet("))
+        assertTrue(curationSrc.contains("fun DiscoverCurationLoadMoreFooter("))
+        assertFalse("灵感歌单抽屉严禁残留 shadowElevation = 24.dp 硬件阴影", curationSrc.contains("shadowElevation = 24.dp"))
+    }
 }

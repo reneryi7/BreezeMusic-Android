@@ -626,4 +626,74 @@ class DataFetchingAccuracyRegressionTest {
         assertEquals(1, artists.size)
         assertEquals("周杰伦", artists.first().name)
     }
+
+    @Test
+    fun topSpecialPlaylistsFallsBackFromSilentOlexpIdsEmptyToStandardAndPublicCdn() = runTest {
+        val hitLog = mutableListOf<String>()
+        var failStandardToo = false
+
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?
+            ): ApiResponse = callAdvanced(path, session, query, body, host, method, web, headers, device, true, true)
+
+            override suspend fun callAdvanced(
+                path: String, session: KugouSession?, query: Map<String, String>, body: JsonObject?,
+                host: String, method: String, web: Boolean, headers: Map<String, String>, device: DeviceIdentity?,
+                sign: Boolean, includeDefaultParams: Boolean
+            ): ApiResponse {
+                if (path == "/v2/special_recommend") {
+                    val appId = body?.number("appid") ?: 0
+                    val withSong = body?.obj("special_recommend")?.number("withsong")
+                    assertEquals("精选歌单列表请求必须关闭 withsong 以减少 80%+ 载荷", 0, withSong)
+                    hitLog.add("gw_$appId")
+                    if (appId == 3116 || failStandardToo) {
+                        // 模拟酷狗网关静默限流空回（HTTP 200 / status=1，仅含 OlexpIds 无 special_list）
+                        return ApiResponse(JsonParser.parseString("""{"status":1,"errcode":0,"data":{"OlexpIds":"92,94"}}""").asJsonObject)
+                    }
+                    return ApiResponse(
+                        JsonParser.parseString(
+                            """{"status":1,"errcode":0,"data":{"total":2000,"has_next":1,"session":"s_1","special_list":[{"global_collection_id":"collection_3_10_1_0","specialname":"标准版兜底歌单","imgurl":"http://imge.kugou.com/{size}/a.jpg","play_count":8888,"songcount":40,"nickname":"官方"}]}}"""
+                        ).asJsonObject
+                    )
+                }
+                if (path == "/api/v3/tag/specialList" && host.contains("mobilecdnbj.kugou.com")) {
+                    assertNull("公开 CDN 兜底绝不可携带用户会话凭证", session)
+                    assertEquals("最新排序 sort=5 应映射为 mobilecdnbj sort=2", "2", query["sort"])
+                    hitLog.add("cdn")
+                    return ApiResponse(
+                        JsonParser.parseString(
+                            """{"status":1,"errcode":0,"data":{"total":600,"info":[{"specialid":12345,"global_specialid":"collection_3_20_2_0","specialname":"CDN兜底歌单","imgurl":"http://c1.kgimg.com/custom/{size}/b.jpg","playcount":6666,"username":"精选君"}]}}"""
+                        ).asJsonObject
+                    )
+                }
+                return ApiResponse(JsonObject())
+            }
+        }
+
+        val store = MemoryStore()
+        val accounts = AccountRepository(store, AuthRepository(transport, store), transport)
+        val repo = MusicApiRepository(transport, accounts)
+
+        // 1. 概念版 3116 静默 OlexpIds 空回 → 自动降级标准版 1005 并保留 hasMore=true (即使单页返回少于 pageSize)
+        val stdPage = repo.topSpecialPlaylistsPage(categoryId = 585, sort = 1, page = 1, pageSize = 30)
+        assertFalse(stdPage.failed)
+        assertEquals("std", stdPage.sourceChannel)
+        assertEquals(2000, stdPage.totalCount)
+        assertTrue(stdPage.hasMore)
+        assertEquals(listOf("collection_3_10_1_0"), stdPage.items.map { it.id })
+        assertEquals(listOf("gw_3116", "gw_1005"), hitLog)
+
+        // 2. 双网关均静默空回 → 自动降级免登录公开 CDN 且映射排序 sort=5 -> cdn sort=2
+        hitLog.clear()
+        failStandardToo = true
+        val cdnPage = repo.topSpecialPlaylistsPage(categoryId = 585, sort = 5, page = 1, pageSize = 30)
+        assertFalse(cdnPage.failed)
+        assertEquals("cdn", cdnPage.sourceChannel)
+        assertEquals(600, cdnPage.totalCount)
+        assertTrue(cdnPage.hasMore)
+        assertEquals(listOf("collection_3_20_2_0"), cdnPage.items.map { it.id })
+        assertEquals(listOf("gw_3116", "gw_1005", "cdn"), hitLog)
+    }
 }
