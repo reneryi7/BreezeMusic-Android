@@ -1,9 +1,12 @@
 package com.concept.music.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -39,7 +43,8 @@ import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.isConceptDarkTheme
-import com.concept.music.ui.theme.rememberCoverColorRoles
+import com.concept.music.ui.theme.rememberAnimatedCoverColorRoles
+import com.concept.music.ui.theme.rememberOklabAnimatedColorState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.toCoverColorRoles
 import com.concept.music.ui.viewmodel.CoverStyle
@@ -164,24 +169,36 @@ internal fun PlayerMoreControlSheet(
     val sheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val roles = rememberCoverColorRoles(accentColor)
-    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
-    val palette = remember(isDark, sheetBg, textPrimary, roles, secondaryRoles) {
+    val targetPrimaryRoles = remember(accentColor, isDark, sheetBg) {
+        accentColor.toCoverColorRoles(isDark = isDark, baseSurface = sheetBg)
+    }
+    val targetSecondaryRoles = remember(secondaryAccentColor, isDark, sheetBg) {
+        secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = sheetBg)
+    }
+    val targetPanelPalette = remember(isDark, sheetBg, textPrimary, targetPrimaryRoles, targetSecondaryRoles) {
         resolvePlayerMoreControlSheetPalette(
             isDark = isDark,
             baseBg = sheetBg,
             onSurfaceColor = textPrimary,
-            primaryRoles = roles,
-            secondaryRoles = secondaryRoles
+            primaryRoles = targetPrimaryRoles,
+            secondaryRoles = targetSecondaryRoles
         )
     }
-    val panelBrush = remember(palette) {
-        Brush.verticalGradient(
-            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
-        )
-    }
-    val tileBg = palette.groupCardBg
-    val innerSlotBg = palette.innerSlotBg
+    val panelTopColorState = rememberOklabAnimatedColorState(
+        targetColor = targetPanelPalette.panelTopColor,
+        durationMs = 480,
+        label = "moreSheetPanelTop"
+    )
+    val panelMidColorState = rememberOklabAnimatedColorState(
+        targetColor = targetPanelPalette.panelMidColor,
+        durationMs = 480,
+        label = "moreSheetPanelMid"
+    )
+    val panelBottomColorState = rememberOklabAnimatedColorState(
+        targetColor = targetPanelPalette.panelBottomColor,
+        durationMs = 480,
+        label = "moreSheetPanelBottom"
+    )
     var resolvedAlbumName by remember(song.id, song.hash, song.album, song.albumId) {
         mutableStateOf(
             runCatching { com.concept.music.data.vip.VipManager.music.peekCachedAlbumName(song) }
@@ -241,13 +258,151 @@ internal fun PlayerMoreControlSheet(
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
                 )
                 .clip(panelShape)
-                .background(panelBrush)
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                panelTopColorState.value,
+                                panelMidColorState.value,
+                                panelBottomColorState.value
+                            )
+                        )
+                    )
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
         ) {
+            PlayerMoreControlSheetBody(
+                song = song,
+                resolvedAlbumName = resolvedAlbumName,
+                isLandscape = isLandscape,
+                isDark = isDark,
+                sheetBg = sheetBg,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                coverStyle = coverStyle,
+                playerBackgroundStyle = playerBackgroundStyle,
+                dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
+                currentQualityLabel = currentQualityLabel,
+                climaxModeEnabled = climaxModeEnabled,
+                accompanyModeEnabled = accompanyModeEnabled,
+                playbackSpeed = playbackSpeed,
+                playbackPitch = playbackPitch,
+                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+                accentColor = accentColor,
+                secondaryAccentColor = secondaryAccentColor,
+                targetPrimaryRoles = targetPrimaryRoles,
+                targetPanelPalette = targetPanelPalette,
+                sheetVerticalDragGestureModifier = Modifier.sheetVerticalDragGesture(),
+                dismissThen = dismissThen,
+                onSelectCoverStyle = onSelectCoverStyle,
+                onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
+                onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
+                onToggleClimaxMode = onToggleClimaxMode,
+                onToggleAccompanyMode = onToggleAccompanyMode,
+                onOpenSpeedPitch = onOpenSpeedPitch,
+                onOpenSleepTimer = onOpenSleepTimer,
+                onOpenQualitySelect = onOpenQualitySelect,
+                onOpenSongDetail = onOpenSongDetail,
+                onOpenArtist = onOpenArtist,
+                onOpenAlbum = onOpenAlbum,
+                onDownloadSong = onDownloadSong
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerMoreControlSheetBody(
+    song: Song,
+    resolvedAlbumName: String,
+    isLandscape: Boolean,
+    isDark: Boolean,
+    sheetBg: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    coverStyle: CoverStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
+    dynamicCoverAccentEnabled: Boolean,
+    currentQualityLabel: String,
+    climaxModeEnabled: Boolean,
+    accompanyModeEnabled: Boolean,
+    playbackSpeed: Float,
+    playbackPitch: Float,
+    sleepTimerRemainingSec: Long,
+    sleepPendingStopAtTrackEnd: Boolean,
+    accentColor: Color,
+    secondaryAccentColor: Color,
+    targetPrimaryRoles: CoverColorRoles,
+    targetPanelPalette: PlayerMoreControlSheetPalette,
+    sheetVerticalDragGestureModifier: Modifier,
+    dismissThen: (() -> Unit) -> Unit,
+    onSelectCoverStyle: (CoverStyle) -> Unit,
+    onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
+    onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
+    onToggleClimaxMode: () -> Unit,
+    onToggleAccompanyMode: () -> Unit,
+    onOpenSpeedPitch: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenQualitySelect: () -> Unit,
+    onOpenSongDetail: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onDownloadSong: () -> Unit
+) {
+    val roles = rememberAnimatedCoverColorRoles(
+        targetSeedColor = accentColor,
+        isDark = isDark,
+        baseSurfaceColor = sheetBg,
+        durationMs = 480
+    )
+    val secondaryRoles = rememberAnimatedCoverColorRoles(
+        targetSeedColor = secondaryAccentColor,
+        isDark = isDark,
+        baseSurfaceColor = sheetBg,
+        durationMs = 480
+    )
+    val palette = remember(isDark, sheetBg, textPrimary, roles, secondaryRoles) {
+        resolvePlayerMoreControlSheetPalette(
+            isDark = isDark,
+            baseBg = sheetBg,
+            onSurfaceColor = textPrimary,
+            primaryRoles = roles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val tileBg = palette.groupCardBg
+    val innerSlotBg = palette.innerSlotBg
+
+    val toggleBgColor by rememberOklabAnimatedColorState(
+        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.primaryContainer else targetPanelPalette.innerSlotBg,
+        durationMs = 480,
+        label = "moreSheetDynamicToggleBg"
+    )
+    val toggleBorderColor by rememberOklabAnimatedColorState(
+        targetColor = if (dynamicCoverAccentEnabled) {
+            targetPrimaryRoles.primary.copy(alpha = if (isDark) 0.34f else 0.26f)
+        } else {
+            textSecondary.copy(alpha = if (isDark) 0.22f else 0.16f)
+        },
+        durationMs = 480,
+        label = "moreSheetDynamicToggleBorder"
+    )
+    val toggleDotColor by rememberOklabAnimatedColorState(
+        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.onPrimaryContainer else textSecondary,
+        durationMs = 480,
+        label = "moreSheetDynamicToggleDot"
+    )
+    val toggleTextColor by rememberOklabAnimatedColorState(
+        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.onPrimaryContainer else textSecondary,
+        durationMs = 480,
+        label = "moreSheetDynamicToggleText"
+    )
+
             CompositionLocalProvider(LocalContentColor provides textPrimary) {
                 Column(
                     modifier = Modifier
@@ -261,7 +416,7 @@ internal fun PlayerMoreControlSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .sheetVerticalDragGesture()
+                                .then(sheetVerticalDragGestureModifier)
                                 .padding(top = 8.dp, bottom = 2.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -508,6 +663,7 @@ internal fun PlayerMoreControlSheet(
                             subtitle = if (accompanyModeEnabled) "伴奏模式中" else "切换纯伴奏",
                             active = accompanyModeEnabled,
                             activeColor = accentColor,
+                            resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = onToggleAccompanyMode,
@@ -519,6 +675,7 @@ internal fun PlayerMoreControlSheet(
                             subtitle = currentQualityLabel,
                             active = true,
                             activeColor = accentColor,
+                            resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenQualitySelect) },
@@ -544,6 +701,7 @@ internal fun PlayerMoreControlSheet(
                             subtitle = speedPitchSubtitle,
                             active = speedPitchActive,
                             activeColor = accentColor,
+                            resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenSpeedPitch) },
@@ -561,6 +719,7 @@ internal fun PlayerMoreControlSheet(
                             subtitle = sleepDesc,
                             active = sleepActive,
                             activeColor = accentColor,
+                            resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenSleepTimer) },
@@ -574,6 +733,7 @@ internal fun PlayerMoreControlSheet(
                                 subtitle = "保存至本地",
                                 active = false,
                                 activeColor = accentColor,
+                                resolvedRoles = roles,
                                 inactiveBg = tileBg,
                                 inactiveIconTint = palette.inactiveTileIconTint,
                                 onClick = { dismissThen(onDownloadSong) },
@@ -615,10 +775,11 @@ internal fun PlayerMoreControlSheet(
                                 )
                             }
 
-                            // 紧凑型智能取色开关胶囊（无描边）
+                            // 紧凑型智能取色开关胶囊（容器色 / 描边色 / 圆点色 / 文案色 480ms OKLab 同步丝滑过渡）
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (dynamicCoverAccentEnabled) roles.primaryContainer else innerSlotBg,
+                                color = toggleBgColor,
+                                border = BorderStroke(0.75.dp, toggleBorderColor),
                                 modifier = Modifier
                                     .softCardClickable(shape = RoundedCornerShape(10.dp)) {
                                         onSetDynamicCoverAccentEnabled(!dynamicCoverAccentEnabled)
@@ -632,15 +793,25 @@ internal fun PlayerMoreControlSheet(
                                         modifier = Modifier
                                             .size(7.dp)
                                             .clip(CircleShape)
-                                            .background(if (dynamicCoverAccentEnabled) roles.onPrimaryContainer else textSecondary)
+                                            .background(toggleDotColor)
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = if (dynamicCoverAccentEnabled) "智能取色 · 已开启" else "智能取色 · 已关闭",
-                                        color = if (dynamicCoverAccentEnabled) roles.onPrimaryContainer else textSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    AnimatedContent(
+                                        targetState = dynamicCoverAccentEnabled,
+                                        transitionSpec = {
+                                            fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                                                .togetherWith(fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)))
+                                        },
+                                        label = "dynamicAccentToggleLabel"
+                                    ) { enabled ->
+                                        Text(
+                                            text = if (enabled) "智能取色 · 已开启" else "智能取色 · 已关闭",
+                                            color = toggleTextColor,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -818,8 +989,6 @@ internal fun PlayerMoreControlSheet(
                 Spacer(modifier = Modifier.height(if (isLandscape) 12.dp else 6.dp))
                 }
             }
-        }
-    }
 }
 
 @Composable
@@ -832,11 +1001,19 @@ internal fun BentoControlTile(
     inactiveBg: Color = conceptElevatedSurfaceColor(),
     inactiveIconTint: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    resolvedRoles: CoverColorRoles? = null
 ) {
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val roles = rememberCoverColorRoles(activeColor)
+    val isDark = isConceptDarkTheme()
+    val sheetBg = conceptSheetContainerColor()
+    val roles = resolvedRoles ?: rememberAnimatedCoverColorRoles(
+        targetSeedColor = activeColor,
+        isDark = isDark,
+        baseSurfaceColor = sheetBg,
+        durationMs = 480
+    )
 
     Surface(
         shape = RoundedCornerShape(16.dp),

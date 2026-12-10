@@ -20,7 +20,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -174,6 +174,219 @@ internal fun PlayerActionIconButton(
     )
 }
 
+private class CometTailNativeRenderCache {
+    companion object {
+        // 6-bit RGB 量化步长 + ~30Hz (33ms) 节流：在 480ms 切歌溶色期内保持肉眼无感平滑，同时将 5 个 JNI Shader 分配次数削减 75%+，
+        // 复用 Matrix / RectF / 双 Path / 5 Paint 零每帧销毁重建，并在色变稳定后精确落位最终目标色。
+        private const val RGB_QUANTIZE_MASK: Int = 0xFFFCFCFC.toInt()
+        private const val MIN_SHADER_UPDATE_INTERVAL_NANOS: Long = 33_000_000L
+    }
+
+    val matrix = android.graphics.Matrix()
+    val rectF = android.graphics.RectF()
+    val outerPath = android.graphics.Path()
+    val innerPath = android.graphics.Path()
+
+    val progressPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val outerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val innerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val headHaloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val headCorePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+
+    var progressShader: android.graphics.LinearGradient? = null
+        private set
+    var outerTailShader: android.graphics.LinearGradient? = null
+        private set
+    var innerTailShader: android.graphics.LinearGradient? = null
+        private set
+    var headHaloShader: android.graphics.RadialGradient? = null
+        private set
+    var headCoreShader: android.graphics.RadialGradient? = null
+        private set
+
+    private var initialized: Boolean = false
+    private var lastUseLightSurface: Boolean = false
+    private var lastPrimaryExactArgb: Int = 0
+    private var lastSecondaryExactArgb: Int = 0
+    private var lastPrimaryQuantArgb: Int = 0
+    private var lastSecondaryQuantArgb: Int = 0
+    private var lastShaderUpdateNanos: Long = 0L
+
+    fun needsExactColorSync(
+        accentPrimary: Color,
+        accentSecondary: Color,
+        useLightSurface: Boolean
+    ): Boolean {
+        if (!initialized) return false
+        return lastUseLightSurface != useLightSurface ||
+            lastPrimaryExactArgb != accentPrimary.toArgb() ||
+            lastSecondaryExactArgb != accentSecondary.toArgb()
+    }
+
+    fun ensureShaders(
+        accentPrimary: Color,
+        accentSecondary: Color,
+        useLightSurface: Boolean,
+        forceExact: Boolean = false
+    ) {
+        val pExact = accentPrimary.toArgb()
+        val sExact = accentSecondary.toArgb()
+        if (initialized &&
+            lastUseLightSurface == useLightSurface &&
+            lastPrimaryExactArgb == pExact &&
+            lastSecondaryExactArgb == sExact
+        ) {
+            return
+        }
+        val pQuant = pExact and RGB_QUANTIZE_MASK
+        val sQuant = sExact and RGB_QUANTIZE_MASK
+        val nowNanos = System.nanoTime()
+        if (!forceExact && initialized && lastUseLightSurface == useLightSurface) {
+            if (pQuant == lastPrimaryQuantArgb && sQuant == lastSecondaryQuantArgb) {
+                return
+            }
+            if ((nowNanos - lastShaderUpdateNanos) < MIN_SHADER_UPDATE_INTERVAL_NANOS) {
+                return
+            }
+        }
+
+        initialized = true
+        lastUseLightSurface = useLightSurface
+        lastPrimaryExactArgb = pExact
+        lastSecondaryExactArgb = sExact
+        lastPrimaryQuantArgb = pQuant
+        lastSecondaryQuantArgb = sQuant
+        lastShaderUpdateNanos = nowNanos
+
+        val tailTipHighlight = if (useLightSurface) {
+            lerp(accentSecondary, Color.White, 0.36f)
+        } else {
+            Color.White
+        }
+        val headCoreOuter = if (useLightSurface) {
+            accentPrimary
+        } else {
+            lerp(accentSecondary, Color.White, 0.65f)
+        }
+        val progressColors = if (useLightSurface) {
+            intArrayOf(
+                accentPrimary.copy(alpha = 0.62f).toArgb(),
+                accentPrimary.copy(alpha = 0.94f).toArgb(),
+                lerp(accentPrimary, accentSecondary, 0.72f).toArgb()
+            )
+        } else {
+            intArrayOf(
+                accentPrimary.copy(alpha = 0.38f).toArgb(),
+                accentPrimary.copy(alpha = 0.85f).toArgb(),
+                lerp(accentPrimary, accentSecondary, 0.75f).toArgb()
+            )
+        }
+
+        progressShader = android.graphics.LinearGradient(
+            0f, 0f, 1f, 0f,
+            progressColors,
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        ).also { progressPaint.shader = it }
+
+        outerTailShader = android.graphics.LinearGradient(
+            0f, 0f, 1f, 0f,
+            if (useLightSurface) {
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.14f).toArgb(),
+                    accentSecondary.copy(alpha = 0.32f).toArgb(),
+                    accentPrimary.copy(alpha = 0.48f).toArgb(),
+                    accentSecondary.copy(alpha = 0.24f).toArgb()
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.12f).toArgb(),
+                    accentSecondary.copy(alpha = 0.34f).toArgb(),
+                    Color.White.copy(alpha = 0.46f).toArgb(),
+                    Color.White.copy(alpha = 0.25f).toArgb()
+                )
+            },
+            floatArrayOf(0.00f, 0.38f, 0.76f, 0.94f, 1.00f),
+            android.graphics.Shader.TileMode.CLAMP
+        ).also { outerTailPaint.shader = it }
+
+        innerTailShader = android.graphics.LinearGradient(
+            0f, 0f, 1f, 0f,
+            if (useLightSurface) {
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.42f).toArgb(),
+                    accentPrimary.copy(alpha = 0.84f).toArgb(),
+                    tailTipHighlight.toArgb()
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.TRANSPARENT,
+                    accentPrimary.copy(alpha = 0.45f).toArgb(),
+                    lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f).toArgb(),
+                    android.graphics.Color.WHITE
+                )
+            },
+            floatArrayOf(0.00f, 0.42f, 0.82f, 1.00f),
+            android.graphics.Shader.TileMode.CLAMP
+        ).also { innerTailPaint.shader = it }
+
+        headHaloShader = android.graphics.RadialGradient(
+            0f, 0f, 1f,
+            if (useLightSurface) {
+                intArrayOf(
+                    accentPrimary.copy(alpha = 0.78f).toArgb(),
+                    accentPrimary.copy(alpha = 0.54f).toArgb(),
+                    accentSecondary.copy(alpha = 0.34f).toArgb(),
+                    accentPrimary.copy(alpha = 0.14f).toArgb(),
+                    android.graphics.Color.TRANSPARENT
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.WHITE,
+                    Color.White.copy(alpha = 0.92f).toArgb(),
+                    lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f).toArgb(),
+                    accentPrimary.copy(alpha = 0.24f).toArgb(),
+                    android.graphics.Color.TRANSPARENT
+                )
+            },
+            floatArrayOf(0.00f, 0.26f, 0.52f, 0.78f, 1.00f),
+            android.graphics.Shader.TileMode.CLAMP
+        ).also { headHaloPaint.shader = it }
+
+        headCoreShader = android.graphics.RadialGradient(
+            0f, 0f, 1f,
+            if (useLightSurface) {
+                intArrayOf(
+                    android.graphics.Color.WHITE,
+                    lerp(accentPrimary, Color.White, 0.32f).toArgb(),
+                    headCoreOuter.toArgb()
+                )
+            } else {
+                intArrayOf(
+                    android.graphics.Color.WHITE,
+                    android.graphics.Color.WHITE,
+                    headCoreOuter.toArgb()
+                )
+            },
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        ).also { headCorePaint.shader = it }
+    }
+}
+
 /**
  * 自然光学彗星拖尾进度条 (CometTailProgressBar):
  * - 彗星外层羽化光流与内层晶核光束均采用「前端半圆包络 (Rounded Teardrop Envelope)」平滑包裹圆点中心，
@@ -270,149 +483,25 @@ internal fun CometTailProgressBar(
         cometPulseState = remember { mutableFloatStateOf(1.0f) }
         stardustPhaseState = remember { mutableFloatStateOf(0f) }
     }
-    val progressGradientColors = remember(accentPrimary, accentSecondary, useLightSurface) {
-        if (useLightSurface) {
-            listOf(
-                accentPrimary.copy(alpha = 0.62f),
-                accentPrimary.copy(alpha = 0.94f),
-                lerp(accentPrimary, accentSecondary, 0.72f)
-            )
-        } else {
-            listOf(
-                accentPrimary.copy(alpha = 0.38f),
-                accentPrimary.copy(alpha = 0.85f),
-                lerp(accentPrimary, accentSecondary, 0.75f)
-            )
-        }
-    }
-    // 预编译单位空间原生 Shader + 复用 Matrix/Paint/Path/RectF，消除 API 31+ 120Hz 每帧 5 次 JNI Shader 分配（~600次/秒 -> 0次/秒）
-    val cometNativeCache = remember(accentPrimary, accentSecondary, useLightSurface) {
-        val tailTipHighlight = if (useLightSurface) {
-            lerp(accentSecondary, Color.White, 0.36f)
-        } else {
-            Color.White
-        }
-        val headCoreOuter = if (useLightSurface) {
-            accentPrimary
-        } else {
-            lerp(accentSecondary, Color.White, 0.65f)
-        }
-        object {
-            val matrix = android.graphics.Matrix()
-            val rectF = android.graphics.RectF()
-            val outerPath = android.graphics.Path()
-            val innerPath = android.graphics.Path()
-            val progressShader = android.graphics.LinearGradient(
-                0f, 0f, 1f, 0f,
-                intArrayOf(
-                    progressGradientColors[0].toArgb(),
-                    progressGradientColors[1].toArgb(),
-                    progressGradientColors[2].toArgb()
-                ),
-                floatArrayOf(0f, 0.5f, 1f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val progressPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.FILL
-                shader = progressShader
-            }
-            val outerTailShader = android.graphics.LinearGradient(
-                0f, 0f, 1f, 0f,
-                if (useLightSurface) {
-                    intArrayOf(
-                        android.graphics.Color.TRANSPARENT,
-                        accentPrimary.copy(alpha = 0.14f).toArgb(),
-                        accentSecondary.copy(alpha = 0.32f).toArgb(),
-                        accentPrimary.copy(alpha = 0.48f).toArgb(),
-                        accentSecondary.copy(alpha = 0.24f).toArgb()
-                    )
-                } else {
-                    intArrayOf(
-                        android.graphics.Color.TRANSPARENT,
-                        accentPrimary.copy(alpha = 0.12f).toArgb(),
-                        accentSecondary.copy(alpha = 0.34f).toArgb(),
-                        Color.White.copy(alpha = 0.46f).toArgb(),
-                        Color.White.copy(alpha = 0.25f).toArgb()
-                    )
-                },
-                floatArrayOf(0.00f, 0.38f, 0.76f, 0.94f, 1.00f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val outerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.FILL
-                shader = outerTailShader
-            }
-            val innerTailShader = android.graphics.LinearGradient(
-                0f, 0f, 1f, 0f,
-                if (useLightSurface) {
-                    intArrayOf(
-                        android.graphics.Color.TRANSPARENT,
-                        accentPrimary.copy(alpha = 0.42f).toArgb(),
-                        accentPrimary.copy(alpha = 0.84f).toArgb(),
-                        tailTipHighlight.toArgb()
-                    )
-                } else {
-                    intArrayOf(
-                        android.graphics.Color.TRANSPARENT,
-                        accentPrimary.copy(alpha = 0.45f).toArgb(),
-                        lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.88f).toArgb(),
-                        android.graphics.Color.WHITE
-                    )
-                },
-                floatArrayOf(0.00f, 0.42f, 0.82f, 1.00f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val innerTailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.FILL
-                shader = innerTailShader
-            }
-            val headHaloShader = android.graphics.RadialGradient(
-                0f, 0f, 1f,
-                if (useLightSurface) {
-                    intArrayOf(
-                        accentPrimary.copy(alpha = 0.78f).toArgb(),
-                        accentPrimary.copy(alpha = 0.54f).toArgb(),
-                        accentSecondary.copy(alpha = 0.34f).toArgb(),
-                        accentPrimary.copy(alpha = 0.14f).toArgb(),
-                        android.graphics.Color.TRANSPARENT
-                    )
-                } else {
-                    intArrayOf(
-                        android.graphics.Color.WHITE,
-                        Color.White.copy(alpha = 0.92f).toArgb(),
-                        lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.58f).toArgb(),
-                        accentPrimary.copy(alpha = 0.24f).toArgb(),
-                        android.graphics.Color.TRANSPARENT
-                    )
-                },
-                floatArrayOf(0.00f, 0.26f, 0.52f, 0.78f, 1.00f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val headHaloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.FILL
-                shader = headHaloShader
-            }
-            val headCoreShader = android.graphics.RadialGradient(
-                0f, 0f, 1f,
-                if (useLightSurface) {
-                    intArrayOf(
-                        android.graphics.Color.WHITE,
-                        lerp(accentPrimary, Color.White, 0.32f).toArgb(),
-                        headCoreOuter.toArgb()
-                    )
-                } else {
-                    intArrayOf(
-                        android.graphics.Color.WHITE,
-                        android.graphics.Color.WHITE,
-                        headCoreOuter.toArgb()
-                    )
-                },
-                floatArrayOf(0f, 0.5f, 1f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val headCorePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                style = android.graphics.Paint.Style.FILL
-                shader = headCoreShader
+    // 持久复用 Matrix / RectF / 双 Path / 5 Paint，并将 Shader 刷新量化节流至 <=30Hz + 稳态精确回落，
+    // 彻底消除 480ms 切歌溶色期内每帧销毁重建 5 个 JNI Shader + 2 个 Path 的分配风暴
+    val cometNativeCache = remember { CometTailNativeRenderCache() }
+    val shaderSyncRevision = remember { mutableIntStateOf(0) }
+    val latestAccentPrimary by rememberUpdatedState(accentPrimary)
+    val latestAccentSecondary by rememberUpdatedState(accentSecondary)
+    val latestUseLightSurface by rememberUpdatedState(useLightSurface)
+    val latestTrackBaseColor by rememberUpdatedState(trackBaseColor)
+    if (!isLegacyGpu) {
+        LaunchedEffect(accentPrimary, accentSecondary, useLightSurface) {
+            kotlinx.coroutines.delay(48L)
+            if (cometNativeCache.needsExactColorSync(accentPrimary, accentSecondary, useLightSurface)) {
+                cometNativeCache.ensureShaders(
+                    accentPrimary = accentPrimary,
+                    accentSecondary = accentSecondary,
+                    useLightSurface = useLightSurface,
+                    forceExact = true
+                )
+                shaderSyncRevision.intValue++
             }
         }
     }
@@ -453,23 +542,6 @@ internal fun CometTailProgressBar(
             }
         }
 
-        val cachedProgressBrush = remember(progressGradientColors) {
-            Brush.horizontalGradient(colors = progressGradientColors)
-        }
-        val legacyGlowOuterColor = remember(accentPrimary, useLightSurface) {
-            accentPrimary.copy(alpha = if (useLightSurface) 0.28f else 0.24f)
-        }
-        val legacyGlowInnerColor = remember(accentPrimary, accentSecondary, useLightSurface) {
-            if (useLightSurface) accentSecondary.copy(alpha = 0.56f)
-            else lerp(accentSecondary, Color.White, 0.45f).copy(alpha = 0.52f)
-        }
-        val legacyWakeOuterColor = remember(accentSecondary, useLightSurface) {
-            accentSecondary.copy(alpha = if (useLightSurface) 0.28f else 0.24f)
-        }
-        val legacyWakeInnerColor = remember(accentPrimary, accentSecondary, useLightSurface) {
-            if (useLightSurface) accentPrimary.copy(alpha = 0.72f)
-            else lerp(accentSecondary, Color.White, 0.55f).copy(alpha = 0.68f)
-        }
         val climaxTint = remember(useLightSurface) {
             if (useLightSurface) Color(0xFFD48806) else VipGold
         }
@@ -480,6 +552,12 @@ internal fun CometTailProgressBar(
                 .padding(horizontal = 4.dp)
                 .height(if (compact) 18.dp else 32.dp)
         ) {
+            @Suppress("UNUSED_VARIABLE")
+            val syncRev = shaderSyncRevision.intValue
+            val drawAccentPrimary = latestAccentPrimary
+            val drawAccentSecondary = latestAccentSecondary
+            val drawLightSurface = latestUseLightSurface
+
             val w = size.width
             val h = size.height
             if (w <= 2f || h <= 2f) return@Canvas
@@ -488,7 +566,7 @@ internal fun CometTailProgressBar(
             val barRadius = CornerRadius(barH / 2f, barH / 2f)
             val topY = centerY - barH / 2f
 
-            val resolvedTrackBg = trackBaseColor?.let { base ->
+            val resolvedTrackBg = latestTrackBaseColor?.let { base ->
                 if (isInteracting) base.copy(alpha = (base.alpha * 1.45f).coerceAtMost(0.32f)) else base
             } ?: Color.White.copy(alpha = if (isInteracting) 0.22f else 0.15f)
 
@@ -526,12 +604,39 @@ internal fun CometTailProgressBar(
 
             if (isLegacyGpu) {
                 if (headX > 1f) {
+                    val legacyProgressBrush = Brush.horizontalGradient(
+                        colors = if (drawLightSurface) {
+                            listOf(
+                                drawAccentPrimary.copy(alpha = 0.62f),
+                                drawAccentPrimary.copy(alpha = 0.94f),
+                                lerp(drawAccentPrimary, drawAccentSecondary, 0.72f)
+                            )
+                        } else {
+                            listOf(
+                                drawAccentPrimary.copy(alpha = 0.38f),
+                                drawAccentPrimary.copy(alpha = 0.85f),
+                                lerp(drawAccentPrimary, drawAccentSecondary, 0.75f)
+                            )
+                        }
+                    )
                     drawRoundRect(
-                        brush = cachedProgressBrush,
+                        brush = legacyProgressBrush,
                         topLeft = Offset(0f, topY),
                         size = Size(headX, barH),
                         cornerRadius = barRadius
                     )
+                }
+                val legacyGlowOuterColor = drawAccentPrimary.copy(alpha = if (drawLightSurface) 0.28f else 0.24f)
+                val legacyGlowInnerColor = if (drawLightSurface) {
+                    drawAccentSecondary.copy(alpha = 0.56f)
+                } else {
+                    lerp(drawAccentSecondary, Color.White, 0.45f).copy(alpha = 0.52f)
+                }
+                val legacyWakeOuterColor = drawAccentSecondary.copy(alpha = if (drawLightSurface) 0.28f else 0.24f)
+                val legacyWakeInnerColor = if (drawLightSurface) {
+                    drawAccentPrimary.copy(alpha = 0.72f)
+                } else {
+                    lerp(drawAccentSecondary, Color.White, 0.55f).copy(alpha = 0.68f)
                 }
                 val wakeLen = min(headX, 46.dp.toPx())
                 if (wakeLen > 4f) {
@@ -554,12 +659,18 @@ internal fun CometTailProgressBar(
                 val haloRadius = (if (compact) 8.5.dp else 11.5.dp).toPx() * currentThumbScale * legacyPulse
                 drawCircle(color = legacyGlowOuterColor, radius = haloRadius, center = headCenter)
                 drawCircle(color = legacyGlowInnerColor, radius = haloRadius * 0.58f, center = headCenter)
-                drawCircle(color = if (useLightSurface) accentPrimary else Color.White, radius = thumbRadius, center = headCenter)
-                if (useLightSurface) {
+                drawCircle(color = if (drawLightSurface) drawAccentPrimary else Color.White, radius = thumbRadius, center = headCenter)
+                if (drawLightSurface) {
                     drawCircle(color = Color.White, radius = thumbRadius * 0.46f, center = headCenter)
                 }
                 return@Canvas
             }
+
+            cometNativeCache.ensureShaders(
+                accentPrimary = drawAccentPrimary,
+                accentSecondary = drawAccentSecondary,
+                useLightSurface = drawLightSurface
+            )
 
             val pulseFactor = (if (isPlaying) cometPulseState.value else 1f).coerceIn(0.88f, 1.16f)
             val currentStardustPhase = stardustPhaseState.value
@@ -569,7 +680,7 @@ internal fun CometTailProgressBar(
             val rf = cometNativeCache.rectF
             if (headX > 1f) {
                 sm.setScale(headX.coerceAtLeast(1f), 1f)
-                cometNativeCache.progressShader.setLocalMatrix(sm)
+                cometNativeCache.progressShader?.setLocalMatrix(sm)
                 rf.set(0f, topY, headX, topY + barH)
                 nc.drawRoundRect(rf, barRadius.x, barRadius.y, cometNativeCache.progressPaint)
             }
@@ -605,7 +716,7 @@ internal fun CometTailProgressBar(
                 val outerSpan = ((headX + outerCapR) - tailStartX).coerceAtLeast(2f)
                 sm.setScale(outerSpan, 1f)
                 sm.postTranslate(tailStartX, 0f)
-                cometNativeCache.outerTailShader.setLocalMatrix(sm)
+                cometNativeCache.outerTailShader?.setLocalMatrix(sm)
                 nc.drawPath(oPath, cometNativeCache.outerTailPaint)
 
                 val coreStart = tailStartX + maxTailLen * 0.20f
@@ -633,7 +744,7 @@ internal fun CometTailProgressBar(
                 val innerSpan = ((headX + innerCapR) - coreStart).coerceAtLeast(2f)
                 sm.setScale(innerSpan, 1f)
                 sm.postTranslate(coreStart, 0f)
-                cometNativeCache.innerTailShader.setLocalMatrix(sm)
+                cometNativeCache.innerTailShader?.setLocalMatrix(sm)
                 nc.drawPath(iPath, cometNativeCache.innerTailPaint)
 
                 for (i in 0 until 5) {
@@ -647,9 +758,9 @@ internal fun CometTailProgressBar(
                     val pRadius = (0.8f + 1.2f * distRatio).dp.toPx()
                     drawCircle(
                         color = if (i % 2 == 0) {
-                            (if (useLightSurface) accentPrimary else Color.White).copy(alpha = pAlpha)
+                            (if (drawLightSurface) drawAccentPrimary else Color.White).copy(alpha = pAlpha)
                         } else {
-                            accentSecondary.copy(alpha = pAlpha)
+                            drawAccentSecondary.copy(alpha = pAlpha)
                         },
                         radius = pRadius,
                         center = Offset(px, py)
@@ -661,13 +772,13 @@ internal fun CometTailProgressBar(
             val haloRadius = ((if (compact) 9.5.dp else 13.5.dp).toPx() * currentThumbScale * pulseFactor).coerceAtLeast(1f)
             sm.setScale(haloRadius, haloRadius)
             sm.postTranslate(headCenter.x, headCenter.y)
-            cometNativeCache.headHaloShader.setLocalMatrix(sm)
+            cometNativeCache.headHaloShader?.setLocalMatrix(sm)
             nc.drawCircle(headCenter.x, headCenter.y, haloRadius, cometNativeCache.headHaloPaint)
 
             val safeThumbR = thumbRadius.coerceAtLeast(1f)
             sm.setScale(safeThumbR, safeThumbR)
             sm.postTranslate(headCenter.x, headCenter.y)
-            cometNativeCache.headCoreShader.setLocalMatrix(sm)
+            cometNativeCache.headCoreShader?.setLocalMatrix(sm)
             nc.drawCircle(headCenter.x, headCenter.y, safeThumbR, cometNativeCache.headCorePaint)
         }
     }
@@ -938,26 +1049,17 @@ internal fun AnimatedPlayPauseCenterButton(
     } else {
         remember { mutableFloatStateOf(1.0f) }
     }
-    val auraBrush = remember(accentPrimary, accentSecondary) {
-        Brush.radialGradient(
-            listOf(accentPrimary, accentSecondary.copy(alpha = 0.5f), Color.Transparent)
-        )
-    }
-    val buttonFillBrush = remember(accentPrimary, accentSecondary) {
-        Brush.linearGradient(
-            colors = listOf(
-                lerp(accentPrimary, Color.White, 0.14f),
-                accentPrimary,
-                lerp(accentPrimary, accentSecondary, 0.72f)
-            )
-        )
-    }
+    val latestAccentPrimary by rememberUpdatedState(accentPrimary)
+    val latestAccentSecondary by rememberUpdatedState(accentSecondary)
+    val latestIconTint by rememberUpdatedState(iconTint)
+    val latestAuraAlphaScale by rememberUpdatedState(auraAlphaScale)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
 
     Box(
         modifier = Modifier.size(if (isLargeScreen) 88.dp else 76.dp),
         contentAlignment = Alignment.Center
     ) {
-        // 动态封面色彩呼吸光环（沉浸渐变柔透圆底模式下自动隐藏，保持纯粹雾面质感）
+        // 动态封面色彩呼吸光环（光晕渐变读取下沉至 drawBehind，消除切歌期 Modifier.background 反复重建）
         if (softCircleFill == null) {
             Box(
                 modifier = Modifier
@@ -966,10 +1068,20 @@ internal fun AnimatedPlayPauseCenterButton(
                         val s = auraScaleState.value
                         scaleX = s
                         scaleY = s
-                        alpha = (if (isPlaying) 0.38f else 0.20f) * auraAlphaScale.coerceIn(0f, 1.2f)
+                        alpha = (if (latestIsPlaying) 0.38f else 0.20f) * latestAuraAlphaScale.coerceIn(0f, 1.2f)
                     }
                     .clip(CircleShape)
-                    .background(auraBrush)
+                    .drawBehind {
+                        val p = latestAccentPrimary
+                        val sec = latestAccentSecondary
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(p, sec.copy(alpha = 0.5f), Color.Transparent),
+                                center = center,
+                                radius = (size.minDimension * 0.5f).coerceAtLeast(1f)
+                            )
+                        )
+                    }
             )
         }
 
@@ -980,7 +1092,25 @@ internal fun AnimatedPlayPauseCenterButton(
             modifier = Modifier
                 .size(if (isLargeScreen) 76.dp else 66.dp)
                 .clip(CircleShape)
-                .then(if (softCircleFill == null) Modifier.background(buttonFillBrush) else Modifier)
+                .then(
+                    if (softCircleFill == null) {
+                        Modifier.drawBehind {
+                            val p = latestAccentPrimary
+                            val sec = latestAccentSecondary
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        lerp(p, Color.White, 0.14f),
+                                        p,
+                                        lerp(p, sec, 0.72f)
+                                    )
+                                )
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .softClickable(
                     pressScale = 0.88f,
                     onClick = onClick
@@ -1000,7 +1130,7 @@ internal fun AnimatedPlayPauseCenterButton(
                 ) {
                     drawContinuousPlayPauseMorph(
                         morphProgress = morphProgressState.value.coerceIn(0f, 1f),
-                        color = iconTint
+                        color = latestIconTint
                     )
                 }
             }

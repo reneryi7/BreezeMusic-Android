@@ -2,6 +2,7 @@ package com.concept.music.ui.comment
 
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -36,12 +37,7 @@ import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
-import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalIsDarkTheme
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
-import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import kotlinx.coroutines.launch
@@ -71,11 +67,12 @@ fun CommentFloorDetailScreen(
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val cardColor = conceptFloatingCardColor()
-    val barBg = conceptSheetContainerColor()
+    val elevatedBg = palette.elevatedSlotBg
+    val cardColor = palette.cardBg
+    val barBg = palette.composerBarBg
     val scope = rememberCoroutineScope()
 
     var floorReplies by remember(rootComment.id) { mutableStateOf(rootComment.replies) }
@@ -202,7 +199,7 @@ fun CommentFloorDetailScreen(
 
     val isFloorTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    CommentStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -211,7 +208,9 @@ fun CommentFloorDetailScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                    isScrolled = isFloorTopBarScrolled
+                    isScrolled = isFloorTopBarScrolled,
+                    scrolledSurfaceColor = palette.topBarScrolledBg,
+                    scrolledDividerColor = palette.dividerColor
                 ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
@@ -298,6 +297,7 @@ fun CommentFloorDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = cardColor,
+                        border = BorderStroke(0.7.dp, palette.ownerCardBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
@@ -418,7 +418,7 @@ fun CommentFloorDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CircularProgressIndicator(
-                                    color = ConceptPrimary,
+                                    color = palette.accent,
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp
                                 )
@@ -488,11 +488,12 @@ internal fun CommentConversationDetailScreen(
     onPreviewImage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val cardColor = conceptFloatingCardColor()
-    val barBg = conceptSheetContainerColor()
+    val elevatedBg = palette.elevatedSlotBg
+    val cardColor = palette.cardBg
+    val barBg = palette.composerBarBg
 
     var replyTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var inputText by remember { mutableStateOf("") }
@@ -516,7 +517,7 @@ internal fun CommentConversationDetailScreen(
     val convListState = rememberLazyListState()
     val isConvTopBarScrolled by remember { derivedStateOf { convListState.canScrollBackward } }
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    CommentStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -525,7 +526,9 @@ internal fun CommentConversationDetailScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                    isScrolled = isConvTopBarScrolled
+                    isScrolled = isConvTopBarScrolled,
+                    scrolledSurfaceColor = palette.topBarScrolledBg,
+                    scrolledDividerColor = palette.dividerColor
                 ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
@@ -688,11 +691,11 @@ internal fun CommentConversationDetailScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Surface(
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = ConceptPrimary.copy(alpha = 0.16f)
+                                                color = palette.tagContainerBg
                                             ) {
                                                 Text(
                                                     text = "层主",
-                                                    color = ConceptPrimary,
+                                                    color = palette.tagContentColor,
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -744,16 +747,19 @@ internal fun CommentConversationDetailScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            val cleanBody = KugouCommentEmojiParser.formatContent(cmt.content)
-                            val displayAnnotated = buildAnnotatedString {
-                                if (idx > 0 && !cmt.replyUserName.isNullOrBlank()) {
-                                    append("回复 ")
-                                    withStyle(SpanStyle(color = ConceptPrimary, fontWeight = FontWeight.SemiBold)) {
-                                        append("@${cmt.replyUserName}")
+                            val cleanBody = remember(cmt.content) { KugouCommentEmojiParser.formatContent(cmt.content) }
+                            val accentColor = palette.accent
+                            val displayAnnotated = remember(cleanBody, idx, cmt.replyUserName, accentColor) {
+                                buildAnnotatedString {
+                                    if (idx > 0 && !cmt.replyUserName.isNullOrBlank()) {
+                                        append("回复 ")
+                                        withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.SemiBold)) {
+                                            append("@${cmt.replyUserName}")
+                                        }
+                                        append("：")
                                     }
-                                    append("：")
+                                    append(cleanBody)
                                 }
-                                append(cleanBody)
                             }
                             Text(
                                 text = displayAnnotated,

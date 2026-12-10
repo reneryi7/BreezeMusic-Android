@@ -10,6 +10,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -89,6 +90,7 @@ import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.perceptualLuminance
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
+import com.concept.music.ui.theme.rememberOklabAnimatedColorState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.theme.toTonalPalette
@@ -283,6 +285,8 @@ internal fun resolveImmersiveInkPalette(
     )
 }
 
+private val ImmersiveBackgroundOklabEasing = CubicBezierEasing(0.22f, 0.0f, 0.18f, 1.0f)
+
 /**
  * 全屏「沉浸渐变」融合背景 + 居中下移满宽羽化专辑封面宿主（独立隔离颜色动画，0 FPS 循环唤醒，零重组泄露）：
  * - 封面居中下移布局：不再贴死屏幕顶端，而是下移至顶栏与歌词区之间的黄金中轴（约 40%~42% 屏高处），
@@ -304,32 +308,50 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
     coverDragXProvider: () -> Float
 ) {
     val reducedMotion = LocalReducedMotionEnabled.current
-    val animMs = if (reducedMotion) 100 else 520
+    val bgAnimMs = if (reducedMotion) 120 else 680
 
-    val topColor by animateColorAsState(
+    // 全部保持为 State<Color> / State<Float>，仅在 drawBehind 绘制阶段读取 .value，
+    // 彻底消除切歌与开关取色期间对 Crossfade / AsyncImage 的 60+ 次无谓重组
+    val topColorState = animateColorAsState(
         targetValue = targetTopColor,
-        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveTop"
     )
-    val bottomColor by animateColorAsState(
+    val bottomColorState = animateColorAsState(
         targetValue = targetBottomColor,
-        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveBot"
     )
-    val bottomDeepColor by animateColorAsState(
+    val bottomDeepColorState = animateColorAsState(
         targetValue = targetBottomDeepColor,
-        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveBotDeep"
     )
-    val accentPrimary by animateColorAsState(
+    val accentPrimaryState = animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) targetAccentPrimary else ConceptPrimary,
-        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveAmbientAccent1"
     )
-    val accentSecondary by animateColorAsState(
+    val accentSecondaryState = animateColorAsState(
         targetValue = if (dynamicCoverAccentEnabled) targetAccentSecondary else ConceptCyanAccent,
-        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveAmbientAccent2"
+    )
+    val isTargetBotLight = remember(targetBottomColor) {
+        targetBottomColor.perceptualLuminance() >= 0.30f
+    }
+    val targetAmbientGlowAlpha = if (dynamicCoverAccentEnabled) {
+        if (isTargetBotLight) 0.12f else 0.16f
+    } else {
+        0.06f
+    }
+    val ambientGlowAlphaState = animateFloatAsState(
+        targetValue = targetAmbientGlowAlpha,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 100 else 480,
+            easing = FastOutSlowInEasing
+        ),
+        label = "immersiveAmbientGlowAlpha"
     )
     val artworkAlphaState = animateFloatAsState(
         targetValue = if (showFullBleedArtwork) 1f else 0f,
@@ -374,6 +396,13 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
+                    val topColor = topColorState.value
+                    val bottomColor = bottomColorState.value
+                    val bottomDeepColor = bottomDeepColorState.value
+                    val accentPrimary = accentPrimaryState.value
+                    val accentSecondary = accentSecondaryState.value
+                    val ambientGlowAlpha = ambientGlowAlphaState.value
+
                     val isTopLight = topColor.perceptualLuminance() >= 0.38f
                     val topHeaderEdge = if (isTopLight) {
                         lerp(topColor, Color.White, 0.06f)
@@ -392,13 +421,7 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                             1.00f to bottomDeepColor
                         )
                     )
-                    // 微风双色动态取色氛围漫射（开启智能取色时注入柔和流光层次，0 FPS 静态零唤醒）
-                    val isBotLight = bottomColor.perceptualLuminance() >= 0.30f
-                    val ambientGlowAlpha = if (dynamicCoverAccentEnabled) {
-                        if (isBotLight) 0.12f else 0.16f
-                    } else {
-                        0.06f
-                    }
+                    // 微风双色动态取色氛围漫射（开启/关闭智能取色平滑缓动，0 FPS 静态零唤醒）
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
@@ -495,6 +518,7 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                             alpha = artworkAlphaState.value
                         }
                         .drawBehind {
+                            val bottomColor = bottomColorState.value
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     0.0f to Color.Transparent,
@@ -575,15 +599,13 @@ internal fun ImmersivePortraitTopBar(
         }
     }
 
-    val reducedMotion = LocalReducedMotionEnabled.current
-    val colorAnimMs = if (reducedMotion) 90 else 320
-    val topInk by animateColorAsState(ink.topInk, tween(colorAnimMs), label = "immTopInk")
-    val topSecondaryInk by animateColorAsState(ink.topSecondaryInk, tween(colorAnimMs), label = "immTopSubInk")
-    val topPillBg by animateColorAsState(ink.topPillBg, tween(colorAnimMs), label = "immTopPillBg")
-    val topAccent by animateColorAsState(ink.topAccent, tween(colorAnimMs), label = "immTopAccent")
-    val topAccentBg by animateColorAsState(ink.topAccentBg, tween(colorAnimMs), label = "immTopAccentBg")
-    val topGoldAccent by animateColorAsState(ink.topGoldAccent, tween(colorAnimMs), label = "immTopGold")
-    val topGoldBg by animateColorAsState(ink.topGoldBg, tween(colorAnimMs), label = "immTopGoldBg")
+    val topInk by rememberOklabAnimatedColorState(ink.topInk, durationMs = 480, label = "immTopInk")
+    val topSecondaryInk by rememberOklabAnimatedColorState(ink.topSecondaryInk, durationMs = 480, label = "immTopSubInk")
+    val topPillBg by rememberOklabAnimatedColorState(ink.topPillBg, durationMs = 480, label = "immTopPillBg")
+    val topAccent by rememberOklabAnimatedColorState(ink.topAccent, durationMs = 480, label = "immTopAccent")
+    val topAccentBg by rememberOklabAnimatedColorState(ink.topAccentBg, durationMs = 480, label = "immTopAccentBg")
+    val topGoldAccent by rememberOklabAnimatedColorState(ink.topGoldAccent, durationMs = 480, label = "immTopGold")
+    val topGoldBg by rememberOklabAnimatedColorState(ink.topGoldBg, durationMs = 480, label = "immTopGoldBg")
 
     val isGoldQuality = qualityLabel.startsWith("Hi-Res", ignoreCase = true)
     val isLargeScreen = LocalConceptAdaptiveInfo.current.isLargeScreenDevice
@@ -909,17 +931,26 @@ internal fun ImmersivePortraitCoverContent(
     val scope = rememberCoroutineScope()
     val isLargeScreen = LocalConceptAdaptiveInfo.current.isLargeScreenDevice
     val reducedMotion = LocalReducedMotionEnabled.current
-    val colorAnimMs = if (reducedMotion) 90 else 320
 
-    val bottomPrimaryInk by animateColorAsState(ink.bottomPrimaryInk, tween(colorAnimMs), label = "immBotPrimary")
-    val bottomSecondaryInk by animateColorAsState(ink.bottomSecondaryInk, tween(colorAnimMs), label = "immBotSec")
-    val bottomAccentPrimary by animateColorAsState(ink.bottomAccentPrimary, tween(colorAnimMs), label = "immBotAccent1")
-    val bottomAccentSecondary by animateColorAsState(ink.bottomAccentSecondary, tween(colorAnimMs), label = "immBotAccent2")
-    val bottomBadgeBg by animateColorAsState(ink.bottomAccentBadgeBg, tween(colorAnimMs), label = "immBotBadgeBg")
-    val bottomBadgeText by animateColorAsState(ink.bottomAccentBadgeText, tween(colorAnimMs), label = "immBotBadgeText")
-    val playBtnPrimary by animateColorAsState(ink.playButtonPrimary, tween(colorAnimMs), label = "immPlayBtn1")
-    val playBtnSecondary by animateColorAsState(ink.playButtonSecondary, tween(colorAnimMs), label = "immPlayBtn2")
-    val playBtnIconTint by animateColorAsState(ink.playButtonIconTint, tween(colorAnimMs), label = "immPlayBtnTint")
+    val bottomPrimaryInk by rememberOklabAnimatedColorState(ink.bottomPrimaryInk, durationMs = 480, label = "immBotPrimary")
+    val bottomSecondaryInk by rememberOklabAnimatedColorState(ink.bottomSecondaryInk, durationMs = 480, label = "immBotSec")
+    val bottomDimLyricInk by rememberOklabAnimatedColorState(ink.bottomDimLyricInk, durationMs = 480, label = "immBotDimLyric")
+    val bottomSubLyricInk by rememberOklabAnimatedColorState(ink.bottomSubLyricInk, durationMs = 480, label = "immBotSubLyric")
+    val bottomAccentPrimary by rememberOklabAnimatedColorState(ink.bottomAccentPrimary, durationMs = 480, label = "immBotAccent1")
+    val bottomAccentSecondary by rememberOklabAnimatedColorState(ink.bottomAccentSecondary, durationMs = 480, label = "immBotAccent2")
+    val bottomBadgeBg by rememberOklabAnimatedColorState(ink.bottomAccentBadgeBg, durationMs = 480, label = "immBotBadgeBg")
+    val bottomBadgeText by rememberOklabAnimatedColorState(ink.bottomAccentBadgeText, durationMs = 480, label = "immBotBadgeText")
+    val playBtnPrimary by rememberOklabAnimatedColorState(ink.playButtonPrimary, durationMs = 480, label = "immPlayBtn1")
+    val playBtnSecondary by rememberOklabAnimatedColorState(ink.playButtonSecondary, durationMs = 480, label = "immPlayBtn2")
+    val playBtnIconTint by rememberOklabAnimatedColorState(ink.playButtonIconTint, durationMs = 480, label = "immPlayBtnTint")
+    val trackBgColor by rememberOklabAnimatedColorState(ink.trackBg, durationMs = 480, label = "immTrackBg")
+    val targetScrubPillBg = if (ink.useDarkBottomInk) ink.bottomPrimaryInk.copy(alpha = 0.92f) else Color(0xE6141E30)
+    val scrubPillBgColor by rememberOklabAnimatedColorState(targetScrubPillBg, durationMs = 480, label = "immScrubPillBg")
+    val auraAlphaScale by animateFloatAsState(
+        targetValue = if (ink.useDarkBottomInk) 0.72f else 1.0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 100 else 480, easing = FastOutSlowInEasing),
+        label = "immPlayAuraAlphaScale"
+    )
 
     val favBurstAnim = remember { Animatable(1f) }
     var prevFavState by remember { mutableStateOf(isFavorite) }
@@ -1146,6 +1177,9 @@ internal fun ImmersivePortraitCoverContent(
             lyricWordByWord = lyricWordByWord,
             lyricHighlightTheme = lyricHighlightTheme,
             ink = ink,
+            animatedPrimaryInk = bottomPrimaryInk,
+            animatedDimLyricInk = bottomDimLyricInk,
+            animatedSubLyricInk = bottomSubLyricInk,
             animatedAccentPrimary = bottomAccentPrimary,
             animatedAccentSecondary = bottomAccentSecondary,
             onLyricClick = onOpenLyricView
@@ -1236,11 +1270,11 @@ internal fun ImmersivePortraitCoverContent(
             climaxEndMs = climaxEndMs,
             highlightClimaxRange = highlightClimaxRange,
             useLightSurface = ink.useDarkBottomInk,
-            trackBaseColor = ink.trackBg,
+            trackBaseColor = trackBgColor,
             accentPrimary = bottomAccentPrimary,
             accentSecondary = bottomAccentSecondary,
             timeIdleColor = bottomSecondaryInk.copy(alpha = 0.78f),
-            scrubPillBgColor = if (ink.useDarkBottomInk) bottomPrimaryInk.copy(alpha = 0.92f) else Color(0xE6141E30),
+            scrubPillBgColor = scrubPillBgColor,
             onSeekTo = onSeekTo,
             onScrubPreviewMsChange = { scrubPreviewPositionMs = it }
         )
@@ -1283,7 +1317,7 @@ internal fun ImmersivePortraitCoverContent(
                 isRenderActive = isRenderActive,
                 softCircleFill = null,
                 iconTint = playBtnIconTint,
-                auraAlphaScale = if (ink.useDarkBottomInk) 0.72f else 1.0f,
+                auraAlphaScale = auraAlphaScale,
                 onClick = onTogglePlay
             )
 
@@ -1318,6 +1352,9 @@ private fun ImmersiveLyricPreviewSection(
     lyricWordByWord: Boolean,
     lyricHighlightTheme: LyricHighlightTheme,
     ink: ImmersiveInkPalette,
+    animatedPrimaryInk: Color,
+    animatedDimLyricInk: Color,
+    animatedSubLyricInk: Color,
     animatedAccentPrimary: Color,
     animatedAccentSecondary: Color,
     onLyricClick: () -> Unit
@@ -1343,10 +1380,10 @@ private fun ImmersiveLyricPreviewSection(
     val density = LocalDensity.current
     val isLargeScreen = LocalConceptAdaptiveInfo.current.isLargeScreenDevice
 
-    // 充分展现封面动态取色与微风六大歌词配色：所有配色在浅底/深底均按色相锁定自动满足 WCAG AA 对比度
-    val activePrimaryColor = remember(ink.useDarkBottomInk, ink.bottomColorRef, lyricHighlightTheme, animatedAccentPrimary) {
+    // 充分展现封面动态取色与微风六大歌词配色：所有配色在浅底/深底均按色相锁定自动满足 WCAG AA 对比度，并统一 480ms OKLab 平滑过渡
+    val fixedThemeTargetPrimary = remember(ink.useDarkBottomInk, ink.bottomColorRef, ink.bottomPrimaryInk, lyricHighlightTheme) {
         when (lyricHighlightTheme) {
-            LyricHighlightTheme.DYNAMIC_COVER -> animatedAccentPrimary
+            LyricHighlightTheme.DYNAMIC_COVER -> null
             LyricHighlightTheme.PURE_WHITE -> if (ink.useDarkBottomInk) ink.bottomPrimaryInk else Color.White
             else -> ensureWcagAccentContrast(
                 seed = Color(lyricHighlightTheme.primaryHex),
@@ -1356,11 +1393,17 @@ private fun ImmersiveLyricPreviewSection(
             )
         }
     }
-    val activeSecondaryColor = remember(ink.useDarkBottomInk, ink.bottomColorRef, lyricHighlightTheme, animatedAccentSecondary, activePrimaryColor) {
+    val fixedThemeTargetSecondary = remember(
+        ink.useDarkBottomInk,
+        ink.bottomColorRef,
+        ink.bottomPrimaryInk,
+        ink.bottomAccentPrimary,
+        lyricHighlightTheme
+    ) {
         when (lyricHighlightTheme) {
-            LyricHighlightTheme.DYNAMIC_COVER -> animatedAccentSecondary
+            LyricHighlightTheme.DYNAMIC_COVER -> null
             LyricHighlightTheme.PURE_WHITE -> if (ink.useDarkBottomInk) {
-                lerp(ink.bottomPrimaryInk, animatedAccentPrimary, 0.35f)
+                lerp(ink.bottomPrimaryInk, ink.bottomAccentPrimary, 0.35f)
             } else {
                 Color(lyricHighlightTheme.secondaryHex)
             }
@@ -1371,6 +1414,26 @@ private fun ImmersiveLyricPreviewSection(
                 minRatio = 4.2f
             )
         }
+    }
+    val animatedFixedPrimary by rememberOklabAnimatedColorState(
+        targetColor = fixedThemeTargetPrimary ?: ink.bottomAccentPrimary,
+        durationMs = 480,
+        label = "immLyricFixedPrimary"
+    )
+    val animatedFixedSecondary by rememberOklabAnimatedColorState(
+        targetColor = fixedThemeTargetSecondary ?: ink.bottomAccentSecondary,
+        durationMs = 480,
+        label = "immLyricFixedSecondary"
+    )
+    val activePrimaryColor = if (lyricHighlightTheme == LyricHighlightTheme.DYNAMIC_COVER) {
+        animatedAccentPrimary
+    } else {
+        animatedFixedPrimary
+    }
+    val activeSecondaryColor = if (lyricHighlightTheme == LyricHighlightTheme.DYNAMIC_COVER) {
+        animatedAccentSecondary
+    } else {
+        animatedFixedSecondary
     }
 
     val transitionKey = activeTimelineItem?.stableKey ?: "imm_fallback_$currentLyricIndex"
@@ -1434,7 +1497,7 @@ private fun ImmersiveLyricPreviewSection(
                     dotSpacingDp = dotSpacingDp,
                     activePrimaryColor = activePrimaryColor,
                     activeSecondaryColor = activeSecondaryColor,
-                    inactiveColor = ink.bottomDimLyricInk
+                    inactiveColor = animatedDimLyricInk
                 )
             }
 
@@ -1443,7 +1506,7 @@ private fun ImmersiveLyricPreviewSection(
                 Text(
                     text = upcomingVocalText,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        color = ink.bottomSubLyricInk,
+                        color = animatedSubLyricInk,
                         fontSize = if (isLargeScreen) 18.sp else 15.sp,
                         lineHeight = if (isLargeScreen) 24.sp else 21.sp,
                         fontWeight = FontWeight.Medium
@@ -1589,7 +1652,7 @@ private fun ImmersiveLyricPreviewSection(
                                     horizontalArrangement = Arrangement.Start,
                                     activePrimaryColor = activePrimaryColor,
                                     activeSecondaryColor = activeSecondaryColor,
-                                    dimColor = ink.bottomDimLyricInk,
+                                    dimColor = animatedDimLyricInk,
                                     spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP,
                                     isSuperLongLyric = isSuperLongLyric,
                                     onWordTopY = onWordTopY,
@@ -1605,7 +1668,7 @@ private fun ImmersiveLyricPreviewSection(
                                 Text(
                                     text = mainText,
                                     style = previewMainStyle.copy(
-                                        color = if (currentLineObj != null) activePrimaryColor else ink.bottomPrimaryInk
+                                        color = if (currentLineObj != null) activePrimaryColor else animatedPrimaryInk
                                     ),
                                     maxLines = Int.MAX_VALUE,
                                     overflow = TextOverflow.Clip,
@@ -1620,7 +1683,7 @@ private fun ImmersiveLyricPreviewSection(
                         Text(
                             text = subText,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = ink.bottomSubLyricInk,
+                                color = animatedSubLyricInk,
                                 fontSize = if (isLargeScreen) 18.sp else 15.sp,
                                 lineHeight = if (isLargeScreen) 24.sp else 21.sp,
                                 fontWeight = FontWeight.Medium

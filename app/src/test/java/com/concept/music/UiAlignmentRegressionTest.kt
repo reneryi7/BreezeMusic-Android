@@ -3932,11 +3932,19 @@ class UiAlignmentRegressionTest {
             assertTrue("NowPlayingSheet 应包含 $marker", start > 0)
             val block = npCode.substring(start, (start + 1400).coerceAtMost(npCode.length))
             assertTrue("$marker 必须包裹 NowPlayingAccentColorScope", block.contains("NowPlayingAccentColorScope"))
-            assertTrue(
-                "$marker 必须透传封面主/辅动态取色",
-                block.contains("activeAccentColorState.value") &&
-                    block.contains("secondaryAccentColor = activeSecondaryAccentState.value")
-            )
+            if (marker == "if (showMoreControlSheet)") {
+                assertTrue(
+                    "$marker 必须向 PlayerMoreControlSheet 透传离散目标主/辅色以供 rememberAnimatedCoverColorRoles 消除 1 帧闪跳",
+                    block.contains("accentColor = targetAccentPrimary") &&
+                        block.contains("secondaryAccentColor = targetAccentSecondary")
+                )
+            } else {
+                assertTrue(
+                    "$marker 必须透传封面主/辅动态取色",
+                    block.contains("activeAccentColorState.value") &&
+                        block.contains("secondaryAccentColor = activeSecondaryAccentState.value")
+                )
+            }
             if (requirePlayerStyle) {
                 assertTrue("$marker 必须显式传入 isPlayerStyle = true", block.contains("isPlayerStyle = true"))
             }

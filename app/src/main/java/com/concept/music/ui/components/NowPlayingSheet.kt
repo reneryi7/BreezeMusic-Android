@@ -15,7 +15,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -77,6 +76,7 @@ import com.concept.music.ui.theme.SystemBarAppearanceEffect
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.readableOnDarkSurface
+import com.concept.music.ui.theme.rememberOklabAnimatedColorState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.LyricAlignment
@@ -761,25 +761,12 @@ fun NowPlayingSheet(
     // 封面智能动态流光取色（支持主色、副色、第三极光点缀色三色提取）：
     // 优先 0ms 同步命中内存取色缓存，消除打开播放页或回放已听曲目时的 850ms 全树色彩渐变风暴
     var extractedPalette by remember {
-        val prewarmed = song.coverUrl.takeIf { it.isNotBlank() }?.let { url ->
-            coverPaletteMemoryCache[url]
-                ?: coverPaletteMemoryCache[normalizeKugouThumbUrl(url, "150")]
-        }
-        mutableStateOf(
-            prewarmed ?: CoverExtractedPalette(
-                meshPrimary = Color(0xFF0E1A2F),
-                meshSecondary = Color(0xFF13233F),
-                meshTertiary = Color(0xFF191B38),
-                dominantAccent = ConceptPrimary,
-                secondaryAccent = ConceptCyanAccent,
-                tertiaryAccent = ConceptVioletAccent
-            )
-        )
+        val prewarmed = resolveCachedCoverPaletteSync(song.coverUrl)
+        mutableStateOf(prewarmed ?: DEFAULT_STATIC_COVER_PALETTE)
     }
     LaunchedEffect(song.id, song.coverUrl) {
         if (song.coverUrl.isNotBlank()) {
-            val cached = coverPaletteMemoryCache[song.coverUrl]
-                ?: coverPaletteMemoryCache[normalizeKugouThumbUrl(song.coverUrl, "150")]
+            val cached = resolveCachedCoverPaletteSync(song.coverUrl)
             if (cached != null) {
                 extractedPalette = cached
             } else {
@@ -791,31 +778,25 @@ fun NowPlayingSheet(
                 }
             }
         } else {
-            extractedPalette = CoverExtractedPalette(
-                meshPrimary = Color(0xFF0E1A2F),
-                meshSecondary = Color(0xFF13233F),
-                meshTertiary = Color(0xFF191B38),
-                dominantAccent = ConceptPrimary,
-                secondaryAccent = ConceptCyanAccent,
-                tertiaryAccent = ConceptVioletAccent
-            )
+            extractedPalette = DEFAULT_STATIC_COVER_PALETTE
         }
     }
-    val targetImmersiveAccentPrimary = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary
-    val targetImmersiveAccentSecondary = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent
+    val targetAccentPrimary = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary
+    val targetAccentSecondary = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent
+    val targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent
     val immersiveInkPalette = remember(
         extractedPalette.immersiveTopColor,
         extractedPalette.immersiveBottomColor,
         extractedPalette.immersiveBottomDeepColor,
-        targetImmersiveAccentPrimary,
-        targetImmersiveAccentSecondary
+        targetAccentPrimary,
+        targetAccentSecondary
     ) {
         resolveImmersiveInkPalette(
             topColor = extractedPalette.immersiveTopColor,
             bottomColor = extractedPalette.immersiveBottomColor,
             bottomDeepColor = extractedPalette.immersiveBottomDeepColor,
-            accentPrimary = targetImmersiveAccentPrimary,
-            accentSecondary = targetImmersiveAccentSecondary
+            accentPrimary = targetAccentPrimary,
+            accentSecondary = targetAccentSecondary
         )
     }
     val hostView = androidx.compose.ui.platform.LocalView.current
@@ -849,23 +830,23 @@ fun NowPlayingSheet(
         }
     }
 
-    val activeAccentColorState = animateColorAsState(
-        targetValue = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+    val activeAccentColorState = rememberOklabAnimatedColorState(
+        targetColor = targetAccentPrimary,
+        durationMs = 480,
         label = "activeAccentColor"
     )
-    val activeSecondaryAccentState = animateColorAsState(
-        targetValue = if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+    val activeSecondaryAccentState = rememberOklabAnimatedColorState(
+        targetColor = targetAccentSecondary,
+        durationMs = 480,
         label = "activeSecondaryAccent"
     )
-    val activeTertiaryAccentState = animateColorAsState(
-        targetValue = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+    val activeTertiaryAccentState = rememberOklabAnimatedColorState(
+        targetColor = targetAccentTertiary,
+        durationMs = 480,
         label = "activeTertiaryAccent"
     )
 
-    // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 animateColorAsState 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
+    // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
     LaunchedEffect(extractedPalette, song.coverUrl, dynamicCoverAccentEnabled) {
         val targetPrimary = (if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary)
             .readableOnDarkSurface(minLuminance = 0.46f)
@@ -988,6 +969,7 @@ fun NowPlayingSheet(
             .onPlaced { rootBgCoordsRef[0] = it }
             .graphicsLayer {
                 translationY = if (isForcedRotatedTabletLandscape) 0f else verticalDragAnim.value.coerceAtLeast(0f)
+                clip = true
             }
             .background(Color(0xFF080C14))
             .clickable(
@@ -1009,8 +991,8 @@ fun NowPlayingSheet(
                     targetTopColor = extractedPalette.immersiveTopColor,
                     targetBottomColor = extractedPalette.immersiveBottomColor,
                     targetBottomDeepColor = extractedPalette.immersiveBottomDeepColor,
-                    targetAccentPrimary = targetImmersiveAccentPrimary,
-                    targetAccentSecondary = targetImmersiveAccentSecondary,
+                    targetAccentPrimary = targetAccentPrimary,
+                    targetAccentSecondary = targetAccentSecondary,
                     dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
                     showFullBleedArtwork = !showLyricView && !effectiveLandscape,
                     lyricDarkScrimAlpha = lyricBackgroundDim.coerceIn(0.60f, 0.88f),
@@ -1027,11 +1009,9 @@ fun NowPlayingSheet(
                     targetMeshPrimary = extractedPalette.meshPrimary,
                     targetMeshSecondary = extractedPalette.meshSecondary,
                     targetMeshTertiary = extractedPalette.meshTertiary,
-                    targetAccentPrimary = targetImmersiveAccentPrimary,
-                    targetAccentSecondary = targetImmersiveAccentSecondary,
-                    targetAccentTertiary = if (dynamicCoverAccentEnabled) extractedPalette.tertiaryAccent else ConceptVioletAccent,
-                    animatedAccentPrimaryProvider = { activeAccentColorState.value },
-                    animatedAccentSecondaryProvider = { activeSecondaryAccentState.value },
+                    targetAccentPrimary = targetAccentPrimary,
+                    targetAccentSecondary = targetAccentSecondary,
+                    targetAccentTertiary = targetAccentTertiary,
                     focalNormCenterProvider = { measuredCoverFocalNormState.value },
                     renderActive = isPlayerRenderActive
                 )
@@ -1168,9 +1148,13 @@ fun NowPlayingSheet(
                                 },
                                 onDragEnd = {
                                     if (verticalDragAnim.value > dismissDragThresholdPx) {
+                                        val effectiveDismissTargetPx = maxOf(
+                                            dismissSlideTargetPx,
+                                            rootBgCoordsRef[0]?.size?.height?.toFloat() ?: 0f
+                                        )
                                         sheetDragScope.launch {
                                             verticalDragAnim.animateTo(
-                                                targetValue = dismissSlideTargetPx,
+                                                targetValue = effectiveDismissTargetPx,
                                                 animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
                                             )
                                             // 严禁调用 snapTo(0f)，直接通知宿主页以 ExitTransition.None 卸载，彻底消除末尾闪回与二次下滑
@@ -1316,9 +1300,13 @@ fun NowPlayingSheet(
                                 }
                                 if (lockedVertical && !aborted) {
                                     if (verticalDragAnim.value > dismissDragThresholdPx) {
+                                        val effectiveDismissTargetPx = maxOf(
+                                            dismissSlideTargetPx,
+                                            rootBgCoordsRef[0]?.size?.height?.toFloat() ?: 0f
+                                        )
                                         sheetDragScope.launch {
                                             verticalDragAnim.animateTo(
-                                                targetValue = dismissSlideTargetPx,
+                                                targetValue = effectiveDismissTargetPx,
                                                 animationSpec = tween(durationMillis = 260, easing = ConceptMotion.GentleSpatialExitEasing)
                                             )
                                             onDismissByGesture()
@@ -1535,8 +1523,8 @@ fun NowPlayingSheet(
                 sleepTimerRemainingSec = sleepTimerRemainingSec,
                 sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
                 sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
+                accentColor = targetAccentPrimary,
+                secondaryAccentColor = targetAccentSecondary,
             onSelectCoverStyle = onSelectCoverStyle,
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
@@ -1806,64 +1794,23 @@ private fun IsolatedNowPlayingBackgroundHost(
     targetAccentPrimary: Color,
     targetAccentSecondary: Color,
     targetAccentTertiary: Color,
-    animatedAccentPrimaryProvider: () -> Color,
-    animatedAccentSecondaryProvider: () -> Color,
     focalNormCenterProvider: () -> Offset?,
     renderActive: Boolean
 ) {
-    // 律动光晕内置 120fps 双槽 OKLab 零阶梯溶色引擎：直接透传离散目标色板且不订阅 120Hz 动画色状态，切歌全程 0 次中间态重组；
-    // 其余静态/单槽背景保持原有柔和 animateColorAsState 过渡
-    if (backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO) {
-        NowPlayingSelectableBackground(
-            coverUrl = coverUrl,
-            backgroundStyle = backgroundStyle,
-            isPlaying = isPlaying,
-            showLyricView = showLyricView,
-            dimAlpha = dimAlpha,
-            meshColorPrimary = targetMeshPrimary,
-            meshColorSecondary = targetMeshSecondary,
-            meshColorTertiary = targetMeshTertiary,
-            accentPrimary = targetAccentPrimary,
-            accentSecondary = targetAccentSecondary,
-            accentTertiary = targetAccentTertiary,
-            renderActive = renderActive,
-            songKey = songKey,
-            focalNormCenterProvider = focalNormCenterProvider
-        )
-        return
-    }
-    val meshColorPrimary by animateColorAsState(
-        targetValue = targetMeshPrimary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshPrimary"
-    )
-    val meshColorSecondary by animateColorAsState(
-        targetValue = targetMeshSecondary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshSecondary"
-    )
-    val meshColorTertiary by animateColorAsState(
-        targetValue = targetMeshTertiary,
-        animationSpec = tween(durationMillis = 520),
-        label = "meshTertiary"
-    )
-    val activeTertiaryAccent by animateColorAsState(
-        targetValue = targetAccentTertiary,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "activeTertiaryAccent"
-    )
+    // 全部 4 种背景模式（封面虚化 / 流体极光 / 律动光晕 / 暗夜星尘）统一在引擎 Draw-Phase 内执行 680ms 双槽 OKLab 溶色：
+    // 直接透传离散目标 6 色，切歌与开关「智能取色」全程 0 次背景宿主中间态重组。
     NowPlayingSelectableBackground(
         coverUrl = coverUrl,
         backgroundStyle = backgroundStyle,
         isPlaying = isPlaying,
         showLyricView = showLyricView,
         dimAlpha = dimAlpha,
-        meshColorPrimary = meshColorPrimary,
-        meshColorSecondary = meshColorSecondary,
-        meshColorTertiary = meshColorTertiary,
-        accentPrimary = animatedAccentPrimaryProvider(),
-        accentSecondary = animatedAccentSecondaryProvider(),
-        accentTertiary = activeTertiaryAccent,
+        meshColorPrimary = targetMeshPrimary,
+        meshColorSecondary = targetMeshSecondary,
+        meshColorTertiary = targetMeshTertiary,
+        accentPrimary = targetAccentPrimary,
+        accentSecondary = targetAccentSecondary,
+        accentTertiary = targetAccentTertiary,
         renderActive = renderActive,
         songKey = songKey,
         focalNormCenterProvider = focalNormCenterProvider

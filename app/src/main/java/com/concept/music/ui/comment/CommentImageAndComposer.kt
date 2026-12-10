@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -46,8 +48,6 @@ import coil.size.Scale
 import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import kotlinx.coroutines.flow.first
-import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.softClickable
 
 /**
@@ -67,7 +67,8 @@ internal fun CommentImagesGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val context = LocalContext.current
-        val elevatedBg = conceptElevatedSurfaceColor()
+        val palette = LocalCommentThemePalette.current
+        val elevatedBg = palette.elevatedSlotBg
         val subText = MaterialTheme.colorScheme.onSurfaceVariant
         val itemSize = if (images.size == 1) 132.dp else 88.dp
         val reqPxSize = if (images.size == 1) 480 else 320
@@ -92,7 +93,7 @@ internal fun CommentImagesGrid(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
-                            color = ConceptPrimary.copy(alpha = 0.65f),
+                            color = palette.accent.copy(alpha = 0.65f),
                             strokeWidth = 1.8.dp,
                             modifier = Modifier.size(18.dp)
                         )
@@ -117,7 +118,7 @@ internal fun CommentImagesGrid(
                     .size(itemSize)
                     .clip(RoundedCornerShape(12.dp))
                     .background(elevatedBg)
-                    .border(0.6.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                    .border(0.6.dp, palette.imageBorderColor, RoundedCornerShape(12.dp))
                     .softClickable { onImageClick(url) }
             )
         }
@@ -159,6 +160,7 @@ internal fun CommentImagePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val palette = LocalCommentThemePalette.current
     var scale by remember(imageUrl) { mutableFloatStateOf(1f) }
     var offset by remember(imageUrl) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -269,7 +271,7 @@ internal fun CommentImagePreviewDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = ConceptPrimary,
+                        color = palette.accentOnDark,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(30.dp)
                     )
@@ -335,8 +337,15 @@ internal fun CommentComposerBottomBar(
     placeholderOverride: String? = null,
     onSend: (onFinished: () -> Unit) -> Unit
 ) {
+    val palette = LocalCommentThemePalette.current
     val quickEmojis = remember {
         listOf("😊", "😂", "😭", "😍", "🥺", "👍", "❤️", "🌹", "🎧", "🎵", "🔥", "✨", "👏", "🥳", "😎", "🙏")
+    }
+    val textSelectionColors = remember(palette.accent) {
+        TextSelectionColors(
+            handleColor = palette.accent,
+            backgroundColor = palette.accent.copy(alpha = 0.28f)
+        )
     }
 
     Column(
@@ -345,6 +354,10 @@ internal fun CommentComposerBottomBar(
             .background(barBg)
             .navigationBarsPadding()
     ) {
+        HorizontalDivider(
+            thickness = 0.6.dp,
+            color = palette.dividerColor
+        )
         AnimatedVisibility(
             visible = replyTarget != null,
             enter = expandVertically() + fadeIn(),
@@ -354,7 +367,7 @@ internal fun CommentComposerBottomBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(ConceptPrimary.copy(alpha = 0.14f))
+                        .background(palette.replyBannerBg)
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -363,13 +376,13 @@ internal fun CommentComposerBottomBar(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Reply,
                             contentDescription = null,
-                            tint = ConceptPrimary,
+                            tint = palette.replyBannerContent,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "回复 @$targetUser",
-                            color = ConceptPrimary,
+                            color = palette.replyBannerContent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -377,7 +390,7 @@ internal fun CommentComposerBottomBar(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "取消回复",
-                        tint = ConceptPrimary,
+                        tint = palette.replyBannerContent,
                         modifier = Modifier
                             .size(18.dp)
                             .softClickable { onClearReplyTarget() }
@@ -454,41 +467,46 @@ internal fun CommentComposerBottomBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            TextField(
-                value = commentInputText,
-                onValueChange = onInputChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp, max = 96.dp),
-                placeholder = {
-                    Text(
-                        text = placeholderOverride
-                            ?: if (replyTarget != null) "回复 @${replyTarget.second}..." else "分享你的听歌感受...",
-                        color = subText.copy(alpha = 0.7f),
-                        fontSize = 13.sp
+            Box(modifier = Modifier.weight(1f)) {
+                CompositionLocalProvider(LocalTextSelectionColors provides textSelectionColors) {
+                    TextField(
+                        value = commentInputText,
+                        onValueChange = onInputChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp, max = 96.dp),
+                        placeholder = {
+                            Text(
+                                text = placeholderOverride
+                                    ?: if (replyTarget != null) "回复 @${replyTarget.second}..." else "分享你的听歌感受...",
+                                color = subText.copy(alpha = 0.7f),
+                                fontSize = 13.sp
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = onToggleEmojiBar, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                                    contentDescription = "表情",
+                                    tint = if (showEmojiBar) palette.accent else subText.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = palette.inputFieldBg,
+                            unfocusedContainerColor = palette.inputFieldBg,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText,
+                            cursorColor = palette.accent,
+                            selectionColors = textSelectionColors,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(22.dp)
                     )
-                },
-                trailingIcon = {
-                    IconButton(onClick = onToggleEmojiBar, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SentimentSatisfiedAlt,
-                            contentDescription = "表情",
-                            tint = if (showEmojiBar) ConceptPrimary else subText.copy(alpha = 0.75f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = elevatedBg,
-                    unfocusedContainerColor = elevatedBg,
-                    focusedTextColor = primaryText,
-                    unfocusedTextColor = primaryText,
-                    cursorColor = ConceptPrimary,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
+                }
+            }
 
             Spacer(modifier = Modifier.width(8.dp))
 
@@ -497,27 +515,28 @@ internal fun CommentComposerBottomBar(
                 // 无论清空还是修改文本均解除发送锁，避免前一次异常残留锁死
                 isSendingLocked = false
             }
+            val canSend = commentInputText.isNotBlank() && !isSendingLocked
             IconButton(
                 onClick = {
-                    if (!isSendingLocked && commentInputText.isNotBlank()) {
+                    if (canSend) {
                         isSendingLocked = true
                         onSend {
                             isSendingLocked = false
                         }
                     }
                 },
-                enabled = commentInputText.isNotBlank() && !isSendingLocked,
+                enabled = canSend,
                 modifier = Modifier
                     .size(40.dp)
                     .background(
-                        color = if (commentInputText.isNotBlank() && !isSendingLocked) ConceptPrimary else elevatedBg,
+                        color = if (canSend) palette.primaryButtonBg else elevatedBg,
                         shape = CircleShape
                     )
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "发布",
-                    tint = if (commentInputText.isNotBlank() && !isSendingLocked) Color.White else subText,
+                    tint = if (canSend) palette.primaryButtonContent else subText,
                     modifier = Modifier.size(18.dp)
                 )
             }

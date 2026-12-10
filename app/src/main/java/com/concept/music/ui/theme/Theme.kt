@@ -266,11 +266,13 @@ fun rememberIsReducedMotionEnabled(): Boolean {
 fun ConceptScrollAwareTopBarContainer(
     isScrolled: Boolean,
     modifier: Modifier = Modifier,
+    scrolledSurfaceColor: Color? = null,
+    scrolledDividerColor: Color? = null,
     content: @Composable () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
-    val baseSurface = if (isDark) ConceptBackgroundDark else ConceptBackgroundLight
-    val dividerColor = if (isDark) {
+    val baseSurface = scrolledSurfaceColor ?: if (isDark) ConceptBackgroundDark else ConceptBackgroundLight
+    val dividerColor = scrolledDividerColor ?: if (isDark) {
         Color.White.copy(alpha = 0.08f)
     } else {
         ConceptPrimary.copy(alpha = 0.10f)

@@ -1,17 +1,40 @@
 package com.concept.music.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
 import kotlin.math.abs
+import kotlin.math.cbrt
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 // 1025 项 sRGB -> Linear LUT + 线性插值：精度误差 < 2e-7（远超 8-bit sRGB 分辨率），完全消除热路径 Math.pow(2.4)
 private const val SRGB_LUT_STEPS = 1024
 private val SRGB_TO_LINEAR_LUT: FloatArray = FloatArray(SRGB_LUT_STEPS + 1) { i ->
     val v = i.toFloat() / SRGB_LUT_STEPS.toFloat()
+    if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
+}
+
+/**
+ * 256 项精确 IEC 61966-2-1 8-bit sRGB 字节 -> 线性光强查表（1 KB 常驻，供全端 OKLab/OKLCH 零分配复用）。
+ */
+internal val SRGB_BYTE_TO_LINEAR: FloatArray = FloatArray(256) { i ->
+    val v = i / 255f
     if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
 }
 
@@ -25,13 +48,188 @@ private val TONE_TO_LUMINANCE_LUT: FloatArray = FloatArray(101) { tone ->
 }
 
 private inline fun srgbChannelToLinearFast(c: Float): Float {
-    val v = c.coerceIn(0f, 1f)
-    val scaled = v * SRGB_LUT_STEPS
+    if (!(c > 0f)) return 0f
+    if (c >= 1f) return 1f
+    val scaled = c * SRGB_LUT_STEPS
     val idx = scaled.toInt()
     if (idx >= SRGB_LUT_STEPS) return 1f
     val frac = scaled - idx
     val y0 = SRGB_TO_LINEAR_LUT[idx]
     return y0 + (SRGB_TO_LINEAR_LUT[idx + 1] - y0) * frac
+}
+
+/**
+ * 零 `pow()` 极速线性光强 -> sRGB 编码（Chilliant 3-sqrt 级联近似，误差 < 0.0003，8-bit 像素与精确 1/2.4 幂完全等价）。
+ */
+internal fun linearToSrgbFast(v: Float): Float {
+    if (!(v > 0f)) return 0f
+    if (v >= 1f) return 1f
+    if (v <= 0.0031308f) return (12.92f * v).coerceIn(0f, 1f)
+    val s1 = sqrt(v)
+    val s2 = sqrt(s1)
+    val s3 = sqrt(s2)
+    return (0.662002687f * s1 + 0.684122060f * s2 - 0.323583601f * s3 - 0.022541147f * v).coerceIn(0f, 1f)
+}
+
+/**
+ * GLSL 风格三阶 Hermite 平滑步进（同时兼容 `edge0 < edge1` 正向与 `edge0 > edge1` 反向区间）。
+ */
+internal fun smoothstepFloat(edge0: Float, edge1: Float, x: Float): Float {
+    val span = edge1 - edge0
+    if (abs(span) <= 1e-6f) return if (x >= edge1) 1f else 0f
+    val t = ((x - edge0) / span).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * 零分配纯原始值 8-bit ARGB -> Björn Ottosson 精确 OKLab（写入 `out[offset..offset+2]`）。
+ */
+internal fun argbToOklab(argb: Int, out: FloatArray, offset: Int = 0) {
+    val r = SRGB_BYTE_TO_LINEAR[(argb ushr 16) and 0xFF]
+    val g = SRGB_BYTE_TO_LINEAR[(argb ushr 8) and 0xFF]
+    val b = SRGB_BYTE_TO_LINEAR[argb and 0xFF]
+
+    val l = cbrt((0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b).coerceAtLeast(0f).toDouble()).toFloat()
+    val m = cbrt((0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b).coerceAtLeast(0f).toDouble()).toFloat()
+    val s = cbrt((0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b).coerceAtLeast(0f).toDouble()).toFloat()
+
+    out[offset] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s
+    out[offset + 1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s
+    out[offset + 2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s
+}
+
+/**
+ * 将 OKLab `(l, a, b)` 转换为 8-bit ARGB：越界时执行保亮度软色域回拉，杜绝逐通道硬截断引发的色偏。
+ */
+internal fun oklabToArgb(l: Float, a: Float, b: Float, alpha: Int = 255): Int {
+    val alphaBits = (alpha and 0xFF) shl 24
+    if (l.isNaN() || a.isNaN() || b.isNaN()) return alphaBits
+
+    val l_ = l + 0.3963377774f * a + 0.2158037573f * b
+    val m_ = l - 0.1055613458f * a - 0.0638541728f * b
+    val s_ = l - 0.0894841775f * a - 1.2914855480f * b
+
+    val lc = l_ * l_ * l_
+    val mc = m_ * m_ * m_
+    val sc = s_ * s_ * s_
+
+    var linR = 4.0767416621f * lc - 3.3077115913f * mc + 0.2309699292f * sc
+    var linG = -1.2684380046f * lc + 2.6097574011f * mc - 0.3413193965f * sc
+    var linB = -0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc
+
+    if (linR < 0f || linG < 0f || linB < 0f || linR > 1f || linG > 1f || linB > 1f) {
+        val y = (0.2126f * linR + 0.7152f * linG + 0.0722f * linB).coerceIn(0f, 1f)
+        var scale = 1f
+        if (linR < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linR)) else 0f
+        if (linG < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linG)) else 0f
+        if (linB < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linB)) else 0f
+        if (linR > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linR - y)) else 0f
+        if (linG > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linG - y)) else 0f
+        if (linB > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linB - y)) else 0f
+        scale = scale.coerceIn(0f, 1f)
+        linR = (y + (linR - y) * scale).coerceIn(0f, 1f)
+        linG = (y + (linG - y) * scale).coerceIn(0f, 1f)
+        linB = (y + (linB - y) * scale).coerceIn(0f, 1f)
+    }
+
+    val rByte = (linearToSrgbFast(linR) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val gByte = (linearToSrgbFast(linG) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val bByte = (linearToSrgbFast(linB) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    return alphaBits or (rByte shl 16) or (gByte shl 8) or bByte
+}
+
+private fun oklabToComposeColor(l: Float, a: Float, b: Float, alpha: Float = 1f): Color {
+    val cleanAlpha = if (alpha.isNaN()) 1f else alpha.coerceIn(0f, 1f)
+    if (l.isNaN() || a.isNaN() || b.isNaN()) return Color(0f, 0f, 0f, cleanAlpha)
+
+    val l_ = l + 0.3963377774f * a + 0.2158037573f * b
+    val m_ = l - 0.1055613458f * a - 0.0638541728f * b
+    val s_ = l - 0.0894841775f * a - 1.2914855480f * b
+
+    val lc = l_ * l_ * l_
+    val mc = m_ * m_ * m_
+    val sc = s_ * s_ * s_
+
+    var linR = 4.0767416621f * lc - 3.3077115913f * mc + 0.2309699292f * sc
+    var linG = -1.2684380046f * lc + 2.6097574011f * mc - 0.3413193965f * sc
+    var linB = -0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc
+
+    if (linR < 0f || linG < 0f || linB < 0f || linR > 1f || linG > 1f || linB > 1f) {
+        val y = (0.2126f * linR + 0.7152f * linG + 0.0722f * linB).coerceIn(0f, 1f)
+        var scale = 1f
+        if (linR < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linR)) else 0f
+        if (linG < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linG)) else 0f
+        if (linB < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linB)) else 0f
+        if (linR > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linR - y)) else 0f
+        if (linG > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linG - y)) else 0f
+        if (linB > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linB - y)) else 0f
+        scale = scale.coerceIn(0f, 1f)
+        linR = (y + (linR - y) * scale).coerceIn(0f, 1f)
+        linG = (y + (linG - y) * scale).coerceIn(0f, 1f)
+        linB = (y + (linB - y) * scale).coerceIn(0f, 1f)
+    }
+
+    return Color(
+        red = linearToSrgbFast(linR),
+        green = linearToSrgbFast(linG),
+        blue = linearToSrgbFast(linB),
+        alpha = cleanAlpha
+    )
+}
+
+/**
+ * 零分配纯原始值 OKLab 线性插值反算 sRGB ARGB：彻底消除互补色过渡中的灰暗泥泞带。
+ */
+internal fun lerpOklabToArgb(
+    labA: FloatArray,
+    offA: Int,
+    labB: FloatArray,
+    offB: Int,
+    t: Float,
+    alpha: Int = 255
+): Int {
+    val u = t.coerceIn(0f, 1f)
+    val l = labA[offA] + (labB[offB] - labA[offA]) * u
+    val a = labA[offA + 1] + (labB[offB + 1] - labA[offA + 1]) * u
+    val b = labA[offA + 2] + (labB[offB + 2] - labA[offA + 2]) * u
+    return oklabToArgb(l, a, b, alpha)
+}
+
+/**
+ * 零堆分配 Compose [Color] OKLab 平滑插值（RGB 在 OKLab 感知空间线性插值，Alpha 线性插值）。
+ */
+internal fun lerpOklabColor(from: Color, to: Color, t: Float): Color {
+    if (t.isNaN() || t <= 0f) return from
+    if (t >= 1f || from == to) return to
+
+    val sFrom = if (from.colorSpace == ColorSpaces.Srgb) from else from.convert(ColorSpaces.Srgb)
+    val sTo = if (to.colorSpace == ColorSpaces.Srgb) to else to.convert(ColorSpaces.Srgb)
+
+    val r0 = srgbChannelToLinearFast(sFrom.red)
+    val g0 = srgbChannelToLinearFast(sFrom.green)
+    val b0 = srgbChannelToLinearFast(sFrom.blue)
+    val l0c = cbrt((0.4122214708f * r0 + 0.5363325363f * g0 + 0.0514459929f * b0).coerceAtLeast(0f).toDouble()).toFloat()
+    val m0c = cbrt((0.2119034982f * r0 + 0.6806995451f * g0 + 0.1073969566f * b0).coerceAtLeast(0f).toDouble()).toFloat()
+    val s0c = cbrt((0.0883024619f * r0 + 0.2817188376f * g0 + 0.6299787005f * b0).coerceAtLeast(0f).toDouble()).toFloat()
+    val labL0 = 0.2104542553f * l0c + 0.7936177850f * m0c - 0.0040720468f * s0c
+    val labA0 = 1.9779984951f * l0c - 2.4285922050f * m0c + 0.4505937099f * s0c
+    val labB0 = 0.0259040371f * l0c + 0.7827717662f * m0c - 0.8086757660f * s0c
+
+    val r1 = srgbChannelToLinearFast(sTo.red)
+    val g1 = srgbChannelToLinearFast(sTo.green)
+    val b1 = srgbChannelToLinearFast(sTo.blue)
+    val l1c = cbrt((0.4122214708f * r1 + 0.5363325363f * g1 + 0.0514459929f * b1).coerceAtLeast(0f).toDouble()).toFloat()
+    val m1c = cbrt((0.2119034982f * r1 + 0.6806995451f * g1 + 0.1073969566f * b1).coerceAtLeast(0f).toDouble()).toFloat()
+    val s1c = cbrt((0.0883024619f * r1 + 0.2817188376f * g1 + 0.6299787005f * b1).coerceAtLeast(0f).toDouble()).toFloat()
+    val labL1 = 0.2104542553f * l1c + 0.7936177850f * m1c - 0.0040720468f * s1c
+    val labA1 = 1.9779984951f * l1c - 2.4285922050f * m1c + 0.4505937099f * s1c
+    val labB1 = 0.0259040371f * l1c + 0.7827717662f * m1c - 0.8086757660f * s1c
+
+    val l = labL0 + (labL1 - labL0) * t
+    val a = labA0 + (labA1 - labA0) * t
+    val b = labB0 + (labB1 - labB0) * t
+    val alpha = sFrom.alpha + (sTo.alpha - sFrom.alpha) * t
+    return oklabToComposeColor(l, a, b, alpha)
 }
 
 /**
@@ -71,6 +269,7 @@ private data class ReadableColorCacheKey(
 
 private object CoverColorRolesCache {
     private const val MAX_ENTRIES = 256
+
     private val rolesLock = Any()
     private val rolesCache = object : LinkedHashMap<CoverRolesCacheKey, CoverColorRoles>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CoverRolesCacheKey, CoverColorRoles>?): Boolean =
@@ -209,8 +408,8 @@ internal fun hsvToComposeColor(h: Float, s: Float, v: Float, alpha: Float = 1f):
  * - 将封面取色结果视为“基酒（Seed Color）”，完全锁定其色相（Hue, ΔHue = 0°）；
  * - 按 CIE L* 感知明度扩展出从纯黑（Tone 0）到纯白（Tone 100）的 13 级色阶：
  *   [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100]；
- * - 低色阶（Tone 10~40）保留醇厚色感用于深色容器底或日间高对比前景；
- * - 高色阶（Tone 80~99）如同按比例兑入苏打水稀释，在保留色相韵味的同时获得高明度通透可读性。
+ * - 低彩水墨/马卡龙/银灰种子（`0.04 < seedSaturation < 0.42`）采用平滑低彩保真曲线，彻底根除 `0.04` 处的饱和度悬崖暴冲；
+ * - 高彩种子（`seedSaturation >= 0.42`）保持醇厚骨干 `[0.48, 0.88]` 与高明度清透稀释上限。
  */
 @Immutable
 data class CoverTonalPalette(
@@ -365,6 +564,7 @@ fun Color.toCoverColorRoles(
     val key = CoverRolesCacheKey(this.value.toLong(), baseSurface.value.toLong(), isDark)
     return CoverColorRolesCache.getOrPutRoles(key) {
         val palette = this.toTonalPalette()
+        val stageLyric = palette.tone80
         if (isDark) {
             val primaryContainer = palette.tone30.copy(alpha = 0.68f).compositeOver(baseSurface)
             val secondaryContainer = palette.tone20.copy(alpha = 0.72f).compositeOver(baseSurface)
@@ -379,7 +579,7 @@ fun Color.toCoverColorRoles(
                 onPrimaryContainerSubtle = palette.tone80,
                 secondaryContainer = secondaryContainer,
                 onSecondaryContainer = palette.tone80,
-                stageLyricPrimary = palette.tone80
+                stageLyricPrimary = stageLyric
             )
         } else {
             val primaryContainer = palette.tone90.copy(alpha = 0.88f).compositeOver(baseSurface)
@@ -395,7 +595,7 @@ fun Color.toCoverColorRoles(
                 onPrimaryContainerSubtle = palette.tone30,
                 secondaryContainer = secondaryContainer,
                 onSecondaryContainer = palette.tone30,
-                stageLyricPrimary = palette.tone80
+                stageLyricPrimary = stageLyric
             )
         }
     }
@@ -406,12 +606,117 @@ fun Color.toCoverColorRoles(
  * 将封面种子色 [seedColor] 映射为语义化 [CoverColorRoles]。
  */
 @Composable
-fun rememberCoverColorRoles(seedColor: Color): CoverColorRoles {
-    val isDark = isConceptDarkTheme()
-    val baseSurface = conceptSheetContainerColor()
+fun rememberCoverColorRoles(
+    seedColor: Color,
+    isDark: Boolean = isConceptDarkTheme(),
+    baseSurface: Color = conceptSheetContainerColor()
+): CoverColorRoles {
     return remember(seedColor, isDark, baseSurface) {
         seedColor.toCoverColorRoles(isDark = isDark, baseSurface = baseSurface)
     }
+}
+
+private val OklabColorTransitionEasing = CubicBezierEasing(0.20f, 0.0f, 0.16f, 1.0f)
+
+/**
+ * 前景控件/歌词/图标通用 OKLab 平滑颜色过渡（480ms，感知等亮无灰泥；系统开启减弱动态自动收敛至 <= 100ms）。
+ * Compose 1.6+ `animateColorAsState` 内部采用 `Color.VectorConverter(targetValue.colorSpace)` 于 OKLab 空间插值。
+ */
+@Composable
+fun rememberOklabAnimatedColorState(
+    targetColor: Color,
+    durationMs: Int = 480,
+    label: String = "oklabColor"
+): State<Color> {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val effectiveDuration = if (reducedMotion) minOf(durationMs, 100).coerceAtLeast(0) else durationMs.coerceAtLeast(0)
+    return animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(
+            durationMillis = effectiveDuration,
+            easing = OklabColorTransitionEasing
+        ),
+        label = label
+    )
+}
+
+/**
+ * 对两套 [CoverColorRoles] 的全部语义色彩槽位执行 OKLab 感知线性插值，保持 `isDark = to.isDark`。
+ */
+fun lerpCoverColorRolesOklab(
+    from: CoverColorRoles,
+    to: CoverColorRoles,
+    t: Float
+): CoverColorRoles {
+    val u = if (t.isNaN()) 1f else t.coerceIn(0f, 1f)
+    if (u <= 0f) return from
+    if (u >= 1f) return to
+    return CoverColorRoles(
+        seed = lerpOklabColor(from.seed, to.seed, u),
+        palette = to.palette,
+        isDark = to.isDark,
+        primary = lerpOklabColor(from.primary, to.primary, u),
+        onPrimary = lerpOklabColor(from.onPrimary, to.onPrimary, u),
+        primaryContainer = lerpOklabColor(from.primaryContainer, to.primaryContainer, u),
+        onPrimaryContainer = lerpOklabColor(from.onPrimaryContainer, to.onPrimaryContainer, u),
+        onPrimaryContainerSubtle = lerpOklabColor(from.onPrimaryContainerSubtle, to.onPrimaryContainerSubtle, u),
+        secondaryContainer = lerpOklabColor(from.secondaryContainer, to.secondaryContainer, u),
+        onSecondaryContainer = lerpOklabColor(from.onSecondaryContainer, to.onSecondaryContainer, u),
+        stageLyricPrimary = lerpOklabColor(from.stageLyricPrimary, to.stageLyricPrimary, u)
+    )
+}
+
+/**
+ * 面向弹窗/抽屉/开关的 OKLab 语义角色动画：
+ * - 先对离散目标种子一次性解析 [CoverColorRoles]，再以单 `Animatable(0f -> 1f)` 在 OKLab 空间平滑插值所有语义槽位，
+ *   彻底根除把动画中间态种子喂入 `rememberCoverColorRoles` 引起的 1 帧色度悬崖闪跳；
+ * - 深浅主题 (`isDark`) 翻转时立即无闪烁落位；中段连切/开关打断时实时快照当前插值态作为新起点，全程 C0 连续。
+ */
+@Composable
+fun rememberAnimatedCoverColorRoles(
+    targetSeedColor: Color,
+    isDark: Boolean = LocalIsDarkTheme.current,
+    baseSurfaceColor: Color = conceptSheetContainerColor(),
+    durationMs: Int = 480
+): CoverColorRoles {
+    val targetRoles = remember(targetSeedColor, isDark, baseSurfaceColor) {
+        targetSeedColor.toCoverColorRoles(isDark = isDark, baseSurface = baseSurfaceColor)
+    }
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val effectiveDuration = if (reducedMotion) minOf(durationMs, 100).coerceAtLeast(0) else durationMs.coerceAtLeast(0)
+    val latestDurationMs by rememberUpdatedState(effectiveDuration)
+
+    val progress = remember { Animatable(1f) }
+    var fromRoles by remember { mutableStateOf(targetRoles) }
+    var toRoles by remember { mutableStateOf(targetRoles) }
+
+    LaunchedEffect(targetRoles) {
+        if (targetRoles == toRoles && progress.value >= 0.999f) return@LaunchedEffect
+        val animDuration = latestDurationMs
+        if (toRoles.isDark != targetRoles.isDark || animDuration <= 0) {
+            fromRoles = targetRoles
+            toRoles = targetRoles
+            progress.snapTo(1f)
+        } else {
+            val liveCurrent = lerpCoverColorRolesOklab(fromRoles, toRoles, progress.value)
+            fromRoles = liveCurrent
+            toRoles = liveCurrent
+            progress.snapTo(0f)
+            toRoles = targetRoles
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = animDuration,
+                    easing = OklabColorTransitionEasing
+                )
+            )
+        }
+    }
+
+    if (toRoles.isDark != targetRoles.isDark) {
+        return targetRoles
+    }
+    return lerpCoverColorRolesOklab(fromRoles, toRoles, progress.value)
 }
 
 /**
@@ -425,7 +730,7 @@ fun Color.readableOnDarkSurface(minLuminance: Float = 0.42f): Color {
         if (this.perceptualLuminance() >= minLuminance) {
             this
         } else {
-            val targetTone = kotlin.math.ceil(relativeLuminanceToTone(minLuminance)).toInt().coerceIn(71, 95)
+            val targetTone = ceil(relativeLuminanceToTone(minLuminance)).toInt().coerceIn(71, 95)
             this.toTonalPalette().tone(targetTone).copy(alpha = this.alpha)
         }
     }
@@ -438,7 +743,7 @@ fun Color.readableOnDarkSurface(minLuminance: Float = 0.42f): Color {
 fun Color.readableSubtleOnDarkSurface(minLuminance: Float = 0.54f): Color {
     val key = ReadableColorCacheKey(this.value.toLong(), minLuminance.toBits())
     return CoverColorRolesCache.getOrPutSubtle(key) {
-        val targetTone = kotlin.math.ceil(relativeLuminanceToTone(minLuminance)).toInt().coerceIn(80, 92)
+        val targetTone = ceil(relativeLuminanceToTone(minLuminance)).toInt().coerceIn(80, 92)
         this.toTonalPalette().tone(targetTone).copy(alpha = 0.94f)
     }
 }
@@ -453,7 +758,7 @@ fun Color.readableOnLightSurface(maxLuminance: Float = 0.16f): Color {
         if (this.perceptualLuminance() <= maxLuminance) {
             this
         } else {
-            val targetTone = kotlin.math.floor(relativeLuminanceToTone(maxLuminance)).toInt().coerceIn(16, 38)
+            val targetTone = floor(relativeLuminanceToTone(maxLuminance)).toInt().coerceIn(16, 38)
             this.toTonalPalette().tone(targetTone).copy(alpha = this.alpha)
         }
     }

@@ -45,12 +45,8 @@ import com.concept.music.ui.components.smoothFastScrollToItem
 import kotlinx.coroutines.flow.first
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptMotion
-import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.conceptCategoryContentTransition
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
-import com.concept.music.ui.theme.conceptSheetContainerColor
 import kotlinx.coroutines.launch
 
 internal fun formatCommentLikeCount(count: Int): String {
@@ -76,6 +72,7 @@ fun CommentsScreen(
     headerTag: String? = null,
     enableLike: Boolean = true,
     enableFloorDetail: Boolean = true,
+    dynamicCoverAccentEnabled: Boolean = true,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
     isBackHandlerEnabled: Boolean = true,
@@ -132,10 +129,14 @@ fun CommentsScreen(
 
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val commentPalette = rememberCommentThemePalette(
+        coverUrl = song?.coverUrl,
+        dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
+    )
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val barBg = conceptSheetContainerColor()
+    val elevatedBg = commentPalette.elevatedSlotBg
+    val barBg = commentPalette.composerBarBg
     val coroutineScope = rememberCoroutineScope()
 
     var replyTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -178,9 +179,10 @@ fun CommentsScreen(
         label = "floorCommentLayerScrim"
     )
 
+    CompositionLocalProvider(LocalCommentThemePalette provides commentPalette) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 第一层：主评论列表页（常驻底层，保持不透明舞台底色 + 真实黑色暗幕压暗）
-        ConceptStageBackground(
+        CommentStageBackground(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent {
@@ -200,7 +202,9 @@ fun CommentsScreen(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                        isScrolled = isCommentsTopBarScrolled
+                        isScrolled = isCommentsTopBarScrolled,
+                        scrolledSurfaceColor = commentPalette.topBarScrolledBg,
+                        scrolledDividerColor = commentPalette.dividerColor
                     ) {
                     TopAppBar(
                         modifier = Modifier.statusBarsPadding(),
@@ -262,11 +266,11 @@ fun CommentsScreen(
                                             if (!headerTag.isNullOrBlank()) {
                                                 Surface(
                                                     shape = RoundedCornerShape(6.dp),
-                                                    color = ConceptPrimary.copy(alpha = 0.14f)
+                                                    color = commentPalette.tagContainerBg
                                                 ) {
                                                     Text(
                                                         text = headerTag,
-                                                        color = ConceptPrimary,
+                                                        color = commentPalette.tagContentColor,
                                                         fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
@@ -303,7 +307,7 @@ fun CommentsScreen(
                                 onRefresh()
                             }) {
                                 ConceptFluidRefreshIcon(
-                                    tint = ConceptPrimary,
+                                    tint = commentPalette.accent,
                                     isRefreshing = loading,
                                     spinTrigger = commentRefreshSpin,
                                     modifier = Modifier.size(19.dp)
@@ -384,8 +388,8 @@ fun CommentsScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = ConceptPrimary.copy(alpha = 0.18f),
-                                        selectedLabelColor = ConceptPrimary,
+                                        selectedContainerColor = commentPalette.chipSelectedBg,
+                                        selectedLabelColor = commentPalette.chipSelectedContent,
                                         containerColor = elevatedBg,
                                         labelColor = subText
                                     ),
@@ -409,8 +413,8 @@ fun CommentsScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = ConceptPrimary.copy(alpha = 0.18f),
-                                        selectedLabelColor = ConceptPrimary,
+                                        selectedContainerColor = commentPalette.chipSelectedBg,
+                                        selectedLabelColor = commentPalette.chipSelectedContent,
                                         containerColor = elevatedBg,
                                         labelColor = subText
                                     ),
@@ -459,7 +463,7 @@ fun CommentsScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(color = ConceptPrimary, modifier = Modifier.size(36.dp))
+                                CircularProgressIndicator(color = commentPalette.accent, modifier = Modifier.size(36.dp))
                             }
                         }
                         1 -> {
@@ -486,6 +490,10 @@ fun CommentsScreen(
                                     Spacer(modifier = Modifier.height(12.dp))
                                     Button(
                                         onClick = { (onRetry ?: onRefresh).invoke() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = commentPalette.primaryButtonBg,
+                                            contentColor = commentPalette.primaryButtonContent
+                                        ),
                                         shape = RoundedCornerShape(14.dp)
                                     ) {
                                         Text("重新加载", fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -581,7 +589,7 @@ fun CommentsScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 CircularProgressIndicator(
-                                                    color = ConceptPrimary,
+                                                    color = commentPalette.accent,
                                                     modifier = Modifier.size(18.dp),
                                                     strokeWidth = 2.dp
                                                 )
@@ -631,7 +639,7 @@ fun CommentsScreen(
                                     coroutineScope.launch { activeListState.smoothFastScrollToItem(0) }
                                 },
                                 shape = CircleShape,
-                                color = ConceptPrimary,
+                                color = commentPalette.primaryButtonBg,
                                 shadowElevation = 0.dp,
                                 modifier = Modifier
                                     .size(42.dp)
@@ -643,7 +651,7 @@ fun CommentsScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.VerticalAlignTop,
                                         contentDescription = "返回顶部",
-                                        tint = Color.White,
+                                        tint = commentPalette.primaryButtonContent,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -805,5 +813,6 @@ fun CommentsScreen(
                 }
             )
         }
+    }
     }
 }

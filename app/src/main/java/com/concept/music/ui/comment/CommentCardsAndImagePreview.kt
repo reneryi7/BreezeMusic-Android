@@ -40,10 +40,7 @@ import com.concept.music.data.model.KugouCommentEmojiParser
 import com.concept.music.data.model.SongComment
 import androidx.compose.ui.graphics.FilterQuality
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
-import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.VipGold
-import com.concept.music.ui.theme.conceptElevatedSurfaceColor
-import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 
@@ -68,22 +65,13 @@ internal fun MultiLevelClusterReplyNode(
     val reply = item.comment
     val maxInlineLevel = if (com.concept.music.BuildConfig.IS_TABLET_FLAVOR) 7 else 4
     val level = item.level.coerceIn(1, maxInlineLevel)
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedColor = conceptElevatedSurfaceColor()
-    val cardBg = conceptFloatingCardColor()
+    val elevatedColor = palette.elevatedSlotBg
+    val cardBg = palette.cardBg
 
-    val levelColors = remember {
-        listOf(
-            ConceptPrimary,         // 1级主分支：主题青蓝
-            Color(0xFF38BDF8),      // 2级子集群：天青蓝
-            Color(0xFFA78BFA),      // 3级子集群：星云紫
-            Color(0xFFFBBF24),      // 4级分支：流光金
-            Color(0xFF34D399),      // 5级分支：极光翡翠
-            Color(0xFFF472B6),      // 6级分支：珊瑚粉霞
-            Color(0xFFFB923C)       // 7级深层分支：琥珀暖橙
-        )
-    }
+    val levelColors = palette.branchLevelColors
     val branchAccent = levelColors[(level - 1).coerceIn(0, levelColors.lastIndex)]
     val stepIndentDp = if (maxInlineLevel > 4) 16.dp else 20.dp
     val canvasWidth = 30.dp + stepIndentDp * (level - 1)
@@ -382,22 +370,13 @@ internal fun MultiLevelDeepDialogueEntryNode(
     item: FloorTreeVisualItem.ViewDeepDialogueBadgeRow,
     onClick: () -> Unit
 ) {
+    val palette = LocalCommentThemePalette.current
     val maxInlineLevel = if (com.concept.music.BuildConfig.IS_TABLET_FLAVOR) 7 else 4
     val level = item.level.coerceIn(1, maxInlineLevel)
     val stepIndentDp = if (maxInlineLevel > 4) 16.dp else 20.dp
     val canvasWidth = 30.dp + stepIndentDp * (level - 1)
-    val levelColors = remember {
-        listOf(
-            ConceptPrimary,
-            Color(0xFF38BDF8),
-            Color(0xFFA78BFA),
-            Color(0xFFFBBF24),
-            Color(0xFF34D399),
-            Color(0xFFF472B6),
-            Color(0xFFFB923C)
-        )
-    }
-    val badgeAccent = Color(0xFFFBBF24)
+    val levelColors = palette.branchLevelColors
+    val badgeAccent = palette.deepDialogueBadgeAccent
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -500,8 +479,9 @@ internal fun RootCommentCard(
     onDeleteClick: (() -> Unit)? = null,
     onPreviewImage: (String) -> Unit
 ) {
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
-    val cardColor = conceptFloatingCardColor()
+    val cardColor = palette.cardBg
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -557,7 +537,7 @@ internal fun RootCommentCard(
                 if (enableFloorDetail && totalRepliesCount > 0 && comment.replies.isEmpty()) {
                     Text(
                         text = "查看全部 $totalRepliesCount 条回复 >",
-                        color = ConceptPrimary,
+                        color = palette.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
@@ -575,11 +555,11 @@ internal fun RootCommentCard(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = null,
-                        tint = ConceptPrimary,
+                        tint = palette.accent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(text = "回复", color = ConceptPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(text = "回复", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -633,9 +613,10 @@ internal fun CommentUserHeaderRow(
     onDeleteClick: (() -> Unit)? = null,
     onLikeClick: () -> Unit
 ) {
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedColor = conceptElevatedSurfaceColor()
+    val elevatedColor = palette.elevatedSlotBg
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -686,12 +667,12 @@ internal fun CommentUserHeaderRow(
                 if (isFloorOwner) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
-                        color = ConceptPrimary.copy(alpha = 0.16f),
+                        color = palette.tagContainerBg,
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
                             text = "楼主",
-                            color = ConceptPrimary,
+                            color = palette.tagContentColor,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -851,11 +832,12 @@ private fun TreeBranchReplyNode(
     onLikeClick: () -> Unit,
     onPreviewImage: (String) -> Unit
 ) {
+    val palette = LocalCommentThemePalette.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val elevatedColor = conceptElevatedSurfaceColor()
-    val cardBg = conceptFloatingCardColor()
-    val branchAccent = ConceptPrimary
+    val elevatedColor = palette.elevatedSlotBg
+    val cardBg = palette.cardBg
+    val branchAccent = palette.accent
 
     // 零 IntrinsicSize.Min 二次测量 + drawWithCache 缓存分支曲线与渐变画刷
     Box(
@@ -950,7 +932,7 @@ private fun TreeBranchReplyNode(
                         text = reply.userName,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Bold,
-                            color = ConceptPrimary,
+                            color = branchAccent,
                             fontSize = 12.sp
                         ),
                         maxLines = 1,
@@ -1043,11 +1025,11 @@ private fun TreeBranchReplyNode(
 
                 val formattedReplyText = remember(reply.content) { KugouCommentEmojiParser.formatContent(reply.content) }
                 val effectiveReplyUser = if (hideReplyToPrefix) null else reply.replyUserName
-                val annotatedContent = remember(formattedReplyText, effectiveReplyUser) {
+                val annotatedContent = remember(formattedReplyText, effectiveReplyUser, branchAccent) {
                     buildAnnotatedString {
                         if (!effectiveReplyUser.isNullOrBlank()) {
                             append("回复 ")
-                            withStyle(SpanStyle(color = ConceptPrimary, fontWeight = FontWeight.SemiBold)) {
+                            withStyle(SpanStyle(color = branchAccent, fontWeight = FontWeight.SemiBold)) {
                                 append("@$effectiveReplyUser")
                             }
                             append("：")
@@ -1085,7 +1067,8 @@ private fun TreeBranchViewAllNode(
     totalCount: Int,
     onClick: () -> Unit
 ) {
-    val branchAccent = ConceptPrimary
+    val palette = LocalCommentThemePalette.current
+    val branchAccent = palette.accent
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -1122,7 +1105,7 @@ private fun TreeBranchViewAllNode(
 
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = ConceptPrimary.copy(alpha = 0.12f),
+            color = palette.chipSelectedBg,
             modifier = Modifier
                 .padding(vertical = 2.dp)
                 .softCardClickable(shape = RoundedCornerShape(12.dp), onClick = onClick)
@@ -1133,7 +1116,7 @@ private fun TreeBranchViewAllNode(
             ) {
                 Text(
                     text = "查看全部 $totalCount 条回复",
-                    color = ConceptPrimary,
+                    color = palette.chipSelectedContent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1141,7 +1124,7 @@ private fun TreeBranchViewAllNode(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = ConceptPrimary,
+                    tint = palette.chipSelectedContent,
                     modifier = Modifier.size(15.dp)
                 )
             }

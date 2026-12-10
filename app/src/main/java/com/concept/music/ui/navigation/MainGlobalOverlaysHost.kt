@@ -307,6 +307,12 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             )
         }
 
+        val dynamicAccentEnabled by remember(musicPlayerViewModel) {
+            musicPlayerViewModel.uiState
+                .map { it.dynamicCoverAccentEnabled }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = musicPlayerViewModel.uiState.value.dynamicCoverAccentEnabled)
+
         // 独立歌单 / 专辑评论浮层（缓存最近目标确保退场滑出动画完整播放，退场期自动释放 BackHandler）
         var lastResourceCommentTarget by remember { mutableStateOf<ResourceCommentOverlayTarget?>(null) }
         LaunchedEffect(activeResourceCommentTarget) {
@@ -342,6 +348,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     resourceTitle = target.title,
                     resourceSubtitle = target.subtitle,
                     resourceCoverUrl = target.coverUrl,
+                    dynamicCoverAccentEnabled = dynamicAccentEnabled,
                     isBackHandlerEnabled = activeResourceCommentTarget != null,
                     onBack = { activeResourceCommentTarget = null }
                 )
@@ -350,6 +357,18 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 
         if (actionSheetSong != null) {
             val targetSong = actionSheetSong!!
+            // 展开歌曲更多菜单时在后台 IO 前置预热封面取色缓存，点击「评论」时即 0ms 同步命中动态色板
+            LaunchedEffect(targetSong.coverUrl, dynamicAccentEnabled) {
+                val url = targetSong.coverUrl.trim()
+                if (dynamicAccentEnabled &&
+                    url.isNotBlank() &&
+                    com.concept.music.ui.components.resolveCachedCoverPaletteSync(url) == null
+                ) {
+                    withContext(Dispatchers.IO) {
+                        com.concept.music.ui.components.extractCoverMeshColors(context, url)
+                    }
+                }
+            }
             val likedSongs by libraryViewModel.likedSongs.collectAsStateWithLifecycle()
             val isTargetLiked = libraryViewModel.isSongLiked(targetSong, likedSongs)
             SongActionBottomSheet(
@@ -454,11 +473,6 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 
         val addDialogFromPlayer = overlayState.addToPlaylistStyleFromPlayerState.value
         val activeAddDialogSong = songToAddToPlaylist
-        val dynamicAccentEnabled by remember(musicPlayerViewModel) {
-            musicPlayerViewModel.uiState
-                .map { it.dynamicCoverAccentEnabled }
-                .distinctUntilChanged()
-        }.collectAsStateWithLifecycle(initialValue = musicPlayerViewModel.uiState.value.dynamicCoverAccentEnabled)
         var playerDialogPrimaryAccent by remember { mutableStateOf(com.concept.music.ui.theme.ConceptPrimary) }
         var playerDialogSecondaryAccent by remember { mutableStateOf(com.concept.music.ui.theme.ConceptCyanAccent) }
         LaunchedEffect(addDialogFromPlayer, activeAddDialogSong?.id, activeAddDialogSong?.coverUrl, dynamicAccentEnabled) {
@@ -1189,7 +1203,8 @@ private data class CommentsSheetSlice(
     val totalCount: Int,
     val loading: Boolean,
     val currentType: String,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val dynamicCoverAccentEnabled: Boolean
 )
 
 @Composable
@@ -1208,7 +1223,8 @@ private fun IsolatedCommentsScreenHost(
                     totalCount = st.commentCount,
                     loading = st.commentsLoading,
                     currentType = st.commentType,
-                    hasMore = st.commentsHasMore
+                    hasMore = st.commentsHasMore,
+                    dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled
                 )
             }
             .distinctUntilChanged()
@@ -1221,7 +1237,8 @@ private fun IsolatedCommentsScreenHost(
             totalCount = st.commentCount,
             loading = st.commentsLoading,
             currentType = st.commentType,
-            hasMore = st.commentsHasMore
+            hasMore = st.commentsHasMore,
+            dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled
         )
     }
     val slice by sliceFlow.collectAsState(initial = initialSlice)
@@ -1236,6 +1253,7 @@ private fun IsolatedCommentsScreenHost(
         hasMore = slice.hasMore,
         currentUserAvatar = userAvatar,
         currentUserId = accountSnapshot.currentId.orEmpty(),
+        dynamicCoverAccentEnabled = slice.dynamicCoverAccentEnabled,
         isBackHandlerEnabled = isBackHandlerEnabled,
         onBack = onBack,
         onTabSelected = { musicPlayerViewModel.setCommentType(it) },

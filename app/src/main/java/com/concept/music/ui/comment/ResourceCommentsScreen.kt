@@ -26,6 +26,7 @@ fun ResourceCommentsScreen(
     resourceTitle: String,
     resourceSubtitle: String = "",
     resourceCoverUrl: String = "",
+    dynamicCoverAccentEnabled: Boolean = true,
     isBackHandlerEnabled: Boolean = true,
     onBack: () -> Unit
 ) {
@@ -96,6 +97,7 @@ fun ResourceCommentsScreen(
         headerTag = if (targetType == CommentTargetType.ALBUM) "专辑评论" else "歌单评论",
         enableLike = false,
         enableFloorDetail = false,
+        dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
         errorMessage = errorMsg,
         onRetry = { loadPage(targetPage = 1, reset = true) },
         isBackHandlerEnabled = isBackHandlerEnabled,
