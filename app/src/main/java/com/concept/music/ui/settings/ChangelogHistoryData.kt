@@ -32,6 +32,54 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.6.1",
+        date = "2026-12-11",
+        tag = "正式版 · 评论区与播放弹窗全量动态封面配色、680ms OKLab 平滑溶色、灵感歌单全链路修复与状态内存加固",
+        summary = "面向体验打磨与稳定性加固的迭代版本：新增评论全三层及专辑/歌单资源评论页动态封面配色，完成歌曲详情、定时关闭、倍速升降调与下载等播放弹窗的 WCAG AA 动态取色统一；为全部 4 款动态背景与播放控件引入 680ms/480ms OKLab 平滑溶色及渲染缓存并消除退场越界裁切瑕疵；全面修复灵感歌单空分类、分页截断、场景子标签杂乱与封面域名问题（响应体减少 81%），并修复清空队列后底栏消失/播放页误重开及分页锁与低内存缓存回收缺陷",
+        highlights = listOf(
+            "评论区全三层动态封面配色：新增 CommentThemePalette 覆盖主评论、楼中楼、多级对话与专辑/歌单评论页，低饱和克制阅读井兼顾深浅模式 WCAG AA+ 对比度，展开歌曲更多菜单时 IO 预热缓存实现进入评论 0ms 命中",
+            "播放页弹窗全量动态取色统一：歌曲详情、定时关闭、倍速升降调与下载弹窗全面接入 CoverColorRoles 不透明三段渐变与柔影，精修更多控制、歌词设置、多歌手与横屏队列关闭按钮视觉一致性",
+            "680ms/480ms OKLab 平滑溶色与渲染缓存：4 款动态背景在 Draw-Phase 内执行 680ms 双槽 OKLab 溶色（减弱动态 120ms，结束后停帧 0 FPS），控件过渡升级 480ms OKLab 动画；新增彗星拖尾原生缓存、唱机静态阴影解耦、棱镜框节流及退场 clipToBounds/clipRect 裁切守卫",
+            "灵感歌单容灾分页与标签净化：新增概念版 3116 → 标准版 1005 → 免登录 CDN 三级回退与 withsong=0（-81% 载荷），补齐精选/音效真实分页与全覆盖多分组场景游标分页，结构化清洗子标签并新增排序弹窗与分类/子标签选择抽屉",
+            "空队列复位与稳定性内存加固：修复清空播放队列后底栏消失及播放页误重开，按 entryId 隔离详情子抽屉归属；外提 3 处灵感歌单分页加载锁 try/finally 防止取消泄漏，并在显著内存压力与 onLowMemory 路径安全清理预烘焙柔影与场景子标签缓存"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、评论区全三层与资源评论页动态封面配色（CommentThemePalette）",
+                points = listOf(
+                    "新增 CommentThemePalette，遵循「动态氛围外壳 + 低饱和中性阅读井」原则，全面适配歌曲主评论、楼中楼、多级对话以及专辑/歌单资源评论页（ResourceCommentsScreen），配有预烘焙 64×128 氛围画布与深浅模式 WCAG AA+ 高对比强调色，关闭动态取色时自动回落品牌概念蓝",
+                    "扩展 ConceptScrollAwareTopBarContainer 支持自定义滚动态底色与分隔线；展开歌曲更多菜单时在后台 IO 预热封面取色缓存，配合 resolveCachedCoverPaletteSync() 让点击进入评论页时 0ms 同步命中动态色板"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、播放页弹窗动态取色统一、680ms OKLab 溶色与渲染缓存",
+                points = listOf(
+                    "歌曲详情（SongDetailSheet）、定时关闭（SleepTimerDialog）、倍速升降调（SpeedPitchDialog）与下载弹窗（SongDownloadDialog）全面适配基于 CoverColorRoles 的不透明三段渐变底面、conceptSoftPopupShadow 柔影、动态主题化控件、等宽数字及深浅模式 WCAG AA 对比度",
+                    "精修 PlayerMoreControlSheet、LyricSettingsDialog、ArtistSelectionFloatingDialog 与 PlayQueueBottomSheet 横屏关闭按钮（次级封面强调色渐变、分层 tonal 卡片/插槽、滑块刻度与统一 32dp 圆形关闭按钮）；SongDetailSheet 详情项值支持右对齐最多 2 行展示",
+                    "4 款播放动态背景（封面虚化 / 流体极光 / 律动光晕 / 暗夜星尘）统一在 Draw-Phase 内执行 680ms（减弱动态 120ms）双槽 OKLab 溶色并预分配缓存槽（暂停态与封面虚化走完停帧 0 FPS）；引入 480ms rememberOklabAnimatedColorState / rememberAnimatedCoverColorRoles 覆盖播放页强调色、ImmersiveFadeCoverStage 与 PlayerMoreControlSheet",
+                    "新增 CometTailNativeRenderCache 彗星拖尾原生渲染缓存、黑胶唱机静态阴影解耦与圆角封面棱镜流光框节流，并保留稳定版对角三区 RGB 均值 + 24 桶 HSV 取色器；NowPlayingSheet 退场启用 graphicsLayer 裁切与完整物理高度收起，背景叠加 clipToBounds() / clipRect() 消除退场越界色层与色跳"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、灵感歌单三级容灾、真实分页、场景子标签净化与选择器升级",
+                points = listOf(
+                    "新增概念版 3116（withsong=0，单页响应体由约 175KB 降至约 32KB，-81%）→ 标准版 1005 → 免登录公开 CDN（mobilecdnbj.kugou.com/api/v3/tag/specialList）三级回退，对齐 clienttime 与设备参数、支持 global_specialid 并补齐精选/音效歌单真实分页，解决部分分类空列表问题",
+                    "归一化精选歌单排序参数（最热 1 / 推荐 3 / 最新 5），独立「歌单」分栏新增锚点排序弹窗；歌单封面统一复用 imageUrl()（保留 *.bssdl.kugou.com HTTP 兼容并修正场景接口 mobileservicebssdl.kugou.com 拼写错误），场景分类优先选用全出血 bg_pic",
+                    "结构化清洗合并场景子标签（优先带标题内容块、吸收官方「全部」池、消歧子分组「全部」、去促销日期戳与 SEO 堆砌词、标签行补简短前缀），移除 .take(3) 上限改为全覆盖多分组游标分页；按 (sceneId, tagId) 共享缓存池实现 0ms 本地重排，补齐 years/persona/issiues 主题映射与 show_tm 时段优先",
+                    "顶栏副标题与场景上下文提示行联动当前子标签，新增全出血场景分类选择抽屉与分组子标签选择浮层，均衡快捷频道并精简末尾分类入口文案（附激活态圆点）；将 L1/L2 横滑拦截延展至筛选条、切换选项自动回顶并移除 24.dp 抽屉多余 shadowElevation"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、空队列播放状态重置、分页锁与低内存缓存回收加固",
+                points = listOf(
+                    "通过 resolveEffectiveNowPlayingVisible 推导有效播放页可见态 isNowPlayingActive（showNowPlaying && hasCurrentSong），新增 dismissNowPlayingForEmptyTrack() 统一复位播放页与重开标记，退场期间缓存 lastActiveNowPlayingSong，拦截空曲目下的 reopen/playSong 过渡，关闭孤立空评论浮层并按 entryId 隔离详情路由子抽屉归属，彻底解决清空队列后底栏消失与播放页误重开问题",
+                    "将 HomeViewModel 中 3 个灵感歌单分页加载入口（loadTopSpecialPlaylistsPage / loadSoundEffectPlaylistsPage / loadScenePlaylistsPage）的 try/finally 外提至加入 inFlightCurationLoadMoreKeys 后立即包裹 withContext(Dispatchers.IO)，根除协程取消导致的分页锁泄漏",
+                    "暴露线程安全的 clearBakedSoftShadowCache()（不调用 Bitmap.recycle() 防渲染野引用）并接入 ConceptMusicApp 显著内存压力回收与 onLowMemory()，保留常规 TRIM_MEMORY_UI_HIDDEN 热缓存；MusicApiRepository 同步清空或裁剪 sceneSubTagCatalogCache（上限 8 条），并扩充三端回归测试覆盖"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.6.0",
         date = "2026-12-10",
         tag = "重大里程碑正式版 · 全栈 120Hz LTPO 与极致省电、FFmpeg 混合 Hi-Res 解码、沉浸封面/实时毛玻璃/重构黑胶唱机、新推荐引擎与 6 阶段稳定性加固",

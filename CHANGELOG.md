@@ -8,6 +8,43 @@
 
 ---
 
+## [1.6.1] - 2026-12-11
+
+### 新增 (Added)
+- **评论区全三层与资源评论页动态封面配色（`CommentThemePalette`）**：
+  - 遵循低饱和克制阅读井（*Dynamic Chrome, Low-Chroma Neutral Reading Well*）原则，为歌曲主评论、楼中楼、多级对话以及专辑/歌单资源评论页（`ResourceCommentsScreen`）构建深浅双模式动态封面配色体系与预烘焙氛围画布，同步保障长阅读正文与交互强调色满足 WCAG AA+ 对比度（关闭动态取色时自动回落品牌概念蓝）。
+  - 扩展 `ConceptScrollAwareTopBarContainer` 支持自定义滚动态底色与分隔线；展开歌曲更多菜单时在后台 IO 预热封面取色缓存，配合 `resolveCachedCoverPaletteSync()` 实现进入评论页 `0ms` 同步命中动态色板。
+- **播放页弹窗与浮层全量动态封面取色适配**：
+  - 为歌曲详情（`SongDetailSheet`）、定时关闭（`SleepTimerDialog`）、倍速与升降调（`SpeedPitchDialog`）及歌曲下载弹窗（`SongDownloadDialog`）统一接入基于 `CoverColorRoles` 的不透明三段渐变底面、`conceptSoftPopupShadow` 柔影、动态主题化图标/开关/滑块/徽章与等宽数字排版，覆盖深浅主题 WCAG AA 对比度校验。
+- **灵感歌单交互选择器与独立排序弹窗**：
+  - 在独立「歌单」分栏新增锚点式排序弹窗（最热 / 推荐 / 最新），并在场景歌单页新增全出血场景分类选择抽屉与分组子标签选择浮层，同时将顶栏副标题与场景上下文提示行联动至当前激活子标签。
+
+### 优化 (Changed)
+- **680ms 双槽 OKLab 动态背景溶色与 480ms 界面色彩平滑过渡**：
+  - 全部 4 款播放页动态背景（封面虚化 / 流体极光 / 律动光晕 / 暗夜星尘）统一在 Draw-Phase 内执行 `680ms`（减弱动态下 `120ms`）双槽 OKLab 平滑溶色并预分配每帧溶色缓存槽，暂停态与封面虚化过渡完成后自动停帧回归 `0 FPS`。
+  - 新增 `480ms` `rememberOklabAnimatedColorState` 与 `rememberAnimatedCoverColorRoles`，覆盖播放页强调色、`ImmersiveFadeCoverStage`（`drawBehind` 读取减少重组）与 `PlayerMoreControlSheet` 切歌过渡。
+  - 新增色彩过渡期渲染缓存与降载优化：通过 `CometTailNativeRenderCache` 复用彗星拖尾原生渲染对象、解耦黑胶唱机静态阴影绘制，并对圆角封面棱镜流光框进行更新节流（封面取色算法继续沿用稳定版对角三区 RGB 均值 + 24 桶 HSV 色相直方图方案）。
+- **播放页辅助面板视觉细节统一**：
+  - 精修 `PlayerMoreControlSheet`、`LyricSettingsDialog`、`ArtistSelectionFloatingDialog` 与 `PlayQueueBottomSheet` 横屏关闭按钮，补齐次级封面强调色渐变、分层 tonal 卡片/插槽、滑块刻度与统一 `32dp` 圆形关闭按钮；`SongDetailSheet` 详情项值支持右对齐最多 2 行完整展示。
+- **灵感歌单载荷压缩、场景歌单本地秒排与筛选体验优化**：
+  - 精选歌单请求启用 `withsong=0` 去除画廊卡片冗余预览曲目，单页响应体由约 `175KB` 缩减至约 `32KB`（`-81%`）。
+  - 场景歌单按 `(sceneId, tagId)` 共享缓存池实现 `0ms` 本地即时重排；均衡跨分类快捷频道排布、精简末尾分类入口文案并附带激活态小圆点指示；将 L1/L2 横滑拦截延伸至筛选条，切换分类/子标签/排序自动滚回顶部，并清除 `24.dp` 抽屉多余 `shadowElevation`。
+
+### 修复 (Fixed)
+- **修复灵感歌单分类空列表、分页截断、场景子标签杂乱与封面异常**：
+  - 构建「概念版 `3116` → 标准版 `1005` → 免登录公开 CDN `mobilecdnbj.kugou.com/api/v3/tag/specialList`」三级回退链路，对齐 `clienttime` 与设备参数、兼容 `global_specialid`，并补齐精选歌单与音效歌单真实分页，解决部分分类返回空列表问题；同步归一化精选歌单排序参数（最热 `1` / 推荐 `3` / 最新 `5`）。
+  - 结构化清洗并合并场景子标签（优先带标题内容区块、吸收官方场景「全部」池、消歧子分组「全部」文案、剥离促销日期戳与 SEO 堆砌词、为标签行补充简短限定前缀），移除 `.take(3)` 硬截断并升级为全覆盖多分组游标分页；补齐缺失主题类型映射（`years` / `persona` / `issiues`）并优先展示生效中的 `show_tm` 时段内容。
+  - 歌单封面统一复用 `imageUrl()`（保留 `*.bssdl.kugou.com` HTTP 兼容并修正场景接口 `mobileservicebssdl.kugou.com` 缺点的域名拼写错误），场景分类优先采用全出血 `bg_pic` 替代白边 `pic`。
+- **修复清空播放队列后底部导航栏消失与播放页意外重开**：
+  - 通过 `resolveEffectiveNowPlayingVisible` 统一推导有效播放页激活态 `isNowPlayingActive`（`showNowPlaying && hasCurrentSong`），新增 `dismissNowPlayingForEmptyTrack()` 同步复位播放页与重开标记；退场动画期间缓存 `lastActiveNowPlayingSong` 防止内容闪烁，拦截空曲目下的 reopen / `playSong` 过渡，关闭孤立空评论浮层，并按 `entryId` 隔离详情路由子抽屉归属。
+- **修复播放页退场越界色层与色跳瑕疵**：
+  - 在 `NowPlayingSheet` 退场期间强制 `graphicsLayer` 裁切并按完整物理高度执行下滑收起，背景 `AnimatedContent` 挂载硬件 Scissor `clipToBounds()` 并于画布层追加 `clipRect()` 边界裁切。
+- **加固灵感歌单分页加载锁释放与低内存缓存回收**：
+  - 在 `HomeViewModel` 的 3 个分页加载入口（`loadTopSpecialPlaylistsPage`、`loadSoundEffectPlaylistsPage`、`loadScenePlaylistsPage`）中，将 `try / finally` 外提至写入 `inFlightCurationLoadMoreKeys` 后立即包裹 `withContext(Dispatchers.IO)`，消除协程调度取消窗口导致的分页锁泄漏。
+  - 在 `ConceptAnchoredPopup` 提供线程安全的 `clearBakedSoftShadowCache()`（仅清表不调用 `Bitmap.recycle()`，避免影响正在引用的渲染贴图），并接入 `ConceptMusicApp` 的显著内存压力回收分支与 `onLowMemory()`（常规 `TRIM_MEMORY_UI_HIDDEN` 保持热缓存不清空）；`MusicApiRepository` 同步在全量清理与轻量裁剪路径中分别清空或裁剪 `sceneSubTagCatalogCache`（上限 8 条）。
+
+---
+
 ## [1.6.0] - 2026-12-10
 
 ### 新增 (Added)
@@ -347,7 +384,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...v1.6.0
 [1.5.6]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.4...v1.5.5
