@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -29,16 +28,103 @@ import androidx.compose.ui.unit.sp
 import com.concept.music.BuildConfig
 import com.concept.music.service.ExternalLyricEcosystemBridge
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.CoverColorRoles
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptSheetContainerColor
+import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberCoverColorRoles
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.theme.toCoverColorRoles
 import com.concept.music.ui.viewmodel.LyricAlignment
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import java.util.Locale
 import kotlin.math.roundToInt
+
+@Immutable
+internal data class LyricSettingsSheetPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val dragHandleColor: Color,
+    val closeButtonBg: Color,
+    val closeButtonTint: Color,
+    val cardBg: Color,
+    val innerPillBg: Color,
+    val sliderThumbColor: Color,
+    val sliderActiveTrackColor: Color,
+    val sliderInactiveTrackColor: Color,
+    val sliderActiveTickColor: Color,
+    val sliderInactiveTickColor: Color
+)
+
+internal fun resolveLyricSettingsSheetPalette(
+    isDark: Boolean,
+    baseBg: Color,
+    onSurfaceVariantColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles
+): LyricSettingsSheetPalette {
+    val panelTopColor = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.56f else 0.72f)
+        .compositeOver(baseBg)
+    val panelMidColor = secondaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.22f else 0.28f)
+        .compositeOver(baseBg)
+    val cardBg = if (isDark) {
+        Color.White.copy(alpha = 0.06f)
+            .compositeOver(primaryRoles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseBg))
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseBg)
+    }
+    val innerPillBg = if (isDark) {
+        baseBg.copy(alpha = 0.66f).compositeOver(cardBg)
+    } else {
+        Color.White.copy(alpha = 0.78f).compositeOver(cardBg)
+    }
+    val sliderInactiveTrack = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.44f else 0.58f)
+        .compositeOver(cardBg)
+    return LyricSettingsSheetPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        dragHandleColor = primaryRoles.primary.copy(alpha = if (isDark) 0.45f else 0.36f),
+        closeButtonBg = if (isDark) {
+            Color.White.copy(alpha = 0.08f).compositeOver(panelTopColor)
+        } else {
+            primaryRoles.secondaryContainer.copy(alpha = 0.62f).compositeOver(panelTopColor)
+        },
+        closeButtonTint = if (isDark) onSurfaceVariantColor else primaryRoles.onSecondaryContainer,
+        cardBg = cardBg,
+        innerPillBg = innerPillBg,
+        sliderThumbColor = primaryRoles.primary,
+        sliderActiveTrackColor = primaryRoles.primary,
+        sliderInactiveTrackColor = sliderInactiveTrack,
+        sliderActiveTickColor = primaryRoles.onPrimary.copy(alpha = 0.55f),
+        sliderInactiveTickColor = primaryRoles.primary.copy(alpha = if (isDark) 0.36f else 0.30f)
+    )
+}
+
+internal fun resolveLyricSettingsSheetPaletteFromSeeds(
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    onSurfaceVariantColor: Color = if (isDark) Color(0xFF94A3B8) else Color(0xFF526580)
+): LyricSettingsSheetPalette {
+    val primaryRoles = accentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolveLyricSettingsSheetPalette(
+        isDark = isDark,
+        baseBg = baseBg,
+        onSurfaceVariantColor = onSurfaceVariantColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles
+    )
+}
 
 /**
  * 现代玻璃拟态「歌词显示设置 (LyricSettingsDialog)」：
@@ -62,6 +148,7 @@ internal fun LyricSettingsDialog(
     backgroundDim: Float,
     keepScreenOn: Boolean,
     dynamicAccentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onSetFontSize: (Float) -> Unit,
     onSetTranslationScale: (Float) -> Unit = {},
     onSetAlignment: (LyricAlignment) -> Unit,
@@ -87,18 +174,29 @@ internal fun LyricSettingsDialog(
     }
     val ecoState by ExternalLyricEcosystemBridge.state.collectAsState()
 
+    val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val themeAccent = dynamicAccentColor
     val roles = rememberCoverColorRoles(themeAccent)
-
-    // 一体化连续渐变玻璃底色（从顶部边缘到面板底部平滑过渡，彻底消除顶部横线区域颜色分层）
-    val panelTopColor = roles.primaryContainer.copy(alpha = 0.55f).compositeOver(baseSheetBg.copy(alpha = 0.96f))
-    val panelMidColor = roles.primaryContainer.copy(alpha = 0.22f).compositeOver(baseSheetBg.copy(alpha = 0.97f))
-    val panelBottomColor = baseSheetBg.copy(alpha = 0.98f)
-    val glassCardBg = textPrimary.copy(alpha = 0.055f).compositeOver(baseSheetBg.copy(alpha = 0.90f))
-    val glassPillBg = textPrimary.copy(alpha = 0.08f)
+    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val palette = remember(isDark, baseSheetBg, textSecondary, roles, secondaryRoles) {
+        resolveLyricSettingsSheetPalette(
+            isDark = isDark,
+            baseBg = baseSheetBg,
+            onSurfaceVariantColor = textSecondary,
+            primaryRoles = roles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val panelBrush = remember(palette) {
+        Brush.verticalGradient(
+            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+        )
+    }
+    val glassCardBg = palette.cardBg
+    val glassPillBg = palette.innerPillBg
     val panelShape = if (useCenteredFloatingPanel) {
         RoundedCornerShape(28.dp)
     } else {
@@ -108,6 +206,7 @@ internal fun LyricSettingsDialog(
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
         isLandscape = useCenteredFloatingPanel,
+        scrimAlpha = if (isDark) 0.56f else 0.52f,
         dismissDragThresholdPx = 110f
     ) {
         // 现代玻璃拟态主窗口（入退场弹簧与遮罩渐隐由 ConceptAnimatedOverlaySheet 统一在 Draw 阶段驱动，无外框描边）
@@ -134,13 +233,13 @@ internal fun LyricSettingsDialog(
                             .fillMaxWidth()
                     }
                 )
-                .shadow(elevation = 28.dp, shape = panelShape)
-                .clip(panelShape)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(panelTopColor, panelMidColor, panelBottomColor)
-                    )
+                .conceptSoftPopupShadow(
+                    cornerRadius = if (useCenteredFloatingPanel) 28.dp else 30.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
                 )
+                .clip(panelShape)
+                .background(panelBrush)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -175,7 +274,7 @@ internal fun LyricSettingsDialog(
                                     .width(38.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(textPrimary.copy(alpha = 0.24f))
+                                    .background(palette.dragHandleColor)
                             )
                         }
                     }
@@ -272,7 +371,7 @@ internal fun LyricSettingsDialog(
 
                             Surface(
                                 shape = CircleShape,
-                                color = glassPillBg,
+                                color = palette.closeButtonBg,
                                 modifier = Modifier
                                     .size(if (isTablet) 36.dp else 30.dp)
                                     .softClickable(onClick = requestDismiss)
@@ -281,7 +380,7 @@ internal fun LyricSettingsDialog(
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "关闭",
-                                        tint = textSecondary,
+                                        tint = palette.closeButtonTint,
                                         modifier = Modifier.size(if (isTablet) 19.dp else 16.dp)
                                     )
                                 }
@@ -345,6 +444,7 @@ internal fun LyricSettingsDialog(
                                     blurEnabled = blurEnabled,
                                     blurIntensity = blurIntensity,
                                     themeAccent = themeAccent,
+                                    palette = palette,
                                     cardBg = glassCardBg,
                                     textPrimary = textPrimary,
                                     onSetFontSize = onSetFontSize,
@@ -381,6 +481,7 @@ internal fun LyricSettingsDialog(
                             blurEnabled = blurEnabled,
                             blurIntensity = blurIntensity,
                             themeAccent = themeAccent,
+                            palette = palette,
                             cardBg = glassCardBg,
                             textPrimary = textPrimary,
                             onSetFontSize = onSetFontSize,
@@ -489,7 +590,7 @@ private fun LyricThemeAndAlignCompactCard(
                                         modifier = Modifier
                                             .size(if (isTablet) 9.5.dp else 8.dp)
                                             .clip(CircleShape)
-                                            .background(if (selected) swatchRoles.primary else swatchColor)
+                                            .background(swatchRoles.primary)
                                     )
                                     Spacer(modifier = Modifier.width(if (isTablet) 7.dp else 6.dp))
                                     Text(
@@ -626,6 +727,7 @@ private fun LyricThemeAndAlignCompactCard(
                             color = if (offsetMs != 0L) goldRoles.onPrimaryContainer else roles.onSecondaryContainer,
                             fontSize = if (isTablet) 13.sp else 11.sp,
                             fontWeight = FontWeight.ExtraBold,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(
@@ -669,6 +771,7 @@ private fun LyricSlidersCompactCard(
     blurEnabled: Boolean,
     blurIntensity: Float,
     themeAccent: Color,
+    palette: LyricSettingsSheetPalette,
     cardBg: Color,
     textPrimary: Color,
     onSetFontSize: (Float) -> Unit,
@@ -698,6 +801,7 @@ private fun LyricSlidersCompactCard(
                 valueRange = 18f..34f,
                 steps = 7,
                 accentColor = themeAccent,
+                palette = palette,
                 textPrimary = textPrimary,
                 onValueChange = onSetFontSize
             )
@@ -708,6 +812,7 @@ private fun LyricSlidersCompactCard(
                 valueRange = 0.65f..0.95f,
                 steps = 0,
                 accentColor = themeAccent,
+                palette = palette,
                 textPrimary = textPrimary,
                 onValueChange = onSetTranslationScale
             )
@@ -718,6 +823,7 @@ private fun LyricSlidersCompactCard(
                 valueRange = 8f..24f,
                 steps = 7,
                 accentColor = themeAccent,
+                palette = palette,
                 textPrimary = textPrimary,
                 onValueChange = onSetLineSpacing
             )
@@ -728,6 +834,7 @@ private fun LyricSlidersCompactCard(
                 valueRange = 0.40f..0.92f,
                 steps = 0,
                 accentColor = themeAccent,
+                palette = palette,
                 textPrimary = textPrimary,
                 onValueChange = onSetBackgroundDim
             )
@@ -739,6 +846,7 @@ private fun LyricSlidersCompactCard(
                     valueRange = 0.4f..1.8f,
                     steps = 0,
                     accentColor = themeAccent,
+                    palette = palette,
                     textPrimary = textPrimary,
                     onValueChange = onSetBlurIntensity
                 )
@@ -755,6 +863,7 @@ private fun CompactInlineSliderRow(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
     accentColor: Color,
+    palette: LyricSettingsSheetPalette,
     textPrimary: Color,
     onValueChange: (Float) -> Unit
 ) {
@@ -781,9 +890,11 @@ private fun CompactInlineSliderRow(
             valueRange = valueRange,
             steps = steps,
             colors = SliderDefaults.colors(
-                thumbColor = roles.primary,
-                activeTrackColor = roles.primary.copy(alpha = 0.88f),
-                inactiveTrackColor = textPrimary.copy(alpha = 0.16f)
+                thumbColor = palette.sliderThumbColor,
+                activeTrackColor = palette.sliderActiveTrackColor,
+                inactiveTrackColor = palette.sliderInactiveTrackColor,
+                activeTickColor = palette.sliderActiveTickColor,
+                inactiveTickColor = palette.sliderInactiveTickColor
             ),
             modifier = Modifier
                 .weight(1f)
@@ -802,6 +913,7 @@ private fun CompactInlineSliderRow(
                 color = roles.onSecondaryContainer,
                 fontSize = if (isTablet) 12.5.sp else 11.sp,
                 fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 softWrap = false
             )

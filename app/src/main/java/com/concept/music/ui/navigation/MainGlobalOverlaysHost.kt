@@ -108,8 +108,14 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             musicPlayerViewModel = musicPlayerViewModel
         )
 
+        val hasCurrentSong = currentSong != null
+        val isNowPlayingActive = resolveEffectiveNowPlayingVisible(
+            showNowPlaying = showNowPlaying,
+            hasCurrentSong = hasCurrentSong
+        )
+
         // 从底部悬浮控制条点击队列按钮直接弹出的播放队列抽屉（局部隔离 uiState 订阅，避免歌词换句重组整个全局浮层宿主）
-        if (showGlobalQueueSheet && !showNowPlaying) {
+        if (showGlobalQueueSheet && !isNowPlayingActive) {
             GlobalQueueSheetHost(
                 musicPlayerViewModel = musicPlayerViewModel,
                 onDismiss = { showGlobalQueueSheet = false }
@@ -118,15 +124,18 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 
         // 同路由返回恢复播放页拦截器（置于 NavHost 之后、常驻播放页 BackHandler 之前）：
         // 保证在「歌手/专辑页 → 播放页 → 同歌手/同专辑」场景下，侧边返回严格优先于 NavHost 出栈，
-        // 且绑定精确的 entryId（下钻新页或被全局浮层覆盖时自动让位，杜绝跨页泄漏）。
+        // 且绑定精确的 entryId（下钻新页、无当前曲目或被全局浮层覆盖时自动让位，杜绝跨页泄漏与空曲目滞留）。
         val isSameRouteReopenBackActive = shouldEnableSameRouteReopenBack(
             reopenEntryId = reopenNowPlayingSameRouteEntryId,
             currentEntryId = currentBackStackEntryId,
-            hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay
+            hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay,
+            hasCurrentSong = hasCurrentSong
         )
         androidx.activity.compose.BackHandler(enabled = isSameRouteReopenBackActive) {
             reopenNowPlayingSameRouteEntryId = null
-            showNowPlaying = true
+            if (currentSong != null) {
+                showNowPlaying = true
+            }
         }
 
         // 常驻根层级播放页返回拦截器（脱离 AnimatedVisibility 生命周期，且因 MainAppScaffold 移除 Scaffold SubcomposeLayout 而严格注册在 NavHost 之后）：
@@ -161,8 +170,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
 
         // 精准计算全屏播放页当前是否真正在屏幕前台无遮挡可见：
         // 只要不在播放页（含退场动画期间）或被评论页/蝰蛇音效页/资源评论/下载/详情弹窗覆盖，立即向播放页下发 false 彻底挂起全部后台渲染。
-        val isNowPlayingVisibleOnScreen = showNowPlaying &&
-            currentSong != null &&
+        val isNowPlayingVisibleOnScreen = isNowPlayingActive &&
             !showCommentsScreen &&
             !showViperEffectOverlay &&
             activeResourceCommentTarget == null &&
@@ -185,7 +193,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
             }
         }
         AnimatedVisibility(
-            visible = showNowPlaying && currentSong != null,
+            visible = isNowPlayingActive,
             modifier = Modifier.zIndex(40f),
             enter = if (reducedMotion) {
                 fadeIn(tween(90))
@@ -209,10 +217,7 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 libraryViewModel = libraryViewModel,
                 isVisibleOnScreen = isNowPlayingVisibleOnScreen,
                 onDismiss = {
-                    nowPlayingDismissedByGesture = false
-                    showNowPlaying = false
-                    reopenNowPlayingAtBackStackId = null
-                    reopenNowPlayingSameRouteEntryId = null
+                    overlayState.dismissNowPlayingForEmptyTrack()
                 },
                 onDismissByGesture = {
                     nowPlayingDismissedByGesture = true
@@ -685,7 +690,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                 onPlaySongNow = { sharedSong ->
                     overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                     musicPlayerViewModel.playSongInCurrentQueue(sharedSong)
-                    showNowPlaying = true
+                    if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                        showNowPlaying = true
+                    }
                 },
                 onPlaySongNext = { sharedSong ->
                     musicPlayerViewModel.playNext(sharedSong)
@@ -701,7 +708,9 @@ internal fun BoxScope.MainGlobalOverlaysHost(
                     } else if (fallbackSongs.isNotEmpty()) {
                         overlayState.dismissTransientGlobalOverlays(clearReopenMarks = true)
                         musicPlayerViewModel.playSong(fallbackSongs.first(), fallbackSongs)
-                        showNowPlaying = true
+                        if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                            showNowPlaying = true
+                        }
                     }
                 }
             )
@@ -735,7 +744,11 @@ internal fun BoxScope.MainGlobalOverlaysHost(
         IsolatedDesktopLyricHost(
             viewModel = musicPlayerViewModel,
             visible = !showViperEffectOverlay,
-            onOpenPlayer = { showNowPlaying = true }
+            onOpenPlayer = {
+                if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                    showNowPlaying = true
+                }
+            }
         )
 
         // 独立隔离状态订阅的手机端「首次车载蓝牙连接询问卡」宿主（平板版自动静默旁路）
@@ -992,7 +1005,13 @@ private fun IsolatedNowPlayingHost(
         libraryViewModel.ensureLibraryHydrated()
     }
     val playerUiState by musicPlayerViewModel.uiState.collectAsStateWithLifecycle()
-    val currentSong = playerUiState.currentSong ?: return
+    // 缓存最近有效曲目，确保在播放页内清空队列/移出末首触发下滑退场动画期间内容完整留存，退场卸载后自动释放
+    var lastActiveNowPlayingSong by remember { mutableStateOf<Song?>(null) }
+    val liveCurrentSong = playerUiState.currentSong
+    if (liveCurrentSong != null) {
+        lastActiveNowPlayingSong = liveCurrentSong
+    }
+    val currentSong = liveCurrentSong ?: lastActiveNowPlayingSong ?: return
     val likedSongs by libraryViewModel.likedSongs.collectAsStateWithLifecycle()
     val isCurrentSongLiked = remember(currentSong.id, currentSong.hash, likedSongs) {
         libraryViewModel.isSongLiked(currentSong, likedSongs)
@@ -1015,7 +1034,12 @@ private fun IsolatedNowPlayingHost(
         recentQueues = playerUiState.recentQueues,
         activeQueueId = playerUiState.activeQueueId,
         onSwitchRecentQueue = { musicPlayerViewModel.switchToRecentQueue(it) },
-        onDeleteRecentQueue = { musicPlayerViewModel.deleteRecentQueue(it) },
+        onDeleteRecentQueue = { targetQueueId ->
+            if (playerUiState.recentQueues.size <= 1 && targetQueueId == playerUiState.activeQueueId) {
+                onDismiss()
+            }
+            musicPlayerViewModel.deleteRecentQueue(targetQueueId)
+        },
         coverStyle = playerUiState.coverStyle,
         playerBackgroundStyle = playerUiState.playerBackgroundStyle,
         dynamicCoverAccentEnabled = playerUiState.dynamicCoverAccentEnabled,
@@ -1052,12 +1076,14 @@ private fun IsolatedNowPlayingHost(
         accompanyModeEnabled = playerUiState.accompanyModeEnabled,
         isFavorite = isCurrentSongLiked,
         onToggleFavorite = {
-            libraryViewModel.toggleFavorite(currentSong) { _, _, msg ->
+            val activeSong = playerUiState.currentSong ?: return@NowPlayingSheet
+            libraryViewModel.toggleFavorite(activeSong) { _, _, msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         },
         onAddToPlaylist = {
-            onAddToPlaylist(currentSong)
+            val activeSong = playerUiState.currentSong ?: return@NowPlayingSheet
+            onAddToPlaylist(activeSong)
         },
         onSetLyricFontSize = { musicPlayerViewModel.setLyricFontSize(it) },
         onSetLyricTranslationScale = { musicPlayerViewModel.setLyricTranslationScale(it) },
@@ -1096,6 +1122,7 @@ private fun IsolatedNowPlayingHost(
         onCyclePlayMode = { musicPlayerViewModel.cyclePlayMode() },
         onSelectQuality = { musicPlayerViewModel.setPreferredQuality(it) },
         onPlayQueueSong = {
+            if (playerUiState.playlistQueue.isEmpty()) return@NowPlayingSheet
             musicPlayerViewModel.playSong(
                 song = it,
                 queue = playerUiState.playlistQueue,
@@ -1103,8 +1130,16 @@ private fun IsolatedNowPlayingHost(
                 queueSourceKey = playerUiState.activeQueueSourceKey
             )
         },
-        onRemoveFromQueue = { musicPlayerViewModel.removeFromQueue(it) },
-        onClearQueue = { musicPlayerViewModel.clearQueue() },
+        onRemoveFromQueue = {
+            if (playerUiState.playlistQueue.size <= 1) {
+                onDismiss()
+            }
+            musicPlayerViewModel.removeFromQueue(it)
+        },
+        onClearQueue = {
+            onDismiss()
+            musicPlayerViewModel.clearQueue()
+        },
         onOpenArtist = { selectedSong -> onOpenArtist(selectedSong) },
         onOpenSingleArtist = onOpenSingleArtist,
         onOpenAlbum = { selectedSong -> onOpenAlbum(selectedSong) },

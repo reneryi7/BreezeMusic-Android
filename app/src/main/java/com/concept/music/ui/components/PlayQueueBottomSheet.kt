@@ -610,9 +610,15 @@ fun QueueBottomSheet(
                         }
 
                         if (isLandscape) {
+                            val closeBg = if (isDark) {
+                                Color.White.copy(alpha = 0.08f).compositeOver(panelTopColor)
+                            } else {
+                                roles.secondaryContainer.copy(alpha = 0.62f).compositeOver(panelTopColor)
+                            }
+                            val closeTint = if (isDark) textSecondary else roles.onSecondaryContainer
                             Surface(
                                 shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.08f),
+                                color = closeBg,
                                 modifier = Modifier
                                     .size(32.dp)
                                     .softClickable(onClick = requestDismiss)
@@ -621,7 +627,7 @@ fun QueueBottomSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "关闭",
-                                        tint = textSecondary,
+                                        tint = closeTint,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }

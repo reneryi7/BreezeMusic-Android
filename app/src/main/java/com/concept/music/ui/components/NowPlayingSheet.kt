@@ -1536,6 +1536,7 @@ fun NowPlayingSheet(
                 sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
                 sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
                 accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
             onSelectCoverStyle = onSelectCoverStyle,
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
@@ -1579,12 +1580,17 @@ fun NowPlayingSheet(
         }
     }
 
-    // 多音质下载与封面/歌词内嵌弹窗
+    // 多音质下载与封面/歌词内嵌弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showDownloadDialog) {
-        SongDownloadDialog(
-            song = song,
-            onDismiss = { showDownloadDialog = false }
-        )
+        NowPlayingAccentColorScope {
+            SongDownloadDialog(
+                song = song,
+                isPlayerStyle = true,
+                accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
+                onDismiss = { showDownloadDialog = false }
+            )
+        }
     }
 
     // 高定歌词海报工坊（退场首帧同步触发 onDismissStart 立即恢复播放页封面旋转与背景渲染，对齐评论/音效退场手感）
@@ -1670,6 +1676,7 @@ fun NowPlayingSheet(
             backgroundDim = lyricBackgroundDim,
             keepScreenOn = lyricKeepScreenOn,
             dynamicAccentColor = activeAccentColorState.value,
+            secondaryAccentColor = activeSecondaryAccentState.value,
             onSetFontSize = onSetLyricFontSize,
             onSetTranslationScale = onSetLyricTranslationScale,
             onSetAlignment = onSetLyricAlignment,
@@ -1686,46 +1693,59 @@ fun NowPlayingSheet(
         }
     }
 
-    // 睡眠定时器弹窗
+    // 睡眠定时器弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showSleepTimerDialog) {
-        SleepTimerDialog(
-            remainingSec = sleepTimerRemainingSec,
-            stopAfterCurrentSong = sleepStopAfterCurrentSong,
-            pendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
-            onToggleStopAfterSongPref = onSetSleepStopAfterCurrentSongPref,
-            onSetTimer = { mins, stopCurrent ->
-                onSetSleepTimer(mins, stopCurrent)
-            },
-            onCancelTimer = {
-                onCancelSleepTimer()
-            },
-            onDismiss = { showSleepTimerDialog = false }
-        )
+        NowPlayingAccentColorScope {
+            SleepTimerDialog(
+                remainingSec = sleepTimerRemainingSec,
+                stopAfterCurrentSong = sleepStopAfterCurrentSong,
+                pendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+                accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
+                onToggleStopAfterSongPref = onSetSleepStopAfterCurrentSongPref,
+                onSetTimer = { mins, stopCurrent ->
+                    onSetSleepTimer(mins, stopCurrent)
+                },
+                onCancelTimer = {
+                    onCancelSleepTimer()
+                },
+                onDismiss = { showSleepTimerDialog = false }
+            )
+        }
     }
 
-    // 倍速与变调弹窗
+    // 倍速与变调弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showSpeedPitchDialog) {
-        SpeedPitchDialog(
-            speed = playbackSpeed,
-            pitch = playbackPitch,
-            linkPitchToSpeed = linkPitchToSpeed,
-            onSetSpeed = onSetPlaybackSpeed,
-            onSetPitch = onSetPlaybackPitch,
-            onSetLinkPitch = onSetLinkPitchToSpeed,
-            onReset = onResetSpeedAndPitch,
-            onDismiss = { showSpeedPitchDialog = false }
-        )
+        NowPlayingAccentColorScope {
+            SpeedPitchDialog(
+                speed = playbackSpeed,
+                pitch = playbackPitch,
+                linkPitchToSpeed = linkPitchToSpeed,
+                accentColor = activeAccentColorState.value,
+                secondaryAccentColor = activeSecondaryAccentState.value,
+                onSetSpeed = onSetPlaybackSpeed,
+                onSetPitch = onSetPlaybackPitch,
+                onSetLinkPitch = onSetLinkPitchToSpeed,
+                onReset = onResetSpeedAndPitch,
+                onDismiss = { showSpeedPitchDialog = false }
+            )
+        }
     }
 
-        // 歌曲技术参数详情弹窗（即使 songDetail 尚未异步填充，也立即基于当前 Song 渲染参数卡片）
+        // 歌曲技术参数详情弹窗（即使 songDetail 尚未异步填充，也立即基于当前 Song 渲染参数卡片，并融合封面动态取色）
         if (showDetailSheet) {
             val effectiveDetail = songDetail ?: remember(song) {
                 com.concept.music.data.vip.VipManager.music.songDetail(song)
             }
-            SongDetailSheet(
-                detail = effectiveDetail,
-                onDismiss = { showDetailSheet = false }
-            )
+            NowPlayingAccentColorScope {
+                SongDetailSheet(
+                    detail = effectiveDetail,
+                    isPlayerStyle = true,
+                    accentColor = activeAccentColorState.value,
+                    secondaryAccentColor = activeSecondaryAccentState.value,
+                    onDismiss = { showDetailSheet = false }
+                )
+            }
         }
 
         // 播放页长按黑胶/方形封面：高清封面预览与纯图标下载按钮（无文字说明）
@@ -1753,6 +1773,7 @@ fun NowPlayingSheet(
                     artistNames = artistNames,
                     isPlayerStyle = true,
                     accentColor = activeAccentColorState.value,
+                    secondaryAccentColor = activeSecondaryAccentState.value,
                     onSelectArtist = { chosenName, resolvedId ->
                         showArtistPickerDialog = false
                         if (onOpenSingleArtist != null) {

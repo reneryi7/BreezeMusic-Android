@@ -221,19 +221,21 @@ internal fun QualitySelectDialog(
                                 color = textPrimary
                             )
                         }
-                        IconButton(
-                            onClick = requestDismiss,
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.closeButtonBg,
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(palette.closeButtonBg)
+                                .size(32.dp)
+                                .softClickable(onClick = requestDismiss)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = palette.closeButtonTint,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = palette.closeButtonTint,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
 
@@ -308,12 +310,111 @@ internal fun QualitySelectDialog(
     }
 }
 
+@Immutable
+internal data class SleepTimerDialogPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val headerIconBg: Color,
+    val headerIconTint: Color,
+    val closeButtonBg: Color,
+    val closeButtonTint: Color,
+    val statusBannerBg: Color,
+    val statusBannerText: Color,
+    val selectedChipBg: Color,
+    val selectedChipText: Color,
+    val unselectedChipBg: Color,
+    val unselectedChipText: Color,
+    val switchCheckedThumb: Color,
+    val switchCheckedTrack: Color,
+    val switchUncheckedThumb: Color,
+    val switchUncheckedTrack: Color,
+    val switchUncheckedBorder: Color,
+    val cancelTimerTextColor: Color,
+    val doneButtonTextColor: Color
+)
+
+internal fun resolveSleepTimerDialogPalette(
+    isDark: Boolean,
+    baseBg: Color,
+    onSurfaceColor: Color,
+    onSurfaceVariantColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles
+): SleepTimerDialogPalette {
+    val panelTopColor = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.56f else 0.72f)
+        .compositeOver(baseBg)
+    val panelMidColor = secondaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.22f else 0.28f)
+        .compositeOver(baseBg)
+    val chipSurface = if (isDark) {
+        Color.White.copy(alpha = 0.06f)
+            .compositeOver(primaryRoles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseBg))
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseBg)
+    }
+    val uncheckedTrack = if (isDark) {
+        Color.White.copy(alpha = 0.10f).compositeOver(chipSurface)
+    } else {
+        primaryRoles.secondaryContainer.copy(alpha = 0.56f).compositeOver(baseBg)
+    }
+    return SleepTimerDialogPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        headerIconBg = primaryRoles.secondaryContainer,
+        headerIconTint = primaryRoles.onSecondaryContainer,
+        closeButtonBg = if (isDark) {
+            Color.White.copy(alpha = 0.08f).compositeOver(panelTopColor)
+        } else {
+            primaryRoles.secondaryContainer.copy(alpha = 0.62f).compositeOver(panelTopColor)
+        },
+        closeButtonTint = if (isDark) onSurfaceVariantColor else primaryRoles.onSecondaryContainer,
+        statusBannerBg = primaryRoles.primaryContainer,
+        statusBannerText = primaryRoles.onPrimaryContainer,
+        selectedChipBg = primaryRoles.primaryContainer,
+        selectedChipText = primaryRoles.onPrimaryContainer,
+        unselectedChipBg = chipSurface,
+        unselectedChipText = onSurfaceColor,
+        switchCheckedThumb = primaryRoles.onPrimary,
+        switchCheckedTrack = primaryRoles.primary,
+        switchUncheckedThumb = onSurfaceVariantColor,
+        switchUncheckedTrack = uncheckedTrack,
+        switchUncheckedBorder = onSurfaceVariantColor.copy(alpha = if (isDark) 0.36f else 0.30f),
+        cancelTimerTextColor = if (isDark) Color(0xFFFF8A80) else Color(0xFFC62828),
+        doneButtonTextColor = primaryRoles.primary
+    )
+}
+
+internal fun resolveSleepTimerDialogPaletteFromSeeds(
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    onSurfaceColor: Color = if (isDark) Color(0xFFEEF3FA) else Color(0xFF0F1D33),
+    onSurfaceVariantColor: Color = if (isDark) Color(0xFF94A3B8) else Color(0xFF526580)
+): SleepTimerDialogPalette {
+    val primaryRoles = accentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolveSleepTimerDialogPalette(
+        isDark = isDark,
+        baseBg = baseBg,
+        onSurfaceColor = onSurfaceColor,
+        onSurfaceVariantColor = onSurfaceVariantColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SleepTimerDialog(
     remainingSec: Long,
     stopAfterCurrentSong: Boolean,
     pendingStopAtTrackEnd: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onToggleStopAfterSongPref: (Boolean) -> Unit,
     onSetTimer: (minutes: Int, stopAfterCurrentSong: Boolean) -> Unit,
     onCancelTimer: () -> Unit,
@@ -325,171 +426,361 @@ internal fun SleepTimerDialog(
     val isTimerRunning = remainingSec > 0L || pendingStopAtTrackEnd
     val configuration = LocalConfiguration.current
     val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
+    val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryRoles = rememberCoverColorRoles(accentColor)
+    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val palette = remember(isDark, baseSheetBg, textPrimary, textSecondary, primaryRoles, secondaryRoles) {
+        resolveSleepTimerDialogPalette(
+            isDark = isDark,
+            baseBg = baseSheetBg,
+            onSurfaceColor = textPrimary,
+            onSurfaceVariantColor = textSecondary,
+            primaryRoles = primaryRoles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val panelBrush = remember(palette) {
+        Brush.verticalGradient(
+            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+        )
+    }
     val panelShape = RoundedCornerShape(26.dp)
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
         isLandscape = true,
-        scrimAlpha = 0.54f
+        scrimAlpha = if (isDark) 0.56f else 0.52f
     ) {
-        Surface(
-            shape = panelShape,
-            color = baseSheetBg.copy(alpha = 0.98f),
-            contentColor = textPrimary,
-            shadowElevation = 24.dp,
+        Box(
             modifier = Modifier
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .wrapContentHeight()
                 .heightIn(max = maxDialogHeight)
+                .conceptSoftPopupShadow(
+                    cornerRadius = 26.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                )
+                .clip(panelShape)
+                .background(panelBrush)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
         ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            CompositionLocalProvider(LocalContentColor provides textPrimary) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = ConceptPrimary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("睡眠定时", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = textPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.headerIconBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bedtime,
+                                    contentDescription = null,
+                                    tint = palette.headerIconTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Text(
+                                text = "睡眠定时",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 17.sp,
+                                color = textPrimary
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.closeButtonBg,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .softClickable(onClick = requestDismiss)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = palette.closeButtonTint,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
                     }
-                    IconButton(onClick = requestDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
 
-                if (isTimerRunning) {
-                    Surface(
-                        color = ConceptPrimary.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
+                    if (isTimerRunning) {
+                        Surface(
+                            color = palette.statusBannerBg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val statusText = if (remainingSec > 0L) {
+                                "剩余 ${formatDialogDuration(remainingSec * 1000L)}" +
+                                    if (stopAfterSong) "（播完当前曲目后停止）" else ""
+                            } else {
+                                "将在当前曲目播完后停止"
+                            }
+                            Text(
+                                text = statusText,
+                                color = palette.statusBannerText,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val statusText = if (remainingSec > 0L) {
-                            "剩余 ${formatDialogDuration(remainingSec * 1000L)}" +
-                                if (stopAfterSong) "（播完当前曲目后停止）" else ""
-                        } else {
-                            "将在当前曲目播完后停止"
+                        presets.forEach { mins ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.unselectedChipBg,
+                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                    onSetTimer(mins, stopAfterSong)
+                                    Toast.makeText(
+                                        context,
+                                        "已设置 $mins 分钟后停止",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    requestDismiss()
+                                }
+                            ) {
+                                Text(
+                                    text = "${mins}分钟",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.unselectedChipText,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
                         }
-                        Text(
-                            text = statusText,
-                            color = ConceptPrimary,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    presets.forEach { mins ->
+                        val stopEndSelected = pendingStopAtTrackEnd && remainingSec == 0L
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = textPrimary.copy(alpha = 0.06f),
+                            color = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
                             modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                onSetTimer(mins, stopAfterSong)
-                                Toast.makeText(
-                                    context,
-                                    "已设置 $mins 分钟后停止",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                onSetTimer(0, true)
+                                Toast.makeText(context, "将在当前歌曲播完后停止", Toast.LENGTH_SHORT).show()
                                 requestDismiss()
                             }
                         ) {
                             Text(
-                                text = "${mins}分钟",
+                                text = "播完本首",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = textPrimary,
+                                fontWeight = if (stopEndSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (stopEndSelected) palette.selectedChipText else palette.unselectedChipText,
                                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                             )
                         }
                     }
-                    val stopEndSelected = pendingStopAtTrackEnd && remainingSec == 0L
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (stopEndSelected) ConceptPrimary.copy(alpha = 0.18f) else textPrimary.copy(alpha = 0.06f),
-                        modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                            onSetTimer(0, true)
-                            Toast.makeText(context, "将在当前歌曲播完后停止", Toast.LENGTH_SHORT).show()
-                            requestDismiss()
-                        }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "播完本首",
-                            fontSize = 12.sp,
-                            fontWeight = if (stopEndSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (stopEndSelected) ConceptPrimary else textPrimary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("播完当前歌曲再停", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                        Text(
-                            text = "到点后等待当前歌曲自然结束",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Switch(
-                        checked = stopAfterSong,
-                        onCheckedChange = {
-                            stopAfterSong = it
-                            onToggleStopAfterSongPref(it)
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = ConceptPrimary)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isTimerRunning) {
-                        TextButton(
-                            onClick = {
-                                onCancelTimer()
-                                Toast.makeText(context, "已关闭睡眠定时", Toast.LENGTH_SHORT).show()
-                                requestDismiss()
-                            }
-                        ) {
-                            Text("关闭定时", color = MaterialTheme.colorScheme.error)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "播完当前歌曲再停",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textPrimary
+                                )
+                            )
+                            Text(
+                                text = "到点后等待当前歌曲自然结束",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = textSecondary,
+                                fontSize = 11.sp
+                            )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Switch(
+                            checked = stopAfterSong,
+                            onCheckedChange = {
+                                stopAfterSong = it
+                                onToggleStopAfterSongPref(it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.switchCheckedThumb,
+                                checkedTrackColor = palette.switchCheckedTrack,
+                                uncheckedThumbColor = palette.switchUncheckedThumb,
+                                uncheckedTrackColor = palette.switchUncheckedTrack,
+                                uncheckedBorderColor = palette.switchUncheckedBorder
+                            )
+                        )
                     }
-                    TextButton(onClick = requestDismiss) { Text("完成") }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isTimerRunning) {
+                            TextButton(
+                                onClick = {
+                                    onCancelTimer()
+                                    Toast.makeText(context, "已关闭睡眠定时", Toast.LENGTH_SHORT).show()
+                                    requestDismiss()
+                                },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = palette.cancelTimerTextColor
+                                )
+                            ) {
+                                Text("关闭定时", fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        TextButton(
+                            onClick = requestDismiss,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = palette.doneButtonTextColor
+                            )
+                        ) {
+                            Text("完成", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Immutable
+internal data class SpeedPitchDialogPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val headerIconBg: Color,
+    val headerIconTint: Color,
+    val closeButtonBg: Color,
+    val closeButtonTint: Color,
+    val valueBadgeBg: Color,
+    val valueBadgeText: Color,
+    val disabledValueBadgeBg: Color,
+    val disabledValueBadgeText: Color,
+    val sliderThumbColor: Color,
+    val sliderActiveTrackColor: Color,
+    val sliderInactiveTrackColor: Color,
+    val sliderActiveTickColor: Color,
+    val sliderInactiveTickColor: Color,
+    val selectedChipBg: Color,
+    val selectedChipText: Color,
+    val unselectedChipBg: Color,
+    val unselectedChipText: Color,
+    val switchCheckedThumb: Color,
+    val switchCheckedTrack: Color,
+    val switchUncheckedThumb: Color,
+    val switchUncheckedTrack: Color,
+    val switchUncheckedBorder: Color,
+    val resetButtonTextColor: Color,
+    val doneButtonTextColor: Color
+)
+
+internal fun resolveSpeedPitchDialogPalette(
+    isDark: Boolean,
+    baseBg: Color,
+    onSurfaceVariantColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles
+): SpeedPitchDialogPalette {
+    val panelTopColor = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.56f else 0.72f)
+        .compositeOver(baseBg)
+    val panelMidColor = secondaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.22f else 0.28f)
+        .compositeOver(baseBg)
+    val chipSurface = if (isDark) {
+        Color.White.copy(alpha = 0.06f)
+            .compositeOver(primaryRoles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseBg))
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseBg)
+    }
+    val sliderInactiveTrack = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.46f else 0.56f)
+        .compositeOver(baseBg)
+    val uncheckedTrack = if (isDark) {
+        Color.White.copy(alpha = 0.10f).compositeOver(chipSurface)
+    } else {
+        primaryRoles.secondaryContainer.copy(alpha = 0.56f).compositeOver(baseBg)
+    }
+    return SpeedPitchDialogPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        headerIconBg = primaryRoles.secondaryContainer,
+        headerIconTint = primaryRoles.onSecondaryContainer,
+        closeButtonBg = if (isDark) {
+            Color.White.copy(alpha = 0.08f).compositeOver(panelTopColor)
+        } else {
+            primaryRoles.secondaryContainer.copy(alpha = 0.62f).compositeOver(panelTopColor)
+        },
+        closeButtonTint = if (isDark) onSurfaceVariantColor else primaryRoles.onSecondaryContainer,
+        valueBadgeBg = primaryRoles.secondaryContainer,
+        valueBadgeText = primaryRoles.onSecondaryContainer,
+        disabledValueBadgeBg = chipSurface,
+        disabledValueBadgeText = onSurfaceVariantColor,
+        sliderThumbColor = primaryRoles.primary,
+        sliderActiveTrackColor = primaryRoles.primary,
+        sliderInactiveTrackColor = sliderInactiveTrack,
+        sliderActiveTickColor = primaryRoles.onPrimary.copy(alpha = 0.55f),
+        sliderInactiveTickColor = primaryRoles.primary.copy(alpha = if (isDark) 0.36f else 0.30f),
+        selectedChipBg = primaryRoles.primaryContainer,
+        selectedChipText = primaryRoles.onPrimaryContainer,
+        unselectedChipBg = chipSurface,
+        unselectedChipText = onSurfaceVariantColor,
+        switchCheckedThumb = primaryRoles.onPrimary,
+        switchCheckedTrack = primaryRoles.primary,
+        switchUncheckedThumb = onSurfaceVariantColor,
+        switchUncheckedTrack = uncheckedTrack,
+        switchUncheckedBorder = onSurfaceVariantColor.copy(alpha = if (isDark) 0.36f else 0.30f),
+        resetButtonTextColor = onSurfaceVariantColor,
+        doneButtonTextColor = primaryRoles.primary
+    )
+}
+
+internal fun resolveSpeedPitchDialogPaletteFromSeeds(
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    onSurfaceVariantColor: Color = if (isDark) Color(0xFF94A3B8) else Color(0xFF526580)
+): SpeedPitchDialogPalette {
+    val primaryRoles = accentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolveSpeedPitchDialogPalette(
+        isDark = isDark,
+        baseBg = baseBg,
+        onSurfaceVariantColor = onSurfaceVariantColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -498,6 +789,8 @@ internal fun SpeedPitchDialog(
     speed: Float,
     pitch: Float,
     linkPitchToSpeed: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onSetSpeed: (Float) -> Unit,
     onSetPitch: (Float) -> Unit,
     onSetLinkPitch: (Boolean) -> Unit,
@@ -507,155 +800,282 @@ internal fun SpeedPitchDialog(
     val configuration = LocalConfiguration.current
     val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
     val speedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+    val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryRoles = rememberCoverColorRoles(accentColor)
+    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val palette = remember(isDark, baseSheetBg, textSecondary, primaryRoles, secondaryRoles) {
+        resolveSpeedPitchDialogPalette(
+            isDark = isDark,
+            baseBg = baseSheetBg,
+            onSurfaceVariantColor = textSecondary,
+            primaryRoles = primaryRoles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val panelBrush = remember(palette) {
+        Brush.verticalGradient(
+            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+        )
+    }
     val panelShape = RoundedCornerShape(26.dp)
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = palette.sliderThumbColor,
+        activeTrackColor = palette.sliderActiveTrackColor,
+        inactiveTrackColor = palette.sliderInactiveTrackColor,
+        activeTickColor = palette.sliderActiveTickColor,
+        inactiveTickColor = palette.sliderInactiveTickColor,
+        disabledThumbColor = textSecondary.copy(alpha = 0.45f),
+        disabledActiveTrackColor = textSecondary.copy(alpha = 0.34f),
+        disabledInactiveTrackColor = palette.sliderInactiveTrackColor.copy(alpha = 0.65f),
+        disabledActiveTickColor = Color.Transparent,
+        disabledInactiveTickColor = Color.Transparent
+    )
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
         isLandscape = true,
-        scrimAlpha = 0.54f
+        scrimAlpha = if (isDark) 0.56f else 0.52f
     ) {
-        Surface(
-            shape = panelShape,
-            color = baseSheetBg.copy(alpha = 0.98f),
-            contentColor = textPrimary,
-            shadowElevation = 24.dp,
+        Box(
             modifier = Modifier
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .wrapContentHeight()
                 .heightIn(max = maxDialogHeight)
+                .conceptSoftPopupShadow(
+                    cornerRadius = 26.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                )
+                .clip(panelShape)
+                .background(panelBrush)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
         ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            CompositionLocalProvider(LocalContentColor provides textPrimary) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = ConceptPrimary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("倍速与变调", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = textPrimary)
-                    }
-                    IconButton(onClick = requestDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("播放倍速", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${String.format(Locale.getDefault(), "%.2f", speed)}x",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ConceptPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Slider(
-                        value = speed,
-                        onValueChange = onSetSpeed,
-                        valueRange = 0.5f..2.0f,
-                        steps = 14,
-                        colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        speedPresets.forEach { preset ->
-                            val isPresetSelected = abs(speed - preset) < 0.03f
-                            Surface(
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (isPresetSelected) ConceptPrimary.copy(alpha = 0.18f) else textPrimary.copy(alpha = 0.06f),
-                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
-                                    onSetSpeed(preset)
-                                }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.headerIconBg),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "${preset}x",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isPresetSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (isPresetSelected) ConceptPrimary else textSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = null,
+                                    tint = palette.headerIconTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Text(
+                                text = "倍速与变调",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 17.sp,
+                                color = textPrimary
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.closeButtonBg,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .softClickable(onClick = requestDismiss)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = palette.closeButtonTint,
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
                     }
-                }
 
-                Column {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "播放倍速",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textPrimary
+                                )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.valueBadgeBg)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${String.format(Locale.getDefault(), "%.2f", speed)}x",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = palette.valueBadgeText,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = "tnum"
+                                    )
+                                )
+                            }
+                        }
+                        Slider(
+                            value = speed,
+                            onValueChange = onSetSpeed,
+                            valueRange = 0.5f..2.0f,
+                            steps = 14,
+                            colors = sliderColors
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            speedPresets.forEach { preset ->
+                                val isPresetSelected = abs(speed - preset) < 0.03f
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                                        onSetSpeed(preset)
+                                    }
+                                ) {
+                                    Text(
+                                        text = "${preset}x",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isPresetSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (isPresetSelected) palette.selectedChipText else palette.unselectedChipText,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "音频音调",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (linkPitchToSpeed) textSecondary else textPrimary
+                                )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (linkPitchToSpeed) palette.disabledValueBadgeBg else palette.valueBadgeBg)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${String.format(Locale.getDefault(), "%.2f", pitch)}x",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = if (linkPitchToSpeed) palette.disabledValueBadgeText else palette.valueBadgeText,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = "tnum"
+                                    )
+                                )
+                            }
+                        }
+                        Slider(
+                            value = pitch,
+                            onValueChange = onSetPitch,
+                            enabled = !linkPitchToSpeed,
+                            valueRange = 0.5f..2.0f,
+                            steps = 14,
+                            colors = sliderColors
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("音频音调", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${String.format(Locale.getDefault(), "%.2f", pitch)}x",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ConceptPrimary,
-                            fontWeight = FontWeight.Bold
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "变速联动变调",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textPrimary
+                                )
+                            )
+                            Text(
+                                text = "音调随倍速同步升降，还原黑胶变速听感",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = linkPitchToSpeed,
+                            onCheckedChange = onSetLinkPitch,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.switchCheckedThumb,
+                                checkedTrackColor = palette.switchCheckedTrack,
+                                uncheckedThumbColor = palette.switchUncheckedThumb,
+                                uncheckedTrackColor = palette.switchUncheckedTrack,
+                                uncheckedBorderColor = palette.switchUncheckedBorder
+                            )
                         )
                     }
-                    Slider(
-                        value = pitch,
-                        onValueChange = onSetPitch,
-                        enabled = !linkPitchToSpeed,
-                        valueRange = 0.5f..2.0f,
-                        steps = 14,
-                        colors = SliderDefaults.colors(thumbColor = ConceptPrimary, activeTrackColor = ConceptPrimary)
-                    )
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("变速联动变调", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "音调随倍速同步升降，还原黑胶变速听感",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = textSecondary,
-                            fontSize = 11.sp
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onReset,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = palette.resetButtonTextColor
+                            )
+                        ) {
+                            Text("恢复默认", fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        TextButton(
+                            onClick = requestDismiss,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = palette.doneButtonTextColor
+                            )
+                        ) {
+                            Text("完成", fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Switch(
-                        checked = linkPitchToSpeed,
-                        onCheckedChange = onSetLinkPitch,
-                        colors = SwitchDefaults.colors(checkedThumbColor = ConceptPrimary)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onReset) {
-                        Text("恢复默认")
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    TextButton(onClick = requestDismiss) { Text("完成") }
                 }
             }
         }
@@ -693,31 +1113,45 @@ fun ArtistSelectionFloatingDialog(
     artistNames: List<String>,
     isPlayerStyle: Boolean = false,
     accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onSelectArtist: (artistName: String, resolvedArtistId: String?) -> Unit,
     onDismiss: () -> Unit,
     onDismissStart: () -> Unit = {}
 ) {
+    val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val roles = rememberCoverColorRoles(if (isPlayerStyle) accentColor else ConceptPrimary)
+    val secondaryRoles = rememberCoverColorRoles(if (isPlayerStyle) secondaryAccentColor else ConceptCyanAccent)
 
     val panelTopColor = if (isPlayerStyle) {
-        roles.primaryContainer.copy(alpha = 0.58f).compositeOver(baseSheetBg.copy(alpha = 0.96f))
+        roles.primaryContainer.copy(alpha = if (isDark) 0.56f else 0.72f).compositeOver(baseSheetBg)
     } else {
-        baseSheetBg.copy(alpha = 0.98f)
+        baseSheetBg
     }
     val panelMidColor = if (isPlayerStyle) {
-        roles.primaryContainer.copy(alpha = 0.24f).compositeOver(baseSheetBg.copy(alpha = 0.97f))
+        secondaryRoles.primaryContainer.copy(alpha = if (isDark) 0.22f else 0.28f).compositeOver(baseSheetBg)
     } else {
-        baseSheetBg.copy(alpha = 0.98f)
+        baseSheetBg
     }
-    val panelBottomColor = baseSheetBg.copy(alpha = 0.99f)
+    val panelBottomColor = baseSheetBg
     val itemCardBg = if (isPlayerStyle) {
-        textPrimary.copy(alpha = 0.065f).compositeOver(baseSheetBg.copy(alpha = 0.90f))
+        if (isDark) {
+            Color.White.copy(alpha = 0.06f)
+                .compositeOver(roles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseSheetBg))
+        } else {
+            roles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseSheetBg)
+        }
     } else {
         conceptElevatedSurfaceColor()
     }
+    val closeBtnBg = when {
+        !isPlayerStyle -> Color.Transparent
+        isDark -> Color.White.copy(alpha = 0.08f).compositeOver(panelTopColor)
+        else -> roles.secondaryContainer.copy(alpha = 0.62f).compositeOver(panelTopColor)
+    }
+    val closeBtnTint = if (isPlayerStyle && !isDark) roles.onSecondaryContainer else textSecondary
     val activeHighlight = if (isPlayerStyle) roles.primary else ConceptPrimary
 
     // 异步静默查询每位歌手的头像与 ID，提升视觉精致度与跳转速度
@@ -771,7 +1205,11 @@ fun ArtistSelectionFloatingDialog(
                 .fillMaxWidth(0.90f)
                 .wrapContentHeight()
                 .heightIn(max = maxArtistDialogHeight)
-                .shadow(elevation = 28.dp, shape = panelShape)
+                .conceptSoftPopupShadow(
+                    cornerRadius = 26.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                )
                 .clip(panelShape)
                 .background(
                     Brush.verticalGradient(
@@ -835,16 +1273,21 @@ fun ArtistSelectionFloatingDialog(
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = requestDismiss,
-                            modifier = Modifier.size(30.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = closeBtnBg,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .softClickable(onClick = requestDismiss)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = closeBtnTint,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
 

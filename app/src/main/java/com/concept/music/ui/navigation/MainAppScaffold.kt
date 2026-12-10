@@ -170,6 +170,11 @@ internal fun resolveEffectiveMainRoute(
     return navRoute
 }
 
+internal fun resolveEffectiveNowPlayingVisible(
+    showNowPlaying: Boolean,
+    hasCurrentSong: Boolean
+): Boolean = showNowPlaying && hasCurrentSong
+
 internal fun hasBlockingGlobalOverlayForNavContent(
     showNowPlaying: Boolean,
     hasCurrentSong: Boolean,
@@ -238,8 +243,10 @@ internal fun shouldEnableHoistedNowPlayingBack(
 internal fun shouldEnableSameRouteReopenBack(
     reopenEntryId: String?,
     currentEntryId: String?,
-    hasBlockingGlobalOverlay: Boolean
-): Boolean = !reopenEntryId.isNullOrBlank() &&
+    hasBlockingGlobalOverlay: Boolean,
+    hasCurrentSong: Boolean = true
+): Boolean = hasCurrentSong &&
+    !reopenEntryId.isNullOrBlank() &&
     reopenEntryId == currentEntryId &&
     !hasBlockingGlobalOverlay
 
@@ -389,9 +396,33 @@ internal class MainOverlayStateHolder(
     val multiArtistPickerSongState = mutableStateOf<Song?>(null)
     val isHomeSubSheetOpenState = mutableStateOf(false)
     val isLibrarySubSheetOpenState = mutableStateOf(false)
+    val activeDetailSubSheetOwnersState = mutableStateOf<Set<String>>(emptySet())
     val globalPlaylistSortIsCreatedByMeState = mutableStateOf<Boolean?>(null)
     val dismissingGlobalSheetsState = mutableStateOf<Set<GlobalDismissableSheetKey>>(emptySet())
     var pendingEntityNavigationJob: Job? = null
+
+    fun setDetailSubSheetOpen(owner: String, open: Boolean) {
+        val current = activeDetailSubSheetOwnersState.value
+        val next = if (open) current + owner else current - owner
+        if (next != current) {
+            activeDetailSubSheetOwnersState.value = next
+        }
+    }
+
+    fun hasActiveDetailSubSheet(): Boolean = activeDetailSubSheetOwnersState.value.isNotEmpty()
+
+    /**
+     * 当播放队列清空、移出最后一首、删除唯一活跃队列或账号切换导致无当前曲目时，
+     * 原子复位全屏播放页展开态、拖拽/内部返回拦截器与详情页回返标记，防止底栏失踪及后续播歌自动弹回播放页。
+     */
+    fun dismissNowPlayingForEmptyTrack() {
+        showNowPlayingState.value = false
+        nowPlayingDismissedByGestureState.value = false
+        isNowPlayingDraggingState.value = false
+        nowPlayingInnerBackInterceptorState.value = null
+        reopenNowPlayingAtBackStackIdState.value = null
+        reopenNowPlayingSameRouteEntryIdState.value = null
+    }
 
     fun cancelPendingEntityNavigation() {
         pendingEntityNavigationJob?.cancel()
@@ -546,6 +577,13 @@ internal fun MainAppScaffold(
     val currentSong by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.currentSong }
     }
+    val hasCurrentSong = currentSong != null
+    val hasCommentOverlayTarget by remember(playerStateHolder) {
+        derivedStateOf {
+            val st = playerStateHolder.value
+            (st.commentTargetSong ?: st.currentSong) != null
+        }
+    }
     val isPlaying by remember(playerStateHolder) {
         derivedStateOf { playerStateHolder.value.isPlaying }
     }
@@ -679,17 +717,42 @@ internal fun MainAppScaffold(
         overlayState.pruneStaleDismissingSheets()
     }
     val hasActiveGlobalSheet = overlayState.activeUndismissingGlobalSheetCount() > 0
+    val isNowPlayingActive = resolveEffectiveNowPlayingVisible(
+        showNowPlaying = showNowPlaying,
+        hasCurrentSong = hasCurrentSong
+    )
+    LaunchedEffect(
+        hasCurrentSong,
+        showNowPlaying,
+        reopenNowPlayingAtBackStackId,
+        reopenNowPlayingSameRouteEntryId
+    ) {
+        if (!hasCurrentSong && (
+                showNowPlaying ||
+                    reopenNowPlayingAtBackStackId != null ||
+                    reopenNowPlayingSameRouteEntryId != null
+                )
+        ) {
+            overlayState.dismissNowPlayingForEmptyTrack()
+        }
+    }
+    LaunchedEffect(showCommentsScreen, hasCommentOverlayTarget) {
+        if (showCommentsScreen && !hasCommentOverlayTarget) {
+            showCommentsScreen = false
+        }
+    }
     val isMainSubSheetOpen = isHomeSubSheetOpen || isLibrarySubSheetOpen ||
+        overlayState.hasActiveDetailSubSheet() ||
         hasActiveGlobalSheet ||
         activeResourceCommentTarget != null
 
     val isNavContentCoveredByGlobalOverlay = hasBlockingGlobalOverlayForNavContent(
         showNowPlaying = showNowPlaying,
-        hasCurrentSong = currentSong != null,
+        hasCurrentSong = hasCurrentSong,
         showCommentsScreen = showCommentsScreen,
         showViperEffectOverlay = showViperEffectOverlay,
         hasActiveResourceComment = activeResourceCommentTarget != null,
-        showGlobalQueueSheet = showGlobalQueueSheet && !showNowPlaying,
+        showGlobalQueueSheet = showGlobalQueueSheet && !isNowPlayingActive,
         hasActionSheetSong = actionSheetSong != null,
         hasSongToAddToPlaylist = songToAddToPlaylist != null,
         showCreatePlaylistFromGlobal = showCreatePlaylistFromGlobal,
@@ -846,7 +909,7 @@ internal fun MainAppScaffold(
     }
 
     val openSubRouteFromContext: (String) -> Unit = { targetRoute ->
-        val wasInPlayer = showNowPlaying
+        val wasInPlayer = isNowPlayingActive
         val currentEntry = navController.currentBackStackEntry
         val curRoutePattern = currentEntry?.destination?.route.orEmpty()
         val rawArtistArg = targetRoute.substringAfter("artist_detail/")
@@ -888,14 +951,18 @@ internal fun MainAppScaffold(
         if (navController.currentBackStackEntry?.id == entryId) {
             if (reopenNowPlayingSameRouteEntryId == entryId) {
                 reopenNowPlayingSameRouteEntryId = null
-                showNowPlaying = true
+                if (hasCurrentSong) {
+                    showNowPlaying = true
+                }
             } else if (navController.previousBackStackEntry != null) {
                 val prevId = navController.previousBackStackEntry?.id
                 val shouldReopenPlayer = reopenNowPlayingAtBackStackId != null && prevId == reopenNowPlayingAtBackStackId
                 navController.popBackStack()
                 if (shouldReopenPlayer) {
                     reopenNowPlayingAtBackStackId = null
-                    showNowPlaying = true
+                    if (hasCurrentSong) {
+                        showNowPlaying = true
+                    }
                 }
             }
         }
@@ -907,7 +974,9 @@ internal fun MainAppScaffold(
         val currentId = navBackStackEntry?.id
         if (reopenNowPlayingAtBackStackId != null && currentId == reopenNowPlayingAtBackStackId) {
             reopenNowPlayingAtBackStackId = null
-            showNowPlaying = true
+            if (hasCurrentSong) {
+                showNowPlaying = true
+            }
         }
         if (reopenNowPlayingSameRouteEntryId != null && navRoute == Screen.Discover.route) {
             reopenNowPlayingSameRouteEntryId = null
@@ -917,7 +986,8 @@ internal fun MainAppScaffold(
     val isSameRouteReopenBackActive = shouldEnableSameRouteReopenBack(
         reopenEntryId = reopenNowPlayingSameRouteEntryId,
         currentEntryId = navBackStackEntry?.id,
-        hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay
+        hasBlockingGlobalOverlay = isNavContentCoveredByGlobalOverlay,
+        hasCurrentSong = hasCurrentSong
     )
 
     // 在主路由停留在「我的」页且无任何上层浮层时，按系统返回键平滑水平滑回「发现」页（与历史回退栈体验保持一致）
@@ -1112,9 +1182,9 @@ internal fun MainAppScaffold(
         currentRoute != "viper_effect" &&
         currentRoute != "audio_recognize"
     val showBottomNavBar = navMode == com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR &&
-        showFloatingMiniBar && !isSubDetail && !showNowPlaying && !showViperEffectOverlay
+        showFloatingMiniBar && !isSubDetail && !isNowPlayingActive && !showViperEffectOverlay
 
-    val baseHomeOverlayOpen = showCommentsScreen || showNowPlaying || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null
+    val baseHomeOverlayOpen = showCommentsScreen || isNowPlayingActive || showViperEffectOverlay || isSubDetail || activeResourceCommentTarget != null
 
     val renderDiscoverScreen: @Composable (isTabActive: Boolean, modifier: Modifier) -> Unit = { isTabActive, paneModifier ->
         HomeScreen(
@@ -1243,7 +1313,7 @@ internal fun MainAppScaffold(
     // 确保 NavHost 内部 BackHandler 在 Composition 阶段严格早于 MainGlobalOverlaysHost 的常驻播放页/同路由 BackHandler 注册，
     // 并通过 LocalGlobalOverlayCoversNavContent 通知二级路由内部局部 BackHandler 在全局浮层覆盖时自动让位。
     val reducedMotion = LocalReducedMotionEnabled.current
-    val hasFullScreenImmersiveOverlay = (showNowPlaying && currentSong != null) ||
+    val hasFullScreenImmersiveOverlay = isNowPlayingActive ||
         showCommentsScreen ||
         activeResourceCommentTarget != null ||
         showViperEffectOverlay
@@ -1277,8 +1347,8 @@ internal fun MainAppScaffold(
 
     val mainBackdropState = rememberConceptBackdropState()
     val captureMainBackdrop = !hideObscuredNavStage &&
-        (showBottomNavBar || (showFloatingMiniBar && currentSong != null)) &&
-        !showNowPlaying &&
+        (showBottomNavBar || (showFloatingMiniBar && hasCurrentSong)) &&
+        !isNowPlayingActive &&
         !showCommentsScreen &&
         !showViperEffectOverlay
 
@@ -1494,7 +1564,9 @@ internal fun MainAppScaffold(
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
                         },
-                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
+                        onSubSheetOpenChanged = {
+                            overlayState.setDetailSubSheetOpen("rank_detail:${backStackEntry.id}", it)
+                        }
                     )
                 }
 
@@ -1571,7 +1643,9 @@ internal fun MainAppScaffold(
                                 safeNavigate("search")
                             }
                         },
-                        onSubSheetOpenChanged = { isHomeSubSheetOpen = it }
+                        onSubSheetOpenChanged = {
+                            overlayState.setDetailSubSheetOpen("inspiration_playlists:${backStackEntry.id}", it)
+                        }
                     )
                 }
 
@@ -1762,7 +1836,9 @@ internal fun MainAppScaffold(
                         onOpenDownloadSettings = {
                             safeNavigate("settings")
                         },
-                        onSubSheetOpenChanged = { isLibrarySubSheetOpen = it }
+                        onSubSheetOpenChanged = {
+                            overlayState.setDetailSubSheetOpen("playlist_detail:${backStackEntry.id}", it)
+                        }
                     )
                 }
 
@@ -1835,7 +1911,9 @@ internal fun MainAppScaffold(
                         onBack = { safePopForEntry(backStackEntry.id) },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
-                            showNowPlaying = true
+                            if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                                showNowPlaying = true
+                            }
                         },
                         onAlbumClick = { albumId ->
                             safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")
@@ -1865,7 +1943,9 @@ internal fun MainAppScaffold(
                         },
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
-                            showNowPlaying = true
+                            if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                                showNowPlaying = true
+                            }
                         },
                         onPlayNext = { song ->
                             musicPlayerViewModel.playNext(song)
@@ -1985,8 +2065,8 @@ internal fun MainAppScaffold(
             ) {
                 // 控制条进出抽屉弹窗与全屏浮层：采用轻盈景深退隐（微下沉 28% + 0.94x 柔和景深缩放 + 同步羽化淡出），
                 // 彻底根治旧版 115% 向下俯冲撞向升起抽屉并在底栏边距处生硬裁切的不自然观感，且进出场物理曲线高度对称
-                val isMiniBarVisibleOnScreen = currentSong != null &&
-                    !showNowPlaying &&
+                val isMiniBarVisibleOnScreen = hasCurrentSong &&
+                    !isNowPlayingActive &&
                     !showCommentsScreen &&
                     !showViperEffectOverlay &&
                     !isMainSubSheetOpen
@@ -2026,7 +2106,11 @@ internal fun MainAppScaffold(
                             viewModel = musicPlayerViewModel,
                             isVisibleOnScreen = isMiniBarVisibleOnScreen,
                             freezeBackdrop = !isMiniBarVisibleOnScreen,
-                            onBarClick = { showNowPlaying = true },
+                            onBarClick = {
+                                if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                                    showNowPlaying = true
+                                }
+                            },
                             onQueueClick = { showGlobalQueueSheet = true }
                         )
                     }

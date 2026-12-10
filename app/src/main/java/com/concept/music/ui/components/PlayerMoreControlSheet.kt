@@ -20,28 +20,104 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
+import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.CoverColorRoles
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
+import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberCoverColorRoles
 import com.concept.music.ui.theme.softCardClickable
+import com.concept.music.ui.theme.toCoverColorRoles
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import java.util.Locale
 import kotlin.math.abs
-import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+
+@Immutable
+internal data class PlayerMoreControlSheetPalette(
+    val panelTopColor: Color,
+    val panelMidColor: Color,
+    val panelBottomColor: Color,
+    val dragHandleColor: Color,
+    val groupCardBg: Color,
+    val innerSlotBg: Color,
+    val sectionLabelColor: Color,
+    val chevronTint: Color,
+    val dividerColor: Color,
+    val inactiveTileIconTint: Color,
+    val hintIconTint: Color
+)
+
+internal fun resolvePlayerMoreControlSheetPalette(
+    isDark: Boolean,
+    baseBg: Color,
+    onSurfaceColor: Color,
+    primaryRoles: CoverColorRoles,
+    secondaryRoles: CoverColorRoles
+): PlayerMoreControlSheetPalette {
+    val panelTopColor = primaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.54f else 0.70f)
+        .compositeOver(baseBg)
+    val panelMidColor = secondaryRoles.primaryContainer
+        .copy(alpha = if (isDark) 0.20f else 0.26f)
+        .compositeOver(baseBg)
+    val groupCardBg = if (isDark) {
+        Color.White.copy(alpha = 0.06f)
+            .compositeOver(primaryRoles.secondaryContainer.copy(alpha = 0.24f).compositeOver(baseBg))
+    } else {
+        primaryRoles.primaryContainer.copy(alpha = 0.34f).compositeOver(baseBg)
+    }
+    val innerSlotBg = if (isDark) {
+        baseBg.copy(alpha = 0.68f).compositeOver(groupCardBg)
+    } else {
+        Color.White.copy(alpha = 0.78f).compositeOver(groupCardBg)
+    }
+    return PlayerMoreControlSheetPalette(
+        panelTopColor = panelTopColor,
+        panelMidColor = panelMidColor,
+        panelBottomColor = baseBg,
+        dragHandleColor = primaryRoles.primary.copy(alpha = if (isDark) 0.45f else 0.36f),
+        groupCardBg = groupCardBg,
+        innerSlotBg = innerSlotBg,
+        sectionLabelColor = primaryRoles.primary,
+        chevronTint = primaryRoles.primary.copy(alpha = if (isDark) 0.74f else 0.68f),
+        dividerColor = primaryRoles.primary.copy(alpha = if (isDark) 0.14f else 0.12f),
+        inactiveTileIconTint = onSurfaceColor.copy(alpha = 0.86f),
+        hintIconTint = primaryRoles.primary
+    )
+}
+
+internal fun resolvePlayerMoreControlSheetPaletteFromSeeds(
+    isDark: Boolean,
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    baseBg: Color = if (isDark) Color(0xFF111826) else Color(0xFFF8FBFF),
+    onSurfaceColor: Color = if (isDark) Color(0xFFEEF3FA) else Color(0xFF0F1D33)
+): PlayerMoreControlSheetPalette {
+    val primaryRoles = accentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    val secondaryRoles = secondaryAccentColor.toCoverColorRoles(isDark = isDark, baseSurface = baseBg)
+    return resolvePlayerMoreControlSheetPalette(
+        isDark = isDark,
+        baseBg = baseBg,
+        onSurfaceColor = onSurfaceColor,
+        primaryRoles = primaryRoles,
+        secondaryRoles = secondaryRoles
+    )
+}
 
 /**
  * 封面播放页「更多功能控制台 (PlayerMoreControlSheet)」深度重构：
@@ -65,6 +141,7 @@ internal fun PlayerMoreControlSheet(
     sleepStopAfterCurrentSong: Boolean,
     sleepPendingStopAtTrackEnd: Boolean,
     accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onSelectCoverStyle: (CoverStyle) -> Unit,
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
@@ -83,11 +160,28 @@ internal fun PlayerMoreControlSheet(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    val isDark = isConceptDarkTheme()
     val sheetBg = conceptSheetContainerColor()
-    val tileBg = conceptElevatedSurfaceColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val roles = rememberCoverColorRoles(accentColor)
+    val secondaryRoles = rememberCoverColorRoles(secondaryAccentColor)
+    val palette = remember(isDark, sheetBg, textPrimary, roles, secondaryRoles) {
+        resolvePlayerMoreControlSheetPalette(
+            isDark = isDark,
+            baseBg = sheetBg,
+            onSurfaceColor = textPrimary,
+            primaryRoles = roles,
+            secondaryRoles = secondaryRoles
+        )
+    }
+    val panelBrush = remember(palette) {
+        Brush.verticalGradient(
+            colors = listOf(palette.panelTopColor, palette.panelMidColor, palette.panelBottomColor)
+        )
+    }
+    val tileBg = palette.groupCardBg
+    val innerSlotBg = palette.innerSlotBg
     var resolvedAlbumName by remember(song.id, song.hash, song.album, song.albumId) {
         mutableStateOf(
             runCatching { com.concept.music.data.vip.VipManager.music.peekCachedAlbumName(song) }
@@ -118,6 +212,7 @@ internal fun PlayerMoreControlSheet(
             pendingAfterDismiss = null
         },
         isLandscape = isLandscape,
+        scrimAlpha = if (isDark) 0.56f else 0.52f,
         zIndex = 88f
     ) {
         val dismissThen: (() -> Unit) -> Unit = { actionAfterHide ->
@@ -125,13 +220,11 @@ internal fun PlayerMoreControlSheet(
             requestDismiss()
         }
 
-        Surface(
-            shape = panelShape,
-            color = sheetBg,
-            contentColor = textPrimary,
-            shadowElevation = 24.dp,
+        Box(
             modifier = (if (isLandscape) {
                 Modifier
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 14.dp)
                     .widthIn(max = 540.dp)
                     .fillMaxWidth()
@@ -141,18 +234,26 @@ internal fun PlayerMoreControlSheet(
                     .widthIn(max = 540.dp)
                     .fillMaxWidth()
                     .wrapContentHeight()
-            }).clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+            })
+                .conceptSoftPopupShadow(
+                    cornerRadius = if (isLandscape) 26.dp else 28.dp,
+                    isDark = isDark,
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                )
+                .clip(panelShape)
+                .background(panelBrush)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             CompositionLocalProvider(LocalContentColor provides textPrimary) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 4.dp)
-                        .navigationBarsPadding()
+                        .then(if (!isLandscape) Modifier.navigationBarsPadding() else Modifier)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -164,16 +265,16 @@ internal fun PlayerMoreControlSheet(
                                 .padding(top = 8.dp, bottom = 2.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Surface(
+                            Box(
                                 modifier = Modifier
                                     .width(40.dp)
-                                    .height(4.dp),
-                                shape = CircleShape,
-                                color = textSecondary.copy(alpha = 0.28f)
-                            ) {}
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.dragHandleColor)
+                            )
                         }
                     } else {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
                 // 1. 顶部一体化曲目名片 + 「歌手主页」「专辑详情」双快捷入口
                 Surface(
@@ -264,7 +365,7 @@ internal fun PlayerMoreControlSheet(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = sheetBg,
+                                color = innerSlotBg,
                                 modifier = Modifier
                                     .weight(1f)
                                     .softCardClickable(
@@ -313,7 +414,7 @@ internal fun PlayerMoreControlSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = textSecondary,
+                                        tint = palette.chevronTint,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -321,7 +422,7 @@ internal fun PlayerMoreControlSheet(
 
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = sheetBg,
+                                color = innerSlotBg,
                                 modifier = Modifier
                                     .weight(1f)
                                     .softCardClickable(
@@ -369,7 +470,7 @@ internal fun PlayerMoreControlSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = textSecondary,
+                                        tint = palette.chevronTint,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -382,7 +483,7 @@ internal fun PlayerMoreControlSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "声学与播放工具",
-                        color = textSecondary,
+                        color = palette.sectionLabelColor,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -396,6 +497,8 @@ internal fun PlayerMoreControlSheet(
                             subtitle = if (climaxModeEnabled) "高潮连播中" else "30秒精华",
                             active = climaxModeEnabled,
                             activeColor = VipGold,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = onToggleClimaxMode,
                             modifier = Modifier.weight(1f)
                         )
@@ -405,6 +508,8 @@ internal fun PlayerMoreControlSheet(
                             subtitle = if (accompanyModeEnabled) "伴奏模式中" else "切换纯伴奏",
                             active = accompanyModeEnabled,
                             activeColor = accentColor,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = onToggleAccompanyMode,
                             modifier = Modifier.weight(1f)
                         )
@@ -414,6 +519,8 @@ internal fun PlayerMoreControlSheet(
                             subtitle = currentQualityLabel,
                             active = true,
                             activeColor = accentColor,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenQualitySelect) },
                             modifier = Modifier.weight(1f)
                         )
@@ -437,6 +544,8 @@ internal fun PlayerMoreControlSheet(
                             subtitle = speedPitchSubtitle,
                             active = speedPitchActive,
                             activeColor = accentColor,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenSpeedPitch) },
                             modifier = Modifier.weight(1f)
                         )
@@ -452,6 +561,8 @@ internal fun PlayerMoreControlSheet(
                             subtitle = sleepDesc,
                             active = sleepActive,
                             activeColor = accentColor,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
                             onClick = { dismissThen(onOpenSleepTimer) },
                             modifier = Modifier.weight(1f)
                         )
@@ -463,6 +574,8 @@ internal fun PlayerMoreControlSheet(
                                 subtitle = "保存至本地",
                                 active = false,
                                 activeColor = accentColor,
+                                inactiveBg = tileBg,
+                                inactiveIconTint = palette.inactiveTileIconTint,
                                 onClick = { dismissThen(onDownloadSong) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -505,7 +618,7 @@ internal fun PlayerMoreControlSheet(
                             // 紧凑型智能取色开关胶囊（无描边）
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (dynamicCoverAccentEnabled) roles.primaryContainer else sheetBg,
+                                color = if (dynamicCoverAccentEnabled) roles.primaryContainer else innerSlotBg,
                                 modifier = Modifier
                                     .softCardClickable(shape = RoundedCornerShape(10.dp)) {
                                         onSetDynamicCoverAccentEnabled(!dynamicCoverAccentEnabled)
@@ -551,7 +664,7 @@ internal fun PlayerMoreControlSheet(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) roles.primaryContainer else sheetBg,
+                                    color = if (selected) roles.primaryContainer else innerSlotBg,
                                     modifier = Modifier
                                         .weight(1f)
                                         .softCardClickable(shape = RoundedCornerShape(14.dp)) {
@@ -604,11 +717,11 @@ internal fun PlayerMoreControlSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                HorizontalDivider(color = textPrimary.copy(alpha = 0.06f))
+                                HorizontalDivider(color = palette.dividerColor)
 
                                 Text(
                                     text = "播放页背景动效",
-                                    color = textSecondary,
+                                    color = palette.sectionLabelColor,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -623,7 +736,7 @@ internal fun PlayerMoreControlSheet(
                                         val selected = playerBackgroundStyle == bgStyle
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
-                                            color = if (selected) roles.primaryContainer else sheetBg,
+                                            color = if (selected) roles.primaryContainer else innerSlotBg,
                                             modifier = Modifier
                                                 .width(106.dp)
                                                 .softCardClickable(shape = RoundedCornerShape(14.dp)) {
@@ -680,7 +793,7 @@ internal fun PlayerMoreControlSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(sheetBg.copy(alpha = 0.72f))
+                                    .background(innerSlotBg)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -688,12 +801,12 @@ internal fun PlayerMoreControlSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
-                                    tint = textSecondary.copy(alpha = 0.72f),
+                                    tint = palette.hintIconTint,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = "沉浸渐变自带封面融色背景，切回黑胶或方形可自定义背景动效",
-                                    color = textSecondary.copy(alpha = 0.82f),
+                                    color = textSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 2
                                 )
@@ -702,7 +815,7 @@ internal fun PlayerMoreControlSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(if (isLandscape) 12.dp else 6.dp))
                 }
             }
         }
@@ -716,17 +829,18 @@ internal fun BentoControlTile(
     subtitle: String,
     active: Boolean,
     activeColor: Color = ConceptPrimary,
+    inactiveBg: Color = conceptElevatedSurfaceColor(),
+    inactiveIconTint: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tileBg = conceptElevatedSurfaceColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val roles = rememberCoverColorRoles(activeColor)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (active) roles.primaryContainer else tileBg,
+        color = if (active) roles.primaryContainer else inactiveBg,
         contentColor = textPrimary,
         modifier = modifier
             .softCardClickable(shape = RoundedCornerShape(16.dp), onClick = onClick)
@@ -739,7 +853,7 @@ internal fun BentoControlTile(
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = if (active) roles.onPrimaryContainer else textPrimary.copy(alpha = 0.82f),
+                tint = if (active) roles.onPrimaryContainer else inactiveIconTint,
                 modifier = Modifier.size(20.dp)
             )
             Text(
@@ -753,6 +867,7 @@ internal fun BentoControlTile(
                 text = subtitle,
                 color = if (active) roles.onPrimaryContainerSubtle else textSecondary,
                 fontSize = 10.sp,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

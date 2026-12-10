@@ -3769,4 +3769,256 @@ class UiAlignmentRegressionTest {
                 qualityBlock.contains("secondaryAccentColor = activeSecondaryAccentState.value")
         )
     }
+
+    @Test
+    fun testAllPlayerDialogsAndSettingsSheetsAdaptDynamicCoverColorRoles() {
+        val sampleSeeds = listOf(
+            androidx.compose.ui.graphics.Color(0xFF1A4DFF) to androidx.compose.ui.graphics.Color(0xFF00C4A7),
+            androidx.compose.ui.graphics.Color(0xFFD93829) to androidx.compose.ui.graphics.Color(0xFFF59E0B),
+            androidx.compose.ui.graphics.Color(0xFFEAB308) to androidx.compose.ui.graphics.Color(0xFF10B981),
+            androidx.compose.ui.graphics.Color(0xFF10B981) to androidx.compose.ui.graphics.Color(0xFF06B6D4),
+            androidx.compose.ui.graphics.Color(0xFF22242A) to androidx.compose.ui.graphics.Color(0xFF475569)
+        )
+
+        for (isDark in listOf(true, false)) {
+            val baseBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF111826) else androidx.compose.ui.graphics.Color(0xFFF8FBFF)
+            val themeLabel = if (isDark) "深色主题" else "浅色主题"
+
+            sampleSeeds.forEach { (primarySeed, secondarySeed) ->
+                val detailPalette = com.concept.music.ui.components.resolveSongDetailSheetPaletteFromSeeds(
+                    isPlayerStyle = true,
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 歌曲详情顶部渐变应 100% 不透明", 1f, detailPalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 歌曲详情中部渐变应 100% 不透明", 1f, detailPalette.panelMidColor.alpha, 0.001f)
+                assertEquals("$themeLabel 歌曲详情卡片底色应 100% 不透明", 1f, detailPalette.cardBg.alpha, 0.001f)
+                assertTrue("$themeLabel 歌曲详情顶部应融入封面动态色", detailPalette.panelTopColor != baseBg)
+                assertTrue(
+                    "$themeLabel 歌曲详情标题图标对比度应 >= 4.5",
+                    detailPalette.headerIconTint.wcagContrastRatio(detailPalette.headerIconBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 歌曲详情 Hash 复制色对比度应 >= 4.5",
+                    detailPalette.hashActionColor.wcagContrastRatio(detailPalette.cardBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 歌曲详情榜单标题对比度应 >= 4.5",
+                    detailPalette.rankingTitleColor.wcagContrastRatio(detailPalette.rankingCardBg) >= 4.5f
+                )
+
+                val sleepPalette = com.concept.music.ui.components.resolveSleepTimerDialogPaletteFromSeeds(
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 睡眠定时顶部渐变应 100% 不透明", 1f, sleepPalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 睡眠定时胶囊底色应 100% 不透明", 1f, sleepPalette.unselectedChipBg.alpha, 0.001f)
+                assertTrue("$themeLabel 睡眠定时顶部应融入封面动态色", sleepPalette.panelTopColor != baseBg)
+                assertTrue(
+                    "$themeLabel 睡眠定时状态栏文字对比度应 >= 4.5",
+                    sleepPalette.statusBannerText.wcagContrastRatio(sleepPalette.statusBannerBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 睡眠定时开关开启态滑块与轨道对比度应 >= 4.5",
+                    sleepPalette.switchCheckedThumb.wcagContrastRatio(sleepPalette.switchCheckedTrack) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 睡眠定时关闭按钮对比度应 >= 4.5",
+                    sleepPalette.cancelTimerTextColor.wcagContrastRatio(sleepPalette.panelBottomColor) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 睡眠定时完成按钮对比度应 >= 4.5",
+                    sleepPalette.doneButtonTextColor.wcagContrastRatio(sleepPalette.panelBottomColor) >= 4.5f
+                )
+
+                val speedPalette = com.concept.music.ui.components.resolveSpeedPitchDialogPaletteFromSeeds(
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 倍速变调顶部渐变应 100% 不透明", 1f, speedPalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 倍速变调滑块底轨应 100% 不透明", 1f, speedPalette.sliderInactiveTrackColor.alpha, 0.001f)
+                assertTrue("$themeLabel 倍速变调顶部应融入封面动态色", speedPalette.panelTopColor != baseBg)
+                assertTrue(
+                    "$themeLabel 倍速数值胶囊对比度应 >= 4.5",
+                    speedPalette.valueBadgeText.wcagContrastRatio(speedPalette.valueBadgeBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 倍速选中预设对比度应 >= 4.5",
+                    speedPalette.selectedChipText.wcagContrastRatio(speedPalette.selectedChipBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 倍速开关开启态滑块与轨道对比度应 >= 4.5",
+                    speedPalette.switchCheckedThumb.wcagContrastRatio(speedPalette.switchCheckedTrack) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 倍速恢复默认按钮对比度应 >= 4.5",
+                    speedPalette.resetButtonTextColor.wcagContrastRatio(speedPalette.panelBottomColor) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 倍速完成按钮对比度应 >= 4.5",
+                    speedPalette.doneButtonTextColor.wcagContrastRatio(speedPalette.panelBottomColor) >= 4.5f
+                )
+
+                val downloadPalette = com.concept.music.ui.components.resolveSongDownloadDialogPaletteFromSeeds(
+                    isPlayerStyle = true,
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 下载弹窗顶部渐变应 100% 不透明", 1f, downloadPalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 下载弹窗选中行应 100% 不透明", 1f, downloadPalette.selectedRowBg.alpha, 0.001f)
+                assertEquals("$themeLabel 下载弹窗未选中行应 100% 不透明", 1f, downloadPalette.unselectedRowBg.alpha, 0.001f)
+                assertTrue("$themeLabel 下载弹窗顶部应融入封面动态色", downloadPalette.panelTopColor != baseBg)
+                assertTrue(
+                    "$themeLabel 下载弹窗选中标题对比度应 >= 4.5",
+                    downloadPalette.selectedTitleColor.wcagContrastRatio(downloadPalette.selectedRowBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 下载弹窗选中徽章对比度应 >= 4.5",
+                    downloadPalette.selectedBadgeText.wcagContrastRatio(downloadPalette.selectedBadgeBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 下载弹窗内嵌选中胶囊对比度应 >= 4.5",
+                    downloadPalette.selectedOptionPillFg.wcagContrastRatio(downloadPalette.selectedOptionPillBg) >= 4.5f
+                )
+                assertTrue(
+                    "$themeLabel 下载弹窗主按钮对比度应 >= 4.5",
+                    downloadPalette.primaryButtonFg.wcagContrastRatio(downloadPalette.primaryButtonBg) >= 4.5f
+                )
+
+                val morePalette = com.concept.music.ui.components.resolvePlayerMoreControlSheetPaletteFromSeeds(
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 更多设置抽屉顶部渐变应 100% 不透明", 1f, morePalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 更多设置抽屉分组卡应 100% 不透明", 1f, morePalette.groupCardBg.alpha, 0.001f)
+                assertEquals("$themeLabel 更多设置抽屉内嵌槽位应 100% 不透明", 1f, morePalette.innerSlotBg.alpha, 0.001f)
+                assertTrue("$themeLabel 更多设置抽屉顶部应融入封面动态色", morePalette.panelTopColor != baseBg)
+                assertTrue("$themeLabel 更多设置抽屉内槽与分组卡应有视觉层次区分", morePalette.innerSlotBg != morePalette.groupCardBg)
+
+                val lyricPalette = com.concept.music.ui.components.resolveLyricSettingsSheetPaletteFromSeeds(
+                    isDark = isDark,
+                    accentColor = primarySeed,
+                    secondaryAccentColor = secondarySeed
+                )
+                assertEquals("$themeLabel 歌词设置抽屉顶部渐变应 100% 不透明", 1f, lyricPalette.panelTopColor.alpha, 0.001f)
+                assertEquals("$themeLabel 歌词设置抽屉中部渐变应 100% 不透明", 1f, lyricPalette.panelMidColor.alpha, 0.001f)
+                assertEquals("$themeLabel 歌词设置抽屉底部渐变应 100% 不透明", 1f, lyricPalette.panelBottomColor.alpha, 0.001f)
+                assertEquals("$themeLabel 歌词设置抽屉卡片应 100% 不透明", 1f, lyricPalette.cardBg.alpha, 0.001f)
+                assertEquals("$themeLabel 歌词设置抽屉内槽应 100% 不透明", 1f, lyricPalette.innerPillBg.alpha, 0.001f)
+                assertTrue("$themeLabel 歌词设置抽屉顶部应融入封面动态色", lyricPalette.panelTopColor != baseBg)
+                assertTrue("$themeLabel 歌词设置抽屉关闭按钮图标对比度应 >= 4.0", lyricPalette.closeButtonTint.wcagContrastRatio(lyricPalette.closeButtonBg) >= 4.0f)
+            }
+        }
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        listOf(
+            "if (showDownloadDialog)" to true,
+            "if (showSleepTimerDialog)" to false,
+            "if (showSpeedPitchDialog)" to false,
+            "if (showDetailSheet)" to true,
+            "if (showMoreControlSheet)" to false,
+            "if (showLyricSettingsDialog)" to false,
+            "if (showArtistPickerDialog)" to true
+        ).forEach { (marker, requirePlayerStyle) ->
+            val start = npCode.indexOf(marker)
+            assertTrue("NowPlayingSheet 应包含 $marker", start > 0)
+            val block = npCode.substring(start, (start + 1400).coerceAtMost(npCode.length))
+            assertTrue("$marker 必须包裹 NowPlayingAccentColorScope", block.contains("NowPlayingAccentColorScope"))
+            assertTrue(
+                "$marker 必须透传封面主/辅动态取色",
+                block.contains("activeAccentColorState.value") &&
+                    block.contains("secondaryAccentColor = activeSecondaryAccentState.value")
+            )
+            if (requirePlayerStyle) {
+                assertTrue("$marker 必须显式传入 isPlayerStyle = true", block.contains("isPlayerStyle = true"))
+            }
+        }
+    }
+
+    @Test
+    fun testEmptyCurrentSongResetsNowPlayingAndKeepsBottomNavConsistent() {
+        assertFalse(
+            "无当前曲目时即使 showNowPlaying=true 也不应视为播放页处于激活态",
+            com.concept.music.ui.navigation.resolveEffectiveNowPlayingVisible(
+                showNowPlaying = true,
+                hasCurrentSong = false
+            )
+        )
+        assertTrue(
+            com.concept.music.ui.navigation.resolveEffectiveNowPlayingVisible(
+                showNowPlaying = true,
+                hasCurrentSong = true
+            )
+        )
+        assertFalse(
+            "无当前曲目时同路由回返播放页返回拦截器必须失效",
+            com.concept.music.ui.navigation.shouldEnableSameRouteReopenBack(
+                reopenEntryId = "artist_entry_1",
+                currentEntryId = "artist_entry_1",
+                hasBlockingGlobalOverlay = false,
+                hasCurrentSong = false
+            )
+        )
+
+        val holder = com.concept.music.ui.navigation.MainOverlayStateHolder()
+        holder.showNowPlayingState.value = true
+        holder.nowPlayingDismissedByGestureState.value = true
+        holder.isNowPlayingDraggingState.value = true
+        holder.nowPlayingInnerBackInterceptorState.value = { true }
+        holder.reopenNowPlayingAtBackStackIdState.value = "entry_prev"
+        holder.reopenNowPlayingSameRouteEntryIdState.value = "entry_same"
+        holder.dismissNowPlayingForEmptyTrack()
+        assertFalse("清空曲目后 showNowPlaying 必须复位为 false，避免底栏消失和再播歌自动跳回播放页", holder.showNowPlayingState.value)
+        assertFalse(holder.nowPlayingDismissedByGestureState.value)
+        assertFalse(holder.isNowPlayingDraggingState.value)
+        assertNull(holder.nowPlayingInnerBackInterceptorState.value)
+        assertNull(holder.reopenNowPlayingAtBackStackIdState.value)
+        assertNull(holder.reopenNowPlayingSameRouteEntryIdState.value)
+
+        // 二级路由子抽屉状态按 owner/entryId 隔离，互不覆写
+        holder.setDetailSubSheetOpen("rank_detail:1", true)
+        holder.setDetailSubSheetOpen("playlist_detail:2", true)
+        holder.setDetailSubSheetOpen("rank_detail:1", false)
+        assertTrue("释放 rank_detail:1 不应误清除 playlist_detail:2 的子抽屉状态", holder.hasActiveDetailSubSheet())
+        holder.setDetailSubSheetOpen("playlist_detail:2", false)
+        assertFalse(holder.hasActiveDetailSubSheet())
+
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "showBottomNavBar 必须使用 !isNowPlayingActive 而非裸 !showNowPlaying",
+            scaffoldCode.contains("showFloatingMiniBar && !isSubDetail && !isNowPlayingActive && !showViperEffectOverlay")
+        )
+        assertTrue(
+            "MainAppScaffold 必须在无当前曲目时调用 overlayState.dismissNowPlayingForEmptyTrack()",
+            scaffoldCode.contains("overlayState.dismissNowPlayingForEmptyTrack()")
+        )
+        assertTrue(
+            "MainAppScaffold 必须在无评论目标时自动收起空评论浮层",
+            scaffoldCode.contains("if (showCommentsScreen && !hasCommentOverlayTarget)")
+        )
+
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "IsolatedNowPlayingHost 应缓存 lastActiveNowPlayingSong 防止清空队列退场闪灭",
+            overlaysCode.contains("lastActiveNowPlayingSong")
+        )
+        val clearIdx = overlaysCode.indexOf("onClearQueue = {")
+        assertTrue("IsolatedNowPlayingHost 应包含 onClearQueue 回调", clearIdx > 0)
+        val clearBlock = overlaysCode.substring(clearIdx, (clearIdx + 120).coerceAtMost(overlaysCode.length))
+        assertTrue(
+            "播放页清空队列必须同步收起播放页后再执行 clearQueue()",
+            clearBlock.contains("onDismiss()") && clearBlock.contains("musicPlayerViewModel.clearQueue()")
+        )
+    }
 }
