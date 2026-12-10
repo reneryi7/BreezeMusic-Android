@@ -1891,8 +1891,8 @@ class HomeViewModel : ViewModel() {
             if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
             if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
         }
-        return withContext(Dispatchers.IO) {
-            try {
+        return try {
+            withContext(Dispatchers.IO) {
                 val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
                 val sessionTok = if (loadMore && existing != null) existing.sessionToken else ""
                 val prefChannel = if (loadMore && existing != null) existing.sourceChannel else ""
@@ -1911,9 +1911,9 @@ class HomeViewModel : ViewModel() {
                     topPlaylistsCache.put(key, merged)
                 }
                 merged
-            } finally {
-                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
             }
+        } finally {
+            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
         }
     }
 
@@ -1963,8 +1963,8 @@ class HomeViewModel : ViewModel() {
             if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
             if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
         }
-        return withContext(Dispatchers.IO) {
-            try {
+        return try {
+            withContext(Dispatchers.IO) {
                 val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
                 val resp = suspendRunCatching {
                     VipManager.music.soundEffectPlaylistsPage(page = targetPage, pageSize = 30)
@@ -1974,9 +1974,9 @@ class HomeViewModel : ViewModel() {
                     soundEffectPlaylistsCache = merged
                 }
                 merged
-            } finally {
-                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
             }
+        } finally {
+            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
         }
     }
 
@@ -2043,8 +2043,8 @@ class HomeViewModel : ViewModel() {
             if (existing == null || !existing.hasMore) return existing ?: PagedScenePoolSnapshot()
             if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
         }
-        return withContext(Dispatchers.IO) {
-            try {
+        return try {
+            withContext(Dispatchers.IO) {
                 val catalog = loadSceneSubTagCatalog(sceneId, sceneTitle = sceneTitle, forceRefresh = false)
                 var accEntries = if (loadMore && existing != null) existing.entries else emptyList()
                 val seenIds = accEntries.asSequence().map { it.playlist.id }.toHashSet()
@@ -2107,9 +2107,9 @@ class HomeViewModel : ViewModel() {
                     scenePlaylistsPoolCache.put(key, snapshot)
                 }
                 snapshot
-            } finally {
-                if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
             }
+        } finally {
+            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
         }
     }
 

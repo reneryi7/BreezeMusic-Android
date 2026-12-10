@@ -317,6 +317,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片、SWR 内存副本、小组件位图缓存与空闲 TLS 连接池，真正保留切后台播放态豁免。
         if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {
             runCatching { imageLoader.memoryCache?.clear() }
+            runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }
             runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
             runCatching { com.concept.music.widget.BreezeWidgetArtPipeline.clearMemoryCaches() }
             runCatching { com.concept.music.widget.BreezeWidgetRenderer.clearMemoryCaches() }
@@ -330,6 +331,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
         runCatching { imageLoader.memoryCache?.clear() }
+        runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }
         runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
         runCatching { com.concept.music.widget.BreezeWidgetArtPipeline.clearMemoryCaches() }
         runCatching { com.concept.music.widget.BreezeWidgetRenderer.clearMemoryCaches() }

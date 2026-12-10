@@ -503,6 +503,7 @@ class MusicApiRepository(
         albumCompanyCache.clear()
         albumLanguageCache.clear()
         collectedPlaylistMetaCache.clear()
+        sceneSubTagCatalogCache.clear()
         commentResolvedResourceCache.clear()
         synchronized(songCommentCountLock) {
             songCommentCountCache.clear()
@@ -751,6 +752,7 @@ class MusicApiRepository(
         albumLanguageCache.trimToSize(200)
         songCommentCountCache.trimToSize(120)
         commentSpecialChildIdCache.trimToSize(160)
+        sceneSubTagCatalogCache.trimToSize(8)
     }
 
     // ==================== 领域子模块门面委托 ====================

@@ -98,6 +98,16 @@ private val bakedSoftShadowCache = object : LinkedHashMap<BakedSoftShadowKey, Ba
 }
 
 /**
+ * 仅在系统发出显著内存回收压力（`shouldClearFullRuntimeCachesOnTrimMemory` / `onLowMemory`）时
+ * 清空预烘焙柔影缓存表引用；不主动调用 `Bitmap.recycle()`，避免影响 Compose 渲染管线正在引用的贴图。
+ */
+internal fun clearBakedSoftShadowCache() {
+    synchronized(bakedSoftShadowLock) {
+        bakedSoftShadowCache.clear()
+    }
+}
+
+/**
  * 0.5× 离屏单次预烘焙双层柔影（带 `ClipOp.Difference` 卡片主体镂空）：
  * - 彻底消灭 Skia OpenGL 在 120Hz 缩放/位移动画下对动态 `BlurMaskFilter` 缓存失效导致的
  *   每帧 Scratch RenderTarget 暴涨（实机曾高达 152 MB / 374 entries）；

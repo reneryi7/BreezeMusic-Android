@@ -1235,4 +1235,71 @@ class StabilityStateAndPermissionClosureTest {
             missing.isEmpty()
         )
     }
+
+    @Test
+    fun curationLoadMoreLock_wrapsWithContextInOuterTryFinally() {
+        val root = locateRepoRoot()
+        val src = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+            .replace("\r\n", "\n")
+
+        val expectedPattern =
+            "            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing\n" +
+                "        }\n" +
+                "        return try {\n" +
+                "            withContext(Dispatchers.IO) {"
+        val matches = Regex(Regex.escape(expectedPattern)).findAll(src).count()
+        assertEquals(
+            "3 个灵感歌单分页加载入口必须在 add(lockKey) 后立即以外层 try { withContext(Dispatchers.IO) { ... } } finally 释放锁",
+            3,
+            matches
+        )
+        assertFalse(
+            "不得回退为先进入 withContext(Dispatchers.IO) 再 try 的取消泄漏窗口",
+            src.contains("if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing\n        }\n        return withContext(Dispatchers.IO) {")
+        )
+    }
+
+    @Test
+    fun runtimeCaches_lowMemoryHooksCoverBakedSoftShadowAndSceneSubTagCatalog() {
+        val root = locateRepoRoot()
+        val appSrc = File(root, "app/src/main/java/com/concept/music/ConceptMusicApp.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+            .replace("\r\n", "\n")
+        val trimPressureBlock = appSrc.substringAfter("if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {")
+            .substringBefore("\n        }\n    }\n\n    override fun onLowMemory()")
+        val lowMemoryBlock = appSrc.substringAfter("override fun onLowMemory() {")
+            .substringBefore("\n    }\n\n    override fun newImageLoader()")
+        val uiHiddenBlock = appSrc.substringAfter("if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {")
+            .substringBefore("if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {")
+
+        assertTrue(
+            "onTrimMemory 显著内存压力分支必须释放 bakedSoftShadowCache",
+            trimPressureBlock.contains("clearBakedSoftShadowCache()")
+        )
+        assertTrue(
+            "onLowMemory 必须释放 bakedSoftShadowCache",
+            lowMemoryBlock.contains("clearBakedSoftShadowCache()")
+        )
+        assertFalse(
+            "常规 TRIM_MEMORY_UI_HIDDEN 不应清空预烘焙柔影热缓存",
+            uiHiddenBlock.contains("clearBakedSoftShadowCache()")
+        )
+
+        val repoSrc = File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepository.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+            .replace("\r\n", "\n")
+        val clearBlock = repoSrc.substringAfter("fun clearRuntimeMetadataCache() {")
+            .substringBefore("\n    }\n")
+        val trimBlock = repoSrc.substringAfter("fun trimNonEssentialRuntimeCaches() {")
+            .substringBefore("\n    }\n")
+        assertTrue(
+            "clearRuntimeMetadataCache 必须清空 sceneSubTagCatalogCache",
+            clearBlock.contains("sceneSubTagCatalogCache.clear()")
+        )
+        assertTrue(
+            "trimNonEssentialRuntimeCaches 必须修剪 sceneSubTagCatalogCache",
+            trimBlock.contains("sceneSubTagCatalogCache.trimToSize(")
+        )
+    }
 }
