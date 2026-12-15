@@ -8,6 +8,32 @@
 
 ---
 
+## [1.6.2] - 2026-12-16
+
+### 新增 (Added)
+- **真·双轨等功率 48kHz DSP 交叉淡入淡出（`DualDeckCrossfadePlayer`）**：
+  - 彻底替代旧版单播放器顺序淡变，引入双 Deck（主/副 ExoPlayer）真正重叠混音架构，并在 `ConceptMasteringAudioProcessor` 内执行 48kHz 采样级等功率余弦/正弦 DSP 包络交接。
+  - 自动跨曲交叉默认关闭（`0s`），支持 `0–12s` 自定义时长，并新增独立的「手动切歌平滑交叉（`1000ms`）」开关；内置 `260ms` AudioTrack 硬件缓冲提前对齐、`420ms` 静音排空尾段防爆音、`150ms` 快连切/Seek 急速压零收尾与短曲自适应缩放，严格排除同曲切音质、断点续播、单曲循环、副歌速刷及播完定时停止场景。
+  - 副 Deck 实施 `6MB` 内存缓冲硬上限（较主 Deck 削减 `81%`）、距交叉点前 `5s` 按需装填、`7s` 纯后台预解析及暂停/空闲 `45s` 或 `onTrimMemory` 自动销毁回收；默认 `0s` 关闭时 100% 恢复原有息屏硬件 Audio Offload 节能路径，新增 `TrueCrossfadeEngineTest` 回归测试。
+- **手机版 / 平板版极简英文界面与系统级应用语言同步（`AppLanguageManager`）**：
+  - 新增零 AppCompat 依赖轻量 `AppLanguageManager`，支持「跟随系统 / 简体中文 / English」三模式：Android 13+（API 33+）配套 `phone` / `tablet` 专属 `locales_config.xml` 与系统 `LocaleManager` 双向同步，Android 8–12（API 26–32）通过 `SharedPreferences + attachBaseContext` 本地化。
+  - 覆盖导航栏、发现页、音乐库、搜索、沉浸播放页、弹窗抽屉、设置中心与同义词搜索目录、账号页、桌面小组件及 `values-en/strings.xml` 等高频核心界面；英文模式下自动隐去装饰性中文副标并针对 `1.2×` 大字体防截断优化；车机独立版（`car` flavor）全路径物理锁死纯中文（R8 自动裁剪英文分支），新增 `AppLanguageManagerTest`。
+
+### 优化 (Changed)
+- **全新「三气团液态丝绸」流体极光引擎与 API 33+ 硬件降采样 AGSL（`NowPlayingAmbientBackgroundEngine`）**：
+  - 迁移并融合桌面端 BreezeMusic Desktop 的「2 主 + 1 辅」三核心液态丝绸流体美学，无缝衔接 Android 端封面取色器与 `680ms` 双槽 OKLab 平滑溶色引擎；构建 C1 连续 Softmax 偶遇交融力场、群体质心锚点防偏角护栏、`π` 对称椭圆主轴平滑追踪及速度门控拉伸变形，彻底消除形态跳变与甩尾翻转。
+  - API 33+ 新增 `FluidSilkAgslRendererApi33`，通过复用低分辨率离屏 `RenderNode`（短边 `224px` / 省电与车机 `160px`）运行 Quintic C2 值噪声 FBM 域扭曲、`smin` 元球融合、平滑核心并集与软拐点暗部保护；API 26–32 提供视觉同构的 3 气团 Canvas 回退路径，暂停静泊及暂停态切歌溶色结束后自动回落 `0 FPS`，并扩充 `InterludeAndAmbientBackgroundTest` 300 秒逐帧演化与停帧校验。
+- **深化浅色模式水彩舞台底色层次（`Theme.kt`）**：
+  - 提升浅色主题预烘焙水彩底图 `getOrBakeConceptStageBg` 的蓝/薰衣草/青/蜜桃四色扩散半径与透明度（`0.18→0.28`、`0.14→0.22`、`0.12/0.08→0.24/0.16`），增强日间画布温润质感与空间层次。
+
+### 修复 (Fixed)
+- **统一竖屏封面页与横屏播放页逐字歌词流光规格并消除光晕裁切瑕疵**：
+  - 将 `ImmersiveFadeCoverStage`、`NowPlayingPortraitSections` 与 `LandscapePlayerPage` 逐字歌词流光规格统一由 `COMPACT_IN_APP` 升级至与独立歌词页一致的 `LyricMotionSpec.DEDICATED_PAGE`，解除外层紧贴矩形裁切并启用 `ModulateAlpha`；对超长 ≥3 行滚动歌词按滚动边界动态保留 `18dp` 辉光缓冲，根除逐字光晕被硬切出方框的瑕疵，新增 `LyricGlowUnificationTest` 回归测试。
+- **移除智能取色开关胶囊与底部/侧边导航滑块描边线**：
+  - 移除 `PlayerMoreControlSheet` 智能取色开关胶囊的 `BorderStroke` 描边与 `BottomNavBar` 手机/平板导航胶囊的 `1dp` 描边线（改以纯粹色阶与渐变层次分离），并同步在 `UiAlignmentRegressionTest` 补充无边框回归守护。
+
+---
+
 ## [1.6.1] - 2026-12-11
 
 ### 新增 (Added)
@@ -384,7 +410,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...v1.6.0
 [1.5.6]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.5...v1.5.6

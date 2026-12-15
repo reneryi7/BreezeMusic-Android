@@ -32,6 +32,52 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.6.2",
+        date = "2026-12-16",
+        tag = "正式版 · 真·双轨 DSP 交叉淡入淡出、三气团液态丝绸流体极光、手机/平板极简英文界面与光晕水彩精修",
+        summary = "面向音频过渡体验、流体视觉美学与国际化基础能力的重要迭代：以真·双轨等功率 48kHz DSP 重叠混音引擎重构跨曲交叉淡入淡出（支持 0–12s 自动交叉与独立手动切歌平滑交叉，副 Deck 6MB 有界缓冲且默认关闭保留息屏 Audio Offload）；引入桌面端同源「2 主 + 1 辅」三气团液态丝绸物理引擎与 API 33+ 硬件降采样 AGSL 着色器重塑流体极光背景；为手机版与平板版上线零 AppCompat 依赖极简英文界面及 Android 13+ 系统级应用语言双向同步（车机版独立保持纯中文）；同步统一全封面与横屏逐字歌词流光规格、深化日间水彩舞台底色并去除多处残留细描边",
+        highlights = listOf(
+            "真·双轨等功率 DSP 交叉淡入淡出：新增 DualDeckCrossfadePlayer 与 48kHz 采样级等功率包络替代单轨顺序淡变，支持 0–12s 自动交叉（默认关闭保留息屏 Audio Offload）与独立 1000ms 手动切歌交叉，副 Deck 6MB 有界缓存并按需装填与空闲回收",
+            "全新「三气团液态丝绸」流体极光引擎：融合 2 主 + 1 辅色彩层级、Softmax 连续偶遇交融力场、质心锚点防偏角与 π 对称主轴追踪；API 33+ 采用复用的低分辨率离屏 RenderNode（224px/160px）运行 Quintic C2 FBM 域扭曲与 smin 元球融合 AGSL，API 26–32 提供视觉一致的 3 气团 Canvas 回退",
+            "手机/平板极简英文界面与系统语言同步：自研零 AppCompat AppLanguageManager，支持「跟随系统 / 简体中文 / English」并对接 Android 13+ LocaleManager 与 API 26–32 本地化，覆盖高频界面并优化 1.2× 大字体防截断，车机独立版物理锁死纯中文",
+            "全端歌词流光统一与日间水彩/无边框精修：竖屏封面页与横屏播放页统一升级 DEDICATED_PAGE 逐字流光规格并解除紧贴矩形裁切（超长滚动保留 18dp 辉光缓冲）；加深浅色模式四色水彩底色层次，移除智能取色开关与底部/侧边导航胶囊 1dp 描边线"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、真·双轨等功率 48kHz DSP 交叉淡入淡出（DualDeckCrossfadePlayer）",
+                points = listOf(
+                    "彻底替代旧版单播放器顺序淡变，引入主/副双 ExoPlayer 真正重叠混音的 DualDeckCrossfadePlayer，在 ConceptMasteringAudioProcessor 中以 48kHz 采样级等功率余弦/正弦包络执行无缝能量交接，彻底消除切歌音量凹陷与接缝爆音",
+                    "自动跨曲交叉默认关闭（0s），支持 0–12s 自由调节，并新增独立的「手动切歌平滑交叉（1000ms）」开关；内置 260ms AudioTrack 硬件延迟提前对齐、420ms 静音排空尾段、150ms 快连切/Seek 急速压零收尾与短曲自适应缩放，严格排除同曲切音质、断点续播、单曲循环、副歌速刷及播完停止等边界场景",
+                    "副 Deck 实施 6MB 内存缓冲硬上限（较主 Deck 削减 81%）、距交叉点前 5s 按需预加载与 7s 纯后台预解析，并在暂停/空闲 45s 或 onTrimMemory 时自动销毁回收；默认关闭状态下 100% 保留原有息屏硬件 Audio Offload 节能路径，新增 TrueCrossfadeEngineTest 回归套件"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、三气团「液态丝绸」流体极光与硬件降采样 AGSL 重塑",
+                points = listOf(
+                    "引入桌面端 BreezeMusic Desktop 同源的「2 主 + 1 辅」三核心液态丝绸流体美学，深度融入 Android 封面取色与 680ms 双槽 OKLab 平滑溶色引擎；以 C1 连续 Softmax 偶遇交融力场、群体质心防偏角锚点、π 对称主轴平滑追踪及速度门控拉伸变形，彻底根除形态跳变、扎堆角落与甩尾翻转",
+                    "Android 13+（API 33+）新增 FluidSilkAgslRendererApi33，借助复用的低分辨率离屏 RenderNode（短边 224px，省电/车机 160px）运行 Quintic C2 值噪声 FBM 域扭曲、smin 元球融合、平滑核心并集与软拐点暗部保护着色器；API 26–32 同步升级视觉一致的 3 气团 Canvas 回退管线，暂停静泊与暂停态切歌溶色结束后均自动归零停帧（0 FPS）",
+                    "扩充 InterludeAndAmbientBackgroundTest 与 UiAlignmentRegressionTest，完整覆盖 300 秒逐帧演化连续性、质心平衡、跨距上下界及暂停 0 FPS 停稳校验"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、手机版 / 平板版极简英文界面与系统级应用语言同步（AppLanguageManager）",
+                points = listOf(
+                    "新增零 AppCompat 依赖轻量 AppLanguageManager，提供「跟随系统 / 简体中文 / English」三模式：Android 13+（API 33+）配置 phone/tablet 专属 locales_config.xml 并与系统 LocaleManager 双向同步，Android 8–12（API 26–32）通过 SharedPreferences 与 attachBaseContext 实现本地化切换",
+                    "覆盖导航栏、发现页、音乐库、搜索、沉浸播放页、弹窗抽屉、设置中心与搜索目录、账号页、桌面小组件及 values-en/strings.xml 等高频核心界面；英文模式下自动隐去装饰性中文副标并针对 1.2× 字体缩放优化防截断排版",
+                    "车机独立版（car flavor）全路径物理锁死纯中文（R8 自动裁剪英文分支），应用内版本更新日志保持原样不变；新增 AppLanguageManagerTest 覆盖三变体与模式边界"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、全端逐字歌词流光统一、浅色水彩底色深化与无边框细节精修",
+                points = listOf(
+                    "将竖屏封面页（ImmersiveFadeCoverStage / NowPlayingPortraitSections）与横屏播放页（LandscapePlayerPage）逐字歌词流光规格统一升级为与独立歌词页完全一致的 LyricMotionSpec.DEDICATED_PAGE，解除外层紧贴矩形裁切并启用 ModulateAlpha；超长 ≥3 行滚动视口按边界动态预留 18dp 辉光缓冲，根除逐字光晕被硬切出方框瑕疵，并新增 LyricGlowUnificationTest 回归校验",
+                    "深化浅色主题预烘焙水彩舞台底色（getOrBakeConceptStageBg），适度提高蓝/薰衣草/青/蜜桃四色水彩扩散半径与层次透明度，增强日间画布的温润立体质感",
+                    "遵循全站无边框通透视觉规范，移除 PlayerMoreControlSheet 智能取色开关胶囊的 BorderStroke 描边及 BottomNavBar 手机底部/平板侧边导航胶囊的 1dp 描边线，并同步纳入 UiAlignmentRegressionTest 无边框契约守护"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.6.1",
         date = "2026-12-11",
         tag = "正式版 · 评论区与播放弹窗全量动态封面配色、680ms OKLab 平滑溶色、灵感歌单全链路修复与状态内存加固",
