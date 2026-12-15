@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -207,26 +206,22 @@ private fun VerticalFloatingNavInteractiveContent(
 
     val pillBrush = remember(isDark) {
         if (isDark) {
+            // 夜间纯粹无边框流体胶囊：以柔和双色微光渐变融入暗色磨砂底托，零描边线
             Brush.verticalGradient(
                 listOf(
-                    ConceptPrimary.copy(alpha = 0.24f),
-                    ConceptCyanAccent.copy(alpha = 0.18f)
+                    ConceptPrimary.copy(alpha = 0.28f),
+                    ConceptCyanAccent.copy(alpha = 0.19f)
                 )
             )
         } else {
-            // 日间亮白微蓝玉质内胶囊：避免半透蓝叠暖色透底封面发浑
+            // 日间亮白微蓝玉质无边框内胶囊：避免半透蓝叠暖色透底封面发浑
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.82f),
-                    Color(0xFFEEF5FF).copy(alpha = 0.68f)
+                    Color.White.copy(alpha = 0.88f),
+                    Color(0xFFEAF3FF).copy(alpha = 0.74f)
                 )
             )
         }
-    }
-    val pillBorderColor = if (isDark) {
-        ConceptPrimary.copy(alpha = 0.35f)
-    } else {
-        Color.White.copy(alpha = 0.92f)
     }
 
     // 延迟至 Canvas 绘制阶段读取 slideProgressState.value，120Hz 滑块移动全程 0 次重组
@@ -247,13 +242,6 @@ private fun VerticalFloatingNavInteractiveContent(
             topLeft = Offset(leftX, topY),
             size = Size(pillW, pillH),
             cornerRadius = radius
-        )
-        drawRoundRect(
-            color = pillBorderColor,
-            topLeft = Offset(leftX, topY),
-            size = Size(pillW, pillH),
-            cornerRadius = radius,
-            style = Stroke(width = 1.dp.toPx())
         )
     }
 
@@ -358,26 +346,22 @@ private fun BottomNavInteractiveContent(
 
     val pillBrush = remember(isDark) {
         if (isDark) {
+            // 夜间纯粹无边框流体胶囊：以柔和双色微光渐变融入暗色磨砂底托，零描边线
             Brush.horizontalGradient(
                 listOf(
-                    ConceptPrimary.copy(alpha = 0.24f),
-                    ConceptCyanAccent.copy(alpha = 0.18f)
+                    ConceptPrimary.copy(alpha = 0.28f),
+                    ConceptCyanAccent.copy(alpha = 0.19f)
                 )
             )
         } else {
-            // 日间亮白微蓝玉质内胶囊：在彩色磨砂透底上保持洁净高级感
+            // 日间亮白微蓝玉质无边框内胶囊：在彩色磨砂透底上保持洁净高级感
             Brush.horizontalGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.82f),
-                    Color(0xFFEEF5FF).copy(alpha = 0.68f)
+                    Color.White.copy(alpha = 0.88f),
+                    Color(0xFFEAF3FF).copy(alpha = 0.74f)
                 )
             )
         }
-    }
-    val pillBorderColor = if (isDark) {
-        ConceptPrimary.copy(alpha = 0.35f)
-    } else {
-        Color.White.copy(alpha = 0.92f)
     }
 
     // 底层左右滑动流体胶囊指示器（延迟至 Canvas 绘制阶段读取 slideProgressState.value，彻底消除 120Hz 重组与 Layout 重排抖动）
@@ -398,13 +382,6 @@ private fun BottomNavInteractiveContent(
             topLeft = Offset(leftX, topY),
             size = Size(pillW, pillH),
             cornerRadius = radius
-        )
-        drawRoundRect(
-            color = pillBorderColor,
-            topLeft = Offset(leftX, topY),
-            size = Size(pillW, pillH),
-            cornerRadius = radius,
-            style = Stroke(width = 1.dp.toPx())
         )
     }
 

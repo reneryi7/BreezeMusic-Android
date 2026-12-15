@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -383,15 +382,6 @@ private fun PlayerMoreControlSheetBody(
         targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.primaryContainer else targetPanelPalette.innerSlotBg,
         durationMs = 480,
         label = "moreSheetDynamicToggleBg"
-    )
-    val toggleBorderColor by rememberOklabAnimatedColorState(
-        targetColor = if (dynamicCoverAccentEnabled) {
-            targetPrimaryRoles.primary.copy(alpha = if (isDark) 0.34f else 0.26f)
-        } else {
-            textSecondary.copy(alpha = if (isDark) 0.22f else 0.16f)
-        },
-        durationMs = 480,
-        label = "moreSheetDynamicToggleBorder"
     )
     val toggleDotColor by rememberOklabAnimatedColorState(
         targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.onPrimaryContainer else textSecondary,
@@ -814,11 +804,10 @@ private fun PlayerMoreControlSheetBody(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            // 紧凑型智能取色开关胶囊（容器色 / 描边色 / 圆点色 / 文案色 480ms OKLab 同步丝滑过渡）
+                            // 紧凑型智能取色开关胶囊（无边框线，采用色阶容器分离；容器色 / 圆点色 / 文案色 480ms OKLab 同步丝滑过渡）
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = toggleBgColor,
-                                border = BorderStroke(0.75.dp, toggleBorderColor),
                                 modifier = Modifier
                                     .softCardClickable(shape = RoundedCornerShape(10.dp)) {
                                         onSetDynamicCoverAccentEnabled(!dynamicCoverAccentEnabled)

@@ -4029,4 +4029,24 @@ class UiAlignmentRegressionTest {
             clearBlock.contains("onDismiss()") && clearBlock.contains("musicPlayerViewModel.clearQueue()")
         )
     }
+
+    @Test
+    fun testPlayerMoreToggleAndBottomNavPillAreBorderless() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val moreSheetCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("PlayerMoreControlSheet 智能取色胶囊及全部子控件严禁使用 BorderStroke", moreSheetCode.contains("BorderStroke"))
+        assertFalse("PlayerMoreControlSheet 不应保留 toggleBorderColor 描边状态", moreSheetCode.contains("toggleBorderColor"))
+
+        val bottomNavCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/navigation/BottomNavBar.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse("BottomNavBar 手机/平板底栏滑块严禁使用 pillBorderColor 描边线", bottomNavCode.contains("pillBorderColor"))
+        assertFalse("BottomNavBar 不应引入未使用的 foundation.border", bottomNavCode.contains("androidx.compose.foundation.border"))
+    }
 }
