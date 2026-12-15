@@ -27,12 +27,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -715,12 +717,12 @@ private fun FullWidthLyricPreviewSection(
         )
     }
 
-    // 固定三行总高度容器（顶部对齐歌词海报按钮正下方区域），绝不随歌词长短被动抬高上方封面与右侧三按钮
+    // 固定三行总高度容器（顶部对齐歌词海报按钮正下方区域），绝不随歌词长短被动抬高上方封面与右侧三按钮；
+    // 解除外层紧贴矩形裁切并启用 ModulateAlpha，确保首行逐字光晕与独立歌词页同样自然四周发散不被切出方框
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (isLargeScreen) 114.dp else 92.dp)
-            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -731,6 +733,8 @@ private fun FullWidthLyricPreviewSection(
                 val p = lineEnterAnim.value
                 translationY = (1f - p) * 12f
                 alpha = (0.32f + 0.68f * p).coerceIn(0f, 1f)
+                clip = false
+                compositingStrategy = CompositingStrategy.ModulateAlpha
             },
         horizontalAlignment = Alignment.Start,
         verticalArrangement = if (activeInterlude != null) Arrangement.Center else Arrangement.Top
@@ -876,10 +880,31 @@ private fun FullWidthLyricPreviewSection(
                         Spacer(modifier = Modifier.height(2.dp))
                     }
 
+                    // 常规 1~2 行歌词零裁切自由散发自然光晕；仅超长 ≥3 行混动滚动时按滚动边界动态保留 18dp 辉光安全缓冲，
+                    // 彻底根除紧贴单行字高硬裁切造成的矩形方框光晕缺陷，同时零额外离屏 FBO 开销
+                    val lyricViewportClipMod = if (isSuperLongLyric) {
+                        Modifier.drawWithContent {
+                            val scrollY = animatedScrollYState.value
+                            val horizBleed = 18.dp.toPx()
+                            val topBleed = if (scrollY <= 1f) 18.dp.toPx() else 0f
+                            val bottomBleed = if (scrollY >= maxScrollPx - 1f) 18.dp.toPx() else 0f
+                            clipRect(
+                                left = -horizBleed,
+                                top = -topBleed,
+                                right = size.width + horizBleed,
+                                bottom = size.height + bottomBleed
+                            ) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clipToBounds()
+                            .then(lyricViewportClipMod)
                             .layout { measurable, constraints ->
                                 val unboundedConstraints = constraints.copy(
                                     minHeight = 0,
@@ -1278,7 +1303,7 @@ private fun IsolatedPreviewKaraokeFlowRow(
         activePrimaryColor = activePrimaryColor,
         activeSecondaryColor = activeSecondaryColor,
         dimColor = dimColor,
-        spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP,
+        spec = com.concept.music.ui.lyric.LyricMotionSpec.DEDICATED_PAGE,
         isSuperLongLyric = isSuperLongLyric,
         onWordTopY = onWordTopY,
         onActiveWordIndexChanged = if (isSuperLongLyric) onActiveWordIndexChanged else null

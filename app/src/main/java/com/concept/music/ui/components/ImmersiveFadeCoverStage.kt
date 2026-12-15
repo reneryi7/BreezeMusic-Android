@@ -50,7 +50,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -58,6 +57,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1450,12 +1450,12 @@ private fun ImmersiveLyricPreviewSection(
         )
     }
 
-    // 固定三行视口高度（与黑胶/方形样式完全一致），支持超长句平滑混动滚动且绝不顶高上方封面
+    // 固定三行视口高度（与黑胶/方形样式完全一致），支持超长句平滑混动滚动且绝不顶高上方封面；
+    // 解除外层紧贴矩形裁切并启用 ModulateAlpha，确保首行逐字光晕与独立歌词页完全一致的自然柔和扩散
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (isLargeScreen) 114.dp else 92.dp)
-            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1466,6 +1466,8 @@ private fun ImmersiveLyricPreviewSection(
                 val p = lineEnterAnim.value
                 translationY = (1f - p) * 12f
                 alpha = (0.32f + 0.68f * p).coerceIn(0f, 1f)
+                clip = false
+                compositingStrategy = CompositingStrategy.ModulateAlpha
             },
         horizontalAlignment = Alignment.Start,
         verticalArrangement = if (activeInterlude != null) Arrangement.Center else Arrangement.Top
@@ -1605,10 +1607,30 @@ private fun ImmersiveLyricPreviewSection(
                         Spacer(modifier = Modifier.height(2.dp))
                     }
 
+                    // 常规 1~2 行歌词零裁切自由散发自然光晕；仅超长 ≥3 行滚动时按滚动边界动态保留 18dp 辉光缓冲
+                    val immLyricViewportClipMod = if (isSuperLongLyric) {
+                        Modifier.drawWithContent {
+                            val scrollY = animatedScrollYState.value
+                            val horizBleed = 18.dp.toPx()
+                            val topBleed = if (scrollY <= 1f) 18.dp.toPx() else 0f
+                            val bottomBleed = if (scrollY >= maxScrollPx - 1f) 18.dp.toPx() else 0f
+                            clipRect(
+                                left = -horizBleed,
+                                top = -topBleed,
+                                right = size.width + horizBleed,
+                                bottom = size.height + bottomBleed
+                            ) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clipToBounds()
+                            .then(immLyricViewportClipMod)
                             .layout { measurable, constraints ->
                                 val unboundedConstraints = constraints.copy(
                                     minHeight = 0,
@@ -1654,7 +1676,7 @@ private fun ImmersiveLyricPreviewSection(
                                     activePrimaryColor = activePrimaryColor,
                                     activeSecondaryColor = activeSecondaryColor,
                                     dimColor = animatedDimLyricInk,
-                                    spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP,
+                                    spec = com.concept.music.ui.lyric.LyricMotionSpec.DEDICATED_PAGE,
                                     isSuperLongLyric = isSuperLongLyric,
                                     onWordTopY = onWordTopY,
                                     onActiveWordIndexChanged = if (isSuperLongLyric) {

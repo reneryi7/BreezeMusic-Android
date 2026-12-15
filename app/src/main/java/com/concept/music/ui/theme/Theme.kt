@@ -938,8 +938,8 @@ private fun getOrBakeConceptStageBg(
         paint.shader = android.graphics.RadialGradient(
             w * 0.18f,
             h * 0.10f,
-            (w * 0.88f).coerceAtLeast(1f),
-            intArrayOf(WatercolorBlueWash.copy(alpha = 0.18f).toArgb(), 0x00000000),
+            (w * 0.90f).coerceAtLeast(1f),
+            intArrayOf(WatercolorBlueWash.copy(alpha = 0.28f).toArgb(), 0x00000000),
             null,
             android.graphics.Shader.TileMode.CLAMP
         )
@@ -948,8 +948,8 @@ private fun getOrBakeConceptStageBg(
         paint.shader = android.graphics.RadialGradient(
             w * 0.88f,
             h * 0.36f,
-            (w * 0.76f).coerceAtLeast(1f),
-            intArrayOf(WatercolorLavenderAccent.copy(alpha = 0.14f).toArgb(), 0x00000000),
+            (w * 0.80f).coerceAtLeast(1f),
+            intArrayOf(WatercolorLavenderAccent.copy(alpha = 0.22f).toArgb(), 0x00000000),
             null,
             android.graphics.Shader.TileMode.CLAMP
         )
@@ -957,11 +957,11 @@ private fun getOrBakeConceptStageBg(
 
         paint.shader = android.graphics.RadialGradient(
             w * 0.32f,
-            h * 0.76f,
-            (w * 0.96f).coerceAtLeast(1f),
+            h * 0.78f,
+            (w * 1.04f).coerceAtLeast(1f),
             intArrayOf(
-                WatercolorCyanWash.copy(alpha = 0.12f).toArgb(),
-                WatercolorPeachAccent.copy(alpha = 0.08f).toArgb(),
+                WatercolorCyanWash.copy(alpha = 0.24f).toArgb(),
+                WatercolorPeachAccent.copy(alpha = 0.16f).toArgb(),
                 0x00000000
             ),
             floatArrayOf(0f, 0.5f, 1f),

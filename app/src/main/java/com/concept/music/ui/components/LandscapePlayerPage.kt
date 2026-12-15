@@ -996,6 +996,7 @@ internal fun LandscapePlayerPage(
                                         scaleX = s
                                         scaleY = s
                                         alpha = if (isCurrent) 1f else distanceAlphaState.value
+                                        clip = false
                                         compositingStrategy = if (blurVal * this.density > 0.45f) {
                                             androidx.compose.ui.graphics.CompositingStrategy.Auto
                                         } else {
@@ -1006,9 +1007,9 @@ internal fun LandscapePlayerPage(
                                             applyQuantizedSymmetricalBlur(blurVal)
                                         }
                                     }
-                                    .clip(RoundedCornerShape(12.dp))
                                     .background(
-                                        if (isScrubTarget) activePrimaryColor.copy(alpha = 0.10f) else Color.Transparent
+                                        color = if (isScrubTarget) activePrimaryColor.copy(alpha = 0.10f) else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
                                     )
                                     .softClickable(
                                         pressScale = 0.98f,
@@ -1452,6 +1453,6 @@ private fun LandscapeActiveKaraokeWords(
         activePrimaryColor = activePrimaryColor,
         activeSecondaryColor = activeSecondaryColor,
         dimColor = dimColor,
-        spec = com.concept.music.ui.lyric.LyricMotionSpec.COMPACT_IN_APP
+        spec = com.concept.music.ui.lyric.LyricMotionSpec.DEDICATED_PAGE
     )
 }
