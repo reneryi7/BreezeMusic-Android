@@ -3,7 +3,7 @@ package com.concept.music.service
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,8 +47,8 @@ internal object ServiceSleepTimerController {
     }
 
     private inline fun onPlayerMain(
-        crossinline activePlayerProvider: () -> ExoPlayer?,
-        crossinline action: (ExoPlayer) -> Unit
+        crossinline activePlayerProvider: () -> Player?,
+        crossinline action: (Player) -> Unit
     ) {
         val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
         if (mainLooper == null || Looper.myLooper() == mainLooper) {
@@ -82,7 +82,7 @@ internal object ServiceSleepTimerController {
     fun startServiceSleepTimer(
         minutes: Int,
         stopAfterCurrentSong: Boolean,
-        activePlayerProvider: () -> ExoPlayer?
+        activePlayerProvider: () -> Player?
     ) {
         serviceSleepJob?.cancel()
         serviceSleepJob = null
@@ -97,6 +97,7 @@ internal object ServiceSleepTimerController {
                 stopAfterCurrentSong = stopAfterCurrentSong,
                 pendingStopAtTrackEnd = stopAfterCurrentSong
             )
+            PlaybackService.syncSleepStopAtTrackEndHint()
             return
         }
         val totalSec = minutes.toLong() * 60L
@@ -105,6 +106,7 @@ internal object ServiceSleepTimerController {
             stopAfterCurrentSong = stopAfterCurrentSong,
             pendingStopAtTrackEnd = stopAfterCurrentSong
         )
+        PlaybackService.syncSleepStopAtTrackEndHint()
         serviceSleepJob = serviceSleepScope.launch {
             val endElapsedMs = safeServiceElapsedRealtime() + totalSec * 1000L
             while (true) {
@@ -144,10 +146,12 @@ internal object ServiceSleepTimerController {
             }
             if (shouldWaitTrackEnd) {
                 // 不再破坏性 removeMediaItem 破坏预载队列，仅恢复满音量并交由播完当前曲目拦截停播
+                PlaybackService.syncSleepStopAtTrackEndHint()
                 onPlayerMain(activePlayerProvider) { playerInst ->
                     playerInst.volume = 1f
                 }
             } else {
+                PlaybackService.syncSleepStopAtTrackEndHint()
                 onPlayerMain(activePlayerProvider) { playerInst ->
                     playerInst.pause()
                     playerInst.volume = 1f
@@ -158,7 +162,7 @@ internal object ServiceSleepTimerController {
 
     fun updateSleepStopAfterCurrentSongPref(
         stopAfter: Boolean,
-        activePlayerProvider: (() -> ExoPlayer?)? = null
+        activePlayerProvider: (() -> Player?)? = null
     ) {
         _sleepTimerState.update { cur ->
             val nextPending = if (cur.remainingSec > 0L) stopAfter else cur.pendingStopAtTrackEnd && stopAfter
@@ -167,12 +171,13 @@ internal object ServiceSleepTimerController {
                 pendingStopAtTrackEnd = nextPending
             )
         }
+        PlaybackService.syncSleepStopAtTrackEndHint()
         if (stopAfter && activePlayerProvider != null) {
             onPlayerMain(activePlayerProvider) { p -> p.volume = 1f }
         }
     }
 
-    fun clearPendingTrackEndStop(activePlayerProvider: (() -> ExoPlayer?)? = null) {
+    fun clearPendingTrackEndStop(activePlayerProvider: (() -> Player?)? = null) {
         var cleared = false
         _sleepTimerState.update { cur ->
             if (cur.pendingStopAtTrackEnd && cur.remainingSec == 0L) {
@@ -184,13 +189,14 @@ internal object ServiceSleepTimerController {
         }
         if (cleared) {
             pendingViewModelTrackEndStopAckUntilMs = 0L
+            PlaybackService.syncSleepStopAtTrackEndHint()
             if (activePlayerProvider != null) {
                 onPlayerMain(activePlayerProvider) { p -> p.volume = 1f }
             }
         }
     }
 
-    fun cancelServiceSleepTimer(activePlayerProvider: () -> ExoPlayer?) {
+    fun cancelServiceSleepTimer(activePlayerProvider: () -> Player?) {
         serviceSleepJob?.cancel()
         serviceSleepJob = null
         selectedPresetMinutes = 0
@@ -204,6 +210,7 @@ internal object ServiceSleepTimerController {
                 pendingStopAtTrackEnd = false
             )
         }
+        PlaybackService.syncSleepStopAtTrackEndHint()
     }
 
     fun consumePendingTrackEndStop(markViewModelAck: Boolean = false): Boolean {
@@ -216,8 +223,11 @@ internal object ServiceSleepTimerController {
                 cur.copy(pendingStopAtTrackEnd = false)
             }
         }
-        if (consumed && markViewModelAck) {
-            pendingViewModelTrackEndStopAckUntilMs = safeServiceElapsedRealtime() + 4_000L
+        if (consumed) {
+            if (markViewModelAck) {
+                pendingViewModelTrackEndStopAckUntilMs = safeServiceElapsedRealtime() + 4_000L
+            }
+            PlaybackService.syncSleepStopAtTrackEndHint()
         }
         return consumed
     }

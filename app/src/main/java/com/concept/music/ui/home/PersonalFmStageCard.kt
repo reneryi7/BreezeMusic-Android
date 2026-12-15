@@ -119,10 +119,11 @@ internal fun rememberPersonalFmModePalette(fmSongPoolId: Int, isDark: Boolean): 
         fmSongPoolId == 2 -> Color(0xFF120A2A)
         else -> Color(0xFF06201D)
     }
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val (label, hint) = when (fmSongPoolId) {
-        1 -> "熟悉" to "贴近常听风格 · 少量穿插已收藏"
-        2 -> "尝鲜" to "跨语种跨曲风 · 发现全新好歌"
-        else -> "平衡" to "更多未听新歌 · 少量收藏点缀"
+        1 -> if (isEn) ("Familiar" to "") else ("熟悉" to "贴近常听风格 · 少量穿插已收藏")
+        2 -> if (isEn) ("Fresh" to "") else ("尝鲜" to "跨语种跨曲风 · 发现全新好歌")
+        else -> if (isEn) ("Balanced" to "") else ("平衡" to "更多未听新歌 · 少量收藏点缀")
     }
     return PersonalFmModePalette(
         modeLabel = label,
@@ -555,8 +556,16 @@ internal fun PersonalFmInlineModeSelector(
                                     .clip(CircleShape)
                                     .background(dotColor)
                             )
+                            val isEn = com.concept.music.util.LocalIsEnglishUi.current
+                            val optionLabel = if (isEn) {
+                                when (option.poolId) {
+                                    1 -> "Familiar"
+                                    2 -> "Fresh"
+                                    else -> "Balanced"
+                                }
+                            } else option.label
                             Text(
-                                text = option.label,
+                                text = optionLabel,
                                 color = textColor,
                                 fontSize = 12.8.sp,
                                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
@@ -645,7 +654,7 @@ internal fun PersonalFmAutoAppendMiniToggle(
                 modifier = Modifier.size(13.dp)
             )
             Text(
-                text = "自动续播",
+                text = com.concept.music.util.breezeText("自动续播", "Autoplay"),
                 color = contentColor,
                 fontSize = 11.5.sp,
                 fontWeight = if (enabled) FontWeight.Bold else FontWeight.Medium,
@@ -762,6 +771,7 @@ internal fun PersonalFmPlayerCard(
     onRefreshNewBatch: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     var fmCardSpin by remember { mutableIntStateOf(0) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showInlineDislikeChoices by remember(activeSong?.id, activeSong?.hash) { mutableStateOf(false) }
@@ -808,7 +818,7 @@ internal fun PersonalFmPlayerCard(
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Text(
-                            text = "猜你喜欢",
+                            text = if (isEn) "Personal FM" else "猜你喜欢",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -889,23 +899,32 @@ internal fun PersonalFmPlayerCard(
                                                 )
                                                 Spacer(modifier = Modifier.width(10.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
+                                                    val optLabel = if (isEn) {
+                                                        when (option.poolId) {
+                                                            1 -> "Familiar"
+                                                            2 -> "Fresh"
+                                                            else -> "Balanced"
+                                                        }
+                                                    } else option.label
                                                     Text(
-                                                        text = option.label,
+                                                        text = optLabel,
                                                         color = if (isSelected) optionAccent else MaterialTheme.colorScheme.onSurface,
                                                         fontSize = 13.5.sp,
                                                         fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
                                                         maxLines = 1,
                                                         softWrap = false
                                                     )
-                                                    Spacer(modifier = Modifier.height(1.5.dp))
-                                                    Text(
-                                                        text = option.description,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 14.5.sp,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    if (!isEn) {
+                                                        Spacer(modifier = Modifier.height(1.5.dp))
+                                                        Text(
+                                                            text = option.description,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 14.5.sp,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
                                                 if (isSelected) {
                                                     Spacer(modifier = Modifier.width(6.dp))
@@ -975,7 +994,11 @@ internal fun PersonalFmPlayerCard(
                                 .padding(bottom = 2.dp)
                         ) {
                             AnimatedContent(
-                                targetState = activeSong?.title ?: if (isRefreshing) "正在调频专属曲库..." else "轻触开启私人漫游",
+                                targetState = activeSong?.title ?: if (isRefreshing) {
+                                    if (isEn) "Tuning..." else "正在调频专属曲库..."
+                                } else {
+                                    if (isEn) "Tap to start FM" else "轻触开启私人漫游"
+                                },
                                 transitionSpec = {
                                     fadeIn(tween(220, easing = FastOutSlowInEasing))
                                         .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
@@ -993,17 +1016,21 @@ internal fun PersonalFmPlayerCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = activeSong?.artist?.takeIf { it.isNotBlank() } ?: "按长期听感实时调校",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 12.5.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val artistOrFallback = activeSong?.artist?.takeIf { it.isNotBlank() }
+                                ?: if (isEn) "" else "按长期听感实时调校"
+                            if (artistOrFallback.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = artistOrFallback,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         // 右下：与封套底边齐平的极简 3 键区（不喜欢 / 主播放暂停 / 下一首；42dp 舒适触控热区，视觉圆形尺寸保持克制）
@@ -1156,7 +1183,7 @@ internal fun PersonalFmPlayerCard(
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "不听这首歌",
+                                    text = if (isEn) "Dislike" else "不听这首歌",
                                     color = ConceptCoralAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1192,7 +1219,7 @@ internal fun PersonalFmPlayerCard(
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "少推：$primaryArtistName",
+                                        text = if (isEn) "Less: $primaryArtistName" else "少推：$primaryArtistName",
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,

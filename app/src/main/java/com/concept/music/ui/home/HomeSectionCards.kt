@@ -66,6 +66,7 @@ internal fun DiscoverTopHeader(
     onSearchClick: () -> Unit,
     onRecognizeClick: () -> Unit = {}
 ) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val timeGreeting = remember {
         val now = runCatching { LocalTime.now(DISCOVER_CHINA_ZONE) }.getOrElse { LocalTime.now() }
         val minutes = now.hour * 60 + now.minute
@@ -89,32 +90,34 @@ internal fun DiscoverTopHeader(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "发现",
+                text = if (isEn) "Discover" else "发现",
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     letterSpacing = 0.5.sp
                 )
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(timeGreeting.third)
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-                Text(
-                    text = timeGreeting.second,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 0.2.sp,
-                        fontSize = 12.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (!isEn) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(timeGreeting.third)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = timeGreeting.second,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.2.sp,
+                            fontSize = 12.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -144,13 +147,13 @@ internal fun DiscoverTopHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索",
+                        contentDescription = if (isEn) "Search" else "搜索",
                         tint = ConceptPrimary,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "搜索",
+                        text = if (isEn) "Search" else "搜索",
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -182,6 +185,7 @@ internal fun NewSongExpressSectionCard(
     onSongMoreClick: (Song) -> Unit = {}
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val violetAccent = if (isDark) Color(0xFF9688FF) else ConceptVioletAccent
     val windowRangeStr = remember {
         val end = runCatching { LocalDate.now(DISCOVER_CHINA_ZONE) }.getOrElse { LocalDate.now() }
@@ -198,23 +202,27 @@ internal fun NewSongExpressSectionCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "新歌速递",
+                    text = if (isEn) "New Releases" else "新歌速递",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 18.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isEn) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "/ $windowRangeStr",
+                        color = violetAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 1.5.dp)
                     )
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "/ $windowRangeStr",
-                    color = violetAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 1.5.dp)
-                )
+                }
             }
 
             Row(
@@ -249,7 +257,7 @@ internal fun NewSongExpressSectionCard(
                         .padding(horizontal = 2.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "查看全部",
+                        text = if (isEn) "More" else "查看全部",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -267,11 +275,20 @@ internal fun NewSongExpressSectionCard(
         }
 
         // 2. 开放式极简语种栏（单色左右滑动横条动画）+ 右侧无框全播文字动作
-        val periodTabItems = remember(violetAccent) {
+        val periodTabItems = remember(violetAccent, isEn) {
             NEW_SONG_PERIOD_TABS.map { tab ->
+                val displayLabel = if (isEn) {
+                    when (tab.key) {
+                        "CHINESE" -> "Chinese"
+                        "WESTERN" -> "Western"
+                        "JPKR" -> "JP/KR"
+                        "CANTON" -> "Canto"
+                        else -> tab.label
+                    }
+                } else tab.label
                 ConceptCategoryTabItem(
                     key = tab.key,
-                    label = tab.label,
+                    label = displayLabel,
                     accentColor = violetAccent
                 )
             }
@@ -280,9 +297,10 @@ internal fun NewSongExpressSectionCard(
             tabs = periodTabItems,
             selectedKey = selectedPeriod,
             onSelectTab = onSelectPeriod,
-            itemSpacing = 22.dp,
+            itemSpacing = if (isEn) 16.dp else 22.dp,
             fontSize = 13.5.sp,
             indicatorWidth = 18.dp,
+            scrollable = isEn,
             trailingContent = {
                 if (songs.isNotEmpty()) {
                     Row(
@@ -300,7 +318,7 @@ internal fun NewSongExpressSectionCard(
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         Text(
-                            text = "全播",
+                            text = if (isEn) "Play All" else "全播",
                             color = violetAccent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
@@ -355,7 +373,11 @@ internal fun NewSongExpressSectionCard(
                         .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("正在同步近期发行新歌...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text(
+                        if (isEn) "Loading new releases..." else "正在同步近期发行新歌...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
                 }
             }
             else -> {
@@ -670,18 +692,21 @@ internal fun FmChannelCardView(
             modifier = Modifier.padding(horizontal = 2.dp)
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        val isEn = com.concept.music.util.LocalIsEnglishUi.current
+        if (!isEn || channel.description.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
 
-        Text(
-            text = channel.description.ifBlank { "随心漫游精选旋律" },
-            style = MaterialTheme.typography.bodySmall.copy(
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.5.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
-        )
+            Text(
+                text = if (isEn) channel.description else channel.description.ifBlank { "随心漫游精选旋律" },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+        }
     }
 }
 
@@ -695,6 +720,7 @@ internal fun DailyRecommendBanner(
     onPlayAll: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val today = remember { runCatching { LocalDate.now(DISCOVER_CHINA_ZONE) }.getOrElse { LocalDate.now() } }
     val dateText = remember(today) { String.format("%02d/%02d", today.monthValue, today.dayOfMonth) }
 
@@ -767,11 +793,11 @@ internal fun DailyRecommendBanner(
                 Spacer(modifier = Modifier.height(2.dp))
 
                 Text(
-                    text = "每日推荐",
+                    text = if (isEn) "Daily Mix" else "每日推荐",
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = titleColor,
-                        fontSize = 20.5.sp,
+                        fontSize = if (isEn) 19.sp else 20.5.sp,
                         letterSpacing = 0.6.sp
                     ),
                     textAlign = TextAlign.Center,
@@ -780,18 +806,20 @@ internal fun DailyRecommendBanner(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(5.dp))
+                if (!isEn) {
+                    Spacer(modifier = Modifier.height(5.dp))
 
-                Text(
-                    text = "懂你的今日专属旋律",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = subColor,
-                        fontSize = 11.5.sp
-                    ),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    Text(
+                        text = "懂你的今日专属旋律",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = subColor,
+                            fontSize = 11.5.sp
+                        ),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(10.dp))
@@ -940,6 +968,7 @@ internal fun RankCardView(
     onPlayRank: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val accent = remember(rank) { rankAccentColor(rank) }
     val cardBrush = if (isDark) {
         Brush.linearGradient(
@@ -1017,17 +1046,19 @@ internal fun RankCardView(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "${rank.category.ifBlank { "热榜" }} · ${rank.updateFrequency.ifBlank { "每日更新" }}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = accent,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!isEn) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${rank.category.ifBlank { "热榜" }} · ${rank.updateFrequency.ifBlank { "每日更新" }}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = accent,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 IconButton(

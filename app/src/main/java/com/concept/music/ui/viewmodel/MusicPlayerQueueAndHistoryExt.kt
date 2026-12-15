@@ -641,8 +641,19 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedSleepStopAfterSong = prefs.getBoolean("sleep_stop_after_song_pref", false)
 
     val savedClimaxMode = prefs.getBoolean("climax_mode_enabled", false)
-    val savedCrossfade = prefs.getInt("crossfade_seconds", 2).coerceIn(0, 8)
-    com.concept.music.service.PlaybackService.updateAudioOffloadEnvelopeHints(savedCrossfade, savedClimaxMode)
+    val savedCrossfade = prefs.getInt(
+        "crossfade_seconds",
+        com.concept.music.service.CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS
+    ).coerceIn(
+        com.concept.music.service.CrossfadePolicy.MIN_CROSSFADE_SECONDS,
+        com.concept.music.service.CrossfadePolicy.MAX_CROSSFADE_SECONDS
+    )
+    val savedManualSkipCrossfade = prefs.getBoolean("manual_skip_crossfade_enabled", false)
+    com.concept.music.service.PlaybackService.updateCrossfadeSettings(
+        crossfadeSeconds = savedCrossfade,
+        manualSkipCrossfadeEnabled = savedManualSkipCrossfade,
+        climaxModeEnabled = savedClimaxMode
+    )
     val savedVolNorm = prefs.getBoolean("volume_normalization", true)
     com.concept.music.service.AudioEffectManager.setVolumeNormalizationEnabled(savedVolNorm)
     val savedWifiOnly = prefs.getBoolean("wifi_only_lossless", false)
@@ -729,6 +740,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             sleepStopAfterCurrentSong = savedSleepStopAfterSong,
             climaxModeEnabled = savedClimaxMode,
             crossfadeSeconds = savedCrossfade,
+            manualSkipCrossfadeEnabled = savedManualSkipCrossfade,
             volumeNormalization = savedVolNorm,
             wifiOnlyLossless = savedWifiOnly,
             pauseOnHeadsetDisconnect = savedPauseHeadset,
@@ -1116,6 +1128,7 @@ private fun computeSettingsSignature(
     h = 31 * h + snapshot.sleepStopAfterCurrentSong.hashCode()
     h = 31 * h + snapshot.climaxModeEnabled.hashCode()
     h = 31 * h + snapshot.crossfadeSeconds
+    h = 31 * h + snapshot.manualSkipCrossfadeEnabled.hashCode()
     h = 31 * h + snapshot.volumeNormalization.hashCode()
     h = 31 * h + snapshot.wifiOnlyLossless.hashCode()
     h = 31 * h + snapshot.pauseOnHeadsetDisconnect.hashCode()
@@ -1179,6 +1192,7 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
                 putBoolean("sleep_stop_after_song_pref", snap.sleepStopAfterCurrentSong)
                 putBoolean("climax_mode_enabled", snap.climaxModeEnabled)
                 putInt("crossfade_seconds", snap.crossfadeSeconds)
+                putBoolean("manual_skip_crossfade_enabled", snap.manualSkipCrossfadeEnabled)
                 putBoolean("volume_normalization", snap.volumeNormalization)
                 putBoolean("wifi_only_lossless", snap.wifiOnlyLossless)
                 putBoolean("pause_on_headset_disconnect", snap.pauseOnHeadsetDisconnect)
@@ -1621,6 +1635,7 @@ internal fun MusicPlayerViewModel.clearQueueImpl() {
         sleepStopAfterCurrentSong = st.sleepStopAfterCurrentSong,
         climaxModeEnabled = st.climaxModeEnabled,
         crossfadeSeconds = st.crossfadeSeconds,
+        manualSkipCrossfadeEnabled = st.manualSkipCrossfadeEnabled,
         volumeNormalization = st.volumeNormalization,
         wifiOnlyLossless = st.wifiOnlyLossless,
         pauseOnHeadsetDisconnect = st.pauseOnHeadsetDisconnect,

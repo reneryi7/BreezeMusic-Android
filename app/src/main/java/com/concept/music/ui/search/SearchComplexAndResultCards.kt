@@ -75,6 +75,7 @@ internal fun ComplexSearchResultView(
     listState: LazyListState = rememberLazyListState()
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val elevatedColor = conceptElevatedSurfaceColor()
     val effectiveComplexGroups = remember(songGroups, result.songs) {
@@ -103,7 +104,11 @@ internal fun ComplexSearchResultView(
                     item(key = "wide_complex_artist") {
                         ArtistHeroCard(
                             artist = leadArtist,
-                            roleBadge = if (result.intent == SearchIntent.ARTIST) "最佳匹配歌手" else "关联歌手",
+                            roleBadge = if (result.intent == SearchIntent.ARTIST) {
+                                if (isEn) "Top Artist" else "最佳匹配歌手"
+                            } else {
+                                if (isEn) "Artist" else "关联歌手"
+                            },
                             isDark = isDark,
                             elevatedColor = elevatedColor,
                             onClick = { onArtistClick(leadArtist.id) }
@@ -113,7 +118,7 @@ internal fun ComplexSearchResultView(
                 if (effectiveComplexGroups.isNotEmpty()) {
                     item(key = "wide_complex_songs") {
                         SongSectionBlock(
-                            title = "单曲",
+                            title = if (isEn) "Songs" else "单曲",
                             subtitle = null,
                             groups = effectiveComplexGroups.take(10),
                             expandedVersionKeys = expandedVersionKeys,
@@ -139,7 +144,7 @@ internal fun ComplexSearchResultView(
                 if (result.albums.isNotEmpty()) {
                     item(key = "wide_complex_albums") {
                         AlbumSectionBlock(
-                            title = "同名与热门专辑",
+                            title = if (isEn) "Albums" else "同名与热门专辑",
                             albums = result.albums.take(6),
                             primaryArtistName = result.primaryArtist?.name ?: result.artists.firstOrNull()?.name.orEmpty(),
                             onAlbumClick = onAlbumClick,
@@ -150,7 +155,7 @@ internal fun ComplexSearchResultView(
                 if (result.playlists.isNotEmpty()) {
                     item(key = "wide_complex_playlists") {
                         PlaylistGalleryBlock(
-                            title = "相关精选歌单",
+                            title = if (isEn) "Playlists" else "相关精选歌单",
                             playlists = result.playlists.take(6),
                             elevatedColor = elevatedColor,
                             onPlaylistClick = onPlaylistClick,
@@ -175,7 +180,7 @@ internal fun ComplexSearchResultView(
                 if (effectiveComplexGroups.isNotEmpty()) {
                     item {
                         SongSectionBlock(
-                            title = "单曲",
+                            title = if (isEn) "Songs" else "单曲",
                             subtitle = null,
                             groups = effectiveComplexGroups.take(10),
                             expandedVersionKeys = expandedVersionKeys,
@@ -196,7 +201,7 @@ internal fun ComplexSearchResultView(
                     item {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "原唱歌手",
+                                text = if (isEn) "Artist" else "原唱歌手",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -206,7 +211,7 @@ internal fun ComplexSearchResultView(
                             )
                             ArtistHeroCard(
                                 artist = origArtist,
-                                roleBadge = "原唱",
+                                roleBadge = if (isEn) "Artist" else "原唱",
                                 isDark = isDark,
                                 elevatedColor = elevatedColor,
                                 onClick = { onArtistClick(origArtist.id) }
@@ -219,7 +224,7 @@ internal fun ComplexSearchResultView(
                 if (result.albums.isNotEmpty()) {
                     item {
                         AlbumSectionBlock(
-                            title = "同名与相关专辑",
+                            title = if (isEn) "Albums" else "同名与相关专辑",
                             albums = result.albums.take(4),
                             primaryArtistName = result.primaryArtist?.name.orEmpty(),
                             onAlbumClick = onAlbumClick,
@@ -232,7 +237,7 @@ internal fun ComplexSearchResultView(
                 if (result.playlists.isNotEmpty()) {
                     item {
                         PlaylistGalleryBlock(
-                            title = "相关精选歌单",
+                            title = if (isEn) "Playlists" else "相关精选歌单",
                             playlists = result.playlists.take(6),
                             elevatedColor = elevatedColor,
                             onPlaylistClick = onPlaylistClick,
@@ -247,7 +252,7 @@ internal fun ComplexSearchResultView(
                 if (result.albums.isNotEmpty()) {
                     item {
                         AlbumSectionBlock(
-                            title = "匹配的专辑",
+                            title = if (isEn) "Albums" else "匹配的专辑",
                             albums = result.albums.take(6),
                             primaryArtistName = result.primaryArtist?.name.orEmpty(),
                             onAlbumClick = onAlbumClick,
@@ -261,7 +266,7 @@ internal fun ComplexSearchResultView(
                     item {
                         ArtistHeroCard(
                             artist = albArtist,
-                            roleBadge = "专辑歌手",
+                            roleBadge = if (isEn) "Artist" else "专辑歌手",
                             isDark = isDark,
                             elevatedColor = elevatedColor,
                             onClick = { onArtistClick(albArtist.id) }
@@ -272,7 +277,7 @@ internal fun ComplexSearchResultView(
                 if (effectiveComplexGroups.isNotEmpty()) {
                     item {
                         SongSectionBlock(
-                            title = "专辑收录与相关单曲",
+                            title = if (isEn) "Songs" else "专辑收录与相关单曲",
                             subtitle = null,
                             groups = effectiveComplexGroups.take(8),
                             expandedVersionKeys = expandedVersionKeys,
@@ -289,7 +294,7 @@ internal fun ComplexSearchResultView(
                 if (result.playlists.isNotEmpty()) {
                     item {
                         PlaylistGalleryBlock(
-                            title = "相关精选歌单",
+                            title = if (isEn) "Playlists" else "相关精选歌单",
                             playlists = result.playlists.take(6),
                             elevatedColor = elevatedColor,
                             onPlaylistClick = onPlaylistClick,
@@ -304,7 +309,7 @@ internal fun ComplexSearchResultView(
                 if (result.playlists.isNotEmpty()) {
                     item {
                         PlaylistGalleryBlock(
-                            title = "匹配的精选歌单",
+                            title = if (isEn) "Playlists" else "匹配的精选歌单",
                             playlists = result.playlists.take(8),
                             elevatedColor = elevatedColor,
                             onPlaylistClick = onPlaylistClick,
@@ -316,7 +321,7 @@ internal fun ComplexSearchResultView(
                 if (effectiveComplexGroups.isNotEmpty()) {
                     item {
                         SongSectionBlock(
-                            title = "相关精选单曲",
+                            title = if (isEn) "Songs" else "相关精选单曲",
                             subtitle = null,
                             groups = effectiveComplexGroups.take(8),
                             expandedVersionKeys = expandedVersionKeys,
@@ -333,7 +338,7 @@ internal fun ComplexSearchResultView(
                 if (result.albums.isNotEmpty()) {
                     item {
                         AlbumSectionBlock(
-                            title = "相关专辑",
+                            title = if (isEn) "Albums" else "相关专辑",
                             albums = result.albums.take(4),
                             primaryArtistName = result.primaryArtist?.name.orEmpty(),
                             onAlbumClick = onAlbumClick,
@@ -350,7 +355,7 @@ internal fun ComplexSearchResultView(
                     item {
                         ArtistHeroCard(
                             artist = artist,
-                            roleBadge = "歌手",
+                            roleBadge = if (isEn) "Artist" else "歌手",
                             isDark = isDark,
                             elevatedColor = elevatedColor,
                             onClick = { onArtistClick(artist.id) }
@@ -362,7 +367,7 @@ internal fun ComplexSearchResultView(
                 if (effectiveComplexGroups.isNotEmpty()) {
                     item {
                         SongSectionBlock(
-                            title = "精选单曲",
+                            title = if (isEn) "Top Songs" else "精选单曲",
                             subtitle = null,
                             groups = effectiveComplexGroups.take(6),
                             expandedVersionKeys = expandedVersionKeys,
@@ -380,7 +385,7 @@ internal fun ComplexSearchResultView(
                 if (result.albums.isNotEmpty()) {
                     item {
                         AlbumSectionBlock(
-                            title = "热门专辑",
+                            title = if (isEn) "Albums" else "热门专辑",
                             albums = result.albums.take(4),
                             primaryArtistName = result.artists.firstOrNull()?.name.orEmpty(),
                             onAlbumClick = onAlbumClick,
@@ -393,7 +398,7 @@ internal fun ComplexSearchResultView(
                 if (result.playlists.isNotEmpty()) {
                     item {
                         PlaylistGalleryBlock(
-                            title = "精选歌单",
+                            title = if (isEn) "Playlists" else "精选歌单",
                             playlists = result.playlists.take(6),
                             elevatedColor = elevatedColor,
                             onPlaylistClick = onPlaylistClick,
@@ -656,7 +661,7 @@ private fun SongSectionBlock(
                     .padding(vertical = 4.dp)
             ) {
                 Text(
-                    text = "查看全部",
+                    text = com.concept.music.util.breezeText("查看全部", "More"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -762,7 +767,11 @@ internal fun SearchExpandableSongGroupRow(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = if (isExpanded) "收起" else "${group.versions.size}个版本",
+                                text = if (isExpanded) {
+                                    com.concept.music.util.breezeText("收起", "Hide")
+                                } else {
+                                    com.concept.music.util.breezeText("${group.versions.size}个版本", "${group.versions.size} versions")
+                                },
                                 color = if (isExpanded) cyanAccent else ConceptPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -934,7 +943,7 @@ private fun PlaylistGalleryBlock(
                     .padding(vertical = 4.dp)
             ) {
                 Text(
-                    text = "更多歌单",
+                    text = com.concept.music.util.breezeText("更多歌单", "More"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -1041,7 +1050,7 @@ private fun AlbumSectionBlock(
                     .padding(vertical = 4.dp)
             ) {
                 Text(
-                    text = "更多专辑",
+                    text = com.concept.music.util.breezeText("更多专辑", "More"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold

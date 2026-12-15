@@ -784,7 +784,8 @@ private fun FullWidthLyricPreviewSection(
             }
         } else {
             val activeVocalIdx = activeVocalItem?.lyricLineIndex ?: currentLyricIndex
-            val mainText = currentLineObj?.text?.takeIf { it.isNotBlank() } ?: "轻触展开全屏歌词"
+            val mainText = currentLineObj?.text?.takeIf { it.isNotBlank() }
+                ?: com.concept.music.util.breezeText("轻触展开全屏歌词", "Tap for lyrics")
             val phoneticText = if (showPhonetic) currentLineObj?.phonetic?.takeIf { it.isNotBlank() } else null
             val subText = if (showTranslation && !currentLineObj?.translation.isNullOrBlank()) {
                 currentLineObj?.translation.orEmpty()
@@ -1073,10 +1074,18 @@ private fun PlayerControlsSection(
                 accentColor = readableControlAccent,
                 onClick = {
                     onCyclePlayMode()
-                    val nextDesc = when (playMode) {
-                        PlayMode.REPEAT_ALL -> "已切换为单曲循环"
-                        PlayMode.REPEAT_ONE -> "已切换为随机播放"
-                        PlayMode.SHUFFLE -> "已切换为列表循环"
+                    val nextDesc = if (com.concept.music.util.AppLanguageManager.isEnglishUiNow) {
+                        when (playMode) {
+                            PlayMode.REPEAT_ALL -> "Repeat One"
+                            PlayMode.REPEAT_ONE -> "Shuffle"
+                            PlayMode.SHUFFLE -> "Repeat All"
+                        }
+                    } else {
+                        when (playMode) {
+                            PlayMode.REPEAT_ALL -> "已切换为单曲循环"
+                            PlayMode.REPEAT_ONE -> "已切换为随机播放"
+                            PlayMode.SHUFFLE -> "已切换为列表循环"
+                        }
                     }
                     Toast.makeText(context, nextDesc, Toast.LENGTH_SHORT).show()
                 }

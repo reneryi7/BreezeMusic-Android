@@ -143,10 +143,11 @@ internal fun DownloadSettingsSectionContent(
         }
     }
 
+    val isEnDl = com.concept.music.util.LocalIsEnglishUi.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 卡片 1：存储权限授权（直跳系统权限页）与「最近下载记录」二级菜单入口
         SettingsSectionCard(
-            title = "存储授权与下载记录",
+            title = if (isEnDl) "Storage & History" else "存储授权与下载记录",
             icon = Icons.Rounded.Download
         ) {
             Row(
@@ -187,7 +188,7 @@ internal fun DownloadSettingsSectionContent(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "手机存储读写权限",
+                            text = if (isEnDl) "Storage Permission" else "手机存储读写权限",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -202,7 +203,7 @@ internal fun DownloadSettingsSectionContent(
                 }
 
                 ConceptTonalActionButton(
-                    text = "存储权限设置",
+                    text = if (isEnDl) "Open Settings" else "存储权限设置",
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     accentColor = ConceptPrimary,
                     onClick = {

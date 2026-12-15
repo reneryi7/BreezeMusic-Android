@@ -178,7 +178,7 @@ internal fun RedesignedDedicatedLyricPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "纯音乐，暂无歌词或正在检索官方歌词...",
+                        text = com.concept.music.util.breezeText("纯音乐，暂无歌词或正在检索官方歌词...", "No lyrics / Instrumental"),
                         style = MaterialTheme.typography.bodyLarge.copy(
                             color = Color.White.copy(alpha = 0.55f),
                             fontWeight = FontWeight.Medium

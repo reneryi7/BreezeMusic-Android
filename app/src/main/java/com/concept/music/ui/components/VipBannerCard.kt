@@ -37,14 +37,24 @@ fun VipBannerCard(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val todayRecord = state.records.find { it.day == today() }
     val isClaimedToday = todayRecord?.received == true
 
-    val statusText = when {
-        !loggedIn -> "去登录"
-        isClaimedToday -> "今日已领"
-        state.busy -> "同步中"
-        else -> "免费领取"
+    val statusText = if (isEn) {
+        when {
+            !loggedIn -> "Sign In"
+            isClaimedToday -> "Claimed"
+            state.busy -> "Syncing"
+            else -> "Claim"
+        }
+    } else {
+        when {
+            !loggedIn -> "去登录"
+            isClaimedToday -> "今日已领"
+            state.busy -> "同步中"
+            else -> "免费领取"
+        }
     }
 
     val bgBrush = if (isDark) {
@@ -99,21 +109,23 @@ fun VipBannerCard(
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "VIP 权益中心",
+                            text = if (isEn) "VIP" else "VIP 权益中心",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = titleColor,
                                 fontSize = 15.sp
                             )
                         )
-                        Text(
-                            text = "每日签到 · 畅享无损",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = subColor,
-                                fontSize = 11.5.sp
-                            ),
-                            maxLines = 1
-                        )
+                        if (!isEn) {
+                            Text(
+                                text = "每日签到 · 畅享无损",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = subColor,
+                                    fontSize = 11.5.sp
+                                ),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 

@@ -88,6 +88,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         if (BuildConfig.IS_CAR_FLAVOR) {
             CarPerformanceManager.init(this)
         }
+        com.concept.music.util.AppLanguageManager.init(this)
         ThemeManager.init(this)
         com.concept.music.service.AppPermissionManager.init(this)
         VipManager.initialize(this)
@@ -307,6 +308,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         }
         val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
             runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
             runCatching { VipManager.trimMemoryCaches(fullTrim = false, isPlaybackActive = isPlaybackActive) }
             if (!isPlaybackActive) {
@@ -316,6 +318,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         // 修复 TRIM_MEMORY_UI_HIDDEN(20) > TRIM_MEMORY_RUNNING_LOW(10) 常量大小陷阱：
         // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片、SWR 内存副本、小组件位图缓存与空闲 TLS 连接池，真正保留切后台播放态豁免。
         if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {
+            runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
             runCatching { imageLoader.memoryCache?.clear() }
             runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }
             runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
@@ -329,6 +332,7 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
     override fun onLowMemory() {
         super.onLowMemory()
         val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
+        runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
         runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
         runCatching { imageLoader.memoryCache?.clear() }
         runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }

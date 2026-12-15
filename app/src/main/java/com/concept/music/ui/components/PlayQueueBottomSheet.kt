@@ -531,8 +531,13 @@ fun QueueBottomSheet(
                                 }
                             }
                         }
+                        val isEnQ = com.concept.music.util.LocalIsEnglishUi.current
                         Text(
-                            text = if (showRecentDeckPage) "最近播放队列" else "播放队列",
+                            text = if (showRecentDeckPage) {
+                                if (isEnQ) "Recent Queues" else "最近播放队列"
+                            } else {
+                                if (isEnQ) "Up Next" else "播放队列"
+                            },
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = textPrimary,
@@ -600,7 +605,7 @@ fun QueueBottomSheet(
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = "清空",
+                                        text = com.concept.music.util.breezeText("清空", "Clear"),
                                         color = Color(0xFFFF6B6B),
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold
@@ -682,12 +687,24 @@ fun QueueBottomSheet(
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         onCyclePlayMode()
-                                        val nextLabel = when (playMode) {
-                                            PlayMode.REPEAT_ALL -> "单曲循环"
-                                            PlayMode.REPEAT_ONE -> "随机播放"
-                                            PlayMode.SHUFFLE -> "列表循环"
+                                        val nextLabel = if (com.concept.music.util.AppLanguageManager.isEnglishUiNow) {
+                                            when (playMode) {
+                                                PlayMode.REPEAT_ALL -> "Repeat One"
+                                                PlayMode.REPEAT_ONE -> "Shuffle"
+                                                PlayMode.SHUFFLE -> "Repeat All"
+                                            }
+                                        } else {
+                                            when (playMode) {
+                                                PlayMode.REPEAT_ALL -> "单曲循环"
+                                                PlayMode.REPEAT_ONE -> "随机播放"
+                                                PlayMode.SHUFFLE -> "列表循环"
+                                            }
                                         }
-                                        Toast.makeText(context, "已切换为：$nextLabel", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            if (com.concept.music.util.AppLanguageManager.isEnglishUiNow) nextLabel else "已切换为：$nextLabel",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 )
 
@@ -721,11 +738,16 @@ fun QueueBottomSheet(
                                         )
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Text(
-                                            text = if (climaxModeEnabled) "副歌速刷·开" else "副歌速刷",
+                                            text = if (climaxModeEnabled) {
+                                                com.concept.music.util.breezeText("副歌速刷·开", "Chorus: On")
+                                            } else {
+                                                com.concept.music.util.breezeText("副歌速刷", "Chorus")
+                                            },
                                             color = if (climaxModeEnabled) goldRoles.onPrimaryContainer else textPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -755,7 +777,7 @@ fun QueueBottomSheet(
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = "定位",
+                                                text = com.concept.music.util.breezeText("定位", "Find"),
                                                 color = textPrimary,
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -783,7 +805,7 @@ fun QueueBottomSheet(
                                             modifier = Modifier.size(44.dp)
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        Text("播放队列为空", color = textSecondary, fontSize = 13.sp)
+                                        Text(com.concept.music.util.breezeText("播放队列为空", "Queue is empty"), color = textSecondary, fontSize = 13.sp)
                                     }
                                 }
                             } else {
@@ -1148,7 +1170,14 @@ private fun QueueUnifiedPlayModeSmallButton(
     onClick: () -> Unit
 ) {
     val roles = rememberCoverColorRoles(accentColor)
-    val label = if (fullLabel) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
+    val label = if (isEn) {
+        when (playMode) {
+            PlayMode.REPEAT_ALL -> "Repeat All"
+            PlayMode.REPEAT_ONE -> "Repeat One"
+            PlayMode.SHUFFLE -> "Shuffle"
+        }
+    } else if (fullLabel) {
         when (playMode) {
             PlayMode.REPEAT_ALL -> "列表循环"
             PlayMode.REPEAT_ONE -> "单曲循环"

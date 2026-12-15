@@ -51,6 +51,7 @@ internal fun UnifiedProfileAndGradeCard(
     onSyncGrade: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val cardColor = conceptFloatingCardColor()
     val elevatedColor = conceptElevatedSurfaceColor()
     val mintAccent = if (isDark) Color(0xFF26DEBF) else ConceptMintAccent
@@ -124,7 +125,7 @@ internal fun UnifiedProfileAndGradeCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = profile?.nickname ?: "登录酷狗账号",
+                            text = profile?.nickname ?: if (isEn) "Sign In" else "登录酷狗账号",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -153,15 +154,23 @@ internal fun UnifiedProfileAndGradeCard(
                         }
                     }
 
-                    Text(
-                        text = if (isLoggedIn) "云端曲库与听歌等级已同步" else "登录同步云端歌单与听歌时长",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!isEn || !isLoggedIn) {
+                        Text(
+                            text = if (isEn) {
+                                "Sign in to sync playlists"
+                            } else if (isLoggedIn) {
+                                "云端曲库与听歌等级已同步"
+                            } else {
+                                "登录同步云端歌单与听歌时长"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
@@ -171,7 +180,11 @@ internal fun UnifiedProfileAndGradeCard(
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (isLoggedIn) "账号管理" else "立即登录",
+                        text = if (isEn) {
+                            if (isLoggedIn) "Account" else "Sign In"
+                        } else {
+                            if (isLoggedIn) "账号管理" else "立即登录"
+                        },
                         color = ConceptPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -216,8 +229,14 @@ internal fun UnifiedProfileAndGradeCard(
                         fontWeight = FontWeight.Black
                     )
                     Spacer(modifier = Modifier.width(8.dp))
+                    val listenTimeLabel = if (isEn) {
+                        val totalMins = userGrade.effectiveListenMinutes.coerceAtLeast(0L)
+                        if (totalMins < 60L) "·  ${totalMins}m" else "·  ${totalMins / 60L}h ${totalMins % 60L}m"
+                    } else {
+                        "·  累计听歌 ${userGrade.displayListenTimeText}"
+                    }
                     Text(
-                        text = "·  累计听歌 ${userGrade.displayListenTimeText}",
+                        text = listenTimeLabel,
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold,
@@ -245,7 +264,11 @@ internal fun UnifiedProfileAndGradeCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (isGradeSyncing) "同步中" else "同步云端",
+                        text = if (isEn) {
+                            if (isGradeSyncing) "Syncing" else "Sync"
+                        } else {
+                            if (isGradeSyncing) "同步中" else "同步云端"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = ConceptPrimary,
                             fontWeight = FontWeight.Bold
@@ -294,26 +317,41 @@ internal fun MediaShortcutCard(
             )
             Spacer(modifier = Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.ExtraBold,
+                val isEnCard = com.concept.music.util.LocalIsEnglishUi.current
+                if (isEnCard) {
+                    com.concept.music.util.AdaptiveSingleLineText(
+                        text = title,
                         color = titleColor,
-                        fontSize = 14.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = subColor,
-                        fontSize = 11.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                        maxFontSize = 14.sp,
+                        minFontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            color = titleColor,
+                            fontSize = 14.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (subtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = subColor,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

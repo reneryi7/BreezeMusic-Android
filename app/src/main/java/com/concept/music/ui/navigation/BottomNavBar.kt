@@ -64,6 +64,7 @@ fun BottomNavBar(
     freezeBackdrop: Boolean = false
 ) {
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val backdropState = com.concept.music.ui.theme.LocalConceptBackdropState.current
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val isFloatingCapsule = adaptiveInfo.isLargeScreenDevice
@@ -90,7 +91,7 @@ fun BottomNavBar(
         ) {
             Box(
                 modifier = Modifier
-                    .width(64.dp)
+                    .width(if (isEn) 76.dp else 64.dp)
                     .height(152.dp)
                     .then(
                         if (android.os.Build.VERSION.SDK_INT <= 30) Modifier
@@ -183,7 +184,7 @@ fun BottomNavBar(
                         selectedIndex = selectedIndex,
                         slideProgressState = slideProgressState,
                         isDark = isDark,
-                        pillBaseWidth = 108.dp,
+                        pillBaseWidth = if (isEn) 126.dp else 108.dp,
                         onNavigate = onNavigate
                     )
                 }
@@ -318,13 +319,25 @@ private fun VerticalFloatingNavInteractiveContent(
 
                     Spacer(modifier = Modifier.height(3.dp))
 
-                    Text(
-                        text = screen.title,
-                        color = textColor,
-                        fontSize = if (isSelected) 12.sp else 11.5.sp,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    val isEn = com.concept.music.util.LocalIsEnglishUi.current
+                    if (isEn) {
+                        com.concept.music.util.AdaptiveSingleLineText(
+                            text = screen.englishTitle,
+                            color = textColor,
+                            maxFontSize = 11.sp,
+                            minFontSize = 9.5.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = screen.title,
+                            color = textColor,
+                            fontSize = if (isSelected) 12.sp else 11.5.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -459,13 +472,16 @@ private fun BottomNavInteractiveContent(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(7.dp))
+                    val isEn = com.concept.music.util.LocalIsEnglishUi.current
+                    Spacer(modifier = Modifier.width(if (isEn) 5.dp else 7.dp))
 
                     Text(
-                        text = screen.title,
+                        text = if (isEn) screen.englishTitle else screen.title,
                         color = textColor,
-                        fontSize = 13.sp,
+                        fontSize = if (isEn) 12.5.sp else 13.sp,
                         fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                         style = androidx.compose.material3.LocalTextStyle.current.copy(
                             textMotion = TextMotion.Animated
                         )

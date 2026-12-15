@@ -99,17 +99,20 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onBack) { Text("返回") }
+                    val isEnLogin = com.concept.music.util.LocalIsEnglishUi.current
+                    TextButton(onClick = onBack) { Text(if (isEnLogin) "Back" else "返回") }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("登录酷狗账号", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold)
+                    Text(if (isEnLogin) "Sign In" else "登录酷狗账号", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold)
                 }
             }
+            val isEnLoginBody = com.concept.music.util.LocalIsEnglishUi.current
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) { LazyColumn(state = loginListState, modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            item { Text("登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
+            item { Text(if (isEnLoginBody) "Sign In to Kugou" else "登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
         item {
             TabRow(state.tab) {
-                listOf("手机验证码", "酷狗扫码", "QQ 扫码").forEachIndexed { index, label ->
+                val loginTabs = if (isEnLoginBody) listOf("SMS", "Kugou QR", "QQ QR") else listOf("手机验证码", "酷狗扫码", "QQ 扫码")
+                loginTabs.forEachIndexed { index, label ->
                     Tab(
                         selected = state.tab == index,
                         onClick = { viewModel.chooseTab(index) },
@@ -141,26 +144,36 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                 ) {
                     when (activeTab) {
                         LoginTabs.PHONE -> {
-                            LoginCoexistenceHintCard(
-                                badge = "多端共存提示",
-                                title = "手机号直登可能影响同机官方 App 在线状态",
-                                body = "手机号验证码属于移动端同端登录通道，受酷狗官方风控策略影响，可能导致同设备的官方酷狗 App 被顶下线。如需与官方 App 同时在线，推荐使用「酷狗扫码」登录。",
-                                isRecommended = false,
-                                actionLabel = "改用酷狗扫码登录",
-                                actionEnabled = !state.busy,
-                                onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
-                            )
+                            if (!isEnLoginBody) {
+                                LoginCoexistenceHintCard(
+                                    badge = "多端共存提示",
+                                    title = "手机号直登可能影响同机官方 App 在线状态",
+                                    body = "手机号验证码属于移动端同端登录通道，受酷狗官方风控策略影响，可能导致同设备的官方酷狗 App 被顶下线。如需与官方 App 同时在线，推荐使用「酷狗扫码」登录。",
+                                    isRecommended = false,
+                                    actionLabel = "改用酷狗扫码登录",
+                                    actionEnabled = !state.busy,
+                                    onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
+                                )
+                            }
                             OutlinedTextField(state.mobile, viewModel::setMobile, Modifier.fillMaxWidth(), enabled = !state.busy,
-                                singleLine = true, label = { Text("中国大陆手机号") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                                singleLine = true, label = { Text(if (isEnLoginBody) "Phone Number (China)" else "中国大陆手机号") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                             OutlinedTextField(state.code, viewModel::setCode, Modifier.fillMaxWidth(), enabled = !state.busy,
-                                singleLine = true, label = { Text("短信验证码") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                                singleLine = true, label = { Text(if (isEnLoginBody) "SMS Code" else "短信验证码") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 OutlinedButton(onClick = viewModel::sendCode, enabled = !state.busy && state.resendSeconds == 0 && state.mobile.length == 11) {
-                                    Text(if (state.resendSeconds > 0) "${state.resendSeconds} 秒后重发" else "发送验证码")
+                                    Text(
+                                        if (state.resendSeconds > 0) {
+                                            if (isEnLoginBody) "Resend (${state.resendSeconds}s)" else "${state.resendSeconds} 秒后重发"
+                                        } else {
+                                            if (isEnLoginBody) "Send Code" else "发送验证码"
+                                        }
+                                    )
                                 }
-                                Button(onClick = { viewModel.phoneLogin() }, enabled = !state.busy && state.mobile.length == 11 && state.code.length >= 4) { Text("登录") }
+                                Button(onClick = { viewModel.phoneLogin() }, enabled = !state.busy && state.mobile.length == 11 && state.code.length >= 4) { Text(if (isEnLoginBody) "Sign In" else "登录") }
                             }
-                            Text("请使用已有酷狗账号；如未注册，请先在官方 App 注册。", style = MaterialTheme.typography.bodySmall)
+                            if (!isEnLoginBody) {
+                                Text("请使用已有酷狗账号；如未注册，请先在官方 App 注册。", style = MaterialTheme.typography.bodySmall)
+                            }
                             state.candidates.forEach { candidate ->
                                 OutlinedCard(onClick = { if (!state.busy) viewModel.phoneLogin(candidate.userId) }, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -184,46 +197,54 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
                         }
                         LoginTabs.KUGOU_QR -> {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                LoginCoexistenceHintCard(
-                                    badge = "推荐共存",
-                                    title = "推荐酷狗扫码 · 减少与官方 App 冲突",
-                                    body = "酷狗扫码使用独立跨端通道登录，不会强刷为移动端会话顶掉官方酷狗 App，同时完整保留酷狗概念版权益与每日自动领 VIP。",
-                                    isRecommended = true
-                                )
+                                if (!isEnLoginBody) {
+                                    LoginCoexistenceHintCard(
+                                        badge = "推荐共存",
+                                        title = "推荐酷狗扫码 · 减少与官方 App 冲突",
+                                        body = "酷狗扫码使用独立跨端通道登录，不会强刷为移动端会话顶掉官方酷狗 App，同时完整保留酷狗概念版权益与每日自动领 VIP。",
+                                        isRecommended = true
+                                    )
+                                }
                                 val bitmap = remember(state.qr?.imageUrl) { decodeQr(state.qr?.imageUrl) }
                                 if (bitmap != null) Image(bitmap.asImageBitmap(), "酷狗登录二维码", Modifier.size(240.dp))
-                                else if (state.qr != null) Text("二维码图片无法识别，请重新生成")
+                                else if (state.qr != null) Text(if (isEnLoginBody) "QR failed, please refresh" else "二维码图片无法识别，请重新生成")
                                 Text(state.qrStatus)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = viewModel::createQr, enabled = !state.busy) { Text("重新生成") }
+                                    OutlinedButton(onClick = viewModel::createQr, enabled = !state.busy) { Text(if (isEnLoginBody) "Refresh QR" else "重新生成") }
                                     if (bitmap != null) SaveQrButton(bitmap, filePrefix = "酷狗登录")
                                 }
-                                Text("可保存二维码，在酷狗音乐 App 扫一扫中从相册识别；确认后返回本应用。", style = MaterialTheme.typography.bodyMedium)
+                                if (!isEnLoginBody) {
+                                    Text("可保存二维码，在酷狗音乐 App 扫一扫中从相册识别；确认后返回本应用。", style = MaterialTheme.typography.bodyMedium)
+                                }
                             }
                         }
                         else -> {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                LoginCoexistenceHintCard(
-                                    badge = "多端说明",
-                                    title = "QQ 扫码已关闭强制顶号策略",
-                                    body = "已移除 QQ 授权的强制顶号标记与登录后二次刷端；若仍受官方账号风控策略影响导致官方 App 下线，建议优先改用「酷狗扫码」。",
-                                    isRecommended = false,
-                                    actionLabel = "改用酷狗扫码",
-                                    actionEnabled = !state.busy,
-                                    onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
-                                )
+                                if (!isEnLoginBody) {
+                                    LoginCoexistenceHintCard(
+                                        badge = "多端说明",
+                                        title = "QQ 扫码已关闭强制顶号策略",
+                                        body = "已移除 QQ 授权的强制顶号标记与登录后二次刷端；若仍受官方账号风控策略影响导致官方 App 下线，建议优先改用「酷狗扫码」。",
+                                        isRecommended = false,
+                                        actionLabel = "改用酷狗扫码",
+                                        actionEnabled = !state.busy,
+                                        onAction = { viewModel.chooseTab(LoginTabs.KUGOU_QR) }
+                                    )
+                                }
                                 val bitmap = remember(state.qqQrImageUrl) { decodeQr(state.qqQrImageUrl) }
                                 if (bitmap != null) Image(bitmap.asImageBitmap(), "QQ 登录二维码", Modifier.size(240.dp))
-                                else if (state.qqQrImageUrl != null) Text("二维码图片无法识别，请重新生成")
+                                else if (state.qqQrImageUrl != null) Text(if (isEnLoginBody) "QR failed, please refresh" else "二维码图片无法识别，请重新生成")
                                 Text(state.qqQrStatus)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = viewModel::createQqQr, enabled = !state.busy) { Text("重新生成") }
+                                    OutlinedButton(onClick = viewModel::createQqQr, enabled = !state.busy) { Text(if (isEnLoginBody) "Refresh QR" else "重新生成") }
                                     if (bitmap != null) SaveQrButton(bitmap, filePrefix = "QQ登录")
                                 }
-                                Text(
-                                    "支持用另一台设备的手机 QQ 扫一扫；单机使用时可点击「保存二维码」，在手机 QQ 扫一扫中从相册识别，确认授权后返回本应用。",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
+                                if (!isEnLoginBody) {
+                                    Text(
+                                        "支持用另一台设备的手机 QQ 扫一扫；单机使用时可点击「保存二维码」，在手机 QQ 扫一扫中从相册识别，确认授权后返回本应用。",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
                             }
                         }
                     }
@@ -589,15 +610,15 @@ fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () 
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                             ) {
-                                                Text("切换", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                                Text(com.concept.music.util.breezeText("切换", "Switch"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                         TextButton(onClick = onLogin) {
-                                            Text("重新登录", fontWeight = FontWeight.SemiBold)
+                                            Text(com.concept.music.util.breezeText("重新登录", "Re-login"), fontWeight = FontWeight.SemiBold)
                                         }
                                         TextButton(onClick = { removing = account }) {
                                             Text(
-                                                text = if (isCurrent) "退出账号" else "移除",
+                                                text = if (isCurrent) com.concept.music.util.breezeText("退出账号", "Log Out") else com.concept.music.util.breezeText("移除", "Remove"),
                                                 color = MaterialTheme.colorScheme.error,
                                                 fontWeight = FontWeight.SemiBold
                                             )

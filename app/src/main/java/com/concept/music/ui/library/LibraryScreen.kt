@@ -374,6 +374,7 @@ fun LibraryScreen(
 
             // 3. 紧凑 2×2 核心快捷入口网格（我喜欢的音乐 / 最近播放 / 音乐云盘 / 听歌排行），释放首屏给歌单资产
             item(key = "lib_shortcuts", contentType = "lib_shortcuts") {
+                val isEn = com.concept.music.util.LocalIsEnglishUi.current
                 val cyanAccent = conceptCyanAccentColor()
                 val goldAccent = conceptGoldAccentColor()
                 val likeGradient = if (isDark) {
@@ -406,8 +407,8 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MediaShortcutCard(
-                            title = "我喜欢",
-                            subtitle = "${likedPlaylist?.trackCount ?: 0} 首歌曲",
+                            title = if (isEn) "Liked" else "我喜欢",
+                            subtitle = if (isEn) "${likedPlaylist?.trackCount ?: 0} tracks" else "${likedPlaylist?.trackCount ?: 0} 首歌曲",
                             glyph = LibraryShortcutGlyph.FAVORITE,
                             iconTint = ConceptCoralAccent,
                             gradientColors = likeGradient,
@@ -415,8 +416,8 @@ fun LibraryScreen(
                             modifier = Modifier.weight(1f)
                         )
                         MediaShortcutCard(
-                            title = "最近播放",
-                            subtitle = "$historyCount 首记录",
+                            title = if (isEn) "Recent" else "最近播放",
+                            subtitle = if (isEn) "$historyCount played" else "$historyCount 首记录",
                             glyph = LibraryShortcutGlyph.HISTORY,
                             iconTint = ConceptPrimary,
                             gradientColors = historyGradient,
@@ -428,17 +429,27 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val localAndCloudSubtitle = when {
-                            localSummary.totalCount > 0 && cloudDiskSummary.totalCount > 0 ->
-                                "本地 ${localSummary.totalCount} 首 · 云盘 ${cloudDiskSummary.totalCount} 首"
-                            localSummary.totalCount > 0 ->
-                                "本地 ${localSummary.totalCount} 首 · 离线畅听"
-                            cloudDiskSummary.totalCount > 0 ->
-                                "云盘 ${cloudDiskSummary.totalCount} 首 · 本地导入"
-                            else -> "本地导入 · 音乐云盘"
+                        val localAndCloudSubtitle = if (isEn) {
+                            when {
+                                localSummary.totalCount > 0 && cloudDiskSummary.totalCount > 0 ->
+                                    "${localSummary.totalCount} local · ${cloudDiskSummary.totalCount} cloud"
+                                localSummary.totalCount > 0 -> "${localSummary.totalCount} local"
+                                cloudDiskSummary.totalCount > 0 -> "${cloudDiskSummary.totalCount} cloud"
+                                else -> "Local & Cloud"
+                            }
+                        } else {
+                            when {
+                                localSummary.totalCount > 0 && cloudDiskSummary.totalCount > 0 ->
+                                    "本地 ${localSummary.totalCount} 首 · 云盘 ${cloudDiskSummary.totalCount} 首"
+                                localSummary.totalCount > 0 ->
+                                    "本地 ${localSummary.totalCount} 首 · 离线畅听"
+                                cloudDiskSummary.totalCount > 0 ->
+                                    "云盘 ${cloudDiskSummary.totalCount} 首 · 本地导入"
+                                else -> "本地导入 · 音乐云盘"
+                            }
                         }
                         MediaShortcutCard(
-                            title = "本地/云盘",
+                            title = if (isEn) "Cloud" else "本地/云盘",
                             subtitle = localAndCloudSubtitle,
                             glyph = LibraryShortcutGlyph.CLOUD_DISK,
                             iconTint = cyanAccent,
@@ -447,8 +458,12 @@ fun LibraryScreen(
                             modifier = Modifier.weight(1f)
                         )
                         MediaShortcutCard(
-                            title = "听歌排行",
-                            subtitle = if (localListenTotalCount > 0) "累计播放 $localListenTotalCount 次" else "微风本机听歌统计",
+                            title = if (isEn) "Charts" else "听歌排行",
+                            subtitle = if (isEn) {
+                                if (localListenTotalCount > 0) "$localListenTotalCount plays" else ""
+                            } else {
+                                if (localListenTotalCount > 0) "累计播放 $localListenTotalCount 次" else "微风本机听歌统计"
+                            },
                             glyph = LibraryShortcutGlyph.LISTEN_RANK,
                             iconTint = goldAccent,
                             gradientColors = rankGradient,
@@ -494,10 +509,11 @@ fun LibraryScreen(
 
                         Spacer(modifier = Modifier.width(12.dp))
 
+                        val isEn = com.concept.music.util.LocalIsEnglishUi.current
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "概念胶囊 · Focus Pod",
+                                    text = if (isEn) "Focus Pod" else "概念胶囊 · Focus Pod",
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.ExtraBold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -508,7 +524,7 @@ fun LibraryScreen(
                                 if (focusPodState.isRunning) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "专注 ${focusPodState.formattedRemaining}",
+                                        text = if (isEn) focusPodState.formattedRemaining else "专注 ${focusPodState.formattedRemaining}",
                                         color = podAccent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
@@ -516,26 +532,32 @@ fun LibraryScreen(
                                     )
                                 }
                             }
-                            Text(
-                                text = if (focusPodState.activeTracks.isNotEmpty()) {
-                                    "正在混音 ${focusPodState.activeTracks.size} 路环境音"
-                                } else {
-                                    "专注定时与环境伴音舱"
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (!isEn || focusPodState.activeTracks.isNotEmpty()) {
+                                Text(
+                                    text = if (focusPodState.activeTracks.isNotEmpty()) {
+                                        if (isEn) "${focusPodState.activeTracks.size} ambient active" else "正在混音 ${focusPodState.activeTracks.size} 路环境音"
+                                    } else {
+                                        "专注定时与环境伴音舱"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(6.dp))
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (podActive) "控制台" else "开启心流",
+                                text = if (isEn) {
+                                    if (podActive) "Open" else "Start"
+                                } else {
+                                    if (podActive) "控制台" else "开启心流"
+                                },
                                 color = podAccent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -555,11 +577,12 @@ fun LibraryScreen(
 
             // 5. 开放式极简音乐资产导航栏（右侧收敛为「+」与「更多」，保障 38dp+ 热区且不挤压 Tab）
             item(key = "lib_asset_tabs", contentType = "lib_asset_tabs") {
+                val isEn = com.concept.music.util.LocalIsEnglishUi.current
                 val assetTabs = listOf(
-                    ConceptCategoryTabItem("0", "自建", myPlaylists.size.toString(), ConceptPrimary),
-                    ConceptCategoryTabItem("1", "收藏", favoritePlaylists.size.toString(), ConceptCoralAccent),
-                    ConceptCategoryTabItem("2", "关注", followedArtists.size.toString(), ConceptMintAccent),
-                    ConceptCategoryTabItem("3", "已购", (purchasedSongs.size + purchasedAlbums.size).toString(), conceptGoldAccentColor())
+                    ConceptCategoryTabItem("0", if (isEn) "Created" else "自建", myPlaylists.size.toString(), ConceptPrimary),
+                    ConceptCategoryTabItem("1", if (isEn) "Saved" else "收藏", favoritePlaylists.size.toString(), ConceptCoralAccent),
+                    ConceptCategoryTabItem("2", if (isEn) "Artists" else "关注", followedArtists.size.toString(), ConceptMintAccent),
+                    ConceptCategoryTabItem("3", if (isEn) "Purchased" else "已购", (purchasedSongs.size + purchasedAlbums.size).toString(), conceptGoldAccentColor())
                 )
 
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -617,7 +640,7 @@ fun LibraryScreen(
                                         com.concept.music.ui.components.ConceptAnchoredPopup(
                                             expanded = showAssetToolsMenu,
                                             onDismissRequest = { showAssetToolsMenu = false },
-                                            width = 186.dp,
+                                            width = if (isEn) 224.dp else 186.dp,
                                             alignment = Alignment.TopEnd,
                                             anchorOffsetY = 40.dp,
                                             cornerRadius = 18.dp
@@ -630,7 +653,7 @@ fun LibraryScreen(
                                             ) {
                                                 if (selectedTab == 0) {
                                                     com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                        text = "导入外部歌单",
+                                                        text = if (isEn) "Import Playlist" else "导入外部歌单",
                                                         icon = Icons.Rounded.FileUpload,
                                                         onClick = {
                                                             requestAnimatedDismiss { showImportDialog = true }
@@ -639,7 +662,7 @@ fun LibraryScreen(
                                                 }
                                                 if (sortableCount >= 2 && isLoggedIn) {
                                                     com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                        text = "调整歌单云端排序",
+                                                        text = if (isEn) "Sort Playlists" else "调整歌单云端排序",
                                                         icon = Icons.Rounded.SwapVert,
                                                         onClick = {
                                                             val isCreated = selectedTab == 0
@@ -656,7 +679,11 @@ fun LibraryScreen(
                                                 }
                                                 @Suppress("DEPRECATION")
                                                 com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                    text = if (isGridView) "切换为列表视图" else "切换为网格视图",
+                                                    text = if (isEn) {
+                                                        if (isGridView) "List View" else "Grid View"
+                                                    } else {
+                                                        if (isGridView) "切换为列表视图" else "切换为网格视图"
+                                                    },
                                                     icon = if (isGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
                                                     onClick = {
                                                         requestAnimatedDismiss { viewModel.toggleGridView() }
@@ -711,7 +738,11 @@ fun LibraryScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = if (selectedTab == 0) "暂未创建自定义歌单" else "暂无收藏的歌单",
+                                    text = if (selectedTab == 0) {
+                                        com.concept.music.util.breezeText("暂未创建自定义歌单", "No playlists yet")
+                                    } else {
+                                        com.concept.music.util.breezeText("暂无收藏的歌单", "No saved playlists")
+                                    },
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -720,7 +751,7 @@ fun LibraryScreen(
                                     Spacer(modifier = Modifier.height(14.dp))
                                     TextButton(onClick = {
                                         if (account.currentId == null) {
-                                            Toast.makeText(context, "请先登录酷狗账号", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, com.concept.music.util.AppLanguageManager.text("请先登录酷狗账号", "Please sign in first"), Toast.LENGTH_SHORT).show()
                                             onLogin()
                                         } else {
                                             showCreateDialog = true
@@ -733,7 +764,12 @@ fun LibraryScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("新建歌单", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = ConceptPrimary)
+                                        Text(
+                                            com.concept.music.util.breezeText("新建歌单", "New Playlist"),
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ConceptPrimary
+                                        )
                                     }
                                 }
                             }
@@ -810,7 +846,11 @@ fun LibraryScreen(
                                     )
                                 } else {
                                     Text(
-                                        text = if (isLoggedIn) "暂未获取到已关注的歌手" else "请先登录同步关注的歌手",
+                                        text = if (isLoggedIn) {
+                                            com.concept.music.util.breezeText("暂未获取到已关注的歌手", "No followed artists")
+                                        } else {
+                                            com.concept.music.util.breezeText("请先登录同步关注的歌手", "Sign in to sync artists")
+                                        },
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -829,7 +869,7 @@ fun LibraryScreen(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("重新同步", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
+                                            Text(com.concept.music.util.breezeText("重新同步", "Sync"), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ConceptMintAccent)
                                         }
                                     }
                                 }
@@ -943,7 +983,11 @@ fun LibraryScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isLoggedIn) "暂无已购数字专辑或单曲" else "请先登录同步已购音乐资产",
+                                    text = if (isLoggedIn) {
+                                        com.concept.music.util.breezeText("暂无已购数字专辑或单曲", "No purchased items")
+                                    } else {
+                                        com.concept.music.util.breezeText("请先登录同步已购音乐资产", "Sign in to view purchases")
+                                    },
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1214,7 +1258,7 @@ fun LibraryScreen(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
-                            text = "我的",
+                            text = com.concept.music.util.breezeText("我的", "Library"),
                             style = MaterialTheme.typography.headlineMedium.copy(
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onSurface,

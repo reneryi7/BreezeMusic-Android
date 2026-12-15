@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">BreezeMusic</string>
+    <string name="tab_recommend">Discover</string>
+    <string name="tab_library">Library</string>
+    <string name="daily_recommend_title">Daily Mix</string>
+    <string name="daily_recommend_subtitle">Fresh picks updated daily</string>
+    <string name="my_favorites">Liked</string>
+    <string name="recently_played">Recent</string>
+    <string name="local_music">Local</string>
+    <string name="download_manager">Downloads</string>
+    <string name="playlists_created">Created</string>
+    <string name="playlists_collected">Saved</string>
+    <string name="vip_card_title">Kugou VIP</string>
+    <string name="vip_auto_checkin">Auto-renew daily</string>
+    <string name="vip_claim_now">Claim</string>
+    <string name="search_hint">Search songs, artists, playlists</string>
+    <string name="widget_label_card_4x2">Breeze · Vinyl Card (4×2)</string>
+    <string name="widget_desc_card_4x2">Vinyl cover art, live lyrics, and playback controls</string>
+    <string name="widget_label_capsule_4x1">Breeze · Capsule (4×1)</string>
+    <string name="widget_desc_capsule_4x1">Compact floating playback bar</string>
+    <string name="widget_label_square_2x2">Breeze · Square (2×2)</string>
+    <string name="widget_desc_square_2x2">Album cover with favorite and play controls</string>
+    <string name="widget_label_stage_4x4">Breeze · Stage (4×4)</string>
+    <string name="widget_desc_stage_4x4">Large vinyl stage with scrolling lyrics</string>
+    <string name="widget_idle_subtitle">Tap to play</string>
+    <string name="widget_idle_lyric">Tap cover to open player</string>
+    <string name="widget_cd_favorite">Favorite</string>
+    <string name="widget_cd_prev">Previous</string>
+    <string name="widget_cd_play_pause">Play or pause</string>
+    <string name="widget_cd_next">Next</string>
+    <string name="widget_cd_play_mode">Play mode</string>
+    <string name="media_notification_channel_name">Music Playback</string>
+    <string name="media_notification_channel_desc">Playback controls and background service notification</string>
+    <string name="shortcut_audio_recognize_short">Recognize</string>
+    <string name="shortcut_audio_recognize_long">Song Recognition</string>
+    <string name="shortcut_audio_recognize_disabled">Song recognition unavailable</string>
+</resources>

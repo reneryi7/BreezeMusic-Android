@@ -91,18 +91,21 @@ fun PlaylistGridItem(
                 )
             }
 
+            val isEn = com.concept.music.util.LocalIsEnglishUi.current
             if (playlist.isPureLocalPlaylist) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
                 ) {
-                    BadgeTag(text = "本地", color = conceptCyanAccentColor())
+                    BadgeTag(text = if (isEn) "Local" else "本地", color = conceptCyanAccentColor())
                 }
             }
 
             val badgeText = playlist.playCount.ifBlank {
-                if (playlist.trackCount > 0) "${playlist.trackCount}首" else ""
+                if (playlist.trackCount > 0) {
+                    if (isEn) "${playlist.trackCount}" else "${playlist.trackCount}首"
+                } else ""
             }
             if (badgeText.isNotEmpty()) {
                 Box(

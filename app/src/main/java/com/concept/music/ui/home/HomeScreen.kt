@@ -133,6 +133,7 @@ fun HomeScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
 
     val curationState = rememberDiscoverCurationState(
         viewModel = viewModel,
@@ -647,7 +648,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "巅峰排行榜",
+                                text = if (isEn) "Charts" else "巅峰排行榜",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -660,7 +661,7 @@ fun HomeScreen(
                         }
 
                         if (rankCategories.size > 2) {
-                            val rankTabItems = remember(rankCategories) {
+                            val rankTabItems = remember(rankCategories, isEn) {
                                 rankCategories.map { cat ->
                                     val catAccent = when (cat) {
                                         "官方热榜" -> ConceptCoralAccent
@@ -670,9 +671,20 @@ fun HomeScreen(
                                         "地区语种" -> com.concept.music.ui.theme.ConceptMintAccent
                                         else -> ConceptPrimary
                                     }
+                                    val displayLabel = if (isEn) {
+                                        when (cat) {
+                                            "全部" -> "All"
+                                            "官方热榜" -> "Official"
+                                            "曲风流派" -> "Genres"
+                                            "特色热榜", "特色曲风" -> "Featured"
+                                            "全球权威" -> "Global"
+                                            "地区语种" -> "Regional"
+                                            else -> cat
+                                        }
+                                    } else cat
                                     ConceptCategoryTabItem(
                                         key = cat,
-                                        label = cat,
+                                        label = displayLabel,
                                         accentColor = catAccent
                                     )
                                 }
@@ -757,7 +769,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "精选场景电台",
+                                text = if (isEn) "Radio" else "精选场景电台",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -771,7 +783,7 @@ fun HomeScreen(
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "电台广场",
+                                    text = if (isEn) "More" else "电台广场",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -942,7 +954,7 @@ fun HomeScreen(
                             Toast.makeText(context, "已撤销偏好反馈并恢复推荐", Toast.LENGTH_SHORT).show()
                         }
                     ) {
-                        Text("撤销", color = ConceptCyanAccent, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (isEn) "Undo" else "撤销", color = ConceptCyanAccent, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }

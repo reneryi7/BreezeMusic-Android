@@ -354,6 +354,7 @@ private fun PlayerMoreControlSheetBody(
     onOpenAlbum: () -> Unit,
     onDownloadSong: () -> Unit
 ) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val roles = rememberAnimatedCoverColorRoles(
         targetSeedColor = accentColor,
         isDark = isDark,
@@ -475,7 +476,7 @@ private fun PlayerMoreControlSheetBody(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${song.artist} · ${resolvedAlbumName.ifBlank { "未知专辑" }}",
+                                    text = "${song.artist} · ${resolvedAlbumName.ifBlank { if (isEn) "Unknown Album" else "未知专辑" }}",
                                     color = textSecondary,
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
@@ -498,13 +499,13 @@ private fun PlayerMoreControlSheetBody(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Info,
-                                        contentDescription = "音频参数",
+                                        contentDescription = if (isEn) "Details" else "音频参数",
                                         tint = roles.onSecondaryContainer,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "音频详情",
+                                        text = if (isEn) "Info" else "音频详情",
                                         color = roles.onSecondaryContainer,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -552,13 +553,17 @@ private fun PlayerMoreControlSheetBody(
                                     val moreArtistList = remember(song.artist) { parseSongArtistNames(song.artist) }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (moreArtistList.size >= 2) "歌手主页 (${moreArtistList.size}位)" else "歌手主页",
+                                            text = if (isEn) {
+                                                if (moreArtistList.size >= 2) "Artists (${moreArtistList.size})" else "Artist"
+                                            } else {
+                                                if (moreArtistList.size >= 2) "歌手主页 (${moreArtistList.size}位)" else "歌手主页"
+                                            },
                                             color = roles.primary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = if (moreArtistList.size >= 2) moreArtistList.joinToString(" / ") else song.artist.ifBlank { "未知歌手" },
+                                            text = if (moreArtistList.size >= 2) moreArtistList.joinToString(" / ") else song.artist.ifBlank { if (isEn) "Unknown Artist" else "未知歌手" },
                                             color = textPrimary,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
@@ -608,13 +613,13 @@ private fun PlayerMoreControlSheetBody(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "所属专辑",
+                                            text = if (isEn) "Album" else "所属专辑",
                                             color = roles.primary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = resolvedAlbumName.ifBlank { "未知专辑" },
+                                            text = resolvedAlbumName.ifBlank { if (isEn) "Unknown Album" else "未知专辑" },
                                             color = textPrimary,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
@@ -637,7 +642,7 @@ private fun PlayerMoreControlSheetBody(
                 // 2. 播放控制与声学工具矩阵（置顶高频操作）
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "声学与播放工具",
+                        text = if (isEn) "Playback & Audio" else "声学与播放工具",
                         color = palette.sectionLabelColor,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
@@ -648,8 +653,12 @@ private fun PlayerMoreControlSheetBody(
                     ) {
                         BentoControlTile(
                             icon = Icons.Rounded.Whatshot,
-                            title = "副歌速刷",
-                            subtitle = if (climaxModeEnabled) "高潮连播中" else "30秒精华",
+                            title = if (isEn) "Chorus" else "副歌速刷",
+                            subtitle = if (isEn) {
+                                if (climaxModeEnabled) "On" else "30s Preview"
+                            } else {
+                                if (climaxModeEnabled) "高潮连播中" else "30秒精华"
+                            },
                             active = climaxModeEnabled,
                             activeColor = VipGold,
                             inactiveBg = tileBg,
@@ -659,8 +668,12 @@ private fun PlayerMoreControlSheetBody(
                         )
                         BentoControlTile(
                             icon = Icons.Rounded.Mic,
-                            title = "KTV 伴奏",
-                            subtitle = if (accompanyModeEnabled) "伴奏模式中" else "切换纯伴奏",
+                            title = if (isEn) "Vocal Off" else "KTV 伴奏",
+                            subtitle = if (isEn) {
+                                if (accompanyModeEnabled) "On" else "Off"
+                            } else {
+                                if (accompanyModeEnabled) "伴奏模式中" else "切换纯伴奏"
+                            },
                             active = accompanyModeEnabled,
                             activeColor = accentColor,
                             resolvedRoles = roles,
@@ -669,10 +682,19 @@ private fun PlayerMoreControlSheetBody(
                             onClick = onToggleAccompanyMode,
                             modifier = Modifier.weight(1f)
                         )
+                        val displayQualityLabel = if (isEn) {
+                            when {
+                                currentQualityLabel.contains("Hi-Res", ignoreCase = true) -> "Hi-Res"
+                                currentQualityLabel.contains("SQ", ignoreCase = true) || currentQualityLabel.contains("无损") -> "Lossless"
+                                currentQualityLabel.contains("HQ", ignoreCase = true) || currentQualityLabel.contains("高品") -> "High"
+                                currentQualityLabel.contains("标准") -> "Standard"
+                                else -> currentQualityLabel
+                            }
+                        } else currentQualityLabel
                         BentoControlTile(
                             icon = Icons.Rounded.HighQuality,
-                            title = "音质规格",
-                            subtitle = currentQualityLabel,
+                            title = if (isEn) "Quality" else "音质规格",
+                            subtitle = displayQualityLabel,
                             active = true,
                             activeColor = accentColor,
                             resolvedRoles = roles,
@@ -688,16 +710,26 @@ private fun PlayerMoreControlSheetBody(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val speedPitchActive = abs(playbackSpeed - 1.0f) > 0.01f || abs(playbackPitch - 1.0f) > 0.01f
-                        val speedPitchSubtitle = when {
-                            abs(playbackPitch - 1.0f) > 0.01f && abs(playbackSpeed - 1.0f) > 0.01f ->
-                                String.format(Locale.getDefault(), "%.2fx·调%.2f", playbackSpeed, playbackPitch)
-                            abs(playbackPitch - 1.0f) > 0.01f ->
-                                String.format(Locale.getDefault(), "音调 %.2fx", playbackPitch)
-                            else -> String.format(Locale.getDefault(), "%.2fx 播放", playbackSpeed)
+                        val speedPitchSubtitle = if (isEn) {
+                            when {
+                                abs(playbackPitch - 1.0f) > 0.01f && abs(playbackSpeed - 1.0f) > 0.01f ->
+                                    String.format(Locale.getDefault(), "%.2fx · P%.2f", playbackSpeed, playbackPitch)
+                                abs(playbackPitch - 1.0f) > 0.01f ->
+                                    String.format(Locale.getDefault(), "Pitch %.2fx", playbackPitch)
+                                else -> String.format(Locale.getDefault(), "%.2fx", playbackSpeed)
+                            }
+                        } else {
+                            when {
+                                abs(playbackPitch - 1.0f) > 0.01f && abs(playbackSpeed - 1.0f) > 0.01f ->
+                                    String.format(Locale.getDefault(), "%.2fx·调%.2f", playbackSpeed, playbackPitch)
+                                abs(playbackPitch - 1.0f) > 0.01f ->
+                                    String.format(Locale.getDefault(), "音调 %.2fx", playbackPitch)
+                                else -> String.format(Locale.getDefault(), "%.2fx 播放", playbackSpeed)
+                            }
                         }
                         BentoControlTile(
                             icon = Icons.Rounded.Speed,
-                            title = "倍速与变调",
+                            title = if (isEn) "Speed" else "倍速与变调",
                             subtitle = speedPitchSubtitle,
                             active = speedPitchActive,
                             activeColor = accentColor,
@@ -710,12 +742,12 @@ private fun PlayerMoreControlSheetBody(
                         val sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
                         val sleepDesc = when {
                             sleepTimerRemainingSec > 0L -> formatDialogDuration(sleepTimerRemainingSec * 1000L)
-                            sleepPendingStopAtTrackEnd -> "播完本首停"
-                            else -> "定时关闭"
+                            sleepPendingStopAtTrackEnd -> if (isEn) "End of track" else "播完本首停"
+                            else -> if (isEn) "Off" else "定时关闭"
                         }
                         BentoControlTile(
                             icon = Icons.Rounded.Bedtime,
-                            title = "睡眠定时",
+                            title = if (isEn) "Sleep Timer" else "睡眠定时",
                             subtitle = sleepDesc,
                             active = sleepActive,
                             activeColor = accentColor,
@@ -729,8 +761,8 @@ private fun PlayerMoreControlSheetBody(
                         if (permState.musicDownloadEnabled) {
                             BentoControlTile(
                                 icon = Icons.Rounded.Download,
-                                title = "下载歌曲",
-                                subtitle = "保存至本地",
+                                title = if (isEn) "Download" else "下载歌曲",
+                                subtitle = if (isEn) "Offline" else "保存至本地",
                                 active = false,
                                 activeColor = accentColor,
                                 resolvedRoles = roles,
@@ -759,7 +791,10 @@ private fun PlayerMoreControlSheetBody(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Palette,
                                     contentDescription = null,
@@ -768,12 +803,16 @@ private fun PlayerMoreControlSheetBody(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "封面样式与智能取色",
+                                    text = if (isEn) "Cover Style" else "封面样式与智能取色",
                                     color = textPrimary,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            Spacer(modifier = Modifier.width(8.dp))
 
                             // 紧凑型智能取色开关胶囊（容器色 / 描边色 / 圆点色 / 文案色 480ms OKLab 同步丝滑过渡）
                             Surface(
@@ -805,7 +844,11 @@ private fun PlayerMoreControlSheetBody(
                                         label = "dynamicAccentToggleLabel"
                                     ) { enabled ->
                                         Text(
-                                            text = if (enabled) "智能取色 · 已开启" else "智能取色 · 已关闭",
+                                            text = if (isEn) {
+                                                if (enabled) "Dynamic: On" else "Dynamic: Off"
+                                            } else {
+                                                if (enabled) "智能取色 · 已开启" else "智能取色 · 已关闭"
+                                            },
                                             color = toggleTextColor,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
@@ -828,6 +871,13 @@ private fun PlayerMoreControlSheetBody(
                                     CoverStyle.SQUARE -> Icons.Rounded.CropSquare
                                     CoverStyle.IMMERSIVE -> Icons.Rounded.Gradient
                                 }
+                                val styleLabel = if (isEn) {
+                                    when (style) {
+                                        CoverStyle.VINYL -> "Vinyl"
+                                        CoverStyle.SQUARE -> "Square"
+                                        CoverStyle.IMMERSIVE -> "Immersive"
+                                    }
+                                } else style.label
                                 val desc = when (style) {
                                     CoverStyle.VINYL -> "拟真唱盘旋转"
                                     CoverStyle.SQUARE -> "静态圆角方图"
@@ -848,26 +898,28 @@ private fun PlayerMoreControlSheetBody(
                                     ) {
                                         Icon(
                                             imageVector = icon,
-                                            contentDescription = style.label,
+                                            contentDescription = styleLabel,
                                             tint = if (selected) roles.onPrimaryContainer else textSecondary,
                                             modifier = Modifier.size(19.dp)
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = style.label,
+                                            text = styleLabel,
                                             color = if (selected) roles.onPrimaryContainer else textPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = desc,
-                                            color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
-                                            fontSize = 9.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        if (!isEn) {
+                                            Text(
+                                                text = desc,
+                                                color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
+                                                fontSize = 9.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -891,7 +943,7 @@ private fun PlayerMoreControlSheetBody(
                                 HorizontalDivider(color = palette.dividerColor)
 
                                 Text(
-                                    text = "播放页背景动效",
+                                    text = if (isEn) "Background" else "播放页背景动效",
                                     color = palette.sectionLabelColor,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
@@ -905,11 +957,19 @@ private fun PlayerMoreControlSheetBody(
                                 ) {
                                     PlayerBackgroundStyle.entries.forEach { bgStyle ->
                                         val selected = playerBackgroundStyle == bgStyle
+                                        val bgLabel = if (isEn) {
+                                            when (bgStyle) {
+                                                PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
+                                                PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
+                                                PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
+                                                PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
+                                            }
+                                        } else bgStyle.label
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
                                             color = if (selected) roles.primaryContainer else innerSlotBg,
                                             modifier = Modifier
-                                                .width(106.dp)
+                                                .width(if (isEn) 108.dp else 106.dp)
                                                 .softCardClickable(shape = RoundedCornerShape(14.dp)) {
                                                     onSelectPlayerBackgroundStyle(bgStyle)
                                                 }
@@ -921,11 +981,12 @@ private fun PlayerMoreControlSheetBody(
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Text(
-                                                        text = bgStyle.label,
+                                                        text = bgLabel,
                                                         color = if (selected) roles.onPrimaryContainer else textPrimary,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.ExtraBold,
-                                                        maxLines = 1
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                     if (selected) {
                                                         Box(
@@ -936,14 +997,16 @@ private fun PlayerMoreControlSheetBody(
                                                         )
                                                     }
                                                 }
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    text = bgStyle.subtitle,
-                                                    color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
-                                                    fontSize = 9.5.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                if (!isEn) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = bgStyle.subtitle,
+                                                        color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
+                                                        fontSize = 9.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -952,7 +1015,7 @@ private fun PlayerMoreControlSheetBody(
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = !showBgEffectPicker,
+                            visible = !showBgEffectPicker && !isEn,
                             enter = androidx.compose.animation.expandVertically(
                                 animationSpec = tween(220, easing = FastOutSlowInEasing)
                             ) + fadeIn(tween(200)),
@@ -1033,12 +1096,16 @@ internal fun BentoControlTile(
                 tint = if (active) roles.onPrimaryContainer else inactiveIconTint,
                 modifier = Modifier.size(20.dp)
             )
+            val isEnTile = com.concept.music.util.LocalIsEnglishUi.current
             Text(
                 text = title,
                 color = if (active) roles.onPrimaryContainer else textPrimary,
                 fontSize = 12.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                maxLines = if (isEnTile) 2 else 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,

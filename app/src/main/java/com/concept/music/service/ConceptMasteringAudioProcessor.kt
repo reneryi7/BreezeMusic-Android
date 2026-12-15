@@ -7,6 +7,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -133,6 +134,23 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     private var antiPopRampTotal: Int = 0
     private var pendingAntiPopDurationMs: Int = 0
 
+    // 双轨交叉淡入淡出实例隔离与 48kHz 样本级等功率（Equal-Power）包络状态
+    @Volatile
+    var isTelemetryPrimary: Boolean = true
+    private val crossfadeCmdSeq = AtomicLong(0L)
+    @Volatile
+    private var pendingCrossfadeMode: Int = XFADE_NONE
+    @Volatile
+    private var pendingCrossfadeDurationMs: Int = 0
+    @Volatile
+    private var suppressNextAntiPopFade: Boolean = false
+    private var lastSeenCrossfadeCmdSeq: Long = 0L
+    private var activeCrossfadeMode: Int = XFADE_NONE
+    private var crossfadeRampPos: Int = 0
+    private var crossfadeRampTotal: Int = 0
+    private var crossfadeStartGain: Double = 1.0
+    private var currentCrossfadeGain: Double = 1.0
+
     // 管线热切换（直通 ↔ 响度快路径 ↔ 完整母带）样本级 64ms 干湿平滑过渡状态
     private var lastPipelineMode: Int = PIPELINE_NONE
     private var hasProcessedFramesSinceFlush: Boolean = false
@@ -155,6 +173,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         private const val PIPELINE_FULL_DSP = 2
         private const val PIPELINE_XFADE_MS = 64
         private const val SECONDARY_FLUSH_FADE_MS = 48
+        private const val HALF_PI = PI * 0.5
+        internal const val XFADE_NONE = 0
+        internal const val XFADE_IN = 1
+        internal const val XFADE_OUT = 2
+        internal const val XFADE_SILENCE = 3
         private const val INV_32768 = 1.0 / 32768.0
         private const val INV_8388608 = 1.0 / 8388608.0
         private const val INV_2147483648 = 1.0 / 2147483648.0
@@ -236,28 +259,95 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         cachedCarRightGainForXfade = 1.0f
         cachedPhaseStepForXfade = 0.0
 
-        val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
-        if (latestAntiPop != lastSeenAntiPopVersion) {
-            lastSeenAntiPopVersion = latestAntiPop
-            pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
-            antiPopRampPos = 0
-            antiPopRampTotal = 0
-        } else if (hadActiveStreamBeforeFlush) {
-            // 活跃播放流发生 Seek 或切歌二次 Flush 时，兜底自动武装 48ms 样本级防爆音淡入
-            pendingAntiPopDurationMs = SECONDARY_FLUSH_FADE_MS
-            antiPopRampPos = 0
-            antiPopRampTotal = 0
-        } else {
+        // 仅保留刚刚下发且尚未消费的新曲交叉淡入命令；其余旧轨淡出/静音残余在 Flush 时立即清零复位
+        val pendingSeq = crossfadeCmdSeq.get()
+        val hasPendingCrossfadeIn = pendingSeq != lastSeenCrossfadeCmdSeq && pendingCrossfadeMode == XFADE_IN
+        if (hasPendingCrossfadeIn) {
+            activeCrossfadeMode = XFADE_NONE
+            crossfadeRampPos = 0
+            crossfadeRampTotal = 0
+            crossfadeStartGain = 0.0
+            currentCrossfadeGain = 0.0
+            // 同步消费全局防爆音版本号，避免交叉淡入与 80ms 防爆音双重衰减
+            lastSeenAntiPopVersion = AudioEffectManager.antiPopFadeInVersion.get()
             pendingAntiPopDurationMs = 0
             antiPopRampPos = 0
             antiPopRampTotal = 0
+        } else {
+            if (pendingSeq != lastSeenCrossfadeCmdSeq && pendingCrossfadeMode == XFADE_NONE) {
+                lastSeenCrossfadeCmdSeq = pendingSeq
+            }
+            activeCrossfadeMode = XFADE_NONE
+            crossfadeRampPos = 0
+            crossfadeRampTotal = 0
+            crossfadeStartGain = 1.0
+            currentCrossfadeGain = 1.0
+            suppressNextAntiPopFade = false
+
+            val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
+            if (isTelemetryPrimary && latestAntiPop != lastSeenAntiPopVersion) {
+                lastSeenAntiPopVersion = latestAntiPop
+                pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
+                antiPopRampPos = 0
+                antiPopRampTotal = 0
+            } else if (hadActiveStreamBeforeFlush) {
+                // 活跃播放流发生 Seek 或切歌二次 Flush 时，兜底自动武装 48ms 样本级防爆音淡入
+                pendingAntiPopDurationMs = SECONDARY_FLUSH_FADE_MS
+                antiPopRampPos = 0
+                antiPopRampTotal = 0
+            } else {
+                pendingAntiPopDurationMs = 0
+                antiPopRampPos = 0
+                antiPopRampTotal = 0
+            }
         }
+    }
+
+    /**
+     * 武装样本级等功率正弦淡入包络（sin(π/2 · t)），供双轨交叉混音的新轨首帧零抖动起升使用。
+     * 淡入结束后音频线程自动归位 XFADE_NONE 并回归零拷贝 Bit-Perfect 透传。
+     */
+    fun armCrossfadeIn(durationMs: Int) {
+        val clamped = durationMs.coerceIn(50, 15_000)
+        suppressNextAntiPopFade = true
+        pendingCrossfadeDurationMs = clamped
+        pendingCrossfadeMode = XFADE_IN
+        crossfadeCmdSeq.incrementAndGet()
+    }
+
+    /**
+     * 武装样本级等功率余弦淡出包络（startGain · cos(π/2 · t)），供双轨交叉混音的旧轨平滑离场使用。
+     * 归零后自动切入 XFADE_SILENCE 持续输出全零帧，让底层 AudioTrack 缓冲完全排空，根除 stop() 咔哒音。
+     */
+    fun armCrossfadeOut(durationMs: Int) {
+        val clamped = durationMs.coerceIn(50, 15_000)
+        pendingCrossfadeDurationMs = clamped
+        pendingCrossfadeMode = XFADE_OUT
+        crossfadeCmdSeq.incrementAndGet()
+    }
+
+    /**
+     * 立即清除交叉淡入淡出包络与静音保护态，恢复满增益直通。
+     */
+    fun clearCrossfadeEnvelope() {
+        suppressNextAntiPopFade = false
+        pendingCrossfadeDurationMs = 0
+        pendingCrossfadeMode = XFADE_NONE
+        crossfadeCmdSeq.incrementAndGet()
     }
 
     internal fun currentDuckEnvelopeForTest(): Float = currentDuckEnvelope
 
     internal fun isAntiPopFadeActiveForTest(): Boolean =
         pendingAntiPopDurationMs > 0 || antiPopRampPos < antiPopRampTotal
+
+    internal fun isCrossfadeActiveForTest(): Boolean =
+        activeCrossfadeMode != XFADE_NONE ||
+            (crossfadeCmdSeq.get() != lastSeenCrossfadeCmdSeq && pendingCrossfadeMode != XFADE_NONE)
+
+    internal fun activeCrossfadeModeForTest(): Int = activeCrossfadeMode
+
+    internal fun currentCrossfadeGainForTest(): Double = currentCrossfadeGain
 
     internal fun currentWetMixForTest(): Double = currentWetMix
 
@@ -282,13 +372,151 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
         if (latestAntiPop != lastSeenAntiPopVersion) {
             lastSeenAntiPopVersion = latestAntiPop
-            pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
+            if (isTelemetryPrimary && !suppressNextAntiPopFade && activeCrossfadeMode != XFADE_IN) {
+                pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
+            }
         }
         if (pendingAntiPopDurationMs > 0) {
             val durMs = pendingAntiPopDurationMs.coerceIn(40, 120)
             pendingAntiPopDurationMs = 0
             antiPopRampPos = 0
             antiPopRampTotal = ((sampleRate.toLong() * durMs.toLong()) / 1000L).toInt().coerceAtLeast(1)
+        }
+    }
+
+    private fun consumePendingCrossfadeIfNeeded(sampleRate: Int) {
+        val seq = crossfadeCmdSeq.get()
+        if (seq == lastSeenCrossfadeCmdSeq) return
+        lastSeenCrossfadeCmdSeq = seq
+        val mode = pendingCrossfadeMode
+        val durMs = pendingCrossfadeDurationMs
+        when (mode) {
+            XFADE_IN -> {
+                val total = ((sampleRate.toLong() * durMs.coerceIn(50, 15_000).toLong()) / 1000L).toInt().coerceAtLeast(1)
+                activeCrossfadeMode = XFADE_IN
+                crossfadeRampPos = 0
+                crossfadeRampTotal = total
+                crossfadeStartGain = 0.0
+                currentCrossfadeGain = 0.0
+                pendingAntiPopDurationMs = 0
+                antiPopRampPos = 0
+                antiPopRampTotal = 0
+                suppressNextAntiPopFade = false
+            }
+            XFADE_OUT -> {
+                val total = ((sampleRate.toLong() * durMs.coerceIn(50, 15_000).toLong()) / 1000L).toInt().coerceAtLeast(1)
+                // 从当前实时包络增益无缝接续淡出，避免快速连切打断淡入时出现阶跃爆音
+                val startG = currentCrossfadeGain.coerceIn(0.0, 1.0)
+                if (startG <= 1e-4) {
+                    activeCrossfadeMode = XFADE_SILENCE
+                    crossfadeRampPos = 0
+                    crossfadeRampTotal = 0
+                    crossfadeStartGain = 0.0
+                    currentCrossfadeGain = 0.0
+                } else {
+                    activeCrossfadeMode = XFADE_OUT
+                    crossfadeRampPos = 0
+                    crossfadeRampTotal = total
+                    crossfadeStartGain = startG
+                }
+            }
+            else -> {
+                activeCrossfadeMode = XFADE_NONE
+                crossfadeRampPos = 0
+                crossfadeRampTotal = 0
+                crossfadeStartGain = 1.0
+                currentCrossfadeGain = 1.0
+                suppressNextAntiPopFade = false
+            }
+        }
+    }
+
+    /**
+     * 块级样本精确等功率交叉包络（复相量递推：每 512 帧仅调用 1 次 cos/sin，循环内纯乘加，零堆分配）
+     */
+    private fun applyCrossfadeEnvelopeBlock(bL: DoubleArray, bR: DoubleArray, n: Int) {
+        when (activeCrossfadeMode) {
+            XFADE_NONE -> return
+            XFADE_SILENCE -> {
+                var i = 0
+                while (i < n) {
+                    bL[i] = 0.0
+                    bR[i] = 0.0
+                    i++
+                }
+                currentCrossfadeGain = 0.0
+            }
+            XFADE_IN -> {
+                val total = crossfadeRampTotal.coerceAtLeast(1)
+                var pos = crossfadeRampPos
+                val stepTheta = HALF_PI / total.toDouble()
+                val theta0 = stepTheta * pos.toDouble()
+                var c = cos(theta0)
+                var s = sin(theta0)
+                val dc = cos(stepTheta)
+                val ds = sin(stepTheta)
+                var i = 0
+                while (i < n && pos < total) {
+                    val g = if (s < 0.0) 0.0 else if (s > 1.0) 1.0 else s
+                    bL[i] *= g
+                    bR[i] *= g
+                    val nc = c * dc - s * ds
+                    val ns = s * dc + c * ds
+                    c = nc
+                    s = ns
+                    pos++
+                    i++
+                }
+                crossfadeRampPos = pos
+                if (pos >= total) {
+                    activeCrossfadeMode = XFADE_NONE
+                    crossfadeRampPos = 0
+                    crossfadeRampTotal = 0
+                    crossfadeStartGain = 1.0
+                    currentCrossfadeGain = 1.0
+                } else {
+                    currentCrossfadeGain = s.coerceIn(0.0, 1.0)
+                }
+            }
+            XFADE_OUT -> {
+                val total = crossfadeRampTotal.coerceAtLeast(1)
+                var pos = crossfadeRampPos
+                val startG = crossfadeStartGain
+                val stepTheta = HALF_PI / total.toDouble()
+                val theta0 = stepTheta * pos.toDouble()
+                var c = cos(theta0)
+                var s = sin(theta0)
+                val dc = cos(stepTheta)
+                val ds = sin(stepTheta)
+                var i = 0
+                while (i < n && pos < total) {
+                    val raw = if (c < 0.0) 0.0 else if (c > 1.0) 1.0 else c
+                    val g = startG * raw
+                    bL[i] *= g
+                    bR[i] *= g
+                    val nc = c * dc - s * ds
+                    val ns = s * dc + c * ds
+                    c = nc
+                    s = ns
+                    pos++
+                    i++
+                }
+                while (i < n) {
+                    bL[i] = 0.0
+                    bR[i] = 0.0
+                    i++
+                }
+                crossfadeRampPos = pos
+                if (pos >= total) {
+                    activeCrossfadeMode = XFADE_SILENCE
+                    crossfadeRampPos = 0
+                    crossfadeRampTotal = 0
+                    crossfadeStartGain = 0.0
+                    currentCrossfadeGain = 0.0
+                } else {
+                    currentCrossfadeGain = (startG * c).coerceIn(0.0, 1.0)
+                }
+            }
         }
     }
 
@@ -319,7 +547,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             hasActiveCarCabinFilter = false
             lastConfigVersion = -1L
         }
-        AudioRhythmTelemetry.limiterGainReductionDb = 0f
+        if (isTelemetryPrimary) {
+            AudioRhythmTelemetry.limiterGainReductionDb = 0f
+        }
         cachedAntiClipForXfade = false
         cachedCarRightGainForXfade = 1.0f
         cachedPhaseStepForXfade = 0.0
@@ -385,7 +615,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             hasActiveVocalFilter = false
             hasActiveWarmthFilter = false
             activeBiquadCount = 0
-            AudioRhythmTelemetry.headroomGainDb = 0f
+            if (isTelemetryPrimary) {
+                AudioRhythmTelemetry.headroomGainDb = 0f
+            }
             return
         }
 
@@ -579,7 +811,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val headroomPadDb = if (state.antiClippingEnabled && totalBoostPeakDb > 3.2) {
             -((totalBoostPeakDb - 3.2) * 0.36).coerceIn(0.0, 3.2)
         } else 0.0
-        AudioRhythmTelemetry.headroomGainDb = headroomPadDb.toFloat()
+        if (isTelemetryPrimary) {
+            AudioRhythmTelemetry.headroomGainDb = headroomPadDb.toFloat()
+        }
 
         val netGainDb = (preampDb + loudnessDb + headroomPadDb).coerceIn(-12.0, 9.0)
         cachedLinearPreampAndLoudnessGain = (10.0.pow(netGainDb / 20.0)).toFloat()
@@ -714,8 +948,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val channels = inputAudioFormat.channelCount
 
         // 非破坏性只读采样当前音频帧频谱能量，使「律动光晕」背景在任意音效状态（含 OFF 直通）下都能同频律动；
-        // 车机独立包在熄屏/后台或非律动背景时由 telemetrySamplingEnabled 直接跳过采样以节省 CPU
-        if (AudioRhythmTelemetry.telemetrySamplingEnabled) {
+        // 双轨交叉混音期间仅主 Deck 允许上报遥测，车机独立包熄屏/后台由 telemetrySamplingEnabled 直接跳过采样以节省 CPU
+        if (isTelemetryPrimary && AudioRhythmTelemetry.telemetrySamplingEnabled) {
             sampleRhythmTelemetryFromBuffer(inputBuffer, encoding, channels, sampleRate)
         }
 
@@ -736,6 +970,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val duckEnvelopeSettled = focusDuckGain >= 0.99f && currentDuckEnvelope >= 0.995f
 
         ensureTimeConstantsForRate(sampleRate)
+        consumePendingCrossfadeIfNeeded(sampleRate)
         consumePendingAntiPopFadeIfNeeded(sampleRate)
         val xfadeFrames = ((sampleRate.toLong() * PIPELINE_XFADE_MS) / 1000L).toInt().coerceAtLeast(1)
         val xfadeStep = 1.0 / xfadeFrames.toDouble()
@@ -757,14 +992,31 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             lastSpatialStageActiveForXfade = false
             hasProcessedFramesSinceFlush = true
 
-            if (antiPopRampPos >= antiPopRampTotal) {
+            if (antiPopRampPos >= antiPopRampTotal && activeCrossfadeMode == XFADE_NONE) {
                 val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
                 out.put(inputBuffer)
                 out.flip()
                 return
             }
 
-            // 起播/切歌防爆音 40–120ms 样本级 Raised-Cosine 淡入（淡入完毕后自动切回 100% 零拷贝 Bit-Perfect 直通）
+            // 交叉淡出归零后的静音排空态：极速填充全零帧供 AudioTrack 缓冲安全排空，零浮点运算开销
+            if (activeCrossfadeMode == XFADE_SILENCE) {
+                val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
+                var z = remaining
+                while (z >= 8) {
+                    out.putLong(0L)
+                    z -= 8
+                }
+                while (z > 0) {
+                    out.put(0)
+                    z--
+                }
+                inputBuffer.position(inputBuffer.limit())
+                out.flip()
+                return
+            }
+
+            // 起播/切歌防爆音 40–120ms 与样本级等功率交叉包络（均结束后自动切回 100% 零拷贝 Bit-Perfect 直通）
             val bytesPerSample = when (encoding) {
                 C.ENCODING_PCM_16BIT -> 2
                 C.ENCODING_PCM_24BIT -> 3
@@ -776,26 +1028,49 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             val out = replaceOutputBuffer(remaining).order(ByteOrder.LITTLE_ENDIAN)
             val bL = blockL
             val bR = blockR
-            val rampTotal = antiPopRampTotal.coerceAtLeast(1)
+            val rampTotal = antiPopRampTotal
             var rampPos = antiPopRampPos
-            while (remFrames > 0 && rampPos < rampTotal) {
-                val rampLeft = rampTotal - rampPos
-                val n = minOf(remFrames, BLOCK_FRAMES, rampLeft)
+            while (remFrames > 0 && (rampPos < rampTotal || activeCrossfadeMode != XFADE_NONE)) {
+                if (activeCrossfadeMode == XFADE_SILENCE) {
+                    val zeroBytes = remFrames * frameSize
+                    var z = zeroBytes
+                    while (z >= 8) {
+                        out.putLong(0L)
+                        z -= 8
+                    }
+                    while (z > 0) {
+                        out.put(0)
+                        z--
+                    }
+                    inputBuffer.position(inputBuffer.position() + zeroBytes)
+                    break
+                }
+                val antiPopLeft = if (rampPos < rampTotal) rampTotal - rampPos else Int.MAX_VALUE
+                val xfadeLeft = if (activeCrossfadeMode == XFADE_IN || activeCrossfadeMode == XFADE_OUT) {
+                    (crossfadeRampTotal - crossfadeRampPos).coerceAtLeast(1)
+                } else Int.MAX_VALUE
+                val n = minOf(remFrames, BLOCK_FRAMES, antiPopLeft, xfadeLeft)
                 remFrames -= n
                 readBlockNormalized(inputBuffer, encoding, channels, bL, bR, n)
-                var i = 0
-                while (i < n) {
-                    val t = rampPos.toDouble() / rampTotal.toDouble()
-                    val fadeGain = 0.5 * (1.0 - cos(PI * t))
-                    bL[i] *= fadeGain
-                    bR[i] *= fadeGain
-                    rampPos++
-                    i++
+                if (rampPos < rampTotal) {
+                    val denom = rampTotal.toDouble()
+                    var i = 0
+                    while (i < n && rampPos < rampTotal) {
+                        val t = rampPos.toDouble() / denom
+                        val fadeGain = 0.5 * (1.0 - cos(PI * t))
+                        bL[i] *= fadeGain
+                        bR[i] *= fadeGain
+                        rampPos++
+                        i++
+                    }
+                }
+                if (activeCrossfadeMode != XFADE_NONE) {
+                    applyCrossfadeEnvelopeBlock(bL, bR, n)
                 }
                 writeBlockNormalized(out, encoding, channels, bL, bR, n)
             }
             antiPopRampPos = rampPos
-            // 淡入一结束，余下帧直接零拷贝按原字节透传，确保第 rampTotal 帧起立刻 100% Bit-Perfect 零精度损失
+            // 包络一结束，余下帧直接零拷贝按原字节透传，确保第 rampTotal 帧起立刻 100% Bit-Perfect 零精度损失
             if (inputBuffer.hasRemaining()) {
                 out.put(inputBuffer)
             }
@@ -842,6 +1117,22 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             val wetStep = wetMixStepPerFrame
             var rampPos = antiPopRampPos
             val rampTotal = antiPopRampTotal
+            var xfMode = activeCrossfadeMode
+            var xfPos = crossfadeRampPos
+            val xfTotal = crossfadeRampTotal.coerceAtLeast(1)
+            val xfStartG = crossfadeStartGain
+            var xfCos = 1.0
+            var xfSin = 0.0
+            var xfDc = 1.0
+            var xfDs = 0.0
+            if (xfMode == XFADE_IN || xfMode == XFADE_OUT) {
+                val step = HALF_PI / xfTotal.toDouble()
+                val th0 = step * xfPos.toDouble()
+                xfCos = cos(th0)
+                xfSin = sin(th0)
+                xfDc = cos(step)
+                xfDs = sin(step)
+            }
 
             if (encoding == C.ENCODING_PCM_16BIT && channels == 2) {
                 val inv32k = 1f / 32768f
@@ -883,6 +1174,38 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         sL *= fadeGain
                         sR *= fadeGain
                         rampPos++
+                    }
+                    if (xfMode != XFADE_NONE) {
+                        val xfGain = when (xfMode) {
+                            XFADE_SILENCE -> 0f
+                            XFADE_IN -> {
+                                val g = xfSin.coerceIn(0.0, 1.0).toFloat()
+                                val nc = xfCos * xfDc - xfSin * xfDs
+                                val ns = xfSin * xfDc + xfCos * xfDs
+                                xfCos = nc
+                                xfSin = ns
+                                xfPos++
+                                if (xfPos >= xfTotal) {
+                                    xfMode = XFADE_NONE
+                                }
+                                g
+                            }
+                            XFADE_OUT -> {
+                                val g = (xfStartG * xfCos.coerceIn(0.0, 1.0)).toFloat()
+                                val nc = xfCos * xfDc - xfSin * xfDs
+                                val ns = xfSin * xfDc + xfCos * xfDs
+                                xfCos = nc
+                                xfSin = ns
+                                xfPos++
+                                if (xfPos >= xfTotal) {
+                                    xfMode = XFADE_SILENCE
+                                }
+                                g
+                            }
+                            else -> 1f
+                        }
+                        sL *= xfGain
+                        sR *= xfGain
                     }
                     out.putShort((sanitizeSample(sL) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
                     out.putShort((sanitizeSample(sR) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
@@ -928,6 +1251,38 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                         sR *= fadeGain
                         rampPos++
                     }
+                    if (xfMode != XFADE_NONE) {
+                        val xfGain = when (xfMode) {
+                            XFADE_SILENCE -> 0f
+                            XFADE_IN -> {
+                                val g = xfSin.coerceIn(0.0, 1.0).toFloat()
+                                val nc = xfCos * xfDc - xfSin * xfDs
+                                val ns = xfSin * xfDc + xfCos * xfDs
+                                xfCos = nc
+                                xfSin = ns
+                                xfPos++
+                                if (xfPos >= xfTotal) {
+                                    xfMode = XFADE_NONE
+                                }
+                                g
+                            }
+                            XFADE_OUT -> {
+                                val g = (xfStartG * xfCos.coerceIn(0.0, 1.0)).toFloat()
+                                val nc = xfCos * xfDc - xfSin * xfDs
+                                val ns = xfSin * xfDc + xfCos * xfDs
+                                xfCos = nc
+                                xfSin = ns
+                                xfPos++
+                                if (xfPos >= xfTotal) {
+                                    xfMode = XFADE_SILENCE
+                                }
+                                g
+                            }
+                            else -> 1f
+                        }
+                        sL *= xfGain
+                        sR *= xfGain
+                    }
                     writeNormalizedSample(out, sanitizeSample(sL), encoding)
                     if (channels == 2) {
                         writeNormalizedSample(out, sanitizeSample(sR), encoding)
@@ -940,9 +1295,26 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             limiterEnvelope = if (!limEnv.isFinite() || abs(limEnv) < 1e-18f) 0f else limEnv
             currentWetMix = wetMix
             antiPopRampPos = rampPos
-            AudioRhythmTelemetry.limiterGainReductionDb = if (minFastGr < 0.999f) {
-                (20.0 * kotlin.math.log10(minFastGr.toDouble())).toFloat()
-            } else 0f
+            activeCrossfadeMode = xfMode
+            crossfadeRampPos = if (xfMode == XFADE_IN || xfMode == XFADE_OUT) xfPos else 0
+            if (xfMode == XFADE_NONE) {
+                crossfadeRampTotal = 0
+                crossfadeStartGain = 1.0
+                currentCrossfadeGain = 1.0
+            } else if (xfMode == XFADE_SILENCE) {
+                crossfadeRampTotal = 0
+                crossfadeStartGain = 0.0
+                currentCrossfadeGain = 0.0
+            } else if (xfMode == XFADE_IN) {
+                currentCrossfadeGain = xfSin.coerceIn(0.0, 1.0)
+            } else {
+                currentCrossfadeGain = (xfStartG * xfCos).coerceIn(0.0, 1.0)
+            }
+            if (isTelemetryPrimary) {
+                AudioRhythmTelemetry.limiterGainReductionDb = if (minFastGr < 0.999f) {
+                    (20.0 * kotlin.math.log10(minFastGr.toDouble())).toFloat()
+                } else 0f
+            }
             while (inputBuffer.hasRemaining()) {
                 out.put(inputBuffer.get())
             }
@@ -1341,6 +1713,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 antiPopRampPos = rampPos
             }
 
+            // 8.7 双轨交叉淡入淡出样本级等功率包络（sin/cos 复相量递推，零拉链噪与零主线程抖动）
+            if (activeCrossfadeMode != XFADE_NONE) {
+                applyCrossfadeEnvelopeBlock(bL, bR, n)
+            }
+
             // 9. 外提 encoding/channels 分发批量量化写回输出缓冲
             writeBlockNormalized(out, encoding, channels, bL, bR, n)
         }
@@ -1352,9 +1729,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             lastSpatialStageActiveForXfade = false
         }
 
-        AudioRhythmTelemetry.limiterGainReductionDb = if (maxGainReductionLinear < 0.999f) {
-            (20.0 * kotlin.math.log10(maxGainReductionLinear.toDouble())).toFloat()
-        } else 0f
+        if (isTelemetryPrimary) {
+            AudioRhythmTelemetry.limiterGainReductionDb = if (maxGainReductionLinear < 0.999f) {
+                (20.0 * kotlin.math.log10(maxGainReductionLinear.toDouble())).toFloat()
+            } else 0f
+        }
 
         while (inputBuffer.hasRemaining()) {
             out.put(inputBuffer.get())

@@ -316,7 +316,7 @@ fun LocalAndCloudMusicScreen(
                             when {
                                 isLocalSelecting -> {
                                     Text(
-                                        text = "已选 ${localSelectedTrackIds.size} 首本地歌曲",
+                                        text = com.concept.music.util.breezeText("已选 ${localSelectedTrackIds.size} 首本地歌曲", "${localSelectedTrackIds.size} selected"),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -325,7 +325,7 @@ fun LocalAndCloudMusicScreen(
                                 isCloudSelecting -> {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            text = "已选 ${cloudSelectedKvIds.size} 首",
+                                            text = com.concept.music.util.breezeText("已选 ${cloudSelectedKvIds.size} 首", "${cloudSelectedKvIds.size} selected"),
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -387,7 +387,7 @@ fun LocalAndCloudMusicScreen(
                                     contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) {
                                     Text(
-                                        text = "反选",
+                                        text = com.concept.music.util.breezeText("反选", "Invert"),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = cyanAccent
@@ -805,8 +805,15 @@ private fun LocalCloudSegmentedPillSwitcher(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
+                        val isEnTab = com.concept.music.util.LocalIsEnglishUi.current
+                        val tabDisplay = if (isEnTab) {
+                            when (tab) {
+                                LocalCloudDefaultTab.LOCAL -> "Local"
+                                LocalCloudDefaultTab.CLOUD -> "Cloud"
+                            }
+                        } else tab.label
                         Text(
-                            text = tab.label,
+                            text = tabDisplay,
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = if (selected) {

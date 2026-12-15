@@ -1443,6 +1443,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     resolvedSong.effectiveClimaxStartMs
                 } else 0L
 
+                val willUseManualCrossfade = playerOverride == null &&
+                    com.concept.music.service.CrossfadePolicy.shouldTriggerManualSkipCrossfade(
+                        manualSkipEnabled = mutableState.value.manualSkipCrossfadeEnabled,
+                        isPrimaryActivelyPlaying = player.isPlaying,
+                        currentMediaId = player.currentMediaItem?.mediaId,
+                        targetMediaId = item.mediaId,
+                        startPositionMs = targetSeekMs,
+                        climaxModeEnabled = mutableState.value.climaxModeEnabled
+                    )
                 if (targetSeekMs > 0L) {
                     player.setMediaItem(item, targetSeekMs)
                 } else {
@@ -1450,9 +1459,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 player.repeatMode = if (mutableState.value.playMode == PlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 AmbientSoundManager.prepareForAppMusicPlayback()
-                // 通过 DSP 底层样本级平滑淡入（40–120ms Raised-Cosine）替代跨进程 5 步 MediaController.setVolume 轮询，彻底消除冷启动/断点起播爆音
+                // 通过 DSP 底层样本级平滑淡入（40–120ms Raised-Cosine）替代跨进程 5 步 MediaController.setVolume 轮询，彻底消除冷启动/断点起播爆音；
+                // 若手动切歌交叉已激活并切换不同曲目，则由 DualDeckCrossfadePlayer 执行 1.0s 等功率淡入，跳过重复 antiPop
                 val shouldUseDspAntiPopFade = playerOverride == null &&
                     mutableState.value.smoothPlayPauseFade &&
+                    !willUseManualCrossfade &&
                     !(mutableState.value.climaxModeEnabled && seekToPositionMs == 0L)
                 if (shouldUseDspAntiPopFade) {
                     AudioEffectManager.requestAntiPopFadeIn(durationMs = if (isStartupAutoResume) 96 else 64)
@@ -2065,7 +2076,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             resetAutoSkipChain()
             prefetchedNextQueueIndex = -1
             prefetchedNextSongKey = ""
-            if (state.smoothPlayPauseFade && !state.climaxModeEnabled) {
+            if (state.smoothPlayPauseFade && !state.climaxModeEnabled && !state.manualSkipCrossfadeEnabled) {
                 AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
             }
             player.seekToNextMediaItem()
@@ -2349,23 +2360,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         val inSleepFinalFade = !st.sleepStopAfterCurrentSong && st.sleepTimerRemainingSec in 1L..5L
         if (inSleepFinalFade) {
-            // 保持定时关闭最后 5 秒平滑淡出，不被交叉淡入淡出或音量复位覆盖
+            // 保持定时关闭最后 5 秒平滑淡出，不被音量复位覆盖
         } else if (st.sleepPendingStopAtTrackEnd && st.sleepTimerRemainingSec <= 0L && dur > 5_000L && isPlayingNow) {
             val remainTrackMs = dur - pos
             if (remainTrackMs in 1L..5_000L) {
                 player.volume = (remainTrackMs / 5_000f).coerceIn(0.08f, 1f)
             }
-        } else if (st.crossfadeSeconds > 0 && !st.climaxModeEnabled && dur > 12_000L && isPlayingNow && climaxFadeInJob?.isActive != true && playPauseFadeJob?.isActive != true) {
-            val fadeWindowMs = st.crossfadeSeconds * 1000L
-            val remainTrackMs = dur - pos
-            if (remainTrackMs in 1L..fadeWindowMs) {
-                player.volume = (remainTrackMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0.15f, 1f)
-            } else if (pos < 1_500L && st.crossfadeSeconds >= 2) {
-                player.volume = (0.35f + 0.65f * (pos.toFloat() / 1_500f)).coerceIn(0.35f, 1f)
-            } else if (player.volume < 0.99f) {
-                player.volume = 1f
-            }
         } else if (playPauseFadeJob?.isActive != true && climaxFadeInJob?.isActive != true && !st.climaxModeEnabled && player.volume < 0.99f) {
+            // 真·交叉淡入淡出已完全下沉至 PlaybackService 双轨 48kHz DSP 样本级引擎（零主线程轮询），
+            // 此处仅维持外部主音量在非定时/非高潮态归位 1.0f，与交叉包络正交乘法合成互不干扰。
             player.volume = 1f
         }
 
@@ -2517,14 +2520,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 inFineWindow = true
             } else {
                 minRemainWallMs = minOf(minRemainWallMs, ((remainTrack - 6_000L) / safeSpeed).toLong())
-            }
-        } else if (state.crossfadeSeconds > 0 && !state.climaxModeEnabled && durationMs > 12_000L) {
-            val fadeWindowMs = state.crossfadeSeconds * 1000L
-            val remainTrack = durationMs - positionMs
-            if ((state.crossfadeSeconds >= 2 && positionMs < 2_200L) || remainTrack <= fadeWindowMs + 2_000L) {
-                inFineWindow = true
-            } else {
-                minRemainWallMs = minOf(minRemainWallMs, ((remainTrack - fadeWindowMs - 1_500L) / safeSpeed).toLong())
             }
         }
 
@@ -2704,6 +2699,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setLyricBackgroundDim(dim: Float) = setLyricBackgroundDimImpl(dim)
     fun setLyricKeepScreenOn(enabled: Boolean) = setLyricKeepScreenOnImpl(enabled)
     fun setCrossfadeSeconds(seconds: Int) = setCrossfadeSecondsImpl(seconds)
+    fun setManualSkipCrossfadeEnabled(enabled: Boolean) = setManualSkipCrossfadeEnabledImpl(enabled)
     fun setVolumeNormalization(enabled: Boolean) = setVolumeNormalizationImpl(enabled)
     fun setWifiOnlyLossless(enabled: Boolean) = setWifiOnlyLosslessImpl(enabled)
     fun setPauseOnHeadsetDisconnect(enabled: Boolean) = setPauseOnHeadsetDisconnectImpl(enabled)

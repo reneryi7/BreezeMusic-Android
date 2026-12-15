@@ -82,7 +82,7 @@ internal fun PlaylistToolbarSection(
             singleLine = true,
             placeholder = {
                 Text(
-                    text = "搜索歌单内歌曲 / 歌手 / 专辑...",
+                    text = com.concept.music.util.breezeText("搜索歌单内歌曲 / 歌手 / 专辑...", "Search in playlist..."),
                     fontSize = 13.sp
                 )
             },
@@ -124,10 +124,11 @@ internal fun PlaylistToolbarSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val isEn = com.concept.music.util.LocalIsEnglishUi.current
             Text(
                 text = when {
-                    searchQuery.isNotBlank() -> "找到 $filteredSongCount / $totalSongCount 首"
-                    totalSongCount > 0 -> "共 $totalSongCount 首曲目"
+                    searchQuery.isNotBlank() -> if (isEn) "$filteredSongCount / $totalSongCount tracks" else "找到 $filteredSongCount / $totalSongCount 首"
+                    totalSongCount > 0 -> if (isEn) "$totalSongCount tracks" else "共 $totalSongCount 首曲目"
                     else -> ""
                 },
                 fontSize = 12.sp,
@@ -231,8 +232,19 @@ private fun PlaylistSortPopupButton(
                     tint = buttonContentColor,
                     modifier = Modifier.size(14.5.dp)
                 )
+                val isEnSort = com.concept.music.util.LocalIsEnglishUi.current
+                val sortDisplayLabel = if (isEnSort) {
+                    when (sortMode) {
+                        PlaylistSortMode.DEFAULT -> "Default"
+                        PlaylistSortMode.ADDED_NEWEST -> "Newest"
+                        PlaylistSortMode.ADDED_OLDEST -> "Oldest"
+                        PlaylistSortMode.TITLE_AZ -> "Title A-Z"
+                        PlaylistSortMode.ARTIST_AZ -> "Artist A-Z"
+                        PlaylistSortMode.DURATION_DESC -> "Duration"
+                    }
+                } else sortMode.label
                 AnimatedContent(
-                    targetState = sortMode.label,
+                    targetState = sortDisplayLabel,
                     transitionSpec = {
                         (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
                             (fadeOut(tween(130)) + slideOutVertically(tween(160)) { -it / 3 })
@@ -619,7 +631,7 @@ internal fun PlaylistSideHeroPane(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "编辑信息",
+                            text = com.concept.music.util.breezeText("编辑信息", "Edit"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = ConceptPrimary
@@ -664,7 +676,7 @@ internal fun PlaylistSideHeroPane(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isFavorite) "已收藏" else "收藏",
+                            text = if (isFavorite) com.concept.music.util.breezeText("已收藏", "Saved") else com.concept.music.util.breezeText("收藏", "Save"),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isFavorite) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
@@ -836,7 +848,7 @@ internal fun PlaylistHeaderCard(
                         }
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = "播放全部",
+                            text = com.concept.music.util.breezeText("播放全部", "Play All"),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -865,7 +877,7 @@ internal fun PlaylistHeaderCard(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "编辑",
+                                    text = com.concept.music.util.breezeText("编辑", "Edit"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = ConceptPrimary
@@ -910,7 +922,7 @@ internal fun PlaylistHeaderCard(
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (isFavorite) "已收藏" else "收藏",
+                                    text = if (isFavorite) com.concept.music.util.breezeText("已收藏", "Saved") else com.concept.music.util.breezeText("收藏", "Save"),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = if (isFavorite) accentColor else MaterialTheme.colorScheme.onSurfaceVariant

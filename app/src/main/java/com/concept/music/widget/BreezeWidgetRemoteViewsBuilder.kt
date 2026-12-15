@@ -206,9 +206,18 @@ internal object BreezeWidgetRemoteViewsBuilder {
         }
 
         // 2. 封面 / 明信片舞台图（LIQUID_EDITORIAL 直角 RGB_565 交由系统同心圆角 clipToOutline；WATERCOLOR 倾角三叠卡）
-        val displayTitle = snapshot.title.ifBlank { BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_TITLE }
-        val displayArtist = snapshot.artist.ifBlank { BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_SUBTITLE }
-        val displayLyric = resolveDisplayLyric(snapshot)
+        val isEnWidget = com.concept.music.util.AppLanguageManager.isEnglishUi(context)
+        val displayTitle = snapshot.title.ifBlank {
+            if (isEnWidget) "BreezeMusic" else BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_TITLE
+        }
+        val displayArtist = snapshot.artist.ifBlank {
+            if (isEnWidget) "Tap to play" else BreezeWidgetPlaybackSnapshot.DEFAULT_IDLE_SUBTITLE
+        }
+        val displayLyric = if (isEnWidget && !snapshot.hasActiveSong && snapshot.currentLyric.isBlank()) {
+            ""
+        } else {
+            resolveDisplayLyric(snapshot)
+        }
         val showQuality = config.showQualityBadge && snapshot.qualityBadge.isNotBlank()
 
         when (sizeClass) {
@@ -343,6 +352,10 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     views.setTextColor(R.id.widget_idle_resume, effectivePalette.primaryTextArgb)
                     views.setInt(R.id.widget_idle_daily, "setBackgroundResource", chipBg)
                     views.setTextColor(R.id.widget_idle_daily, effectivePalette.secondaryTextArgb)
+                    if (isEnWidget) {
+                        views.setTextViewText(R.id.widget_idle_resume, "Resume")
+                        views.setTextViewText(R.id.widget_idle_daily, "Daily Mix")
+                    }
                     views.setViewVisibility(R.id.widget_btn_favorite, View.INVISIBLE)
                     if (!forSystemPreview) {
                         bindBroadcastClick(context, views, R.id.widget_idle_resume, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 35)
@@ -449,6 +462,11 @@ internal object BreezeWidgetRemoteViewsBuilder {
                     views.setTextColor(R.id.widget_idle_resume, effectivePalette.primaryTextArgb)
                     views.setTextColor(R.id.widget_idle_daily, effectivePalette.secondaryTextArgb)
                     views.setTextColor(R.id.widget_idle_fm, effectivePalette.secondaryTextArgb)
+                    if (isEnWidget) {
+                        views.setTextViewText(R.id.widget_idle_resume, "Resume")
+                        views.setTextViewText(R.id.widget_idle_daily, "Daily Mix")
+                        views.setTextViewText(R.id.widget_idle_fm, "FM")
+                    }
                     if (!forSystemPreview) {
                         bindBroadcastClick(context, views, R.id.widget_idle_resume, providerClass, BreezeWidgetActions.ACTION_TOGGLE_PLAY, appWidgetId, 46)
                         val openApp = buildOpenNowPlayingPendingIntent(context, appWidgetId, 47)

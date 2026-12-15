@@ -68,6 +68,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val cardColor = conceptFloatingCardColor()
 
     val query by viewModel.query.collectAsState()
@@ -239,7 +240,7 @@ fun SearchScreen(
                     onValueChange = viewModel::onQueryChange,
                     placeholder = {
                         Text(
-                            text = "搜索歌曲、歌手、专辑、歌词或酷狗链接...",
+                            text = if (isEn) "Search songs, artists, albums..." else "搜索歌曲、歌手、专辑、歌词或酷狗链接...",
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             maxLines = 1,
@@ -301,7 +302,7 @@ fun SearchScreen(
 
             // 开放式极简分类导航栏（综合 / 单曲 / 歌手 / 专辑 / 歌单）
             if (hasSearched && query.isNotEmpty()) {
-                val searchTabItems = remember {
+                val searchTabItems = remember(isEn) {
                     SearchTab.entries.map { tab ->
                         val tabAccent = when (tab) {
                             SearchTab.COMPLEX -> ConceptPrimary
@@ -310,9 +311,18 @@ fun SearchScreen(
                             SearchTab.ALBUM -> ConceptAmberAccent
                             SearchTab.PLAYLIST -> ConceptVioletAccent
                         }
+                        val tabLabel = if (isEn) {
+                            when (tab) {
+                                SearchTab.COMPLEX -> "All"
+                                SearchTab.SONG -> "Songs"
+                                SearchTab.ARTIST -> "Artists"
+                                SearchTab.ALBUM -> "Albums"
+                                SearchTab.PLAYLIST -> "Playlists"
+                            }
+                        } else tab.label
                         ConceptCategoryTabItem(
                             key = tab.name,
-                            label = tab.label,
+                            label = tabLabel,
                             accentColor = tabAccent
                         )
                     }
@@ -405,7 +415,7 @@ fun SearchScreen(
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Text(
-                                    text = "正在检索曲库...",
+                                    text = if (isEn) "Searching..." else "正在检索曲库...",
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -445,7 +455,7 @@ fun SearchScreen(
                                         complexResult.albums.isEmpty() &&
                                         complexResult.playlists.isEmpty()
                                     if (isComplexEmpty) {
-                                        EmptySearchState(message = "未找到“$displayKw”的相关结果")
+                                        EmptySearchState(message = if (isEn) "No results for \"$displayKw\"" else "未找到“$displayKw”的相关结果")
                                     } else {
                                         ComplexSearchResultView(
                                             result = complexResult,
@@ -472,7 +482,7 @@ fun SearchScreen(
                                         raw.distinctBy { "${it.primary.id}_${it.primary.hash}" }
                                     }
                                     if (effectiveGroups.isEmpty()) {
-                                        EmptySearchState(message = "未找到“$displayKw”的相关单曲")
+                                        EmptySearchState(message = if (isEn) "No songs found for \"$displayKw\"" else "未找到“$displayKw”的相关单曲")
                                     } else {
                                         val latestSongResults by rememberUpdatedState(songResults)
                                         val latestSongResultsProvider = remember { { latestSongResults } }
@@ -548,7 +558,7 @@ fun SearchScreen(
                                                             )
                                                             Spacer(modifier = Modifier.width(8.dp))
                                                             Text(
-                                                                text = "正在加载更多单曲...",
+                                                                text = if (isEn) "Loading more..." else "正在加载更多单曲...",
                                                                 style = MaterialTheme.typography.labelMedium,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
@@ -561,7 +571,7 @@ fun SearchScreen(
                                 }
                                 SearchTab.ARTIST -> {
                                     if (artistResults.isEmpty()) {
-                                        EmptySearchState(message = "未找到“$displayKw”的相关歌手")
+                                        EmptySearchState(message = if (isEn) "No artists found for \"$displayKw\"" else "未找到“$displayKw”的相关歌手")
                                     } else {
                                         LazyColumn(
                                             state = artistListState,
@@ -611,7 +621,7 @@ fun SearchScreen(
                                 }
                                 SearchTab.ALBUM -> {
                                     if (albumResults.isEmpty()) {
-                                        EmptySearchState(message = "未找到“$displayKw”的相关专辑")
+                                        EmptySearchState(message = if (isEn) "No albums found for \"$displayKw\"" else "未找到“$displayKw”的相关专辑")
                                     } else {
                                         LazyColumn(
                                             state = albumListState,
@@ -661,7 +671,7 @@ fun SearchScreen(
                                 }
                                 SearchTab.PLAYLIST -> {
                                     if (playlistResults.isEmpty()) {
-                                        EmptySearchState(message = "未找到“$displayKw”的相关歌单")
+                                        EmptySearchState(message = if (isEn) "No playlists found for \"$displayKw\"" else "未找到“$displayKw”的相关歌单")
                                     } else {
                                         LazyColumn(
                                             state = playlistListState,
@@ -728,7 +738,7 @@ fun SearchScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "搜索历史",
+                                            text = if (isEn) "Recent Searches" else "搜索历史",
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -798,7 +808,7 @@ fun SearchScreen(
                             if (hotKeywords.isNotEmpty()) {
                                 item {
                                     Text(
-                                        text = "热门搜索",
+                                        text = if (isEn) "Trending" else "热门搜索",
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface

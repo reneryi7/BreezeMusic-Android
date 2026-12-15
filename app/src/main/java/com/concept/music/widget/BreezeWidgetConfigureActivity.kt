@@ -19,6 +19,10 @@ import com.concept.music.util.SecurityGuards
  */
 class BreezeWidgetConfigureActivity : Activity() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(com.concept.music.util.AppLanguageManager.wrapActivityBaseContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 严格遵循 Android AppWidget 配置契约：未确认合法 appWidgetId 前默认取消，避免异常拉起回传非法 RESULT_OK

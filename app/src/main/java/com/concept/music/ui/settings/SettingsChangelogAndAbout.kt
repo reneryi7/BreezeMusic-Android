@@ -45,6 +45,7 @@ internal fun AboutAppSectionContent(
     onOpenFeedback: () -> Unit = {},
     onTriggerCheckUpdate: () -> Unit
 ) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 1. 大气居中的品牌版本与核心入口卡片（同步使用全新设计的微风音乐应用图标与动态真实版本号）
         Surface(
@@ -84,7 +85,7 @@ internal fun AboutAppSectionContent(
                         Spacer(modifier = Modifier.height(2.dp))
 
                         Text(
-                            text = "BreezeMusic · 微风音乐",
+                            text = if (isEn) "BreezeMusic" else "BreezeMusic · 微风音乐",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 20.sp
@@ -110,12 +111,14 @@ internal fun AboutAppSectionContent(
                             }
                         }
 
-                        Text(
-                            text = "轻量 · 纯粹 · 高解析的第三方概念版客户端",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp
-                        )
+                        if (!isEn) {
+                            Text(
+                                text = "轻量 · 纯粹 · 高解析的第三方概念版客户端",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
 
@@ -162,7 +165,7 @@ internal fun AboutAppSectionContent(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "GitHub 开源仓库",
+                                        text = if (isEn) "GitHub Repository" else "GitHub 开源仓库",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         fontSize = 13.5.sp,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -193,7 +196,7 @@ internal fun AboutAppSectionContent(
                                         }
                                 ) {
                                     Text(
-                                        text = "复制",
+                                        text = if (isEn) "Copy" else "复制",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -248,19 +251,21 @@ internal fun AboutAppSectionContent(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "更新日志",
+                                        text = if (isEn) "Changelog (Chinese)" else "更新日志",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = "查看 ${appVersionInfo.displayVersion} 及全部历史版本发版记录",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontSize = 11.8.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (!isEn) {
+                                        Text(
+                                            text = "查看 ${appVersionInfo.displayVersion} 及全部历史版本发版记录",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.8.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
@@ -328,19 +333,21 @@ internal fun AboutAppSectionContent(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "问题反馈与建议",
+                                        text = if (isEn) "Feedback & Issues" else "问题反馈与建议",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = "反馈填写指南 · 一键复制本机环境模板",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontSize = 11.8.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (!isEn) {
+                                        Text(
+                                            text = "反馈填写指南 · 一键复制本机环境模板",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.8.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
@@ -371,7 +378,11 @@ internal fun AboutAppSectionContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (updateState is UpdateCheckResult.Checking) "正在快速检查更新..." else "检查更新",
+                            text = if (isEn) {
+                                if (updateState is UpdateCheckResult.Checking) "Checking..." else "Check for Updates"
+                            } else {
+                                if (updateState is UpdateCheckResult.Checking) "正在快速检查更新..." else "检查更新"
+                            },
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold
                         )

@@ -7,11 +7,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavHostController
 import androidx.navigation.NavOptionsBuilder
 
-sealed class Screen(val route: String, val title: String, val icon: ImageVector) {
-    object Discover : Screen("discover", "发现", Icons.Rounded.Explore)
+sealed class Screen(val route: String, val title: String, val icon: ImageVector, val englishTitle: String = title) {
+    object Discover : Screen("discover", "发现", Icons.Rounded.Explore, "Discover")
     // 兼容别名
     val Recommend get() = Discover
-    object Library : Screen("library", "我的", Icons.Rounded.AccountCircle)
+    object Library : Screen("library", "我的", Icons.Rounded.AccountCircle, "Library")
 }
 
 val bottomNavScreens = listOf(

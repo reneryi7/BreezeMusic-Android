@@ -573,24 +573,25 @@ internal fun ImmersivePortraitTopBar(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
-    var outputRouteLabel by remember { mutableStateOf("立体声扬声器") }
-    LaunchedEffect(context) {
+    var outputRouteLabel by remember(isEn) { mutableStateOf(if (isEn) "Speaker" else "立体声扬声器") }
+    LaunchedEffect(context, isEn) {
         outputRouteLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            detectAudioOutputRouteLabel(context)
+            detectAudioOutputRouteLabel(context, isEn)
         }
     }
-    DisposableEffect(context) {
+    DisposableEffect(context, isEn) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val callback = object : android.media.AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                outputRouteLabel = detectAudioOutputRouteLabel(context)
+                outputRouteLabel = detectAudioOutputRouteLabel(context, isEn)
             }
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                outputRouteLabel = detectAudioOutputRouteLabel(context)
+                outputRouteLabel = detectAudioOutputRouteLabel(context, isEn)
             }
         }
         am?.registerAudioDeviceCallback(callback, null)
@@ -704,7 +705,7 @@ internal fun ImmersivePortraitTopBar(
         }
 
         AnimatedContent(
-            targetState = artist.ifBlank { "未知歌手" },
+            targetState = artist.ifBlank { if (isEn) "Unknown Artist" else "未知歌手" },
             transitionSpec = {
                 fadeIn(tween(220, easing = FastOutSlowInEasing))
                     .togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
@@ -775,7 +776,7 @@ internal fun ImmersivePortraitTopBar(
                         )
                     ) {
                         Icon(
-                            imageVector = if (outputRouteLabel.contains("蓝牙") || outputRouteLabel.contains("耳机")) {
+                            imageVector = if (isHeadphoneOutputRouteLabel(outputRouteLabel)) {
                                 Icons.Rounded.Headphones
                             } else {
                                 Icons.Rounded.SpeakerGroup
@@ -813,7 +814,7 @@ internal fun ImmersivePortraitTopBar(
                     )
                 ) {
                     Text(
-                        text = qualityLabel,
+                        text = formatDisplayQualityLabel(qualityLabel, isEn),
                         color = if (isGoldQuality) topGoldAccent else topAccent,
                         fontSize = if (isLargeScreen) 12.sp else 10.sp,
                         fontWeight = FontWeight.ExtraBold

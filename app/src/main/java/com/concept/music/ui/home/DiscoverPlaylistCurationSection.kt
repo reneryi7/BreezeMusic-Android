@@ -1186,16 +1186,17 @@ private fun DiscoverCurationPreviewHeaderBlock(
     val sceneAccent = discoverCurationTabAccent(DiscoverCurationTab.SCENES)
     val activeAccent = discoverCurationTabAccent(state.activeTab)
 
-    val topTabs = remember(playlistAccent, sceneAccent) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
+    val topTabs = remember(playlistAccent, sceneAccent, isEn) {
         listOf(
             ConceptCategoryTabItem(
                 key = DiscoverCurationTab.PLAYLISTS.name,
-                label = DiscoverCurationTab.PLAYLISTS.label,
+                label = if (isEn) "Featured" else DiscoverCurationTab.PLAYLISTS.label,
                 accentColor = playlistAccent
             ),
             ConceptCategoryTabItem(
                 key = DiscoverCurationTab.SCENES.name,
-                label = DiscoverCurationTab.SCENES.label,
+                label = if (isEn) "Moods" else DiscoverCurationTab.SCENES.label,
                 accentColor = sceneAccent
             )
         )
@@ -1222,23 +1223,25 @@ private fun DiscoverCurationPreviewHeaderBlock(
                     .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
             ) {
                 Text(
-                    text = "灵感歌单",
+                    text = if (isEn) "Curated" else "灵感歌单",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 18.sp
                     )
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "/ ${state.activeTab.subtitle}",
-                    color = activeAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 1.5.dp)
-                )
+                if (!isEn) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "/ ${state.activeTab.subtitle}",
+                        color = activeAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 1.5.dp)
+                    )
+                }
             }
 
             Row(

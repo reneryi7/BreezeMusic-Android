@@ -124,14 +124,19 @@ fun ViperSoundEffectScreen(
                                     )
                                 }
                                 Column {
+                                    val isEnEq = com.concept.music.util.LocalIsEnglishUi.current
                                     Text(
-                                        text = "蝰蛇音效与调音台",
+                                        text = if (isEnEq) "EQ & Effects" else "蝰蛇音效与调音台",
                                         color = primaryText,
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = if (state.isEnabled) "当前音效：${state.currentPreset.label}" else "直通模式 · 未开启音效",
+                                        text = if (isEnEq) {
+                                            if (state.isEnabled) "Active: ${state.currentPreset.label}" else "Bypass"
+                                        } else {
+                                            if (state.isEnabled) "当前音效：${state.currentPreset.label}" else "直通模式 · 未开启音效"
+                                        },
                                         color = if (state.isEnabled) ConceptPrimary else subText,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -229,8 +234,16 @@ fun ViperSoundEffectScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(modifier = Modifier.width(5.dp))
+                                            val isEnEqTab = com.concept.music.util.LocalIsEnglishUi.current
+                                            val eqTabTitle = if (isEnEqTab) {
+                                                when (tab.index) {
+                                                    0 -> "Presets"
+                                                    1 -> "Spatial"
+                                                    else -> "EQ"
+                                                }
+                                            } else tab.title
                                             Text(
-                                                text = tab.title,
+                                                text = eqTabTitle,
                                                 color = tabTextColor,
                                                 fontSize = 13.sp,
                                                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,

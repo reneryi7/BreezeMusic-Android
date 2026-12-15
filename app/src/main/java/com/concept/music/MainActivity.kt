@@ -36,6 +36,10 @@ internal data class IncomingVoiceSearchEvent(
 
 class MainActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.concept.music.util.AppLanguageManager.wrapActivityBaseContext(newBase))
+    }
+
     companion object {
         const val ACTION_OPEN_AUDIO_RECOGNIZE = "com.concept.music.action.AUDIO_RECOGNIZE"
         private val intentEventIdSeq = AtomicLong(0L)
@@ -218,6 +222,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.concept.music.util.AppLanguageManager.syncFromSystemOrPrefs(this)
         // 读取 App 内部独立主题设置（车机包默认跟随车灯日夜，手机/平板默认幽邃微蓝）
         val isAppDark = com.concept.music.ui.theme.ThemeManager.isDarkTheme(this)
         val activeThemeMode = com.concept.music.ui.theme.ThemeManager.themeMode.value
@@ -296,6 +301,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        com.concept.music.util.AppLanguageManager.syncFromSystemOrPrefs(this)
         refreshDisplayModeCache()
         com.concept.music.widget.BreezeWidgetManager.onAppThemeChanged(this)
         if (BuildConfig.IS_CAR_FLAVOR) {
@@ -346,6 +352,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.concept.music.util.AppLanguageManager.syncFromSystemOrPrefs(this)
         refreshPowerSaveModeCache()
         refreshDisplayModeCache()
         boostHighRefreshForInteraction(com.concept.music.ui.theme.DisplayRefreshRateVoting.INTERACTION_HOLD_MS)

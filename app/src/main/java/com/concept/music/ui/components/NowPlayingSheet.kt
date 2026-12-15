@@ -1837,19 +1837,20 @@ private fun RedesignedTopHeaderBar(
     onShareClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsState()
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
-    var outputRouteLabel by remember { mutableStateOf(detectAudioOutputRouteLabel(context)) }
-    DisposableEffect(context) {
+    var outputRouteLabel by remember(isEn) { mutableStateOf(detectAudioOutputRouteLabel(context, isEn)) }
+    DisposableEffect(context, isEn) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val callback = object : android.media.AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                outputRouteLabel = detectAudioOutputRouteLabel(context)
+                outputRouteLabel = detectAudioOutputRouteLabel(context, isEn)
             }
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                outputRouteLabel = detectAudioOutputRouteLabel(context)
+                outputRouteLabel = detectAudioOutputRouteLabel(context, isEn)
             }
         }
         am?.registerAudioDeviceCallback(callback, null)
@@ -1955,7 +1956,7 @@ private fun RedesignedTopHeaderBar(
         }
 
         AnimatedContent(
-            targetState = artist.ifBlank { "未知歌手" },
+            targetState = artist.ifBlank { if (isEn) "Unknown Artist" else "未知歌手" },
             transitionSpec = {
                 fadeIn(tween(220, easing = FastOutSlowInEasing))
                     .togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
@@ -2030,7 +2031,7 @@ private fun RedesignedTopHeaderBar(
                             )
                         ) {
                             Icon(
-                                imageVector = if (outputRouteLabel.contains("蓝牙") || outputRouteLabel.contains("耳机")) {
+                                imageVector = if (isHeadphoneOutputRouteLabel(outputRouteLabel)) {
                                     Icons.Rounded.Headphones
                                 } else {
                                     Icons.Rounded.SpeakerGroup
@@ -2068,7 +2069,7 @@ private fun RedesignedTopHeaderBar(
                         )
                     ) {
                         Text(
-                            text = qualityLabel,
+                            text = formatDisplayQualityLabel(qualityLabel, isEn),
                             color = if (isGoldQuality) VipGold else ConceptPrimary,
                             fontSize = if (isLargeScreen) 12.sp else 10.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -2094,7 +2095,7 @@ private fun RedesignedTopHeaderBar(
                         )
                     ) {
                         Text(
-                            text = "副歌速刷 · 听整首",
+                            text = com.concept.music.util.breezeText("副歌速刷 · 听整首", "Chorus · Full"),
                             color = VipGold,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -2112,7 +2113,14 @@ private fun RedesignedTopHeaderBar(
                         )
                     ) {
                         Text(
-                            text = if (sleepRemainingSec > 0L) "定时 ${formatDuration(sleepRemainingSec * 1000L)}" else "播完本首停",
+                            text = if (sleepRemainingSec > 0L) {
+                                com.concept.music.util.breezeText(
+                                    "定时 ${formatDuration(sleepRemainingSec * 1000L)}",
+                                    formatDuration(sleepRemainingSec * 1000L)
+                                )
+                            } else {
+                                com.concept.music.util.breezeText("播完本首停", "End of track")
+                            },
                             color = ConceptPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,

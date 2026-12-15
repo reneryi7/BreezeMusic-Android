@@ -214,8 +214,9 @@ internal fun QualitySelectDialog(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                            val isEnQ = com.concept.music.util.LocalIsEnglishUi.current
                             Text(
-                                text = "选择音质档位",
+                                text = if (isEnQ) "Audio Quality" else "选择音质档位",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 17.sp,
                                 color = textPrimary
@@ -239,18 +240,36 @@ internal fun QualitySelectDialog(
                         }
                     }
 
+                    val isEnQOpt = com.concept.music.util.LocalIsEnglishUi.current
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         validQualities.forEach { quality ->
-                            val desc = when (quality) {
-                                AudioQuality.HI_RES -> "Hi-Res (24bit 高解析度无损)"
-                                AudioQuality.LOSSLESS -> "SQ 无损 (16bit FLAC)"
-                                AudioQuality.HIGH -> "HQ 高品 (320kbps)"
-                                AudioQuality.STANDARD -> "标准 (128kbps)"
+                            val qLabel = if (isEnQOpt) {
+                                when (quality) {
+                                    AudioQuality.HI_RES -> "Hi-Res"
+                                    AudioQuality.LOSSLESS -> "Lossless (FLAC)"
+                                    AudioQuality.HIGH -> "High (320kbps)"
+                                    AudioQuality.STANDARD -> "Standard (128kbps)"
+                                }
+                            } else quality.label
+                            val desc = if (isEnQOpt) {
+                                when (quality) {
+                                    AudioQuality.HI_RES -> "24-bit Hi-Res Audio"
+                                    AudioQuality.LOSSLESS -> "16-bit Lossless FLAC"
+                                    AudioQuality.HIGH -> "320 kbps High Quality"
+                                    AudioQuality.STANDARD -> "128 kbps Standard"
+                                }
+                            } else {
+                                when (quality) {
+                                    AudioQuality.HI_RES -> "Hi-Res (24bit 高解析度无损)"
+                                    AudioQuality.LOSSLESS -> "SQ 无损 (16bit FLAC)"
+                                    AudioQuality.HIGH -> "HQ 高品 (320kbps)"
+                                    AudioQuality.STANDARD -> "标准 (128kbps)"
+                                }
                             }
                             val isSelected = currentQualityLabel.contains(quality.label.take(2))
                             val onSelect = {
                                 onSelectQuality(quality)
-                                Toast.makeText(context, "已切换音质：${quality.label}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, if (isEnQOpt) "Quality: $qLabel" else "已切换音质：${quality.label}", Toast.LENGTH_SHORT).show()
                                 requestDismiss()
                             }
                             Row(
@@ -273,7 +292,7 @@ internal fun QualitySelectDialog(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(
-                                        text = quality.label,
+                                        text = qLabel,
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             color = if (isSelected) palette.selectedTitleColor else textPrimary
@@ -301,7 +320,7 @@ internal fun QualitySelectDialog(
                                 contentColor = palette.cancelButtonTextColor
                             )
                         ) {
-                            Text("取消", fontWeight = FontWeight.SemiBold)
+                            Text(if (isEnQOpt) "Cancel" else "取消", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -506,8 +525,9 @@ internal fun SleepTimerDialog(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                            val isEnSleep = com.concept.music.util.LocalIsEnglishUi.current
                             Text(
-                                text = "睡眠定时",
+                                text = if (isEnSleep) "Sleep Timer" else "睡眠定时",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 17.sp,
                                 color = textPrimary
@@ -531,17 +551,27 @@ internal fun SleepTimerDialog(
                         }
                     }
 
+                    val isEnSleepBody = com.concept.music.util.LocalIsEnglishUi.current
                     if (isTimerRunning) {
                         Surface(
                             color = palette.statusBannerBg,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            val statusText = if (remainingSec > 0L) {
-                                "剩余 ${formatDialogDuration(remainingSec * 1000L)}" +
-                                    if (stopAfterSong) "（播完当前曲目后停止）" else ""
+                            val statusText = if (isEnSleepBody) {
+                                if (remainingSec > 0L) {
+                                    "${formatDialogDuration(remainingSec * 1000L)} remaining" +
+                                        if (stopAfterSong) " (after track)" else ""
+                                } else {
+                                    "Stops after current track"
+                                }
                             } else {
-                                "将在当前曲目播完后停止"
+                                if (remainingSec > 0L) {
+                                    "剩余 ${formatDialogDuration(remainingSec * 1000L)}" +
+                                        if (stopAfterSong) "（播完当前曲目后停止）" else ""
+                                } else {
+                                    "将在当前曲目播完后停止"
+                                }
                             }
                             Text(
                                 text = statusText,
@@ -566,14 +596,14 @@ internal fun SleepTimerDialog(
                                     onSetTimer(mins, stopAfterSong)
                                     Toast.makeText(
                                         context,
-                                        "已设置 $mins 分钟后停止",
+                                        if (isEnSleepBody) "Sleep timer: $mins min" else "已设置 $mins 分钟后停止",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     requestDismiss()
                                 }
                             ) {
                                 Text(
-                                    text = "${mins}分钟",
+                                    text = if (isEnSleepBody) "$mins min" else "${mins}分钟",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.unselectedChipText,
@@ -587,12 +617,12 @@ internal fun SleepTimerDialog(
                             color = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
                             modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                 onSetTimer(0, true)
-                                Toast.makeText(context, "将在当前歌曲播完后停止", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, if (isEnSleepBody) "Stops after current track" else "将在当前歌曲播完后停止", Toast.LENGTH_SHORT).show()
                                 requestDismiss()
                             }
                         ) {
                             Text(
-                                text = "播完本首",
+                                text = if (isEnSleepBody) "End of track" else "播完本首",
                                 fontSize = 12.sp,
                                 fontWeight = if (stopEndSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (stopEndSelected) palette.selectedChipText else palette.unselectedChipText,
@@ -608,18 +638,20 @@ internal fun SleepTimerDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "播完当前歌曲再停",
+                                text = if (isEnSleepBody) "Finish current track" else "播完当前歌曲再停",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     color = textPrimary
                                 )
                             )
-                            Text(
-                                text = "到点后等待当前歌曲自然结束",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = textSecondary,
-                                fontSize = 11.sp
-                            )
+                            if (!isEnSleepBody) {
+                                Text(
+                                    text = "到点后等待当前歌曲自然结束",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                         Switch(
                             checked = stopAfterSong,
@@ -646,14 +678,14 @@ internal fun SleepTimerDialog(
                             TextButton(
                                 onClick = {
                                     onCancelTimer()
-                                    Toast.makeText(context, "已关闭睡眠定时", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, if (isEnSleepBody) "Sleep timer off" else "已关闭睡眠定时", Toast.LENGTH_SHORT).show()
                                     requestDismiss()
                                 },
                                 colors = ButtonDefaults.textButtonColors(
                                     contentColor = palette.cancelTimerTextColor
                                 )
                             ) {
-                                Text("关闭定时", fontWeight = FontWeight.SemiBold)
+                                Text(if (isEnSleepBody) "Turn Off" else "关闭定时", fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                         }
@@ -663,7 +695,7 @@ internal fun SleepTimerDialog(
                                 contentColor = palette.doneButtonTextColor
                             )
                         ) {
-                            Text("完成", fontWeight = FontWeight.Bold)
+                            Text(if (isEnSleepBody) "Done" else "完成", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -891,8 +923,9 @@ internal fun SpeedPitchDialog(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                            val isEnSp = com.concept.music.util.LocalIsEnglishUi.current
                             Text(
-                                text = "倍速与变调",
+                                text = if (isEnSp) "Speed & Pitch" else "倍速与变调",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 17.sp,
                                 color = textPrimary
@@ -923,7 +956,7 @@ internal fun SpeedPitchDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "播放倍速",
+                                text = com.concept.music.util.breezeText("播放倍速", "Playback Speed"),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     color = textPrimary
@@ -987,7 +1020,7 @@ internal fun SpeedPitchDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "音频音调",
+                                text = com.concept.music.util.breezeText("音频音调", "Pitch"),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (linkPitchToSpeed) textSecondary else textPrimary
@@ -1025,20 +1058,23 @@ internal fun SpeedPitchDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val isEnLink = com.concept.music.util.LocalIsEnglishUi.current
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "变速联动变调",
+                                text = if (isEnLink) "Link Pitch to Speed" else "变速联动变调",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     color = textPrimary
                                 )
                             )
-                            Text(
-                                text = "音调随倍速同步升降，还原黑胶变速听感",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = textSecondary,
-                                fontSize = 11.sp
-                            )
+                            if (!isEnLink) {
+                                Text(
+                                    text = "音调随倍速同步升降，还原黑胶变速听感",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                         Switch(
                             checked = linkPitchToSpeed,
@@ -1064,7 +1100,7 @@ internal fun SpeedPitchDialog(
                                 contentColor = palette.resetButtonTextColor
                             )
                         ) {
-                            Text("恢复默认", fontWeight = FontWeight.SemiBold)
+                            Text(com.concept.music.util.breezeText("恢复默认", "Reset"), fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         TextButton(
@@ -1073,7 +1109,7 @@ internal fun SpeedPitchDialog(
                                 contentColor = palette.doneButtonTextColor
                             )
                         ) {
-                            Text("完成", fontWeight = FontWeight.Bold)
+                            Text(com.concept.music.util.breezeText("完成", "Done"), fontWeight = FontWeight.Bold)
                         }
                     }
                 }

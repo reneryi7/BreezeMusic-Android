@@ -130,9 +130,10 @@ internal fun BluetoothLyricCompensationSection(
     var showCustomInput by remember { mutableStateOf(false) }
     var showMorePresets by rememberSaveable { mutableStateOf(false) }
 
+    val isEnBt = com.concept.music.util.LocalIsEnglishUi.current
     SettingToggleRow(
-        title = "蓝牙耳机/音箱歌词延迟校准",
-        subtitle = "连接蓝牙耳机或音箱时自动校准歌词时间，断开蓝牙自动恢复；车载中控延迟请在「车载互联」中单独调节",
+        title = if (isEnBt) "Bluetooth Lyric Sync" else "蓝牙耳机/音箱歌词延迟校准",
+        subtitle = if (isEnBt) "" else "连接蓝牙耳机或音箱时自动校准歌词时间，断开蓝牙自动恢复；车载中控延迟请在「车载互联」中单独调节",
         checked = enabled,
         onCheckedChange = onEnabledChange
     )
@@ -145,7 +146,11 @@ internal fun BluetoothLyricCompensationSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isBluetoothConnected) "蓝牙设备已连接 · 校准生效中" else "当前未连接蓝牙 · 连接后自动生效",
+                text = if (isEnBt) {
+                    if (isBluetoothConnected) "Bluetooth connected · Active" else "Bluetooth disconnected"
+                } else {
+                    if (isBluetoothConnected) "蓝牙设备已连接 · 校准生效中" else "当前未连接蓝牙 · 连接后自动生效"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isBluetoothConnected) ConceptCyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -182,14 +187,16 @@ internal fun BluetoothLyricCompensationSection(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "歌词比声音快请往左调（负值），歌词比声音慢请往右调（正值）；点击右侧数值可手动输入",
-            style = MaterialTheme.typography.bodySmall,
-            fontSize = 11.sp,
-            lineHeight = 15.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (!isEnBt) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "歌词比声音快请往左调（负值），歌词比声音慢请往右调（正值）；点击右侧数值可手动输入",
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.sp,
+                lineHeight = 15.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Slider(
             value = offsetMs.toFloat().coerceIn(
@@ -213,25 +220,29 @@ internal fun BluetoothLyricCompensationSection(
         ) {
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "延后 100ms",
+                label = if (isEnBt) "-100ms" else "延后 100ms",
                 accentColor = ConceptPrimary,
                 onClick = { onOffsetChange(offsetMs - 100L) }
             )
             ConceptBorderlessChoicePill(
                 selected = offsetMs == -200L,
-                label = "默认 -200ms",
+                label = if (isEnBt) "Default -200ms" else "默认 -200ms",
                 accentColor = ConceptPrimary,
                 onClick = { onOffsetChange(-200L) }
             )
             ConceptBorderlessChoicePill(
                 selected = false,
-                label = "提前 100ms",
+                label = if (isEnBt) "+100ms" else "提前 100ms",
                 accentColor = ConceptPrimary,
                 onClick = { onOffsetChange(offsetMs + 100L) }
             )
             ConceptBorderlessChoicePill(
                 selected = showMorePresets,
-                label = if (showMorePresets) "收起更多档位" else "精细微调与常用档位",
+                label = if (isEnBt) {
+                    if (showMorePresets) "Less" else "More Presets"
+                } else {
+                    if (showMorePresets) "收起更多档位" else "精细微调与常用档位"
+                },
                 accentColor = ConceptCyanAccent,
                 leadingIcon = if (showMorePresets) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
                 onClick = { showMorePresets = !showMorePresets }
@@ -361,7 +372,10 @@ internal fun SettingsSearchBar(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "搜索设置，如 黑胶、音质、定时、蓝牙延迟…",
+                        text = com.concept.music.util.breezeText(
+                            "搜索设置，如 黑胶、音质、定时、蓝牙延迟…",
+                            "Search settings (language, crossfade, EQ…)"
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         fontSize = 13.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
@@ -471,9 +485,10 @@ internal fun SettingsGroupedMenuRow(
             )
         }
         Spacer(modifier = Modifier.width(14.dp))
+        val isEnRow = com.concept.music.util.LocalIsEnglishUi.current
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = category.title,
+                text = if (isEnRow) category.englishTitle else category.title,
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
@@ -483,15 +498,17 @@ internal fun SettingsGroupedMenuRow(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = category.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.8.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!isEnRow) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = category.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(modifier = Modifier.width(10.dp))
         if (statusText.isNotBlank()) {
@@ -504,7 +521,7 @@ internal fun SettingsGroupedMenuRow(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 112.dp)
+                modifier = Modifier.widthIn(max = if (isEnRow) 136.dp else 112.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
         }
@@ -544,9 +561,10 @@ internal fun SettingsSearchResultRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
+        val isEnSearchRow = com.concept.music.util.LocalIsEnglishUi.current
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = entry.title,
+                text = if (isEnSearchRow) entry.englishTitle else entry.title,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.2.sp
@@ -555,18 +573,20 @@ internal fun SettingsSearchResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = entry.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!isEnSearchRow) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = entry.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = entry.breadcrumb,
+                text = if (isEnSearchRow) entry.englishBreadcrumb else entry.breadcrumb,
                 style = MaterialTheme.typography.labelSmall,
                 color = entry.accentColor,
                 fontSize = 10.8.sp,
@@ -816,8 +836,14 @@ internal fun SettingToggleRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    thumbColor: Color = ConceptPrimary
+    thumbColor: Color = ConceptPrimary,
+    englishTitle: String? = null
 ) {
+    val displayTitle = if (com.concept.music.util.LocalIsEnglishUi.current && !englishTitle.isNullOrBlank()) {
+        englishTitle
+    } else {
+        title
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -834,17 +860,19 @@ internal fun SettingToggleRow(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                text = title,
+                text = displayTitle,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
+            if (subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp
+                )
+            }
         }
         Switch(
             checked = checked,
@@ -858,17 +886,25 @@ internal fun SettingToggleRow(
 internal fun SettingsSectionCard(
     title: String,
     icon: ImageVector,
+    englishTitle: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val displaySectionTitle = if (com.concept.music.util.LocalIsEnglishUi.current && !englishTitle.isNullOrBlank()) {
+        englishTitle
+    } else {
+        title
+    }
     val sectionAccent = when {
-        title.contains("外观") || title.contains("主题") || title.contains("视觉") -> ConceptVioletAccent
+        title.contains("外观") || title.contains("主题") || title.contains("视觉") ||
+            title.contains("Language") || title.contains("Theme") || title.contains("Visuals") -> ConceptVioletAccent
         title.contains("推荐") || title.contains("语种") || title.contains("画像") || title.contains("口味") -> ConceptMintAccent
         title.contains("曲风") -> ConceptVioletAccent
         title.contains("屏蔽") -> ConceptCoralAccent
-        title.contains("音质") || title.contains("音效") -> ConceptMintAccent
-        title.contains("歌词") || title.contains("蓝牙") || title.contains("曲库") -> ConceptCyanAccent
-        title.contains("外设") || title.contains("焦点") || title.contains("声音共存") || title.contains("耳机") || title.contains("播放") || title.contains("后台") -> ConceptCoralAccent
-        title.contains("缓存") || title.contains("存储") -> ConceptAmberAccent
+        title.contains("音质") || title.contains("音效") || title.contains("Audio") || title.contains("Quality") -> ConceptMintAccent
+        title.contains("歌词") || title.contains("蓝牙") || title.contains("曲库") || title.contains("Lyrics") || title.contains("Bluetooth") || title.contains("Local") -> ConceptCyanAccent
+        title.contains("外设") || title.contains("焦点") || title.contains("声音共存") || title.contains("耳机") || title.contains("播放") || title.contains("后台") ||
+            title.contains("Playback") || title.contains("Focus") || title.contains("Headset") || title.contains("Speed") -> ConceptCoralAccent
+        title.contains("缓存") || title.contains("存储") || title.contains("Storage") || title.contains("Cache") -> ConceptAmberAccent
         title.contains("反馈") || title.contains("Issue") || title.contains("规范") -> ConceptRoseAccent
         else -> ConceptPrimary
     }
@@ -897,7 +933,7 @@ internal fun SettingsSectionCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = title,
+                    text = displaySectionTitle,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.ExtraBold,

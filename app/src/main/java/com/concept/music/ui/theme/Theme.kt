@@ -762,6 +762,8 @@ fun ConceptMusicTheme(
 ) {
     val context = LocalContext.current
     ThemeManager.init(context)
+    com.concept.music.util.AppLanguageManager.init(context)
+    val isEnglishUi by com.concept.music.util.AppLanguageManager.isEnglishUiFlow.collectAsState()
     val mode by ThemeManager.themeMode.collectAsState()
     val dynColor by ThemeManager.dynamicColor.collectAsState()
 
@@ -869,6 +871,7 @@ fun ConceptMusicTheme(
         val adaptiveInfo = currentConceptAdaptiveInfo()
         CompositionLocalProvider(
             LocalIsDarkTheme provides isDark,
+            com.concept.music.util.LocalIsEnglishUi provides isEnglishUi,
             LocalReducedMotionEnabled provides reducedMotionEnabled,
             LocalSharedScreenActiveAndVisible provides sharedScreenActive,
             LocalSharedPowerSaveMode provides sharedPowerSave,

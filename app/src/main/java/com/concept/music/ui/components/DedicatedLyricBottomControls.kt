@@ -401,9 +401,14 @@ internal fun formatDuration(ms: Long): String {
     return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
 }
 
-internal fun detectAudioOutputRouteLabel(context: Context): String {
+internal fun detectAudioOutputRouteLabel(
+    context: Context,
+    isEnglish: Boolean = com.concept.music.util.AppLanguageManager.isEnglishUi(context)
+): String {
+    val defaultSpeaker = if (isEnglish) "Speaker" else "立体声扬声器"
     return runCatching {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "内置扬声器"
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return if (isEnglish) "Speaker" else "内置扬声器"
         val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val bt = devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -416,12 +421,37 @@ internal fun detectAudioOutputRouteLabel(context: Context): String {
         }
         when {
             bt != null -> {
-                val name = bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "蓝牙音频"
-                "蓝牙 · ${name.take(12)}"
+                val name = bt.productName?.toString()?.takeIf { it.isNotBlank() }
+                    ?: if (isEnglish) "Bluetooth" else "蓝牙音频"
+                if (isEnglish) "BT · ${name.take(12)}" else "蓝牙 · ${name.take(12)}"
             }
-            usb != null -> "USB DAC · 高解析独占"
-            wired != null -> "Hi-Fi 有线耳机"
-            else -> "立体声扬声器"
+            usb != null -> if (isEnglish) "USB DAC" else "USB DAC · 高解析独占"
+            wired != null -> if (isEnglish) "Headphones" else "Hi-Fi 有线耳机"
+            else -> defaultSpeaker
         }
-    }.getOrDefault("立体声扬声器")
+    }.getOrDefault(defaultSpeaker)
+}
+
+internal fun isHeadphoneOutputRouteLabel(label: String): Boolean {
+    return label.contains("蓝牙") ||
+        label.contains("耳机") ||
+        label.startsWith("BT") ||
+        label.contains("Headphones", ignoreCase = true)
+}
+
+internal fun formatDisplayQualityLabel(rawLabel: String, isEnglish: Boolean): String {
+    if (!isEnglish) return rawLabel
+    val trimmed = rawLabel.trim()
+    val previewSuffix = if (trimmed.contains("试听")) " (Preview)" else ""
+    return when {
+        trimmed.contains("Hi-Res", ignoreCase = true) || trimmed.contains("母带") -> "Hi-Res$previewSuffix"
+        trimmed.contains("无损") || trimmed.contains("FLAC", ignoreCase = true) || trimmed.contains("SQ", ignoreCase = true) ->
+            "Lossless$previewSuffix"
+        trimmed.contains("高品") || trimmed.contains("320") || trimmed.contains("HQ", ignoreCase = true) ->
+            "High 320K$previewSuffix"
+        trimmed.contains("标准") || trimmed.contains("128") ->
+            "Standard$previewSuffix"
+        trimmed.contains("本地") -> "Local"
+        else -> trimmed
+    }
 }

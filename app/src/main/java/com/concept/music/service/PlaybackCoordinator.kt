@@ -466,11 +466,16 @@ object PlaybackCoordinator {
     private var bgResolveJob: Job? = null
 
     @Volatile
+    private var bgPreloadJob: Job? = null
+
+    @Volatile
     private var bgLyricSnapshotJob: Job? = null
 
     fun cancelBackgroundResolve() {
         bgResolveJob?.cancel()
         bgResolveJob = null
+        bgPreloadJob?.cancel()
+        bgPreloadJob = null
     }
 
     fun syncQueueSnapshot(queue: List<Song>, currentIndex: Int, playModeName: String) {
@@ -1071,6 +1076,92 @@ object PlaybackCoordinator {
             playMode = playMode
         )
         PlaybackService.notifyCarAvrcpLyricDataUpdated()
+    }
+
+    /**
+     * 纯后台（ViewModel 已脱离）交叉淡入淡出自动预载下一曲兜底：
+     * 距当前曲目交叉起点前 7 秒在后台 IO 解析下一曲流媒体地址并追加至播放器队列，
+     * 使熄屏/退后台状态下的双轨等功率交叉混音同样 100% 稳定触发。
+     */
+    internal fun preloadNextSongInBackground(
+        context: Context,
+        player: Player,
+        expectedCurrentMediaId: String?
+    ) {
+        if (onSkipToNextDelegate != null) return
+        val appCtx = context.applicationContext
+        if (!hasAnyPersistedQueueQuickCheck(appCtx)) return
+        bgPreloadJob?.cancel()
+        bgPreloadJob = mainScope.launch {
+            val bgCtx = loadBackgroundQueueContextInIo(appCtx) ?: return@launch
+            val queue = bgCtx.queue
+            if (queue.size <= 1 || bgCtx.playMode == PlayMode.REPEAT_ONE) return@launch
+            val matchedIdx = if (!expectedCurrentMediaId.isNullOrBlank()) {
+                queue.indexOfFirst { it.id == expectedCurrentMediaId }
+            } else -1
+            val curIdx = if (matchedIdx in queue.indices) matchedIdx else bgCtx.baseIndex
+            val nextIdx = when (bgCtx.playMode) {
+                PlayMode.SHUFFLE -> {
+                    var r = Random.nextInt(queue.size)
+                    if (r == curIdx) r = (curIdx + 1) % queue.size
+                    r
+                }
+                else -> (curIdx + 1) % queue.size
+            }
+            if (nextIdx !in queue.indices || nextIdx == curIdx) return@launch
+            val nextSong = queue[nextIdx]
+            val targetQuality = if (bgCtx.effectiveQuality in nextSong.effectiveQualities) {
+                bgCtx.effectiveQuality
+            } else {
+                nextSong.highestQuality
+            }
+            val playbackResult = withContext(Dispatchers.IO) {
+                suspendRunCatching {
+                    VipManager.music.resolvePlayback(nextSong, targetQuality, useAccompaniment = false)
+                }.getOrNull()
+            } ?: return@launch
+            if (!isActive || playbackResult.url.isBlank()) return@launch
+            if (player !== PlaybackService.activePlayerOrNull()) return@launch
+            if (expectedCurrentMediaId != null && player.currentMediaItem?.mediaId != expectedCurrentMediaId) return@launch
+            if (player.currentMediaItemIndex + 1 < player.mediaItemCount) return@launch
+
+            val resolvedHash = playbackResult.resolvedHash.ifBlank {
+                nextSong.hashForQuality(playbackResult.actualQuality).ifBlank { nextSong.hash }
+            }
+            val cacheKey = AudioCacheManager.buildCacheKey(
+                hash = resolvedHash,
+                qualityApiValue = playbackResult.actualQuality.apiValue,
+                isFreePart = playbackResult.isFreePart
+            )
+            val isLikedNow = withContext(Dispatchers.IO) {
+                val likedList = runCatching {
+                    VipManager.discoverCache.getLikedSongs(bgCtx.userScopeKey.takeIf { it != "guest" })
+                }.getOrDefault(emptyList())
+                likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, nextSong) } || nextSong.isFavorite
+            }
+            if (!isActive || player !== PlaybackService.activePlayerOrNull()) return@launch
+            if (expectedCurrentMediaId != null && player.currentMediaItem?.mediaId != expectedCurrentMediaId) return@launch
+            if (player.currentMediaItemIndex + 1 < player.mediaItemCount) return@launch
+
+            val nextItem = MediaItem.Builder()
+                .setMediaId(nextSong.id)
+                .setUri(playbackResult.url)
+                .setCustomCacheKey(cacheKey)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(nextSong.title)
+                        .setArtist(nextSong.artist)
+                        .setAlbumTitle(nextSong.album)
+                        .setArtworkUri(nextSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                        .setUserRating(androidx.media3.common.HeartRating(isLikedNow))
+                        .build()
+                )
+                .build()
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                ListenStatsCoordinator.registerSong(nextSong)
+            }
+            runCatching { player.addMediaItem(nextItem) }
+        }
     }
 
     /**

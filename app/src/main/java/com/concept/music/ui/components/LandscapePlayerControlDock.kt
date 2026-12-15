@@ -232,7 +232,7 @@ internal fun LandscapeBottomControlDock(
                             modifier = Modifier.softCardClickable(shape = RoundedCornerShape(7.dp), onClick = onQualityClick)
                         ) {
                             Text(
-                                text = currentQualityLabel,
+                                text = formatDisplayQualityLabel(currentQualityLabel, com.concept.music.util.LocalIsEnglishUi.current),
                                 color = if (isGoldQuality) VipGold else readableAccentPrimary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,

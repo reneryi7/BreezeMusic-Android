@@ -54,9 +54,10 @@ internal fun StorageAndCacheSectionContent(
     stats: DetailedCacheStats,
     cacheLimit: AudioCacheLimit
 ) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsSectionCard(
-            title = "存储与缓存总览",
+            title = if (isEn) "Storage & Cache" else "存储与缓存总览",
             icon = Icons.Rounded.Storage
         ) {
             Row(
@@ -66,14 +67,16 @@ internal fun StorageAndCacheSectionContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "当前总缓存占用",
+                        text = if (isEn) "Total Cache" else "当前总缓存占用",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
-                    Text(
-                        text = "包含已听歌曲缓存、专辑封面图、页面秒开缓存与歌词数据",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!isEn) {
+                        Text(
+                            text = "包含已听歌曲缓存、专辑封面图、页面秒开缓存与歌词数据",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
@@ -145,10 +148,22 @@ internal fun StorageAndCacheSectionContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                CacheLegendDot("音频 ${AudioCacheManager.formatSize(stats.audioBytes)}", ConceptAmberAccent)
-                CacheLegendDot("图片 ${AudioCacheManager.formatSize(stats.totalImageBytes)}", ConceptPrimary)
-                CacheLegendDot("页面缓存 ${AudioCacheManager.formatSize(stats.swrMetadataBytes)}", ConceptMintAccent)
-                CacheLegendDot("歌词/临时 ${AudioCacheManager.formatSize(stats.otherTempBytes)}", ConceptVioletAccent)
+                CacheLegendDot(
+                    if (isEn) "Audio ${AudioCacheManager.formatSize(stats.audioBytes)}" else "音频 ${AudioCacheManager.formatSize(stats.audioBytes)}",
+                    ConceptAmberAccent
+                )
+                CacheLegendDot(
+                    if (isEn) "Images ${AudioCacheManager.formatSize(stats.totalImageBytes)}" else "图片 ${AudioCacheManager.formatSize(stats.totalImageBytes)}",
+                    ConceptPrimary
+                )
+                CacheLegendDot(
+                    if (isEn) "Pages ${AudioCacheManager.formatSize(stats.swrMetadataBytes)}" else "页面缓存 ${AudioCacheManager.formatSize(stats.swrMetadataBytes)}",
+                    ConceptMintAccent
+                )
+                CacheLegendDot(
+                    if (isEn) "Temp ${AudioCacheManager.formatSize(stats.otherTempBytes)}" else "歌词/临时 ${AudioCacheManager.formatSize(stats.otherTempBytes)}",
+                    ConceptVioletAccent
+                )
             }
 
             HorizontalDivider(
@@ -162,7 +177,7 @@ internal fun StorageAndCacheSectionContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "听歌缓存空间上限",
+                    text = if (isEn) "Audio Cache Limit" else "听歌缓存空间上限",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -179,13 +194,15 @@ internal fun StorageAndCacheSectionContent(
                     softWrap = false
                 )
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "超出上限后自动清理最久未听缓存，避免占满手机空间",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp
-            )
+            if (!isEn) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "超出上限后自动清理最久未听缓存，避免占满手机空间",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -234,7 +251,7 @@ internal fun StorageAndCacheSectionContent(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "刷新统计",
+                            text = if (isEn) "Refresh" else "刷新统计",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = ConceptPrimary,
@@ -251,7 +268,7 @@ internal fun StorageAndCacheSectionContent(
                         .heightIn(min = 40.dp)
                         .softCardClickable(shape = RoundedCornerShape(12.dp)) {
                             AudioCacheManager.clearCache(context) {
-                                Toast.makeText(context, "已清理全部缓存数据", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, if (isEn) "All cache cleared" else "已清理全部缓存数据", Toast.LENGTH_SHORT).show()
                             }
                         }
                 ) {
@@ -267,7 +284,7 @@ internal fun StorageAndCacheSectionContent(
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "一键清理全部",
+                            text = if (isEn) "Clear All" else "一键清理全部",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -280,20 +297,20 @@ internal fun StorageAndCacheSectionContent(
         }
 
         SettingsSectionCard(
-            title = "分项缓存明细与独立管理",
+            title = if (isEn) "Cache Details" else "分项缓存明细与独立管理",
             icon = Icons.Rounded.PieChart
         ) {
             CacheCategoryDetailRow(
-                title = "听歌音频缓存",
-                badgeText = "共 ${stats.audioTrackCount} 首歌曲缓存",
+                title = if (isEn) "Audio Cache" else "听歌音频缓存",
+                badgeText = if (isEn) "${stats.audioTrackCount} tracks" else "共 ${stats.audioTrackCount} 首歌曲缓存",
                 sizeText = AudioCacheManager.formatSize(stats.audioBytes),
-                description = "在线听歌时自动保存的音频文件，再次播放同一首歌时无需重新加载，也不再消耗流量。",
+                description = if (isEn) "" else "在线听歌时自动保存的音频文件，再次播放同一首歌时无需重新加载，也不再消耗流量。",
                 accentColor = ConceptAmberAccent,
                 icon = Icons.Rounded.LibraryMusic,
-                actionLabel = "清理音频",
+                actionLabel = if (isEn) "Clear" else "清理音频",
                 onClearClick = {
                     AudioCacheManager.clearAudioCacheOnly(context) {
-                        Toast.makeText(context, "已清理听歌音频缓存", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (isEn) "Audio cache cleared" else "已清理听歌音频缓存", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -304,16 +321,16 @@ internal fun StorageAndCacheSectionContent(
             )
 
             CacheCategoryDetailRow(
-                title = "封面与评论图片缓存",
-                badgeText = "本地 ${AudioCacheManager.formatSize(stats.imageDiskBytes)} · 运行内存 ${AudioCacheManager.formatSize(stats.imageMemoryBytes)}",
+                title = if (isEn) "Image Cache" else "封面与评论图片缓存",
+                badgeText = if (isEn) "Disk ${AudioCacheManager.formatSize(stats.imageDiskBytes)}" else "本地 ${AudioCacheManager.formatSize(stats.imageDiskBytes)} · 运行内存 ${AudioCacheManager.formatSize(stats.imageMemoryBytes)}",
                 sizeText = AudioCacheManager.formatSize(stats.totalImageBytes),
-                description = "包含专辑高清封面、歌词海报底图、歌手写真、歌单封面及评论区配图缓存。",
+                description = if (isEn) "" else "包含专辑高清封面、歌词海报底图、歌手写真、歌单封面及评论区配图缓存。",
                 accentColor = ConceptPrimary,
                 icon = Icons.Rounded.Image,
-                actionLabel = "清理图片",
+                actionLabel = if (isEn) "Clear" else "清理图片",
                 onClearClick = {
                     AudioCacheManager.clearImageCacheOnly(context) {
-                        Toast.makeText(context, "已清理封面与评论图片缓存", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (isEn) "Image cache cleared" else "已清理封面与评论图片缓存", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -324,16 +341,16 @@ internal fun StorageAndCacheSectionContent(
             )
 
             CacheCategoryDetailRow(
-                title = "页面秒开缓存",
-                badgeText = "已缓存 ${stats.swrSnapshotCount} 份歌单与首页数据",
+                title = if (isEn) "Page Cache" else "页面秒开缓存",
+                badgeText = if (isEn) "${stats.swrSnapshotCount} snapshots" else "已缓存 ${stats.swrSnapshotCount} 份歌单与首页数据",
                 sizeText = AudioCacheManager.formatSize(stats.swrMetadataBytes),
-                description = "用于加快首页、每日推荐、猜你喜欢、排行榜与个人歌单的打开速度；清理后联网会自动重新获取，不影响云端歌单。",
+                description = if (isEn) "" else "用于加快首页、每日推荐、猜你喜欢、排行榜与个人歌单的打开速度；清理后联网会自动重新获取，不影响云端歌单。",
                 accentColor = ConceptMintAccent,
                 icon = Icons.Rounded.FlashOn,
-                actionLabel = "清理页面",
+                actionLabel = if (isEn) "Clear" else "清理页面",
                 onClearClick = {
                     AudioCacheManager.clearSwrMetadataCacheOnly(context) {
-                        Toast.makeText(context, "已清理页面秒开缓存", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (isEn) "Page cache cleared" else "已清理页面秒开缓存", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -344,16 +361,16 @@ internal fun StorageAndCacheSectionContent(
             )
 
             CacheCategoryDetailRow(
-                title = "歌词与临时数据缓存",
-                badgeText = "歌词 ${stats.lyricMemoryCount} 首 · 歌曲信息 ${stats.runtimeMetaCount} 条",
+                title = if (isEn) "Lyrics & Temp Cache" else "歌词与临时数据缓存",
+                badgeText = if (isEn) "${stats.lyricMemoryCount} lyrics" else "歌词 ${stats.lyricMemoryCount} 首 · 歌曲信息 ${stats.runtimeMetaCount} 条",
                 sizeText = AudioCacheManager.formatSize(stats.otherTempBytes),
-                description = "包含已加载的逐字同步与双语歌词、临时播放地址、专辑信息和验证临时文件。",
+                description = if (isEn) "" else "包含已加载的逐字同步与双语歌词、临时播放地址、专辑信息和验证临时文件。",
                 accentColor = ConceptVioletAccent,
                 icon = Icons.Rounded.Lyrics,
-                actionLabel = "清理临时",
+                actionLabel = if (isEn) "Clear" else "清理临时",
                 onClearClick = {
                     AudioCacheManager.clearLyricAndTempCacheOnly(context) {
-                        Toast.makeText(context, "已清理歌词与临时数据缓存", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (isEn) "Temp cache cleared" else "已清理歌词与临时数据缓存", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -462,15 +479,17 @@ private fun CacheCategoryDetailRow(
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (description.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
 
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.5.sp,
-            lineHeight = 16.5.sp
-        )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.5.sp,
+                lineHeight = 16.5.sp
+            )
+        }
     }
 }
 

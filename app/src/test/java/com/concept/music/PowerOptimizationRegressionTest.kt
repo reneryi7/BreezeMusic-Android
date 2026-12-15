@@ -328,8 +328,8 @@ class PowerOptimizationRegressionTest {
         )
         val serviceSource = File(appDir, "src/main/java/com/concept/music/service/PlaybackService.kt").readText()
         assertTrue(
-            "PlaybackService 冷启 crossfade_seconds 默认值应与 ViewModel (2s) 一致",
-            serviceSource.contains("prefs.getInt(\"crossfade_seconds\", 2)")
+            "PlaybackService 冷启 crossfade_seconds 默认值应与 ViewModel (CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS = 0s) 一致",
+            serviceSource.contains("prefs.getInt(\"crossfade_seconds\", CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS)")
         )
     }
 }

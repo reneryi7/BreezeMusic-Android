@@ -777,7 +777,7 @@ internal fun LandscapePlayerPage(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "纯音乐或暂无歌词",
+                            text = com.concept.music.util.breezeText("纯音乐或暂无歌词", "No lyrics / Instrumental"),
                             color = Color.White.copy(alpha = 0.55f),
                             fontSize = if (isTabletLandscape) 17.sp else 15.sp,
                             fontWeight = FontWeight.Medium

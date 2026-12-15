@@ -69,7 +69,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PlaybackService : MediaLibraryService() {
 
-    private var player: ExoPlayer? = null
+    private var player: DualDeckCrossfadePlayer? = null
     private var mediaSession: MediaLibrarySession? = null
     private var carForwardingPlayer: CarLyricForwardingPlayer? = null
     private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -78,10 +78,10 @@ class PlaybackService : MediaLibraryService() {
     private val audioDeviceSerialDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val audioDeviceEventSeq = AtomicLong(0L)
     private var audioManager: AudioManager? = null
-    private var duckFocusRequest: AudioFocusRequest? = null
+    private var unifiedFocusRequest: AudioFocusRequest? = null
     private var duckReleaseHoldRunnable: Runnable? = null
-    private var hasActiveDuckFocus: Boolean = false
-    private var pausedForTransientDuckFocusLoss: Boolean = false
+    private var hasActiveAudioFocus: Boolean = false
+    private var pausedForTransientFocusLoss: Boolean = false
     private var isInternalTransientFocusPause: Boolean = false
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var bgAutoAdvanceRunnable: Runnable? = null
@@ -123,47 +123,54 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private val duckAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    /**
+     * 服务级统一三档音频焦点监听器（同时覆盖 EXCLUSIVE 与 DUCK 模式）：
+     * 双轨内部 ExoPlayer 统一禁用独立焦点申请（handleAudioFocus = false），
+     * 确保交叉混音时双 Deck 内部绝不互抢焦点，同时外部来电/导航/其他应用抢焦可同步暂停或闪避两路音频。
+     */
+    private val unifiedAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
         duckReleaseHoldRunnable = null
-        if (currentAudioFocusMode != AudioFocusMode.DUCK) {
+        val mode = currentAudioFocusMode
+        if (mode == AudioFocusMode.MIX) {
             audioFocusDuckGain = 1.0f
-            pausedForTransientDuckFocusLoss = false
+            pausedForTransientFocusLoss = false
             return@OnAudioFocusChangeListener
         }
         val carState = CarSessionManager.state.value
-        val useCarSmartDuck = CarSessionManager.isPhoneCarFeatureSupported() &&
+        val useCarSmartDuck = mode == AudioFocusMode.DUCK &&
+            CarSessionManager.isPhoneCarFeatureSupported() &&
             carState.isCarModeActive &&
             carState.smartNavDuckingEnabled
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // 永久失去焦点（如用户主动切到其他音乐/视频播放器）：平滑暂停并复位音量增益，避免卡死 30% 音量
-                pausedForTransientDuckFocusLoss = false
+                // 永久失去焦点（如用户主动切到其他音乐/视频播放器）：同步暂停并复位增益
+                pausedForTransientFocusLoss = false
                 audioFocusDuckGain = 1.0f
                 player?.pause()
-                abandonDuckAudioFocusRequest()
+                abandonUnifiedAudioFocusRequest()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // 来电/微信语音/语音对话等排他性瞬时中断：必须暂停播放并记录待恢复标记，获焦后按需恢复
+                // 来电/微信语音/语音对话等排他性瞬时中断：同步暂停播放并记录待恢复标记，获焦后自动恢复
                 val p = player
                 if (p != null && (p.isPlaying || p.playWhenReady)) {
-                    pausedForTransientDuckFocusLoss = true
+                    pausedForTransientFocusLoss = true
                     pausePlayerForTransientFocusLoss()
                 }
                 audioFocusDuckGain = 1.0f
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // 可闪避瞬时提示（导航播报/短通知）：车载模式支持自定义压低比例与频段避让，日常模式默认 30%
-                audioFocusDuckGain = if (useCarSmartDuck) {
-                    carState.navDuckingTargetGain.coerceIn(0.15f, 0.50f)
-                } else {
-                    0.30f
+                // 可闪避瞬时提示（导航播报/短通知）：车载智能闪避支持自定义比例与频段避让，独占模式对齐 20% 轻闪避
+                audioFocusDuckGain = when {
+                    useCarSmartDuck -> carState.navDuckingTargetGain.coerceIn(0.15f, 0.50f)
+                    mode == AudioFocusMode.DUCK -> 0.30f
+                    else -> 0.20f
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                hasActiveDuckFocus = true
-                val shouldResume = pausedForTransientDuckFocusLoss
-                pausedForTransientDuckFocusLoss = false
+                hasActiveAudioFocus = true
+                val shouldResume = pausedForTransientFocusLoss
+                pausedForTransientFocusLoss = false
                 if (shouldResume) {
                     audioFocusDuckGain = 1.0f
                     player?.let { p ->
@@ -338,9 +345,81 @@ class PlaybackService : MediaLibraryService() {
 
         fun updateAudioOffloadEnvelopeHints(crossfadeSeconds: Int, climaxModeEnabled: Boolean) {
             val svc = activeServiceInstance ?: return
-            svc.crossfadeSecondsSnapshot = crossfadeSeconds.coerceAtLeast(0)
+            val clampedSec = crossfadeSeconds.coerceIn(
+                CrossfadePolicy.MIN_CROSSFADE_SECONDS,
+                CrossfadePolicy.MAX_CROSSFADE_SECONDS
+            )
+            svc.crossfadeSecondsSnapshot = clampedSec
             svc.climaxModeEnabledSnapshot = climaxModeEnabled
-            svc.postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
+            svc.runOnMainThread {
+                val sleepStop = ServiceSleepTimerController.sleepTimerState.value.let {
+                    it.pendingStopAtTrackEnd && it.remainingSec <= 0L
+                }
+                svc.player?.updateCrossfadeConfig(
+                    crossfadeSeconds = clampedSec,
+                    manualSkipCrossfadeEnabled = svc.manualSkipCrossfadeSnapshot,
+                    climaxModeEnabled = climaxModeEnabled,
+                    sleepPendingStopAtTrackEnd = sleepStop
+                )
+                svc.syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
+            }
+        }
+
+        /**
+         * 同步真·交叉淡入淡出全部配置（自动跨曲 0–12s + 手动切歌短交叉独立开关）至后台服务双轨引擎。
+         */
+        fun updateCrossfadeSettings(
+            crossfadeSeconds: Int,
+            manualSkipCrossfadeEnabled: Boolean,
+            climaxModeEnabled: Boolean? = null
+        ) {
+            val svc = activeServiceInstance ?: return
+            val clampedSec = crossfadeSeconds.coerceIn(
+                CrossfadePolicy.MIN_CROSSFADE_SECONDS,
+                CrossfadePolicy.MAX_CROSSFADE_SECONDS
+            )
+            svc.crossfadeSecondsSnapshot = clampedSec
+            svc.manualSkipCrossfadeSnapshot = manualSkipCrossfadeEnabled
+            if (climaxModeEnabled != null) {
+                svc.climaxModeEnabledSnapshot = climaxModeEnabled
+            }
+            svc.runOnMainThread {
+                val sleepStop = ServiceSleepTimerController.sleepTimerState.value.let {
+                    it.pendingStopAtTrackEnd && it.remainingSec <= 0L
+                }
+                svc.player?.updateCrossfadeConfig(
+                    crossfadeSeconds = clampedSec,
+                    manualSkipCrossfadeEnabled = manualSkipCrossfadeEnabled,
+                    climaxModeEnabled = svc.climaxModeEnabledSnapshot,
+                    sleepPendingStopAtTrackEnd = sleepStop
+                )
+                svc.syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
+            }
+        }
+
+        internal fun syncSleepStopAtTrackEndHint() {
+            val svc = activeServiceInstance ?: return
+            val sleepStop = ServiceSleepTimerController.sleepTimerState.value.let {
+                it.pendingStopAtTrackEnd && it.remainingSec <= 0L
+            }
+            svc.runOnMainThread {
+                svc.player?.updateCrossfadeConfig(
+                    crossfadeSeconds = svc.crossfadeSecondsSnapshot,
+                    manualSkipCrossfadeEnabled = svc.manualSkipCrossfadeSnapshot,
+                    climaxModeEnabled = svc.climaxModeEnabledSnapshot,
+                    sleepPendingStopAtTrackEnd = sleepStop
+                )
+            }
+        }
+
+        /**
+         * 应用收到 onTrimMemory / onLowMemory 时释放空闲副 Deck，将双轨额外内存占用即时归零。
+         */
+        fun onAppTrimMemory(releaseSecondaryIfIdle: Boolean = true) {
+            val svc = activeServiceInstance ?: return
+            svc.runOnMainThread {
+                svc.player?.onTrimMemory(releaseSecondaryIfIdle = releaseSecondaryIfIdle)
+            }
         }
 
         /**
@@ -370,6 +449,24 @@ class PlaybackService : MediaLibraryService() {
                 C.WAKE_MODE_LOCAL
             } else {
                 C.WAKE_MODE_NETWORK
+            }
+        }
+
+        /**
+         * 应用内切换语言后立即同步更新媒体通知渠道名称与通知栏自定义按钮标签（零重启，车机包无操作）。
+         */
+        fun refreshNotificationLanguage() {
+            if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
+            val svc = activeServiceInstance ?: return
+            val applyAction = {
+                svc.ensureMediaNotificationChannel(forceUpdate = true)
+                svc.refreshMediaSessionCustomLayoutInternal()
+            }
+            val mainLooper = Looper.getMainLooper()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                runCatching { applyAction() }
+            } else {
+                mainHandler?.post { runCatching { applyAction() } }
             }
         }
 
@@ -465,7 +562,13 @@ class PlaybackService : MediaLibraryService() {
             }
             val favoriteExtras = buildFavoriteCommandExtras(isFavorite)
             val favoriteBtn = CommandButton.Builder()
-                .setDisplayName(if (isFavorite) "取消收藏" else "收藏歌曲")
+                .setDisplayName(
+                    if (isFavorite) {
+                        com.concept.music.util.AppLanguageManager.text("取消收藏", "Unfavorite")
+                    } else {
+                        com.concept.music.util.AppLanguageManager.text("收藏歌曲", "Favorite")
+                    }
+                )
                 .setSessionCommand(SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, favoriteExtras))
                 .setExtras(Bundle(favoriteExtras))
                 .setIconResId(if (isFavorite) R.drawable.ic_notif_favorite_on else R.drawable.ic_notif_favorite_off)
@@ -476,9 +579,9 @@ class PlaybackService : MediaLibraryService() {
             val lyricOrUnlockBtn = CommandButton.Builder()
                 .setDisplayName(
                     when {
-                        showUnlock -> "解锁桌面歌词"
-                        lyricEnabled -> "关闭桌面歌词"
-                        else -> "开启桌面歌词"
+                        showUnlock -> com.concept.music.util.AppLanguageManager.text("解锁桌面歌词", "Unlock Lyrics")
+                        lyricEnabled -> com.concept.music.util.AppLanguageManager.text("关闭桌面歌词", "Hide Lyrics")
+                        else -> com.concept.music.util.AppLanguageManager.text("开启桌面歌词", "Lyrics")
                     }
                 )
                 .setSessionCommand(SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK)
@@ -989,7 +1092,10 @@ class PlaybackService : MediaLibraryService() {
     private var lastAppliedWakeMode: Int = C.WAKE_MODE_NONE
 
     @Volatile
-    private var crossfadeSecondsSnapshot: Int = 0
+    private var crossfadeSecondsSnapshot: Int = CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS
+
+    @Volatile
+    private var manualSkipCrossfadeSnapshot: Boolean = false
 
     @Volatile
     private var climaxModeEnabledSnapshot: Boolean = false
@@ -1008,7 +1114,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun applyAudioOffloadModeToPlayer(exo: ExoPlayer, enable: Boolean) {
+    private fun applyAudioOffloadModeToPlayer(dualPlayer: DualDeckCrossfadePlayer, enable: Boolean) {
         if (lastAppliedAudioOffloadEnabled == enable) return
         lastAppliedAudioOffloadEnabled = enable
         runCatching {
@@ -1023,10 +1129,7 @@ class PlaybackService : MediaLibraryService() {
                     .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
                     .build()
             }
-            exo.trackSelectionParameters = exo.trackSelectionParameters
-                .buildUpon()
-                .setAudioOffloadPreferences(offloadPrefs)
-                .build()
+            dualPlayer.applyAudioOffloadPreferences(offloadPrefs)
         }
     }
 
@@ -1036,7 +1139,7 @@ class PlaybackService : MediaLibraryService() {
         val telemetryActive = AudioRhythmTelemetry.telemetrySamplingEnabled
         val params = exo.playbackParameters
         val duckGain = audioFocusDuckGain
-        val crossfadeSec = crossfadeSecondsSnapshot
+        val crossfadeSec = if (exo.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot
         val climaxActive = climaxModeEnabledSnapshot
         val wantOffload = shouldEnableDynamicAudioOffload(
             isPureBypass = isPureBypass,
@@ -1085,7 +1188,7 @@ class PlaybackService : MediaLibraryService() {
                     playbackSpeed = curPlayer.playbackParameters.speed,
                     playbackPitch = curPlayer.playbackParameters.pitch,
                     focusDuckGain = audioFocusDuckGain,
-                    crossfadeSeconds = crossfadeSecondsSnapshot,
+                    crossfadeSeconds = if (curPlayer.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot,
                     climaxFadeActive = climaxModeEnabledSnapshot,
                     isScreenInteractive = isScreenInteractive
                 )
@@ -1124,30 +1227,31 @@ class PlaybackService : MediaLibraryService() {
 
     private fun applyAudioFocusModeInternal(mode: AudioFocusMode) {
         val p = player ?: return
+        // 双轨内部 ExoPlayer 统一禁用独立焦权管理，由服务级统一协调器管控全部 3 种模式
+        p.setAudioAttributes(p.audioAttributes, false)
         when (mode) {
-            AudioFocusMode.EXCLUSIVE -> {
-                abandonDuckAudioFocusRequest()
-                audioFocusDuckGain = 1.0f
-                p.setAudioAttributes(p.audioAttributes, true)
-            }
+            AudioFocusMode.EXCLUSIVE,
             AudioFocusMode.DUCK -> {
-                p.setAudioAttributes(p.audioAttributes, false)
+                if (mode != AudioFocusMode.DUCK) {
+                    audioFocusDuckGain = 1.0f
+                }
                 if (p.isPlaying || p.playWhenReady) {
-                    requestDuckAudioFocus()
+                    if (!hasActiveAudioFocus) {
+                        requestUnifiedAudioFocus()
+                    }
                 }
             }
             AudioFocusMode.MIX -> {
-                abandonDuckAudioFocusRequest()
+                abandonUnifiedAudioFocusRequest()
                 audioFocusDuckGain = 1.0f
-                p.setAudioAttributes(p.audioAttributes, false)
             }
         }
     }
 
-    private fun requestDuckAudioFocus() {
+    private fun requestUnifiedAudioFocus() {
         val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it } ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = duckFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            val req = unifiedFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -1156,27 +1260,27 @@ class PlaybackService : MediaLibraryService() {
                 )
                 .setAcceptsDelayedFocusGain(true)
                 .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(duckAudioFocusChangeListener, mainHandler ?: Handler(Looper.getMainLooper()))
+                .setOnAudioFocusChangeListener(unifiedAudioFocusChangeListener, mainHandler ?: Handler(Looper.getMainLooper()))
                 .build()
-                .also { duckFocusRequest = it }
+                .also { unifiedFocusRequest = it }
             runCatching { am.requestAudioFocus(req) }
                 .onSuccess { res ->
                     when (res) {
                         AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                            hasActiveDuckFocus = true
-                            pausedForTransientDuckFocusLoss = false
+                            hasActiveAudioFocus = true
+                            pausedForTransientFocusLoss = false
                         }
                         AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
                             // 来电通话中延迟授焦：立即暂停并等待 AUDIOFOCUS_GAIN 回调，绝不无视来电继续出声
-                            hasActiveDuckFocus = false
-                            pausedForTransientDuckFocusLoss = true
+                            hasActiveAudioFocus = false
+                            pausedForTransientFocusLoss = true
                             audioFocusDuckGain = 1.0f
                             pausePlayerForTransientFocusLoss()
                         }
                         else -> {
                             // AUDIOFOCUS_REQUEST_FAILED：拒绝授焦时暂停，避免无视通话强行出声
-                            hasActiveDuckFocus = false
-                            pausedForTransientDuckFocusLoss = false
+                            hasActiveAudioFocus = false
+                            pausedForTransientFocusLoss = false
                             audioFocusDuckGain = 1.0f
                             player?.pause()
                         }
@@ -1185,14 +1289,14 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun abandonDuckAudioFocusRequest() {
+    private fun abandonUnifiedAudioFocusRequest() {
         duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
         duckReleaseHoldRunnable = null
-        hasActiveDuckFocus = false
-        pausedForTransientDuckFocusLoss = false
+        hasActiveAudioFocus = false
+        pausedForTransientFocusLoss = false
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            duckFocusRequest?.let { req ->
+            unifiedFocusRequest?.let { req ->
                 runCatching { am.abandonAudioFocusRequest(req) }
             }
         }
@@ -1338,18 +1442,19 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun ensureMediaNotificationChannel() {
+    private fun ensureMediaNotificationChannel(forceUpdate: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (mediaNotificationChannelEnsured.get()) return
+        if (!forceUpdate && mediaNotificationChannelEnsured.get()) return
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
-            if (nm.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
+            val locCtx = com.concept.music.util.AppLanguageManager.localizedContext(this)
+            if (forceUpdate || nm.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
                 val channel = android.app.NotificationChannel(
                     MEDIA_NOTIFICATION_CHANNEL_ID,
-                    getString(R.string.media_notification_channel_name),
+                    locCtx.getString(R.string.media_notification_channel_name),
                     android.app.NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = getString(R.string.media_notification_channel_desc)
+                    description = locCtx.getString(R.string.media_notification_channel_desc)
                     setShowBadge(false)
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                     setSound(null, null)
@@ -1433,163 +1538,210 @@ class PlaybackService : MediaLibraryService() {
             .setPcmBufferMultiplicationFactor(3)
             .build()
 
-        val masteringProcessor = ConceptMasteringAudioProcessor()
-
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParameters: Boolean
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setAudioProcessors(arrayOf(masteringProcessor))
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(false)
-                    .build()
-            }
-
-            override fun buildAudioRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                audioSink: AudioSink,
-                eventHandler: Handler,
-                eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
-                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
-            ) {
-                val built = java.util.ArrayList<androidx.media3.exoplayer.Renderer>(4)
-                super.buildAudioRenderers(
-                    context,
-                    extensionRendererMode,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    audioSink,
-                    eventHandler,
-                    eventListener,
-                    built
-                )
-                // 仅当 FFmpeg 扩展渲染器实际挂载成功时，才在 MediaCodecAudioRenderer 中将旧机型 FLAC / Hi-Res FLAC / APE / ALAC 让渡给 FFmpeg；
-                // 标准 MP3 / AAC / Opus / API 32+ 16-bit FLAC 优先走硬件解码与 Audio Offload，并保留 FFmpeg 自动回退。
-                val hasExtensionAudioRenderer = built.any { it !is androidx.media3.exoplayer.audio.MediaCodecAudioRenderer }
-                if (!hasExtensionAudioRenderer) {
-                    out.addAll(built)
-                    return
-                }
-                val hybridHardwareRenderer = object : androidx.media3.exoplayer.audio.MediaCodecAudioRenderer(
-                    context,
-                    getCodecAdapterFactory(),
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    eventHandler,
-                    eventListener,
-                    audioSink
-                ) {
-                    override fun supportsFormat(
-                        mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
-                        format: androidx.media3.common.Format
-                    ): Int {
-                        if (shouldPreferFfmpegForFormat(format.sampleMimeType, format.pcmEncoding, format.sampleRate)) {
-                            return androidx.media3.exoplayer.RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
-                        }
-                        return super.supportsFormat(mediaCodecSelector, format)
-                    }
-                }
-                var replaced = false
-                for (r in built) {
-                    if (!replaced && r is androidx.media3.exoplayer.audio.MediaCodecAudioRenderer) {
-                        out.add(hybridHardwareRenderer)
-                        replaced = true
-                    } else {
-                        out.add(r)
-                    }
-                }
-                if (!replaced) {
-                    out.add(0, hybridHardwareRenderer)
-                }
-            }
-
-            // 纯音频播放器：裁剪视频、字幕与摄像头运动渲染器，彻底消除冷启动反射加载 FfmpegVideoRenderer 及
-            // 探测 VideoCapabilities (video/ffmpeg / video/mpeg2 / video/x-ms-wmv) 带来的建播延迟与内存占用
-            override fun buildVideoRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                eventHandler: Handler,
-                eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
-                allowedVideoJoiningTimeMs: Long,
-                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
-            ) = Unit
-
-            override fun buildTextRenderers(
-                context: Context,
-                output: androidx.media3.exoplayer.text.TextOutput,
-                outputLooper: Looper,
-                extensionRendererMode: Int,
-                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
-            ) = Unit
-
-            override fun buildCameraMotionRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
-            ) = Unit
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
-            .apply {
-                // Android 12+ (API 31+) 开启 MediaCodec 异步队列；Android 11 及以下部分厂商 Codec2 (如 c2.android.flac.decoder)
-                // 在强制异步排队模式下存在 Error 0xe / flush IllegalStateException 竞态，保持稳定同步模式并优先交由 FFmpeg 原生高精度软解
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    this.forceEnableMediaCodecAsynchronousQueueing()
-                }
-            }
-
-        // 校准首声起播与二次缓冲甜点护城河（手机/平板 450ms/2200ms，车机 800ms/2800ms），
-        // 同时设置 targetBufferBytes 上限（手机/平板 32MB，车机 48MB），避免 5Mbps Hi-Res FLAC 内存缓冲膨胀至 75~112MB
-        // （320K MP3 120s 仅 ~4.8MB、常规 16-bit FLAC 120s ~25MB，仍可享完整单次射频突发缓冲）。
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
-                /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
-                /* bufferForPlaybackMs = */ if (isStandaloneCar) 800 else 450,
-                /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_800 else 2_200
-            )
-            .setTargetBufferBytes(if (isStandaloneCar) 48 * 1024 * 1024 else 32 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
-
         val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
             .setMp3ExtractorFlags(
                 androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING or
                     androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING
             )
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, extractorsFactory)
-            .setDataSourceFactory(AudioCacheManager.getDataSourceFactory(this))
+        val sharedDataSourceFactory = AudioCacheManager.getDataSourceFactory(this)
 
         val shouldUseWakeLock = isStandaloneCar ||
             AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
         backgroundGuardianEnabledSnapshot = shouldUseWakeLock
         val initialWakeMode = if (shouldUseWakeLock) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE
         lastAppliedWakeMode = initialWakeMode
-        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttributes, initialFocusMode == AudioFocusMode.EXCLUSIVE)
-            .setHandleAudioBecomingNoisy(
-                !isStandaloneCar && pauseOnHeadsetDisconnect && AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
-            )
-            .setLoadControl(loadControl)
-            // 使用精确帧定位 SeekParameters.EXACT：避免无损 FLAC（10 秒 SEEKTABLE 关键帧间隔）与 VBR 音频
-            // 在歌词点选跳转或拖动进度条时被强制吸附到前后数秒的同步点，造成停顿后大幅前跳/回跳
-            .setSeekParameters(SeekParameters.EXACT)
-            .apply {
-                setWakeMode(initialWakeMode)
+        val initialHandleBecomingNoisy = !isStandaloneCar &&
+            pauseOnHeadsetDisconnect &&
+            AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
+
+        val buildDeckSlot: (Int, Boolean) -> CrossfadeDeckSlot = { slotId, initialPrimary ->
+            val masteringProcessor = ConceptMasteringAudioProcessor().apply {
+                isTelemetryPrimary = initialPrimary
             }
-            .build()
+            val renderersFactory = object : DefaultRenderersFactory(this) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParameters: Boolean
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setAudioTrackBufferSizeProvider(bufferSizeProvider)
+                        .setAudioProcessors(arrayOf(masteringProcessor))
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(false)
+                        .build()
+                }
+
+                override fun buildAudioRenderers(
+                    context: Context,
+                    extensionRendererMode: Int,
+                    mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                    enableDecoderFallback: Boolean,
+                    audioSink: AudioSink,
+                    eventHandler: Handler,
+                    eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
+                    out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+                ) {
+                    val built = java.util.ArrayList<androidx.media3.exoplayer.Renderer>(4)
+                    super.buildAudioRenderers(
+                        context,
+                        extensionRendererMode,
+                        mediaCodecSelector,
+                        enableDecoderFallback,
+                        audioSink,
+                        eventHandler,
+                        eventListener,
+                        built
+                    )
+                    // 仅当 FFmpeg 扩展渲染器实际挂载成功时，才在 MediaCodecAudioRenderer 中将旧机型 FLAC / Hi-Res FLAC / APE / ALAC 让渡给 FFmpeg；
+                    // 标准 MP3 / AAC / Opus / API 32+ 16-bit FLAC 优先走硬件解码与 Audio Offload，并保留 FFmpeg 自动回退。
+                    val hasExtensionAudioRenderer = built.any { it !is androidx.media3.exoplayer.audio.MediaCodecAudioRenderer }
+                    if (!hasExtensionAudioRenderer) {
+                        out.addAll(built)
+                        return
+                    }
+                    val hybridHardwareRenderer = object : androidx.media3.exoplayer.audio.MediaCodecAudioRenderer(
+                        context,
+                        getCodecAdapterFactory(),
+                        mediaCodecSelector,
+                        enableDecoderFallback,
+                        eventHandler,
+                        eventListener,
+                        audioSink
+                    ) {
+                        override fun supportsFormat(
+                            mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                            format: androidx.media3.common.Format
+                        ): Int {
+                            if (shouldPreferFfmpegForFormat(format.sampleMimeType, format.pcmEncoding, format.sampleRate)) {
+                                return androidx.media3.exoplayer.RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
+                            }
+                            return super.supportsFormat(mediaCodecSelector, format)
+                        }
+                    }
+                    var replaced = false
+                    for (r in built) {
+                        if (!replaced && r is androidx.media3.exoplayer.audio.MediaCodecAudioRenderer) {
+                            out.add(hybridHardwareRenderer)
+                            replaced = true
+                        } else {
+                            out.add(r)
+                        }
+                    }
+                    if (!replaced) {
+                        out.add(0, hybridHardwareRenderer)
+                    }
+                }
+
+                // 纯音频播放器：裁剪视频、字幕与摄像头运动渲染器，彻底消除冷启动反射加载 FfmpegVideoRenderer 及
+                // 探测 VideoCapabilities 带来的建播延迟与内存占用
+                override fun buildVideoRenderers(
+                    context: Context,
+                    extensionRendererMode: Int,
+                    mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                    enableDecoderFallback: Boolean,
+                    eventHandler: Handler,
+                    eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                    allowedVideoJoiningTimeMs: Long,
+                    out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+                ) = Unit
+
+                override fun buildTextRenderers(
+                    context: Context,
+                    output: androidx.media3.exoplayer.text.TextOutput,
+                    outputLooper: Looper,
+                    extensionRendererMode: Int,
+                    out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+                ) = Unit
+
+                override fun buildCameraMotionRenderers(
+                    context: Context,
+                    extensionRendererMode: Int,
+                    out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+                ) = Unit
+            }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        this.forceEnableMediaCodecAsynchronousQueueing()
+                    }
+                }
+
+            // 校准首声起播与二次缓冲甜点护城河，并通过 AdaptiveDeckLoadControl 在副 Deck 预加载期硬封顶 ≤ 6MB，
+            // 晋升主 Deck 瞬间零切换放开完整 32MB/120s（车机 48MB/180s）单次射频突发省电缓冲。
+            val fullDelegateLoadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ if (isStandaloneCar) 45_000 else 30_000,
+                    /* maxBufferMs = */ if (isStandaloneCar) 180_000 else 120_000,
+                    /* bufferForPlaybackMs = */ if (isStandaloneCar) 800 else 450,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isStandaloneCar) 2_800 else 2_200
+                )
+                .setTargetBufferBytes(if (isStandaloneCar) 48 * 1024 * 1024 else 32 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            val adaptiveLoadControl = AdaptiveDeckLoadControl(
+                fullDelegate = fullDelegateLoadControl,
+                initialPrimaryRole = initialPrimary
+            )
+            val deckMediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, extractorsFactory)
+                .setDataSourceFactory(sharedDataSourceFactory)
+            val deckExo = ExoPlayer.Builder(this, renderersFactory)
+                .setMediaSourceFactory(deckMediaSourceFactory)
+                // 双 Deck 统一禁用 ExoPlayer 内部焦权，改由 PlaybackService 统一三档音频焦点协调器管控
+                .setAudioAttributes(audioAttributes, false)
+                .setHandleAudioBecomingNoisy(if (initialPrimary) initialHandleBecomingNoisy else false)
+                .setLoadControl(adaptiveLoadControl)
+                .setSeekParameters(SeekParameters.EXACT)
+                .apply {
+                    setWakeMode(if (initialPrimary) initialWakeMode else C.WAKE_MODE_NONE)
+                }
+                .build()
+            CrossfadeDeckSlot(
+                slotId = slotId,
+                exoPlayer = deckExo,
+                masteringProcessor = masteringProcessor,
+                loadControl = adaptiveLoadControl
+            )
+        }
+
+        val exoPlayer = DualDeckCrossfadePlayer(
+            deckFactory = buildDeckSlot,
+            onRequestBackgroundPreloadNext = { currentMediaId ->
+                val activeP = player ?: return@DualDeckCrossfadePlayer
+                PlaybackCoordinator.preloadNextSongInBackground(
+                    context = appCtx,
+                    player = activeP,
+                    expectedCurrentMediaId = currentMediaId
+                )
+            },
+            onPrimaryAudioSessionIdChanged = { audioSessionId ->
+                serviceIoScope.launch {
+                    runCatching { AudioEffectManager.init(appCtx) }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (activeServiceInstance === this@PlaybackService && player != null) {
+                            runCatching { AudioEffectManager.attachSession(audioSessionId) }
+                        }
+                    }
+                }
+            },
+            onCrossfadeStateChanged = {
+                postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
+            }
+        ).apply {
+            setWakeMode(initialWakeMode)
+            setHandleAudioBecomingNoisy(initialHandleBecomingNoisy)
+        }
         player = exoPlayer
-        crossfadeSecondsSnapshot = prefs.getInt("crossfade_seconds", 2).coerceIn(0, 8)
+        crossfadeSecondsSnapshot = prefs.getInt("crossfade_seconds", CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS)
+            .coerceIn(CrossfadePolicy.MIN_CROSSFADE_SECONDS, CrossfadePolicy.MAX_CROSSFADE_SECONDS)
+        manualSkipCrossfadeSnapshot = prefs.getBoolean("manual_skip_crossfade_enabled", false)
         climaxModeEnabledSnapshot = prefs.getBoolean("climax_mode_enabled", false)
+        exoPlayer.updateCrossfadeConfig(
+            crossfadeSeconds = crossfadeSecondsSnapshot,
+            manualSkipCrossfadeEnabled = manualSkipCrossfadeSnapshot,
+            climaxModeEnabled = climaxModeEnabledSnapshot,
+            sleepPendingStopAtTrackEnd = false
+        )
         lastAppliedAudioOffloadEnabled = false
         AudioEffectManager.onDspBypassStateChanged = {
             postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
@@ -1600,10 +1752,10 @@ class PlaybackService : MediaLibraryService() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady && !isInternalTransientFocusPause && pausedForTransientDuckFocusLoss) {
-                    pausedForTransientDuckFocusLoss = false
-                    if (currentAudioFocusMode == AudioFocusMode.DUCK) {
-                        abandonDuckAudioFocusRequest()
+                if (!playWhenReady && !isInternalTransientFocusPause && pausedForTransientFocusLoss) {
+                    pausedForTransientFocusLoss = false
+                    if (currentAudioFocusMode != AudioFocusMode.MIX) {
+                        abandonUnifiedAudioFocusRequest()
                     }
                 }
             }
@@ -1612,7 +1764,7 @@ class PlaybackService : MediaLibraryService() {
                 updatePlaybackActiveSignal(isPlaying)
                 if (isPlaying) {
                     cancelFgsBootstrapTimeout()
-                    pausedForTransientDuckFocusLoss = false
+                    pausedForTransientFocusLoss = false
                     carNetworkRetryCount = 0
                     carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
                     carNetworkRetryRunnable = null
@@ -1633,11 +1785,11 @@ class PlaybackService : MediaLibraryService() {
                     )
                 }
                 if (isPlaying) {
-                    if (currentAudioFocusMode == AudioFocusMode.DUCK) {
-                        // 仅当当前未持有 DUCK 焦点时才申请，避免缓冲/切歌瞬间强抢导航语音焦点
-                        if (!hasActiveDuckFocus) {
+                    if (currentAudioFocusMode != AudioFocusMode.MIX) {
+                        // 仅当当前未持有音频焦点时申请，避免交叉换槽或缓冲期间强抢导航语音焦点
+                        if (!hasActiveAudioFocus) {
                             audioFocusDuckGain = 1.0f
-                            requestDuckAudioFocus()
+                            requestUnifiedAudioFocus()
                         }
                     } else {
                         audioFocusDuckGain = 1.0f
@@ -1647,12 +1799,12 @@ class PlaybackService : MediaLibraryService() {
                         scheduleListenStatsTick()
                     }
                 } else {
-                    // 仅在真正主动暂停/停止（!playWhenReady 且非瞬时失焦待恢复）时弃焦；来电暂挂或缓冲切歌期间保留焦点监听
-                    if (currentAudioFocusMode == AudioFocusMode.DUCK &&
+                    // 仅在真正主动暂停/停止（!playWhenReady 且非瞬时失焦待恢复）时弃焦；来电暂挂或切歌缓冲期间保留焦点监听
+                    if (currentAudioFocusMode != AudioFocusMode.MIX &&
                         !exoPlayer.playWhenReady &&
-                        !pausedForTransientDuckFocusLoss
+                        !pausedForTransientFocusLoss
                     ) {
-                        abandonDuckAudioFocusRequest()
+                        abandonUnifiedAudioFocusRequest()
                     }
                     stopBackgroundDesktopLyricProgressTicker()
                     stopListenStatsTick()
@@ -1882,21 +2034,6 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        exoPlayer.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-            override fun onAudioSessionIdChanged(
-                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                audioSessionId: Int
-            ) {
-                serviceIoScope.launch {
-                    runCatching { AudioEffectManager.init(appCtx) }
-                    withContext(Dispatchers.Main.immediate) {
-                        if (activeServiceInstance === this@PlaybackService && player === exoPlayer) {
-                            runCatching { AudioEffectManager.attachSession(audioSessionId) }
-                        }
-                    }
-                }
-            }
-        })
 
         CarSessionManager.onTriggerCarAutoPlayCallback = { ctx ->
             if (AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)) {
@@ -2027,7 +2164,7 @@ class PlaybackService : MediaLibraryService() {
             runCatching { AudioEffectManager.init(appCtx) }
             withContext(Dispatchers.Main.immediate) {
                 if (activeServiceInstance === this@PlaybackService && player === exoPlayer) {
-                    runCatching { AudioEffectManager.attachSession(exoPlayer.audioSessionId) }
+                    runCatching { AudioEffectManager.attachSession(exoPlayer.getCurrentAudioSessionId()) }
                 }
             }
         }
@@ -2069,7 +2206,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun scheduleTransientNetworkRetry(exoPlayer: ExoPlayer) {
+    private fun scheduleTransientNetworkRetry(exoPlayer: Player) {
         if (carNetworkRetryCount >= 3 || exoPlayer.currentMediaItem == null) return
         val delayMs = when (carNetworkRetryCount) {
             0 -> 1_000L
@@ -2613,7 +2750,8 @@ class PlaybackService : MediaLibraryService() {
             .map { "${it.packageName}:${it.uid}:${it.controllerVersion}" }
             .sorted()
             .joinToString(",")
-        val sig = "$favSnap|${lyricSt.floatingCapsuleEnabled}|${lyricSt.floatingCapsuleLocked}|$notifPerm|$verifiedIds"
+        val isEn = com.concept.music.util.AppLanguageManager.isEnglishUiNow
+        val sig = "$favSnap|${lyricSt.floatingCapsuleEnabled}|${lyricSt.floatingCapsuleLocked}|$notifPerm|$isEn|$verifiedIds"
         if (sig == lastAppliedCustomLayoutSig) {
             return
         }
@@ -2639,10 +2777,11 @@ class PlaybackService : MediaLibraryService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val locCtx = com.concept.music.util.AppLanguageManager.localizedContext(this)
         return NotificationCompat.Builder(this, MEDIA_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_breeze_small)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.media_notification_channel_name))
+            .setContentTitle(locCtx.getString(R.string.app_name))
+            .setContentText(locCtx.getString(R.string.media_notification_channel_name))
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setSilent(true)
@@ -2961,7 +3100,7 @@ class PlaybackService : MediaLibraryService() {
         CarSessionManager.onCarModeChangedCallback = null
         CarSessionManager.onTriggerCarAutoPlayCallback = null
         headsetButtonController.reset()
-        abandonDuckAudioFocusRequest()
+        abandonUnifiedAudioFocusRequest()
         audioFocusDuckGain = 1.0f
         updatePlaybackActiveSignal(false)
         audioDeviceCallback?.let { cb ->
@@ -2982,6 +3121,15 @@ class PlaybackService : MediaLibraryService() {
         runCatching { player?.release() }
         player = null
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runOnMainThread {
+                player?.onTrimMemory(releaseSecondaryIfIdle = true)
+            }
+        }
     }
 }
 

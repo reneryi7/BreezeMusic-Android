@@ -122,12 +122,14 @@ fun PlaylistListItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    val isEn = com.concept.music.util.LocalIsEnglishUi.current
                     if (playlist.isPureLocalPlaylist) {
-                        BadgeTag(text = "本地", color = conceptCyanAccentColor())
+                        BadgeTag(text = if (isEn) "Local" else "本地", color = conceptCyanAccentColor())
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val isEn = com.concept.music.util.LocalIsEnglishUi.current
                     Box(
                         modifier = Modifier
                             .size(5.dp)
@@ -135,9 +137,17 @@ fun PlaylistListItem(
                             .background(accentColor.copy(alpha = 0.75f))
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    val countPart = if (playlist.trackCount > 0) "${playlist.trackCount} 首歌曲" else if (playlist.isPureLocalPlaylist) "0 首歌曲" else "精选歌单"
+                    val countPart = if (isEn) {
+                        if (playlist.trackCount > 0) "${playlist.trackCount} tracks"
+                        else if (playlist.isPureLocalPlaylist) "0 tracks"
+                        else "Playlist"
+                    } else {
+                        if (playlist.trackCount > 0) "${playlist.trackCount} 首歌曲"
+                        else if (playlist.isPureLocalPlaylist) "0 首歌曲"
+                        else "精选歌单"
+                    }
                     val creatorPart = when {
-                        playlist.isPureLocalPlaylist -> " · 仅本机保存"
+                        playlist.isPureLocalPlaylist -> if (isEn) " · On device" else " · 仅本机保存"
                         !playlist.isCreatedByMe && playlist.creatorName.isNotBlank() && playlist.creatorName != "未知" ->
                             " · ${playlist.creatorName}"
                         else -> ""

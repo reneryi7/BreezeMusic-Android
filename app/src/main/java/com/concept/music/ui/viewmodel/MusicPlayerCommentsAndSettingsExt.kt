@@ -231,10 +231,26 @@ internal fun MusicPlayerViewModel.setLyricKeepScreenOnImpl(enabled: Boolean) {
 }
 
 internal fun MusicPlayerViewModel.setCrossfadeSecondsImpl(seconds: Int) {
-    val clamped = seconds.coerceIn(0, 8)
+    val clamped = seconds.coerceIn(
+        com.concept.music.service.CrossfadePolicy.MIN_CROSSFADE_SECONDS,
+        com.concept.music.service.CrossfadePolicy.MAX_CROSSFADE_SECONDS
+    )
+    val manualEnabled = mutableState.value.manualSkipCrossfadeEnabled
     mutableState.update { it.copy(crossfadeSeconds = clamped) }
-    PlaybackService.updateAudioOffloadEnvelopeHints(
+    PlaybackService.updateCrossfadeSettings(
         crossfadeSeconds = clamped,
+        manualSkipCrossfadeEnabled = manualEnabled,
+        climaxModeEnabled = mutableState.value.climaxModeEnabled
+    )
+    persistPlaybackStateAsync()
+}
+
+internal fun MusicPlayerViewModel.setManualSkipCrossfadeEnabledImpl(enabled: Boolean) {
+    val crossfadeSec = mutableState.value.crossfadeSeconds
+    mutableState.update { it.copy(manualSkipCrossfadeEnabled = enabled) }
+    PlaybackService.updateCrossfadeSettings(
+        crossfadeSeconds = crossfadeSec,
+        manualSkipCrossfadeEnabled = enabled,
         climaxModeEnabled = mutableState.value.climaxModeEnabled
     )
     persistPlaybackStateAsync()
@@ -644,8 +660,9 @@ internal fun MusicPlayerViewModel.setClimaxModeImpl(enabled: Boolean) {
             climaxUnlockedForCurrentSong = false
         )
     }
-    PlaybackService.updateAudioOffloadEnvelopeHints(
+    PlaybackService.updateCrossfadeSettings(
         crossfadeSeconds = mutableState.value.crossfadeSeconds,
+        manualSkipCrossfadeEnabled = mutableState.value.manualSkipCrossfadeEnabled,
         climaxModeEnabled = enabled
     )
     persistPlaybackStateAsync()
