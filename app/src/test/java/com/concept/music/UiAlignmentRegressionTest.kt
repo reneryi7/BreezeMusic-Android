@@ -2224,7 +2224,17 @@ class UiAlignmentRegressionTest {
         assertTrue("播放页封面虚化应统一使用 .size(400, 400) 彻底修复切歌后 24x24 缓存未命中变糊 BUG", bgEngineCode.contains(".size(400, 400)"))
         assertTrue("律动光晕应读取实时音频遥测 AudioRhythmTelemetry", bgEngineCode.contains("AudioRhythmTelemetry"))
         assertTrue("流体极光/律动光晕/暗夜星尘应使用 playMomentum 实现播放与暂停间的连续平滑过渡", bgEngineCode.contains("var playMomentum: Float"))
-        assertTrue("流体极光应支持三色流体极光渲染 accentTertiary", bgEngineCode.contains("accentTertiary.copy(alpha = 0.38f)"))
+        assertTrue(
+            "流体极光应采用「2 主 1 辅」3 气团液态丝绸物理与硬件降采样 AGSL 融合引擎（含质心防偏角、Softmax 连续力场、π对称角度与 Quintic C2 噪声）",
+            bgEngineCode.contains("const val AURORA_ORB_COUNT = 3") &&
+                bgEngineCode.contains("class FluidSilkAgslRendererApi33") &&
+                bgEngineCode.contains("float dAll = smin(d01, d2, kMerge);") &&
+                bgEngineCode.contains("val centroidFx = (0.50f - centroidX)") &&
+                bgEngineCode.contains("val piSymDelta =") &&
+                bgEngineCode.contains("f * 6.0 - 15.0") &&
+                !bgEngineCode.contains("activeMergePair") &&
+                bgEngineCode.contains("val atL = fluidLiveLabs[15]")
+        )
 
         val audioDialogCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("参量均衡记忆槽应提供删除/重置功能 deleteCustomPeqSlot 與 clearAllCustomPeqSlots", audioDialogCode.contains("deleteCustomPeqSlot(") && audioDialogCode.contains("clearAllCustomPeqSlots()"))

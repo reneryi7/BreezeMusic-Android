@@ -10,6 +10,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.RenderNode
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.os.Build
@@ -54,6 +56,7 @@ import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.argbToOklab as themeArgbToOklab
 import com.concept.music.ui.theme.lerpOklabToArgb as themeLerpOklabToArgb
+import com.concept.music.ui.theme.linearToSrgbFast
 import com.concept.music.ui.theme.oklabToArgb
 import com.concept.music.ui.theme.rememberIsPowerSaveMode
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
@@ -62,8 +65,10 @@ import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -221,6 +226,19 @@ internal class AmbientStarParticle(
 )
 
 /**
+ * 流体极光 / 液态丝绸单团物理气团动力学状态（固定 2 槽预分配，零堆分配）。
+ */
+private class FluidGasBlobState(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    val seed: Float,
+    var smoothAngleRad: Float,
+    var smoothStretch: Float
+)
+
+/**
  * 流体极光 / 星云单团光场快照（预分配池复用，零分配）。
  */
 internal class AmbientFluidOrbSnapshot(
@@ -264,7 +282,7 @@ internal class RhythmOrbitalParticle(
  * 无限持续演化、永不首尾重置的动态背景纯数值仿真引擎：
  * 1. 使用 Double 精度单调递增演化时间 [elapsedSec]，完全取消 `% twoPi` 周期归零，彻底消除 ~11.5s / ~18s 画面瞬跳与重播感；
  * 2. 星尘背景采用真实连续物理粒子系统 + 无理数倍频缓慢旋转的深空涡流微风 + 独立随机错开的生命周期自然淡入淡出重生；
- * 3. 流体极光采用 5 团无理数倍频（1, φ, √2, √3, π/4）准周期双谐波复合轨迹 + 缓变椭圆拉伸与旋转，呈现永不闭合、持续演化的液态极光；
+ * 3. 流体极光（液态丝绸）采用「2 主 1 辅」3 气团非线性流体动力学：低共享洋流 + 独立无理频局部涡旋 + 群体质心防偏角锚点 + 22–36s 舒缓错相成对偶遇交融与抗扎堆舒展机制，在竖屏/横屏下持续无规则流动、自然交融又徐徐分开；
  * 4. 播放 <-> 暂停具备平滑物理动量阻尼（~880ms 柔顺停稳），静止后彻底停止推进以实现 0 FPS 零功耗。
  */
 internal class AmbientBackgroundSimulation(
@@ -386,6 +404,39 @@ internal class AmbientBackgroundSimulation(
         AmbientFluidOrbSnapshot()
     }
 
+    private val fluidBlobs: Array<FluidGasBlobState> = arrayOf(
+        FluidGasBlobState(
+            x = 0.28f,
+            y = 0.27f,
+            vx = 0.028f,
+            vy = 0.020f,
+            seed = 1.37f,
+            smoothAngleRad = 0.62f,
+            smoothStretch = 1.16f
+        ),
+        FluidGasBlobState(
+            x = 0.74f,
+            y = 0.56f,
+            vx = -0.026f,
+            vy = -0.021f,
+            seed = 5.83f,
+            smoothAngleRad = -2.44f,
+            smoothStretch = 1.15f
+        ),
+        FluidGasBlobState(
+            x = 0.38f,
+            y = 0.78f,
+            vx = 0.022f,
+            vy = -0.025f,
+            seed = 9.41f,
+            smoothAngleRad = -0.85f,
+            smoothStretch = 1.12f
+        )
+    )
+
+    private val fluidPairFx = FloatArray(AURORA_ORB_COUNT)
+    private val fluidPairFy = FloatArray(AURORA_ORB_COUNT)
+
     val nebulaClouds: Array<AmbientFluidOrbSnapshot> = Array(NEBULA_CLOUD_COUNT) {
         AmbientFluidOrbSnapshot()
     }
@@ -403,7 +454,7 @@ internal class AmbientBackgroundSimulation(
     }
 
     init {
-        updateFluidOrbsSnapshot()
+        syncFluidOrbsSnapshot()
         updateNebulaCloudsSnapshot()
         updateRhythmAmbientOrbsSnapshot()
     }
@@ -629,7 +680,7 @@ internal class AmbientBackgroundSimulation(
         if (effectiveDt > 0f) {
             elapsedSec += effectiveDt.toDouble()
             when (style) {
-                PlayerBackgroundStyle.FLUID_AURORA -> updateFluidOrbsSnapshot()
+                PlayerBackgroundStyle.FLUID_AURORA -> stepFluidGasPhysics(effectiveDt)
                 PlayerBackgroundStyle.STARLIGHT_NEBULA -> {
                     updateNebulaCloudsSnapshot()
                     stepStarfield(effectiveDt)
@@ -830,68 +881,251 @@ internal class AmbientBackgroundSimulation(
     }
 
     /**
-     * 更新 5 团无理数倍频准周期液态流体极光坐标与形变快照（永不重合、永不首尾重置）。
+     * 「2 主 1 辅」3 气团液态丝绸物理仿真（迁移学习自 BreezeMusic Desktop `fluid_aurora` 三核架构，专为移动端竖/横屏深度调优）：
+     * - 低共享洋流 + 独立非对称无理频局部涡旋，避免靠拢气团被同向吹进同一角落；
+     * - 群体质心居中回拉力（Centroid Anchor），令整体构图重心稳居中腹，绝不出现集体逃往一角导致半屏空黑；
+     * - 22–36s 舒缓错相成对偶遇交融 + 抗三体同时扎堆护栏：同一时刻至多 1 对进入柔和交融窗，第 3 团在对侧自然平衡；
+     * - 低帧率（24/30fps）自动 2 子步积分确保轨迹与 120fps 高度一致且绝对平滑。
      */
-    private fun updateFluidOrbsSnapshot() {
+    private fun stepFluidGasPhysics(effectiveDt: Float) {
+        val subSteps = if (effectiveDt > 0.025f) 2 else 1
+        val subDt = effectiveDt / subSteps.toFloat()
+        val tBase = elapsedSec - effectiveDt.toDouble()
+
+        val b0 = fluidBlobs[0]
+        val b1 = fluidBlobs[1]
+        val b2 = fluidBlobs[2]
+
+        for (stepIdx in 1..subSteps) {
+            val t = tBase + (subDt * stepIdx).toDouble()
+
+            fluidPairFx[0] = 0f; fluidPairFy[0] = 0f
+            fluidPairFx[1] = 0f; fluidPairFy[1] = 0f
+            fluidPairFx[2] = 0f; fluidPairFy[2] = 0f
+
+            // 三对互不通约低频非周期偶遇亲和波（~24..38s 舒缓起伏，偶遇交融而不高频弹撞）
+            val aff0 = (0.56 * sin(t * 0.185 + 0.40) + 0.44 * sin(t * 0.185 * GOLDEN_RATIO + 2.30)).toFloat()
+            val aff1 = (0.56 * sin(t * 0.163 + 2.55) + 0.44 * sin(t * 0.163 * SQRT_2 + 0.90)).toFloat()
+            val aff2 = (0.56 * sin(t * 0.207 + 4.45) + 0.44 * sin(t * 0.207 * SQRT_3 + 3.10)).toFloat()
+
+            // C1 光滑 Softmax 软竞争门控（彻底消除离散单对硬切换引发的突兀力阶跃）
+            val e0 = exp((aff0 * 5.6f).toDouble()).toFloat()
+            val e1 = exp((aff1 * 5.6f).toDouble()).toFloat()
+            val e2 = exp((aff2 * 5.6f).toDouble()).toFloat()
+            val eSum = e0 + e1 + e2 + 1.45f
+
+            val swirlSign = sin(t * 0.15 * SQRT_2 + 0.85).toFloat()
+
+            for (pIdx in 0 until 3) {
+                val i = when (pIdx) {
+                    0 -> 0
+                    1 -> 1
+                    else -> 2
+                }
+                val j = when (pIdx) {
+                    0 -> 1
+                    1 -> 2
+                    else -> 0
+                }
+                val aff = when (pIdx) {
+                    0 -> aff0
+                    1 -> aff1
+                    else -> aff2
+                }
+                val share = when (pIdx) {
+                    0 -> e0 / eSum
+                    1 -> e1 / eSum
+                    else -> e2 / eSum
+                }
+                val rawWindow = smoothstepFloat(0.22f, 0.82f, aff)
+                val mergeWeight = smoothstepFloat(0.22f, 0.64f, rawWindow * share * 1.95f)
+
+                val bi = fluidBlobs[i]
+                val bj = fluidBlobs[j]
+                val dx = bi.x - bj.x
+                val dy = bi.y - bj.y
+                val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat() + 0.0001f
+                val nx = dx / dist
+                val ny = dy / dist
+                val tx = -ny
+                val ty = nx
+
+                // 交融窗受力：柔和引力拉近 + 切向缠绕错身 + 极近核芯防塌缩软斥力
+                var mergeFx = 0f
+                var mergeFy = 0f
+                if (dist > 0.16f) {
+                    val pull = (dist - 0.16f).coerceAtMost(0.48f) * 0.36f
+                    mergeFx -= nx * pull
+                    mergeFy -= ny * pull
+                }
+                if (dist < 0.52f) {
+                    val shear = swirlSign * (0.52f - dist) * 0.16f
+                    mergeFx += tx * shear
+                    mergeFy += ty * shear
+                }
+                if (dist < 0.15f) {
+                    val corePush = (0.15f - dist) * 1.15f
+                    mergeFx += nx * corePush
+                    mergeFy += ny * corePush
+                }
+
+                // 舒展态受力：维持自然构图间距，徐徐拉开已交融过的气团并由第 3 团对侧平衡
+                var comfortFx = 0f
+                var comfortFy = 0f
+                val comfortDist = 0.48f
+                if (dist < comfortDist) {
+                    val push = (comfortDist - dist) * 0.56f
+                    comfortFx += nx * push
+                    comfortFy += ny * push
+                    val shear = swirlSign * (comfortDist - dist) * 0.09f
+                    comfortFx += tx * shear
+                    comfortFy += ty * shear
+                }
+
+                val fx = comfortFx * (1f - mergeWeight) + mergeFx * mergeWeight
+                val fy = comfortFy * (1f - mergeWeight) + mergeFy * mergeWeight
+                fluidPairFx[i] += fx
+                fluidPairFy[i] += fy
+                fluidPairFx[j] -= fx
+                fluidPairFy[j] -= fy
+            }
+
+            // 群体质心防偏角锚点：确保三团整体几何重心稳居画布中腹，杜绝集体扎堆跑进角落导致半屏空旷
+            val centroidX = (b0.x + b1.x + b2.x) / 3f
+            val centroidY = (b0.y + b1.y + b2.y) / 3f
+            val centroidFx = (0.50f - centroidX) * 0.64f
+            val centroidFy = (0.50f - centroidY) * 0.58f
+
+            val damp = exp((-1.75f * subDt).toDouble()).toFloat()
+            for (i in 0 until AURORA_ORB_COUNT) {
+                val b = fluidBlobs[i]
+                val s = b.seed.toDouble()
+                val freqScale = when (i) {
+                    0 -> GOLDEN_RATIO
+                    1 -> SQRT_3
+                    else -> SQRT_2
+                }
+                val freqScaleY = when (i) {
+                    0 -> SQRT_2
+                    1 -> GOLDEN_RATIO
+                    else -> SQRT_3
+                }
+
+                // 轻柔共享背景暗流 + 各自独立非对称无理频微涡旋（避免近距双团被同向洋流打包吹向墙角）
+                val gx = (
+                    0.032 * cos(b.y * 3.2 + t * 0.19) +
+                        0.022 * sin((b.x + b.y) * 2.6 - t * 0.14 * GOLDEN_RATIO)
+                    ).toFloat()
+                val gy = (
+                    -0.032 * sin(b.x * 3.1 - t * 0.17 * SQRT_2) +
+                        0.022 * cos((b.x - b.y) * 2.7 + t * 0.13 * SQRT_3)
+                    ).toFloat()
+
+                val lx = (
+                    0.074 * cos(b.y * 4.1 - t * (0.19 + 0.035 * i) + s) +
+                        0.048 * sin(t * 0.16 * freqScale + s * 1.3)
+                    ).toFloat()
+                val ly = (
+                    -0.074 * sin(b.x * 3.9 + t * (0.17 + 0.032 * i) + s) +
+                        0.048 * cos(t * 0.14 * freqScaleY - s * 1.1)
+                    ).toFloat()
+
+                // 柔边界容器回拉力（宽松舒展，边界平缓托住，零硬折返）
+                var containFx = (0.5f - b.x) * 0.10f
+                var containFy = (0.5f - b.y) * 0.08f
+                if (b.x < 0.16f) containFx += (0.16f - b.x) * 1.30f
+                else if (b.x > 0.84f) containFx -= (b.x - 0.84f) * 1.30f
+                if (b.y < 0.15f) containFy += (0.15f - b.y) * 1.30f
+                else if (b.y > 0.85f) containFy -= (b.y - 0.85f) * 1.30f
+
+                val fx = gx + lx + containFx + centroidFx + fluidPairFx[i]
+                val fy = gy + ly + containFy + centroidFy + fluidPairFy[i]
+
+                b.vx = (b.vx + fx * subDt) * damp
+                b.vy = (b.vy + fy * subDt) * damp
+
+                val speed = hypot(b.vx.toDouble(), b.vy.toDouble()).toFloat()
+                val maxSpeed = 0.15f
+                if (speed > maxSpeed) {
+                    val scale = maxSpeed / speed
+                    b.vx *= scale
+                    b.vy *= scale
+                }
+
+                b.x = (b.x + b.vx * subDt).coerceIn(0.10f, 0.90f)
+                b.y = (b.y + b.vy * subDt).coerceIn(0.10f, 0.90f)
+
+                // 椭圆主轴采用 π-周期（180°轴对称）最短角差追踪 + 速度平滑门控 + 角速度软限幅：
+                // 彻底消灭速度反向或低速拐弯时椭圆猛甩 180° 导致的形态跳变
+                val velAlignWeight = smoothstepFloat(0.014f, 0.068f, speed)
+                val idleDriftRate = when (i) {
+                    0 -> 0.10f
+                    1 -> -0.09f
+                    else -> 0.08f
+                }
+                val rawAngleDelta = if (velAlignWeight > 0.001f) {
+                    val velAngle = atan2(b.vy.toDouble(), b.vx.toDouble())
+                    // 2 倍角求最短轴对称夹角 ∈ [-π/2, +π/2]，速度反向 180° 时夹角为 0，零甩尾
+                    val piSymDelta = (
+                        0.5 * atan2(
+                            sin(2.0 * (velAngle - b.smoothAngleRad.toDouble())),
+                            cos(2.0 * (velAngle - b.smoothAngleRad.toDouble()))
+                        )
+                        ).toFloat()
+                    val followGain = (1.0 - exp((-1.05 * subDt).toDouble())).toFloat()
+                    piSymDelta * followGain * velAlignWeight + idleDriftRate * subDt * (1f - velAlignWeight)
+                } else {
+                    idleDriftRate * subDt
+                }
+                val maxAngStep = 0.52f * subDt
+                b.smoothAngleRad += rawAngleDelta.coerceIn(-maxAngStep, maxAngStep)
+
+                // 低速转向时形态温和收圆，仅顺流加速时柔顺舒展，彻底消除任何形变突跳
+                val speedStretch = smoothstepFloat(0.015f, 0.125f, speed) * 0.19f
+                val breathStretch = 0.055f * sin(t * 0.27 * freqScale + s).toFloat()
+                val targetStretch = (1.05f + speedStretch + breathStretch).coerceIn(1.02f, 1.30f)
+                val stretchFollow = (1.0 - exp((-1.8 * subDt).toDouble())).toFloat()
+                b.smoothStretch += (targetStretch - b.smoothStretch) * stretchFollow
+            }
+        }
+
+        syncFluidOrbsSnapshot()
+    }
+
+    /**
+     * 将 3 个物理气团状态同步至对外可观测快照 [auroraOrbs]（「2 主 1 辅」体量分级，供 AGSL、Canvas 降级与回归测试统一读取）。
+     */
+    private fun syncFluidOrbsSnapshot() {
         val t = elapsedSec
-        val phi = GOLDEN_RATIO
-        val sqrt2 = SQRT_2
-        val sqrt3 = SQRT_3
-        val piOver4 = PI * 0.25
-
-        // Orb 0：主色核心流光团
-        auroraOrbs[0].apply {
-            normX = (0.34 + 0.22 * cos(t * 0.181) + 0.09 * sin(t * 0.181 * phi + 1.1)).toFloat()
-            normY = (0.28 + 0.16 * sin(t * 0.149 * sqrt2) + 0.07 * cos(t * 0.113 * sqrt3 + 0.5)).toFloat()
-            radiusRatio = (0.64 + 0.09 * sin(t * 0.233 * phi)).toFloat()
-            scaleX = (1.16 + 0.16 * cos(t * 0.137 * sqrt2)).toFloat()
-            scaleY = (0.88 + 0.14 * sin(t * 0.163 * sqrt3)).toFloat()
-            rotationDeg = wrapDeg(t * 4.3 + 22.0 * sin(t * 0.089 * phi))
-            alphaScale = (0.86 + 0.18 * sin(t * 0.197 + 0.4)).toFloat()
-        }
-
-        // Orb 1：副色对流极光团
-        auroraOrbs[1].apply {
-            normX = (0.72 + 0.20 * sin(t * 0.157 * sqrt2 + 1.4) + 0.08 * cos(t * 0.127 * sqrt3)).toFloat()
-            normY = (0.48 + 0.18 * cos(t * 0.167 * phi + 0.8) + 0.07 * sin(t * 0.109 * piOver4)).toFloat()
-            radiusRatio = (0.60 + 0.08 * cos(t * 0.211 * sqrt3 + 1.2)).toFloat()
-            scaleX = (0.90 + 0.18 * sin(t * 0.151 * phi)).toFloat()
-            scaleY = (1.18 + 0.16 * cos(t * 0.121 * sqrt2)).toFloat()
-            rotationDeg = wrapDeg(-t * 3.7 + 26.0 * cos(t * 0.073 * sqrt3))
-            alphaScale = (0.84 + 0.18 * cos(t * 0.179 + 1.9)).toFloat()
-        }
-
-        // Orb 2：第三极光点缀色深层漫游团
-        auroraOrbs[2].apply {
-            normX = (0.42 + 0.24 * sin(t * 0.139 * sqrt3 + 2.3) + 0.08 * cos(t * 0.173 * piOver4)).toFloat()
-            normY = (0.76 + 0.14 * cos(t * 0.143 * sqrt2 + 0.6) + 0.06 * sin(t * 0.191 * phi)).toFloat()
-            radiusRatio = (0.66 + 0.09 * sin(t * 0.193 * sqrt2 + 2.1)).toFloat()
-            scaleX = (1.22 + 0.15 * sin(t * 0.117 * sqrt3)).toFloat()
-            scaleY = (0.85 + 0.15 * cos(t * 0.149 * phi)).toFloat()
-            rotationDeg = wrapDeg(t * 3.1 + 19.0 * sin(t * 0.097 * sqrt2))
-            alphaScale = (0.82 + 0.20 * sin(t * 0.161 + 3.1)).toFloat()
-        }
-
-        // Orb 3：高光交融过渡团（连接主副色，防止画面出现静态暗洞）
-        auroraOrbs[3].apply {
-            normX = (0.60 - 0.21 * cos(t * 0.163 * piOver4 + 0.9) + 0.09 * sin(t * 0.113 * sqrt2)).toFloat()
-            normY = (0.30 + 0.19 * sin(t * 0.131 * sqrt3 + 2.0) + 0.06 * cos(t * 0.179 * phi)).toFloat()
-            radiusRatio = (0.54 + 0.07 * cos(t * 0.227 * phi + 0.7)).toFloat()
-            scaleX = (1.12 + 0.18 * cos(t * 0.141 * piOver4)).toFloat()
-            scaleY = (0.92 + 0.16 * sin(t * 0.119 * sqrt2)).toFloat()
-            rotationDeg = wrapDeg(-t * 4.9 + 24.0 * sin(t * 0.083 * sqrt3))
-            alphaScale = (0.78 + 0.22 * cos(t * 0.149 + 2.4)).toFloat()
-        }
-
-        // Orb 4：缓慢流转的广域极光绸带光晕
-        auroraOrbs[4].apply {
-            normX = (0.50 + 0.18 * cos(t * 0.107 * sqrt3 + 3.7) + 0.10 * sin(t * 0.169 * phi)).toFloat()
-            normY = (0.56 + 0.16 * sin(t * 0.123 * piOver4 + 1.3) + 0.08 * cos(t * 0.151 * sqrt2)).toFloat()
-            radiusRatio = (0.58 + 0.08 * sin(t * 0.173 * sqrt3 + 0.9)).toFloat()
-            scaleX = (1.38 + 0.20 * sin(t * 0.103 * phi)).toFloat()
-            scaleY = (0.72 + 0.14 * cos(t * 0.137 * sqrt2)).toFloat()
-            rotationDeg = wrapDeg(t * 2.6 + 32.0 * cos(t * 0.067 * piOver4))
-            alphaScale = (0.76 + 0.24 * sin(t * 0.137 + 4.2)).toFloat()
+        for (i in 0 until AURORA_ORB_COUNT) {
+            val b = fluidBlobs[i]
+            val baseRadius = when (i) {
+                0 -> 0.342
+                1 -> 0.332
+                else -> 0.282
+            }
+            val breathAmp = when (i) {
+                0 -> 0.030
+                1 -> 0.028
+                else -> 0.024
+            }
+            val breathPhase = when (i) {
+                0 -> t * 0.27 * GOLDEN_RATIO
+                1 -> t * 0.24 * SQRT_3 + 1.8
+                else -> t * 0.22 * SQRT_2 + 3.5
+            }
+            val radius = (baseRadius + breathAmp * sin(breathPhase) + 0.014 * cos(t * 0.18 * SQRT_2 + b.seed)).toFloat()
+            val stretch = b.smoothStretch.coerceIn(1.02f, 1.30f)
+            val baseAlpha = if (i == 2) 0.78 else 0.90
+            auroraOrbs[i].apply {
+                normX = b.x
+                normY = b.y
+                radiusRatio = radius
+                scaleX = stretch
+                scaleY = (1f / sqrt(stretch)).coerceIn(0.75f, 1f)
+                rotationDeg = wrapDeg(b.smoothAngleRad.toDouble() / DEG_TO_RAD_D)
+                alphaScale = (baseAlpha + 0.10 * sin(t * 0.22 + b.seed * 1.4)).toFloat()
+            }
         }
     }
 
@@ -982,7 +1216,7 @@ internal class AmbientBackgroundSimulation(
 
     companion object {
         const val STAR_COUNT = 56
-        const val AURORA_ORB_COUNT = 5
+        const val AURORA_ORB_COUNT = 3
         const val NEBULA_CLOUD_COUNT = 3
         const val RHYTHM_AMBIENT_ORB_COUNT = 3
         const val RHYTHM_SHOCKWAVE_POOL_SIZE = 4
@@ -1088,12 +1322,283 @@ internal class AmbientBackgroundSimulation(
 }
 
 /**
- * 流体极光单套 Canvas 色板包（沿用 4f00e44 5 团柔光外观，配合双槽 OKLab 溶色消除切歌跳变）。
+ * 流体极光（「2 主 1 辅」3 气团液态丝绸）单套 Canvas 降级色板包（供 API 26–32 或软件 Canvas 兜底使用，含 3 气团 + 动态交融气桥）。
  */
 private class FluidAuroraCanvasBank(
     val bgLinearShader: LinearGradient,
-    val orbShaders: Array<RadialGradient>
+    val orbShaders: Array<RadialGradient>,
+    val bridgeShader: RadialGradient
 )
+
+/**
+ * Android 13+ (API 33+) 硬件降采样「2 主 1 辅」3 气团液态丝绸 AGSL 渲染器（迁移学习自 BreezeMusic Desktop `fluid_aurora`）：
+ * - 3 个物理气团（主/副饱满双核 + 轻柔第三辅团）共享同一份双层 2/3-octave Value Noise FBM 域扭曲 + 多项式平滑并集 `smin` 液态交融；
+ * - 全程运行于固定复用的低分辨率离屏 `RenderNode`（短边 224px / 低功耗档 160px，像素量仅为 2K 屏的 ~3.2%，显存 < 0.45 MB），
+ *   经硬件双线性放大 + 屏幕级抖动绘制至主画布，120Hz 全程极低 GPU 负载且零对象分配；
+ * - 懒编译（不影响冷启动）、自动捕获驱动异常回退 Canvas 三气团降级路径、切离风格/销毁即时释放显存。
+ */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class FluidSilkAgslRendererApi33 {
+    private var runtimeShader: RuntimeShader? = null
+    private var shaderInitFailed: Boolean = false
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val upscalePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val renderNode = RenderNode("BreezeFluidSilkBg")
+    private var lastOffW: Int = 0
+    private var lastOffH: Int = 0
+
+    private fun ensureShader(): RuntimeShader? {
+        if (shaderInitFailed) return null
+        runtimeShader?.let { return it }
+        return runCatching {
+            RuntimeShader(FLUID_SILK_AGSL_SRC).also {
+                runtimeShader = it
+                shaderPaint.shader = it
+            }
+        }.onFailure { err ->
+            shaderInitFailed = true
+            android.util.Log.w("BreezeFluidSilk", "AGSL FluidSilk compile failed, falling back to Canvas", err)
+        }.getOrNull()
+    }
+
+    fun draw(
+        nativeCanvas: android.graphics.Canvas,
+        dstW: Float,
+        dstH: Float,
+        elapsedSec: Double,
+        orb0: AmbientFluidOrbSnapshot,
+        orb1: AmbientFluidOrbSnapshot,
+        orb2: AmbientFluidOrbSnapshot,
+        rgb27: FloatArray,
+        lowBudget: Boolean
+    ): Boolean {
+        if (!nativeCanvas.isHardwareAccelerated) return false
+        val shader = ensureShader() ?: return false
+
+        val shortTarget = if (lowBudget) 160 else 224
+        val longCap = if (lowBudget) 384 else 540
+        val offW: Int
+        val offH: Int
+        if (dstW <= dstH) {
+            offW = shortTarget
+            offH = (shortTarget * (dstH / dstW.coerceAtLeast(1f))).roundToInt().coerceIn(shortTarget, longCap)
+        } else {
+            offH = shortTarget
+            offW = (shortTarget * (dstW / dstH.coerceAtLeast(1f))).roundToInt().coerceIn(shortTarget, longCap)
+        }
+
+        if (lastOffW != offW || lastOffH != offH) {
+            renderNode.setPosition(0, 0, offW, offH)
+            renderNode.setUseCompositingLayer(true, upscalePaint)
+            lastOffW = offW
+            lastOffH = offH
+        }
+
+        val ang0Rad = (orb0.rotationDeg.toDouble() * DEG_TO_RAD_D).toFloat()
+        val ang1Rad = (orb1.rotationDeg.toDouble() * DEG_TO_RAD_D).toFloat()
+        val ang2Rad = (orb2.rotationDeg.toDouble() * DEG_TO_RAD_D).toFloat()
+
+        shader.setFloatUniform("uRes", offW.toFloat(), offH.toFloat())
+        shader.setFloatUniform("uTime", elapsedSec.toFloat())
+        shader.setFloatUniform("uBlob0", orb0.normX, orb0.normY, orb0.radiusRatio * 0.88f, ang0Rad)
+        shader.setFloatUniform("uBlob1", orb1.normX, orb1.normY, orb1.radiusRatio * 0.88f, ang1Rad)
+        shader.setFloatUniform("uBlob2", orb2.normX, orb2.normY, orb2.radiusRatio * 0.88f, ang2Rad)
+        shader.setFloatUniform("uMorph", orb0.scaleX, orb1.scaleX, orb2.scaleX, 1.0f)
+        shader.setFloatUniform("uBgTop", rgb27[0], rgb27[1], rgb27[2])
+        shader.setFloatUniform("uBgBot", rgb27[3], rgb27[4], rgb27[5])
+        shader.setFloatUniform("uCol0", rgb27[6], rgb27[7], rgb27[8])
+        shader.setFloatUniform("uCol1", rgb27[9], rgb27[10], rgb27[11])
+        shader.setFloatUniform("uCol2", rgb27[12], rgb27[13], rgb27[14])
+        shader.setFloatUniform("uCol0Edge", rgb27[15], rgb27[16], rgb27[17])
+        shader.setFloatUniform("uCol1Edge", rgb27[18], rgb27[19], rgb27[20])
+        shader.setFloatUniform("uCol2Edge", rgb27[21], rgb27[22], rgb27[23])
+        shader.setFloatUniform("uColBridge", rgb27[24], rgb27[25], rgb27[26])
+
+        val rec = renderNode.beginRecording(offW, offH)
+        try {
+            rec.drawRect(0f, 0f, offW.toFloat(), offH.toFloat(), shaderPaint)
+        } finally {
+            renderNode.endRecording()
+        }
+
+        nativeCanvas.save()
+        nativeCanvas.scale(dstW / offW.toFloat(), dstH / offH.toFloat())
+        nativeCanvas.drawRenderNode(renderNode)
+        nativeCanvas.restore()
+        return true
+    }
+
+    fun releaseOffscreen() {
+        renderNode.discardDisplayList()
+        lastOffW = 0
+        lastOffH = 0
+    }
+
+    companion object {
+        private const val FLUID_SILK_AGSL_SRC = """
+            uniform float2 uRes;
+            uniform float  uTime;
+            uniform float4 uBlob0;
+            uniform float4 uBlob1;
+            uniform float4 uBlob2;
+            uniform float4 uMorph;
+            uniform float3 uBgTop;
+            uniform float3 uBgBot;
+            uniform float3 uCol0;
+            uniform float3 uCol1;
+            uniform float3 uCol2;
+            uniform float3 uCol0Edge;
+            uniform float3 uCol1Edge;
+            uniform float3 uCol2Edge;
+            uniform float3 uColBridge;
+
+            float hash21(float2 p) {
+                float3 p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
+                p3 += dot(p3, float3(p3.y, p3.z, p3.x) + 33.33);
+                return fract((p3.x + p3.y) * p3.z);
+            }
+
+            float vnoise(float2 p) {
+                float2 i = floor(p);
+                float2 f = fract(p);
+                // 五阶 Quintic C2 连续插值：彻底消除三阶 Hermite 跨整数格点时的二阶导数折痕
+                float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+                return mix(
+                    mix(hash21(i), hash21(i + float2(1.0, 0.0)), u.x),
+                    mix(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), u.x),
+                    u.y
+                );
+            }
+
+            float fbm2(float2 p) {
+                float2x2 m = float2x2(0.80, -0.60, 0.60, 0.80);
+                float v = 0.64 * vnoise(p);
+                p = m * p * 2.03 + float2(1.7, 9.2);
+                v += 0.36 * vnoise(p);
+                return v;
+            }
+
+            float fbm3(float2 p) {
+                float2x2 m = float2x2(0.80, -0.60, 0.60, 0.80);
+                float v = 0.56 * vnoise(p);
+                p = m * p * 2.02 + float2(1.7, 9.2);
+                v += 0.29 * vnoise(p);
+                p = m * p * 2.04 + float2(8.3, 2.8);
+                v += 0.15 * vnoise(p);
+                return v;
+            }
+
+            float smin(float a, float b, float k) {
+                float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+                return mix(b, a, h) - k * h * (1.0 - h);
+            }
+
+            float blobSdf(float2 wp, float2 center, float radius, float angleRad, float stretch) {
+                float2 rel = wp - center;
+                float c = cos(angleRad);
+                float s = sin(angleRad);
+                float2 rot = float2(rel.x * c + rel.y * s, -rel.x * s + rel.y * c);
+                float safeStretch = max(stretch, 1.0);
+                rot = float2(rot.x / safeStretch, rot.y * sqrt(safeStretch));
+                return length(rot) - radius;
+            }
+
+            half3 softKneeDark(half3 col) {
+                half maxCh = max(col.r, max(col.g, col.b));
+                half chKnee = 0.78;
+                half chCeil = 0.92;
+                if (maxCh > chKnee) {
+                    half over = (maxCh - chKnee) / (chCeil - chKnee);
+                    half mappedMax = chKnee + (chCeil - chKnee) * (over / (half(1.0) + over));
+                    col *= (mappedMax / max(maxCh, half(0.001)));
+                }
+                half luma = dot(col, half3(0.2126, 0.7152, 0.0722));
+                half lKnee = 0.64;
+                half lCeil = 0.78;
+                if (luma > lKnee) {
+                    half overL = (luma - lKnee) / (lCeil - lKnee);
+                    half mappedL = lKnee + (lCeil - lKnee) * (overL / (half(1.0) + overL));
+                    col *= (mappedL / max(luma, half(0.001)));
+                }
+                return clamp(col, half(0.0), half(1.0));
+            }
+
+            half4 main(float2 fragCoord) {
+                float2 safeRes = max(uRes, float2(1.0));
+                float2 uv = fragCoord / safeRes;
+                float minDim = min(safeRes.x, safeRes.y);
+                float2 axisScale = mix(float2(1.0), safeRes / max(minDim, 1.0), 0.56);
+                float2 p = (uv - 0.5) * axisScale;
+
+                float t = uTime * 0.24;
+                float2 q = float2(
+                    fbm2(p * 1.36 + float2(t * 0.42, -t * 0.28)),
+                    fbm2(p * 1.36 + float2(-t * 0.31, t * 0.36) + float2(5.2, 1.3))
+                );
+                float2 r = float2(
+                    fbm3(p * 1.84 + 1.28 * q + float2(1.7, 9.2) + float2(t * 0.23, -t * 0.18)),
+                    fbm3(p * 1.84 + 1.28 * q + float2(8.3, 2.8) + float2(-t * 0.19, t * 0.22))
+                );
+                float2 wp = p + (r - 0.5) * 0.35 + (q - 0.5) * 0.13;
+
+                float2 b0 = (uBlob0.xy - 0.5) * axisScale;
+                float2 b1 = (uBlob1.xy - 0.5) * axisScale;
+                float2 b2 = (uBlob2.xy - 0.5) * axisScale;
+
+                float d0 = blobSdf(wp, b0, uBlob0.z, uBlob0.w, uMorph.x);
+                float d1 = blobSdf(wp, b1, uBlob1.z, uBlob1.w, uMorph.y);
+                float d2 = blobSdf(wp, b2, uBlob2.z, uBlob2.w, uMorph.z);
+
+                float kMerge = 0.32;
+                float d01 = smin(d0, d1, kMerge);
+                float dAll = smin(d01, d2, kMerge);
+
+                half w0 = half(exp(-max(0.0, d0 + 0.22) * 4.3));
+                half w1 = half(exp(-max(0.0, d1 + 0.22) * 4.3));
+                half w2 = half(exp(-max(0.0, d2 + 0.20) * 4.6)) * half(0.82);
+                half wSum = w0 + w1 + w2 + half(0.0001);
+
+                half core0 = half(smoothstep(0.15, -0.22, d0));
+                half core1 = half(smoothstep(0.15, -0.22, d1));
+                half core2 = half(smoothstep(0.12, -0.20, d2)) * half(0.84);
+                // 光滑概率并集：彻底消除 max() 在双核等值交线处的导数折角
+                half coreMask = clamp(
+                    half(1.0) - (half(1.0) - core0) * (half(1.0) - core1) * (half(1.0) - core2),
+                    half(0.0),
+                    half(1.0)
+                );
+
+                half grad0 = clamp(half(0.24) + half(0.76) * core0 + half(0.14 * (q.x - 0.5)), half(0.0), half(1.0));
+                half grad1 = clamp(half(0.24) + half(0.76) * core1 + half(0.14 * (r.y - 0.5)), half(0.0), half(1.0));
+                half grad2 = clamp(half(0.22) + half(0.78) * core2 + half(0.14 * (q.y - 0.5)), half(0.0), half(1.0));
+                half3 g0 = mix(half3(uCol0Edge), half3(uCol0), grad0);
+                half3 g1 = mix(half3(uCol1Edge), half3(uCol1), grad1);
+                half3 g2 = mix(half3(uCol2Edge), half3(uCol2), grad2);
+                half3 blobColor = (g0 * w0 + g1 * w1 + g2 * w2) / wSum;
+
+                half overlap = half(smoothstep(0.08, 0.72, float(w0 * w1 + w1 * w2 + w2 * w0) * 4.2));
+                half3 bridgeTint = mix(blobColor, half3(uColBridge), half(0.42));
+                half3 mergedColor = mix(blobColor, bridgeTint, overlap * half(0.52));
+
+                half bodyMask = half(smoothstep(0.38, -0.20, dAll));
+                half wispMask = half(smoothstep(0.66, -0.02, dAll) * (0.35 + 0.65 * r.x));
+                half gasDensity = clamp(wispMask * half(0.28) + bodyMask * half(0.68) + coreMask * half(0.21), half(0.0), half(0.95));
+
+                half bgMix = half(smoothstep(0.0, 1.0, uv.y + (q.y - 0.5) * 0.16));
+                half3 stage = mix(half3(uBgTop), half3(uBgBot), bgMix);
+
+                stage = mix(stage, mergedColor * half(0.92), gasDensity);
+                stage += (half3(1.0) - stage) * mergedColor * (coreMask * half(0.13) + overlap * half(0.14));
+
+                half vig = half(smoothstep(1.46, 0.24, length(p)));
+                stage *= mix(half(0.68), half(1.0), vig) * half(uMorph.w);
+                stage = softKneeDark(stage);
+
+                return half4(stage, half(1.0));
+            }
+        """
+    }
+}
 
 /**
  * 律动光晕着色器中点关键帧包（仅在互补色跨度 Δab > 0.16 时构建，0 位图分配）。
@@ -1179,10 +1684,13 @@ private class AmbientShaderPool {
     val frameSparkOuterColors = IntArray(5)
     val frameStarColors = IntArray(5)
 
-    // ===== FLUID_AURORA 双槽 OKLab 状态（原始 6 色 5 团柔光 + 680ms OKLab 溶色） =====
+    // ===== FLUID_AURORA 双槽 OKLab 状态（「2 主 1 辅」3 气团液态丝绸 AGSL + Canvas 降级 + 680ms 连续 OKLab 溶色） =====
     private val fluidCurRawLabs = FloatArray(18)
     private val fluidIncRawLabs = FloatArray(18)
     private val fluidMidRawLabs = FloatArray(18)
+    private val fluidLiveLabs = FloatArray(18)
+    private val fluidAgslRgb27 = FloatArray(27)
+    private var fluidAgslRendererAny: Any? = null
     private var fluidInitialized: Boolean = false
     val isFluidInitialized: Boolean
         get() = fluidInitialized
@@ -1282,7 +1790,16 @@ private class AmbientShaderPool {
         }
     }
 
-    fun release() = Unit
+    fun trimFluidOffscreenResources() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (fluidAgslRendererAny as? FluidSilkAgslRendererApi33)?.releaseOffscreen()
+        }
+    }
+
+    fun release() {
+        trimFluidOffscreenResources()
+        fluidAgslRendererAny = null
+    }
 
     fun computePaletteSignature(
         meshPrimary: Color,
@@ -1468,13 +1985,159 @@ private class AmbientShaderPool {
     fun isFluidCrossfading(rawBlend: Float): Boolean =
         fluidHasIncoming && rawBlend > 0.001f && rawBlend < 0.999f
 
+    private fun writeOklabToRgbFloat3(l: Float, a: Float, b: Float, out: FloatArray, offset: Int) {
+        if (l.isNaN() || a.isNaN() || b.isNaN()) {
+            out[offset] = 0f
+            out[offset + 1] = 0f
+            out[offset + 2] = 0f
+            return
+        }
+        val l_ = l + 0.3963377774f * a + 0.2158037573f * b
+        val m_ = l - 0.1055613458f * a - 0.0638541728f * b
+        val s_ = l - 0.0894841775f * a - 1.2914855480f * b
+
+        val lc = l_ * l_ * l_
+        val mc = m_ * m_ * m_
+        val sc = s_ * s_ * s_
+
+        var linR = 4.0767416621f * lc - 3.3077115913f * mc + 0.2309699292f * sc
+        var linG = -1.2684380046f * lc + 2.6097574011f * mc - 0.3413193965f * sc
+        var linB = -0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc
+
+        if (linR < 0f || linG < 0f || linB < 0f || linR > 1f || linG > 1f || linB > 1f) {
+            val y = (0.2126f * linR + 0.7152f * linG + 0.0722f * linB).coerceIn(0f, 1f)
+            var scale = 1f
+            if (linR < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linR)) else 0f
+            if (linG < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linG)) else 0f
+            if (linB < 0f) scale = if (y > 1e-6f) minOf(scale, y / (y - linB)) else 0f
+            if (linR > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linR - y)) else 0f
+            if (linG > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linG - y)) else 0f
+            if (linB > 1f) scale = if (y < 1f - 1e-6f) minOf(scale, (1f - y) / (linB - y)) else 0f
+            scale = scale.coerceIn(0f, 1f)
+            linR = (y + (linR - y) * scale).coerceIn(0f, 1f)
+            linG = (y + (linG - y) * scale).coerceIn(0f, 1f)
+            linB = (y + (linB - y) * scale).coerceIn(0f, 1f)
+        }
+        out[offset] = linearToSrgbFast(linR)
+        out[offset + 1] = linearToSrgbFast(linG)
+        out[offset + 2] = linearToSrgbFast(linB)
+    }
+
+    /**
+     * 零分配求解「2 主 1 辅」3 气团液态丝绸 9 组实时 OKLab 暗室校准颜色
+     * （bgTop, bgBot, col0, col1, col2, col0Edge, col1Edge, col2Edge, colBridge），
+     * 切歌或开关「智能取色」期间逐帧真 OKLab 连续过渡，零重建、零灰泥带。
+     */
+    private fun resolveFluidLiveRgb27(rawBlend: Float) {
+        val u = if (fluidHasIncoming) smoothstepFloat(0f, 1f, rawBlend) else 0f
+        if (u <= 0.0005f || !fluidHasIncoming) {
+            fluidCurRawLabs.copyInto(fluidLiveLabs)
+        } else if (u >= 0.9995f) {
+            fluidIncRawLabs.copyInto(fluidLiveLabs)
+        } else {
+            for (k in 0 until 18) {
+                fluidLiveLabs[k] = fluidCurRawLabs[k] + (fluidIncRawLabs[k] - fluidCurRawLabs[k]) * u
+            }
+        }
+
+        val mpL = fluidLiveLabs[0]; val mpA = fluidLiveLabs[1]; val mpB = fluidLiveLabs[2]
+        val msL = fluidLiveLabs[3]; val msA = fluidLiveLabs[4]; val msB = fluidLiveLabs[5]
+        val mtL = fluidLiveLabs[6]; val mtA = fluidLiveLabs[7]; val mtB = fluidLiveLabs[8]
+        val apL = fluidLiveLabs[9]; val apA = fluidLiveLabs[10]; val apB = fluidLiveLabs[11]
+        val asL = fluidLiveLabs[12]; val asA = fluidLiveLabs[13]; val asB = fluidLiveLabs[14]
+        val atL = fluidLiveLabs[15]; val atA = fluidLiveLabs[16]; val atB = fluidLiveLabs[17]
+
+        // 1. 深邃暗空上下底色（轻融封面暗底与主/副色，保留剧场纵深并响应智能取色开关）
+        val bgTopL = (0.145f + mpL * 0.16f).coerceIn(0.14f, 0.22f)
+        val bgTopA = mpA * 0.42f + apA * 0.16f
+        val bgTopB = mpB * 0.42f + apB * 0.16f - 0.014f
+        writeOklabToRgbFloat3(bgTopL, bgTopA, bgTopB, fluidAgslRgb27, 0)
+
+        val bgBotL = (0.125f + (msL * 0.65f + mtL * 0.35f) * 0.15f).coerceIn(0.12f, 0.20f)
+        val bgBotA = (msA * 0.65f + mtA * 0.35f) * 0.40f + asA * 0.15f
+        val bgBotB = (msB * 0.65f + mtB * 0.35f) * 0.40f + asB * 0.15f - 0.016f
+        writeOklabToRgbFloat3(bgBotL, bgBotA, bgBotB, fluidAgslRgb27, 3)
+
+        // 2. 三气团中心浓润色（主/副饱满核心 + 第三辅团略克制柔和，层次分明不抢镜）
+        val c0L = apL.coerceIn(0.50f, 0.72f)
+        val c0A = apA * 1.04f
+        val c0B = apB * 1.04f
+        writeOklabToRgbFloat3(c0L, c0A, c0B, fluidAgslRgb27, 6)
+
+        val c1L = asL.coerceIn(0.49f, 0.71f)
+        val c1A = asA * 1.04f
+        val c1B = asB * 1.04f
+        writeOklabToRgbFloat3(c1L, c1A, c1B, fluidAgslRgb27, 9)
+
+        val c2L = atL.coerceIn(0.45f, 0.66f)
+        val c2A = atA * 0.96f
+        val c2B = atB * 0.96f
+        writeOklabToRgbFloat3(c2L, c2A, c2B, fluidAgslRgb27, 12)
+
+        // 3. 三气团外缘柔雾渐变色（中心鲜活 -> 外缘深邃丝绒气雾）
+        val e0L = (c0L * 0.48f + mpL * 0.38f + c1L * 0.10f).coerceIn(0.28f, 0.46f)
+        val e0A = c0A * 0.58f + mpA * 0.30f + c1A * 0.12f
+        val e0B = c0B * 0.58f + mpB * 0.30f + c1B * 0.12f
+        writeOklabToRgbFloat3(e0L, e0A, e0B, fluidAgslRgb27, 15)
+
+        val e1L = (c1L * 0.48f + msL * 0.38f + c2L * 0.10f).coerceIn(0.27f, 0.45f)
+        val e1A = c1A * 0.58f + msA * 0.30f + c2A * 0.12f
+        val e1B = c1B * 0.58f + msB * 0.30f + c2B * 0.12f
+        writeOklabToRgbFloat3(e1L, e1A, e1B, fluidAgslRgb27, 18)
+
+        val e2L = (c2L * 0.46f + mtL * 0.40f + c0L * 0.10f).coerceIn(0.24f, 0.42f)
+        val e2A = c2A * 0.54f + mtA * 0.34f + c0A * 0.12f
+        val e2B = c2B * 0.54f + mtB * 0.34f + c0B * 0.12f
+        writeOklabToRgbFloat3(e2L, e2A, e2B, fluidAgslRgb27, 21)
+
+        // 4. 三体交融桥提亮色（OKLab 三色通透调和中点，消除互补色交融发灰）
+        val brL = (c0L * 0.38f + c1L * 0.38f + c2L * 0.24f + 0.04f).coerceIn(0.54f, 0.74f)
+        val brA = c0A * 0.38f + c1A * 0.38f + c2A * 0.24f
+        val brB = c0B * 0.38f + c1B * 0.38f + c2B * 0.24f
+        writeOklabToRgbFloat3(brL, brA, brB, fluidAgslRgb27, 24)
+    }
+
+    fun drawFluidSilkAgslIfSupported(
+        nativeCanvas: android.graphics.Canvas,
+        w: Float,
+        h: Float,
+        elapsedSec: Double,
+        orbs: Array<AmbientFluidOrbSnapshot>,
+        rawBlend: Float,
+        lowBudget: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || orbs.size < 3) return false
+        resolveFluidLiveRgb27(rawBlend)
+        val renderer = (fluidAgslRendererAny as? FluidSilkAgslRendererApi33)
+            ?: FluidSilkAgslRendererApi33().also { fluidAgslRendererAny = it }
+        return renderer.draw(
+            nativeCanvas = nativeCanvas,
+            dstW = w,
+            dstH = h,
+            elapsedSec = elapsedSec,
+            orb0 = orbs[0],
+            orb1 = orbs[1],
+            orb2 = orbs[2],
+            rgb27 = fluidAgslRgb27,
+            lowBudget = lowBudget
+        )
+    }
+
     private fun buildLegacyFluidCanvasBankFromRawLabs(rawLabs: FloatArray): FluidAuroraCanvasBank {
         val meshPrimary = Color(oklabToArgb(rawLabs[0], rawLabs[1], rawLabs[2], 255))
         val meshSecondary = Color(oklabToArgb(rawLabs[3], rawLabs[4], rawLabs[5], 255))
         val meshTertiary = Color(oklabToArgb(rawLabs[6], rawLabs[7], rawLabs[8], 255))
-        val accentPrimary = Color(oklabToArgb(rawLabs[9], rawLabs[10], rawLabs[11], 255))
-        val accentSecondary = Color(oklabToArgb(rawLabs[12], rawLabs[13], rawLabs[14], 255))
-        val accentTertiary = Color(oklabToArgb(rawLabs[15], rawLabs[16], rawLabs[17], 255))
+        val accentPrimary = Color(oklabToArgb(rawLabs[9].coerceIn(0.50f, 0.72f), rawLabs[10], rawLabs[11], 255))
+        val accentSecondary = Color(oklabToArgb(rawLabs[12].coerceIn(0.49f, 0.71f), rawLabs[13], rawLabs[14], 255))
+        val accentTertiary = Color(oklabToArgb(rawLabs[15].coerceIn(0.45f, 0.66f), rawLabs[16], rawLabs[17], 255))
+        val bridgeMidColor = Color(
+            oklabToArgb(
+                (rawLabs[9] * 0.38f + rawLabs[12] * 0.38f + rawLabs[15] * 0.24f + 0.04f).coerceIn(0.54f, 0.74f),
+                rawLabs[10] * 0.38f + rawLabs[13] * 0.38f + rawLabs[16] * 0.24f,
+                rawLabs[11] * 0.38f + rawLabs[14] * 0.38f + rawLabs[17] * 0.24f,
+                255
+            )
+        )
 
         fun blendOverAbyss(fg: Color, alpha: Float): Int {
             val inv = 1f - alpha
@@ -1488,23 +2151,57 @@ private class AmbientShaderPool {
             0f, 0f, 0f, 1f,
             intArrayOf(
                 0xFF060A14.toInt(),
-                blendOverAbyss(meshPrimary, 0.72f),
-                blendOverAbyss(meshSecondary, 0.64f),
+                blendOverAbyss(meshPrimary, 0.62f),
+                blendOverAbyss(meshSecondary, 0.56f),
                 0xFF050811.toInt()
             ),
             floatArrayOf(0f, 1f / 3f, 2f / 3f, 1f),
             Shader.TileMode.CLAMP
         )
+        // 「2 主 1 辅」3 气团（中心浓润、外缘柔雾扩散）+ 最近配对动态交融气桥
         val orbShaders = arrayOf(
-            unitRadial(accentPrimary.copy(alpha = 0.44f), meshPrimary.copy(alpha = 0.24f)),
-            unitRadial(accentSecondary.copy(alpha = 0.40f), meshSecondary.copy(alpha = 0.22f)),
-            unitRadial(accentTertiary.copy(alpha = 0.38f), meshTertiary.copy(alpha = 0.26f)),
-            unitRadial(accentTertiary.copy(alpha = 0.26f), accentPrimary.copy(alpha = 0.14f)),
-            unitRadial(accentSecondary.copy(alpha = 0.24f), accentTertiary.copy(alpha = 0.12f))
+            RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    accentPrimary.copy(alpha = 0.62f).toArgb(),
+                    accentPrimary.copy(alpha = 0.34f).toArgb(),
+                    meshPrimary.copy(alpha = 0.16f).toArgb(),
+                    0x00000000
+                ),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    accentSecondary.copy(alpha = 0.60f).toArgb(),
+                    accentSecondary.copy(alpha = 0.32f).toArgb(),
+                    meshSecondary.copy(alpha = 0.15f).toArgb(),
+                    0x00000000
+                ),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    accentTertiary.copy(alpha = 0.48f).toArgb(),
+                    accentTertiary.copy(alpha = 0.24f).toArgb(),
+                    meshTertiary.copy(alpha = 0.13f).toArgb(),
+                    0x00000000
+                ),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        )
+        val bridgeShader = unitRadial(
+            bridgeMidColor.copy(alpha = 0.42f),
+            bridgeMidColor.copy(alpha = 0.15f)
         )
         return FluidAuroraCanvasBank(
             bgLinearShader = bgLinearShader,
-            orbShaders = orbShaders
+            orbShaders = orbShaders,
+            bridgeShader = bridgeShader
         )
     }
 
@@ -2184,6 +2881,9 @@ internal fun NowPlayingSelectableBackground(
     LaunchedEffect(backgroundStyle, targetPaletteSig, enableAnimatedEffect) {
         val styleSwitched = lastAppliedStyle != null && lastAppliedStyle != backgroundStyle
         lastAppliedStyle = backgroundStyle
+        if (backgroundStyle != PlayerBackgroundStyle.FLUID_AURORA) {
+            shaderPool.trimFluidOffscreenResources()
+        }
         val forceImmediate = !enableAnimatedEffect || styleSwitched
 
         val started = when (backgroundStyle) {
@@ -2458,7 +3158,7 @@ internal fun NowPlayingSelectableBackground(
                 }
 
                 PlayerBackgroundStyle.FLUID_AURORA -> {
-                    // 5 核无理数倍频准周期柔光 RadialGradient（保留退场 clipRect 防色跳与 680ms OKLab 双槽溶色）
+                    // 双气团液态丝绸流体引擎（API 33+ 降采样离屏 RenderNode AGSL 单 Pass 丝绸流场 + API 26–32 双气团动态交融气桥降级）
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         @Suppress("UNUSED_VARIABLE")
                         val rev = frameRevision
@@ -2483,86 +3183,128 @@ internal fun NowPlayingSelectableBackground(
                         }
 
                         val rawBlend = simulation.paletteTransitionProgress.coerceIn(0f, 1f)
+                        val lowBudget = targetFps in 1..30
 
                         drawIntoCanvas { canvas ->
                             val nc = canvas.nativeCanvas
                             nc.save()
                             nc.clipRect(0f, 0f, w, h)
                             try {
-                                shaderPool.ensureFluidCanvasBanksSynced()
-                                val curBank = shaderPool.fluidCanvasCurBank
-                                if (curBank != null) {
-                                    val incBank = shaderPool.fluidCanvasIncBank
-                                    val midBank = shaderPool.fluidCanvasMidBank
-                                    val isCrossfading = shaderPool.isFluidCrossfading(rawBlend) && incBank != null
-                                    val u = smoothstepFloat(0f, 1f, rawBlend)
+                                val drawnByAgsl = shaderPool.drawFluidSilkAgslIfSupported(
+                                    nativeCanvas = nc,
+                                    w = w,
+                                    h = h,
+                                    elapsedSec = simulation.elapsedSec,
+                                    orbs = simulation.auroraOrbs,
+                                    rawBlend = rawBlend,
+                                    lowBudget = lowBudget
+                                )
+                                if (!drawnByAgsl) {
+                                    shaderPool.ensureFluidCanvasBanksSynced()
+                                    val curBank = shaderPool.fluidCanvasCurBank
+                                    if (curBank != null) {
+                                        val incBank = shaderPool.fluidCanvasIncBank
+                                        val midBank = shaderPool.fluidCanvasMidBank
+                                        val isCrossfading = shaderPool.isFluidCrossfading(rawBlend) && incBank != null
+                                        val u = smoothstepFloat(0f, 1f, rawBlend)
 
-                                    if (!isCrossfading || incBank == null) {
-                                        shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
-                                    } else if (midBank != null) {
-                                        if (u <= 0.5f) {
-                                            shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
-                                            shaderPool.drawUnitVerticalGradient(nc, midBank.bgLinearShader, w, h, u * 2f)
-                                        } else {
-                                            shaderPool.drawUnitVerticalGradient(nc, midBank.bgLinearShader, w, h, 1f)
-                                            shaderPool.drawUnitVerticalGradient(nc, incBank.bgLinearShader, w, h, (u - 0.5f) * 2f)
-                                        }
-                                    } else {
-                                        shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
-                                        shaderPool.drawUnitVerticalGradient(nc, incBank.bgLinearShader, w, h, u)
-                                    }
-
-                                    shaderPool.clearBlendMode(shaderPool.paint)
-                                    val orbs = simulation.auroraOrbs
-                                    val orbLimit = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
-                                        minOf(3, orbs.size)
-                                    } else {
-                                        orbs.size
-                                    }
-                                    for (i in 0 until orbLimit) {
-                                        val orb = orbs[i]
-                                        val cx = w * orb.normX
-                                        val cy = h * orb.normY
-                                        val baseR = maxDim * orb.radiusRatio
                                         if (!isCrossfading || incBank == null) {
-                                            shaderPool.drawTransformedOrb(
-                                                nativeCanvas = nc,
-                                                shader = curBank.orbShaders[i],
-                                                cx = cx,
-                                                cy = cy,
-                                                baseRadius = baseR,
-                                                scaleX = orb.scaleX,
-                                                scaleY = orb.scaleY,
-                                                rotationDeg = orb.rotationDeg,
-                                                alphaScale = orb.alphaScale
-                                            )
-                                        } else {
-                                            val bankA: FluidAuroraCanvasBank
-                                            val bankB: FluidAuroraCanvasBank
-                                            val localU: Float
-                                            if (midBank != null) {
-                                                if (u <= 0.5f) {
-                                                    bankA = curBank; bankB = midBank; localU = u * 2f
-                                                } else {
-                                                    bankA = midBank; bankB = incBank; localU = (u - 0.5f) * 2f
-                                                }
+                                            shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
+                                        } else if (midBank != null) {
+                                            if (u <= 0.5f) {
+                                                shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
+                                                shaderPool.drawUnitVerticalGradient(nc, midBank.bgLinearShader, w, h, u * 2f)
                                             } else {
-                                                bankA = curBank; bankB = incBank; localU = u
+                                                shaderPool.drawUnitVerticalGradient(nc, midBank.bgLinearShader, w, h, 1f)
+                                                shaderPool.drawUnitVerticalGradient(nc, incBank.bgLinearShader, w, h, (u - 0.5f) * 2f)
                                             }
-                                            val wA = (1f - localU).coerceIn(0f, 1f)
-                                            val wB = localU.coerceIn(0f, 1f)
-                                            if (wA > 0.004f) {
-                                                shaderPool.drawTransformedOrb(
-                                                    nc, bankA.orbShaders[i], cx, cy, baseR,
-                                                    orb.scaleX, orb.scaleY, orb.rotationDeg, orb.alphaScale * wA
-                                                )
+                                        } else {
+                                            shaderPool.drawUnitVerticalGradient(nc, curBank.bgLinearShader, w, h, 1f)
+                                            shaderPool.drawUnitVerticalGradient(nc, incBank.bgLinearShader, w, h, u)
+                                        }
+
+                                        val orbs = simulation.auroraOrbs
+                                        shaderPool.enableScreenBlend(shaderPool.paint, allowLegacyApi26 = false)
+                                        try {
+                                            for (i in 0 until minOf(curBank.orbShaders.size, orbs.size)) {
+                                                val orb = orbs[i]
+                                                val cx = w * orb.normX
+                                                val cy = h * orb.normY
+                                                val baseR = maxDim * (orb.radiusRatio * 1.48f)
+                                                if (!isCrossfading || incBank == null) {
+                                                    shaderPool.drawTransformedOrb(
+                                                        nativeCanvas = nc,
+                                                        shader = curBank.orbShaders[i],
+                                                        cx = cx,
+                                                        cy = cy,
+                                                        baseRadius = baseR,
+                                                        scaleX = orb.scaleX,
+                                                        scaleY = orb.scaleY,
+                                                        rotationDeg = orb.rotationDeg,
+                                                        alphaScale = orb.alphaScale
+                                                    )
+                                                } else {
+                                                    val bankA: FluidAuroraCanvasBank
+                                                    val bankB: FluidAuroraCanvasBank
+                                                    val localU: Float
+                                                    if (midBank != null) {
+                                                        if (u <= 0.5f) {
+                                                            bankA = curBank; bankB = midBank; localU = u * 2f
+                                                        } else {
+                                                            bankA = midBank; bankB = incBank; localU = (u - 0.5f) * 2f
+                                                        }
+                                                    } else {
+                                                        bankA = curBank; bankB = incBank; localU = u
+                                                    }
+                                                    val wA = (1f - localU).coerceIn(0f, 1f)
+                                                    val wB = localU.coerceIn(0f, 1f)
+                                                    if (wA > 0.004f) {
+                                                        shaderPool.drawTransformedOrb(
+                                                            nc, bankA.orbShaders[i], cx, cy, baseR,
+                                                            orb.scaleX, orb.scaleY, orb.rotationDeg, orb.alphaScale * wA
+                                                        )
+                                                    }
+                                                    if (wB > 0.004f) {
+                                                        shaderPool.drawTransformedOrb(
+                                                            nc, bankB.orbShaders[i], cx, cy, baseR,
+                                                            orb.scaleX, orb.scaleY, orb.rotationDeg, orb.alphaScale * wB
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            if (wB > 0.004f) {
-                                                shaderPool.drawTransformedOrb(
-                                                    nc, bankB.orbShaders[i], cx, cy, baseR,
-                                                    orb.scaleX, orb.scaleY, orb.rotationDeg, orb.alphaScale * wB
-                                                )
+                                            // 三团中任意一对靠近时各自平滑浮现动态交融光桥（消除单桥最近对切换瞬移）
+                                            if (orbs.size >= 3) {
+                                                val bankNow = if (!isCrossfading || incBank == null || u < 0.5f) curBank else incBank
+                                                for (pi in 0 until 3) {
+                                                    for (pj in (pi + 1) until 3) {
+                                                        val oa = orbs[pi]
+                                                        val ob = orbs[pj]
+                                                        val dx = ob.normX - oa.normX
+                                                        val dy = ob.normY - oa.normY
+                                                        val pairDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                                        val mergeStrength = smoothstepFloat(0.50f, 0.16f, pairDist)
+                                                        if (mergeStrength > 0.01f) {
+                                                            val mx = w * (oa.normX + ob.normX) * 0.5f
+                                                            val my = h * (oa.normY + ob.normY) * 0.5f
+                                                            val bridgeDeg = wrapDeg(atan2((dy * h).toDouble(), (dx * w).toDouble()) / DEG_TO_RAD_D)
+                                                            val bridgeR = maxDim * (0.28f + 0.14f * mergeStrength)
+                                                            shaderPool.drawTransformedOrb(
+                                                                nativeCanvas = nc,
+                                                                shader = bankNow.bridgeShader,
+                                                                cx = mx,
+                                                                cy = my,
+                                                                baseRadius = bridgeR,
+                                                                scaleX = 1.42f,
+                                                                scaleY = 0.72f,
+                                                                rotationDeg = bridgeDeg,
+                                                                alphaScale = mergeStrength * 0.72f
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
+                                        } finally {
+                                            shaderPool.clearBlendMode(shaderPool.paint)
                                         }
                                     }
                                 }
@@ -2572,7 +3314,7 @@ internal fun NowPlayingSelectableBackground(
                         }
 
                         if (showLyricView) {
-                            drawRect(color = Color(0xFF060911).copy(alpha = (dimAlpha * 0.55f).coerceIn(0.20f, 0.78f)))
+                            drawRect(color = Color(0xFF060911).copy(alpha = (dimAlpha * 0.48f).coerceIn(0.18f, 0.68f)))
                         }
                     }
                 }

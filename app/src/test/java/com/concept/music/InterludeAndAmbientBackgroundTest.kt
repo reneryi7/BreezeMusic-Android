@@ -171,27 +171,87 @@ class InterludeAndAmbientBackgroundTest {
     @Test
     fun `流体极光连续演化300秒跨越原周期边界零瞬移且永不重复`() {
         val sim = AmbientBackgroundSimulation(seed = 12345)
+        assertEquals("液态丝绸流体背景应采用「2 主 1 辅」3 气团构成", 3, sim.auroraOrbs.size)
         val dt = 1f / 60f
         var maxStepDist = 0f
+        var maxAxisAngleStepDeg = 0f
+        var maxStretchStep = 0f
+        var maxRadiusStep = 0f
+        var minAnyPairDist = Float.MAX_VALUE
+        var maxAnyPairDist = 0f
+        var minFrameSpread = Float.MAX_VALUE
+        var maxCentroidDrift = 0f
+        val pairMerged = BooleanArray(3)
+        var totalMergeEvents = 0
+        var totalSeparateEvents = 0
         var snapshotAt30s: List<Pair<Float, Float>>? = null
         var snapshotAt180s: List<Pair<Float, Float>>? = null
 
         val totalFrames = 300 * 60 // 300 秒（跨越原 11.5s 与 18s 跳变点十余次）
         for (frame in 1..totalFrames) {
             val prevCoords = sim.auroraOrbs.map { it.normX to it.normY }
+            val prevAngles = FloatArray(sim.auroraOrbs.size) { sim.auroraOrbs[it].rotationDeg }
+            val prevStretch = FloatArray(sim.auroraOrbs.size) { sim.auroraOrbs[it].scaleX }
+            val prevRadius = FloatArray(sim.auroraOrbs.size) { sim.auroraOrbs[it].radiusRatio }
             sim.step(dtSec = dt, isPlaying = true, style = PlayerBackgroundStyle.FLUID_AURORA)
             for (i in sim.auroraOrbs.indices) {
+                val orb = sim.auroraOrbs[i]
                 val dist = hypot(
-                    (sim.auroraOrbs[i].normX - prevCoords[i].first).toDouble(),
-                    (sim.auroraOrbs[i].normY - prevCoords[i].second).toDouble()
+                    (orb.normX - prevCoords[i].first).toDouble(),
+                    (orb.normY - prevCoords[i].second).toDouble()
                 ).toFloat()
                 if (dist > maxStepDist) maxStepDist = dist
+                // 按 180° 轴对称求最短椭圆主轴单帧角变
+                var dDeg = (orb.rotationDeg - prevAngles[i]) % 180f
+                if (dDeg > 90f) dDeg -= 180f
+                if (dDeg < -90f) dDeg += 180f
+                if (abs(dDeg) > maxAxisAngleStepDeg) maxAxisAngleStepDeg = abs(dDeg)
+                val dStretch = abs(orb.scaleX - prevStretch[i])
+                if (dStretch > maxStretchStep) maxStretchStep = dStretch
+                val dRadius = abs(orb.radiusRatio - prevRadius[i])
+                if (dRadius > maxRadiusStep) maxRadiusStep = dRadius
             }
+            val cx = (sim.auroraOrbs[0].normX + sim.auroraOrbs[1].normX + sim.auroraOrbs[2].normX) / 3f
+            val cy = (sim.auroraOrbs[0].normY + sim.auroraOrbs[1].normY + sim.auroraOrbs[2].normY) / 3f
+            val centroidDrift = hypot((cx - 0.5f).toDouble(), (cy - 0.5f).toDouble()).toFloat()
+            if (centroidDrift > maxCentroidDrift) maxCentroidDrift = centroidDrift
+
+            var frameMaxPair = 0f
+            for (pIdx in 0 until 3) {
+                val ia = when (pIdx) { 0 -> 0; 1 -> 1; else -> 2 }
+                val ib = when (pIdx) { 0 -> 1; 1 -> 2; else -> 0 }
+                val pairDist = hypot(
+                    (sim.auroraOrbs[ia].normX - sim.auroraOrbs[ib].normX).toDouble(),
+                    (sim.auroraOrbs[ia].normY - sim.auroraOrbs[ib].normY).toDouble()
+                ).toFloat()
+                if (pairDist < minAnyPairDist) minAnyPairDist = pairDist
+                if (pairDist > maxAnyPairDist) maxAnyPairDist = pairDist
+                if (pairDist > frameMaxPair) frameMaxPair = pairDist
+                if (!pairMerged[pIdx] && pairDist < 0.30f) {
+                    pairMerged[pIdx] = true
+                    totalMergeEvents++
+                } else if (pairMerged[pIdx] && pairDist > 0.44f) {
+                    pairMerged[pIdx] = false
+                    totalSeparateEvents++
+                }
+            }
+            if (frameMaxPair < minFrameSpread) minFrameSpread = frameMaxPair
             if (frame == 30 * 60) snapshotAt30s = sim.auroraOrbs.map { it.normX to it.normY }
             if (frame == 180 * 60) snapshotAt180s = sim.auroraOrbs.map { it.normX to it.normY }
         }
 
         assertTrue("流体极光 300 秒内任意单帧最大位移应严格平滑无瞬跳 (实际=$maxStepDist)", maxStepDist < 0.005f)
+        assertTrue("气团椭圆主轴单帧最大转角应严格丝滑无甩尾翻转 (实际=$maxAxisAngleStepDeg°)", maxAxisAngleStepDeg < 0.8f)
+        assertTrue("气团拉伸比单帧最大变化应平滑连续无形态跳变 (实际=$maxStretchStep)", maxStretchStep < 0.004f)
+        assertTrue("气团半径单帧最大变化应平滑连续 (实际=$maxRadiusStep)", maxRadiusStep < 0.002f)
+        assertTrue("群体质心防偏角：三气团重心应稳居画布中腹避免集体跑偏角落 (maxCentroidDrift=$maxCentroidDrift)", maxCentroidDrift < 0.22f)
+        assertTrue("抗三体扎堆护栏：任意时刻三团最大跨距应保持构图饱满不空旷 (minFrameSpread=$minFrameSpread)", minFrameSpread > 0.32f)
+        assertTrue("三气团中应持续发生真实偶遇交融 (minAnyPairDist=$minAnyPairDist)", minAnyPairDist < 0.28f)
+        assertTrue("交融后应能充分舒展分离 (maxAnyPairDist=$maxAnyPairDist)", maxAnyPairDist > 0.48f)
+        assertTrue(
+            "300 秒内交互应舒缓且持续发生偶遇交融与分离交替 (merge=$totalMergeEvents, separate=$totalSeparateEvents)",
+            totalMergeEvents in 5..30 && totalSeparateEvents >= 4
+        )
         assertNotNull(snapshotAt30s)
         assertNotNull(snapshotAt180s)
         val snap30 = requireNotNull(snapshotAt30s)
@@ -202,7 +262,26 @@ class InterludeAndAmbientBackgroundTest {
                 (snap30[i].second - snap180[i].second).toDouble()
             )
         }
-        assertTrue("无理频准周期演化在 30s 与 180s 不应重合为同一构图", diffBetween30And180 > 0.12)
+        assertTrue("无理频物理流体演化在 30s 与 180s 不应重合为同一构图", diffBetween30And180 > 0.12)
+
+        // 暂停态阻尼停稳验证：停止播放后平滑静泊并返回 false 实现 0 FPS
+        var stillRunning = true
+        for (frame in 1..(4 * 60)) {
+            stillRunning = sim.step(dtSec = dt, isPlaying = false, style = PlayerBackgroundStyle.FLUID_AURORA)
+            if (!stillRunning) break
+        }
+        assertFalse("流体极光暂停静泊后应返回 false 彻底停止帧循环实现 0 FPS", stillRunning)
+        assertEquals(0f, sim.playMomentum, 0.0001f)
+
+        // 暂停态切歌 680ms OKLab 溶色完成后再次自动停帧 0 FPS
+        sim.startPaletteTransition()
+        var pausedTransitionRunning = true
+        for (frame in 1..(2 * 60)) {
+            pausedTransitionRunning = sim.step(dtSec = dt, isPlaying = false, style = PlayerBackgroundStyle.FLUID_AURORA)
+            if (!pausedTransitionRunning) break
+        }
+        assertFalse("流体极光暂停态切歌溶色结束后应回落至 0 FPS", pausedTransitionRunning)
+        assertFalse(sim.isPaletteTransitioning())
     }
 
     @Test
