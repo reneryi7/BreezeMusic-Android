@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.6.2-00E5FF?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v1.6.3-00E5FF?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026--34)-3898FF?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Language-Kotlin%201.9-7F52FF?style=flat-square" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20120fps%20Spring-0EA5E9?style=flat-square" alt="Compose" />
@@ -67,7 +67,7 @@
 * **纯端侧免登录「听歌识曲」（手机版 / 平板版专属）**：直连酷狗官方音频指纹网关，自研零录音文件落盘的 `8000 Hz` PCM 拾音引擎（支持 16kHz/44.1kHz 抗混叠降采样，内存封顶 12s），配备原创矢量「微风声纹音符」、`3.6s` 起流式递进早停识别、发现页/搜索页双入口、桌面长按快捷方式直达、本地 20 条历史记录及权限中心独立麦克风管控（退页/切后台瞬时释放句柄，车机版隔离零录音权限）。
 * **完整曲库生态、新一代推荐引擎、灵感歌单与全站无上限分页**：覆盖每日推荐（完整 30 首桌面端对齐、7 天真实历史探测与近 10 天本地快照留存）、新一代端云混合「猜你喜欢」（定向多语种多通道召回、14 天半衰期折扣 Thompson Sampling `BetaBanditArm`、跨语种单跳扩散、4D MMR 多样性间隔、可解释无边框理由胶囊、内联三模式抽屉与默认开启自动续杯开关、净盘口味重置与 400ms 偏好变动自动刷新）、独立「灵感歌单（精选 / 场景 / 音效三级容灾、多分组游标分页与场景子标签筛选）」、随心听 **8 大分类 · 70 席精选高频电台**（4 层纯净度守卫 + 跨重启去重）、**65 席官方巅峰榜**（5 大分类 + 6 年历史期数回溯与排名趋势）、新歌速递（四大精准语种 + 吸顶时间轴 + 柔顺卷帘折叠）、主搜索（下架净化、原唱优先、后台前瞻零停顿分页与多引擎歌词搜歌）、全面解除歌手/歌单/专辑/搜索 7 处分页上限、标准/概念双通道听歌时长云同步、微风服务级本机听歌排行以及动态封面配色实时评论区（覆盖主评论 / 楼中楼 / 多级对话与专辑/歌单评论）。
 * **「本地/云盘」双页音乐中心与零云同步本地歌单**：无边框「本地/云盘」双页中心支持未登录离线扫描、SAF 音乐目录与独立 `.lrc`/`.krc` 歌词目录导入；自研零重型依赖流式本地音频解析引擎（支持 FLAC / WAV / MP3 含 GB18030 防乱码 / M4A(ALAC/AAC) / OGG / Opus / APE / DSD 及物理音质层级、内嵌封面与歌词）；支持创建纯本地歌单或将本地音频挂载至现有云端自建歌单自动无损合并展示，严格维持 **100% 零云端上传隔离**；个人音乐云盘升级无边框沉浸式界面，支持系统文件/本地曲库双源 6 步流式分片与秒传上传、内嵌封面提取持久化回填、固定 4 曲视口可滚动上传队列、30 首分批云端同步删除以及权限管控下的云盘下载。
-* **自建歌单进阶管理与封面自动同步**：支持云端编辑元信息、队列级平滑拖拽排序、长按批量多选、音频文件名扩展名自动清洗与 6 种排序模式；支持沉浸式 **1:1 拖动缩放封面裁剪上传**、一键恢复默认封面，以及未自定义封面时增删曲目自动同步最新标准歌曲封面至云端与本机。
+* **自建歌单进阶管理、大歌单低流量增量同步与封面自动同步**：支持云端编辑元信息、队列级平滑拖拽排序、长按批量多选、音频文件名扩展名自动清洗与 6 种排序模式；支持基于云端版本指纹的按需跳过、大歌单增量元数据复用与单曲收藏 O(1) 轻量回填，大幅降低数千首大歌单流量消耗；支持沉浸式 **1:1 拖动缩放封面裁剪上传**、一键恢复默认封面，以及未自定义封面时增删曲目自动同步最新标准歌曲封面至云端与本机。
 * **多平台在线设备检测与酷狗双端双向分享**：账号管理页支持加密设备列表解析、完整独立行展示各设备具体「最近活跃」日期时间并支持安全远程下线；支持标准版与概念版双向唤醒分享，内置 `KugouShareLinkParser` 零网络离线解码与外部歌单预览/一键批量导入。
 
 ### 2. FFmpeg 混合高解析解码、64-bit 母带 DSP、智能蓝牙与车载座舱声学
@@ -96,7 +96,7 @@
 * **全栈冷启动、120Hz LTPO 与 4 批次低功耗治理**：15 个高频核心模型手写零反射流式稀疏 `FastModelTypeAdapters`（JSON 体积 `-65.2%`、解析提速 `4.30×`），内置 ART `baseline-prof.txt` 与双阶段 Choreographer 首页秒开；Android 15/16 动态 LTPO 刷新率投票直绑 `AndroidComposeView`（活跃锁 120Hz，静默 12s 自动释放回落低刷，OPPO Find X6 实测 6 场景综合掉帧 `7.50% → 1.20%`、Skia 显存 `-85.6%~-88.5%`）；全链路缓存态降级 `WAKE_MODE_LOCAL`、`collectAsStateWithLifecycle` 与有界内存 `onTrimMemory` 守护，并内置心流专注舱（番茄钟 + 程序化环境白噪音混音）。
 * **手机、平板与车机三端独立自适应与极简双语界面**：基于 `WindowSizeClass` 与 Android 16 大屏规范，平板横屏支持发现/我的双栏平铺、设置页 Master-Detail 左右分栏与合并式黑胶/歌词舞台；平板竖屏与分屏支持左侧垂直居中悬浮胶囊导航栏与 90° 全屏横屏画布翻转；车机独立版按屏幕宽高比自动在带鱼屏、标准横屏、旋转竖屏与导航分屏卡之间切换；手机版与平板版内置零 AppCompat 轻量极简英文界面（支持「跟随系统 / 简体中文 / English」，Android 13+ 双向同步系统应用语言），车机独立版物理锁死纯中文。
 
-### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.6.2`)
+### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.6.3`)
 * **Fail-Safe 硬件级 AES-256-GCM 加密与 33 模型原子持久化**：账号登录凭证与内部 256-bit IPC 能力令牌均基于 **AndroidKeyStore 256-bit AES-GCM**（随机 IV + AAD 绑定）加密持久化并强化 Fail-Safe 会话保护；33 个核心数据模型接入 `AtomicFilePersistence`（损坏自动 `.corrupt.*.bak` 隔离与反序列化类型安全清洗）；全面禁云备份与 Android 12+ 换机/USB 数据提取（`allowBackup="false"` + `data_extraction_rules.xml`）。
 * **敏感窗口纵深防护与 12 项权限全闭环**：登录页、车机大屏双扫码与安全验证弹窗（含独立 Dialog 窗口）接入引用计数式安全窗口守卫，统一启用 `FLAG_SECURE`、Android 12+ 隐藏悬浮窗与 `filterTouchesWhenObscured` 防点击劫持；WebView 验证码弹窗使用 `WebViewAssetLoader` + `WebMessageListener` + 严格 CSP 沙箱隔离；完整闭环 12 项运行权限并按手机（12）/ 平板（11）/ 车机（10）三端变体裁剪可见权限。
 * **全链路网络安全、预发布过滤与稳定性守卫**：核心登录、用户信息、更新与验证域名系统级强制 TLS，QQ 扫码 OAuth 网关独立物理隔离；全链路接入公网 DNS 防重绑定（切网自动失效缓存）、逐跳重定向校验与图像 Fail-Closed 解压炸弹防护；在线更新强制权威源或跨独立镜像双共识、严格过滤 `draft` / `prerelease` 预发布版并强钉扎官方 Releases 路径；跨 176 文件落地 FGS 5 秒契约、解析器 32 位溢出防护、KRC 确定性释放与 Gradle USB 默认 `--user 0` 防多用户残留保护。
@@ -123,9 +123,9 @@
 
 | 安装包变体 | 文件名示例 | 包名与特性说明 |
 | :--- | :--- | :--- |
-| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.6.2.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
-| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.6.2.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
-| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.6.2.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
+| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.6.3.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
+| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.6.3.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
+| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.6.3.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
 
 > [!TIP]
 > **安装、校验与回退旧版本提示**
@@ -189,7 +189,7 @@ BreezeMusic-Android/
 │       ├── player-portrait.jpg                      # 全屏沉浸播放页（竖屏）
 │       └── player-landscape.jpg                     # 横屏沉浸歌词播放页
 ├── app/
-│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.6.2 / Build 26, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res 与 ARM 精简)
+│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.6.3 / Build 27, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res 与 ARM 精简)
 │   ├── compose_compiler_config.conf                 # Compose 编译器稳定性白名单配置
 │   ├── proguard-rules.pro                           # Release 混淆、R8 精简、Gson 模型保留与日志剥离规则
 │   └── src/
@@ -215,7 +215,7 @@ BreezeMusic-Android/
 │       │   │   ├── widget/                          # 液态杂志/轻盈水彩画廊双风格四规格桌面小组件、车机 4×2 独立渲染器与全厂商一键添加适配器
 │       │   │   └── util/                            # 全链路安全守卫 (SecurityGuards)、轻量应用语言管理 (AppLanguageManager)、原子持久化 (AtomicFilePersistence) 与有界内存缓存 (BoundedLruCache)
 │       │   └── res/                                 # Android 资源（含 values-en 极简英文文案）、小组件布局/WebP 预览、automotive_app_desc、network_security_config、data_extraction_rules 与双套启动页图标
-│       ├── test/java/com/concept/music/             # 38 组 JVM 单元与基准回归测试套件（跨 phone/tablet/car 三变体全覆盖）
+│       ├── test/java/com/concept/music/             # 39 组 JVM 单元与基准回归测试套件（跨 phone/tablet/car 三变体全覆盖）
 │       └── androidTest/java/com/concept/music/      # 仪器化测试（加密存储与 WebView WASM 验证）
 ├── gradle/wrapper/                                  # Gradle 8.7 Wrapper
 ├── build.gradle.kts                                 # 根项目构建脚本

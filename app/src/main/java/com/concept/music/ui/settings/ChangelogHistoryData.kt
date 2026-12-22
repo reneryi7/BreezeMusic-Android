@@ -32,6 +32,43 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.6.3",
+        date = "2026-12-22",
+        tag = "正式版 · 大歌单/我喜欢低流量同步、增量元数据复用、单曲收藏 O(1) 回填与蜂窝预缓存节流",
+        summary = "聚焦 GitHub Issue #7 反馈的大歌单与「我喜欢」高频全量同步流量消耗专项优化：建立基于 listVersion / updateTimeSec / totalVersion / trackCount 的歌单同步版本指纹持久化机制，在冷启动、反复进出歌单及仅刷歌单链路中实现版本未变 0 流量跳过并消除双发并发重拉；推出歌单增量元数据复用管线与防 LRU 抖动缓存策略，大歌单同步仅对新增曲目请求 privilege_lite；彻底移除每次点击红心收藏后的整表重拉，配合删歌缺失 fileId 时的轻量末页倒序早停反查与蜂窝移动网络投机预缓存门控，大幅压降日常与数千首大歌单场景下的移动流量消耗",
+        highlights = listOf(
+            "歌单版本指纹与按需跳过同步：持久化 listVersion / updateTimeSec / totalVersion / trackCount 同步戳（PlaylistSyncStamp），冷启动与反复进出歌单在云端未变动时 0 网络请求直接秒开（下拉刷新仍强制回源），同步消除 loadMusicLibrary 双发并发重拉",
+            "大歌单增量元数据复用与防缓存抖动：新增 PlaylistTrackReuseIndex，同步大歌单时已缓存旧曲目 100% 复用多档音质与专辑元数据，仅对新增曲目发 /v2/get_res_privilege/lite；privilegeLiteObjCache 扩容至 5,000 且仅索引主/请求 hash，根治千首歌单 LRU 抖动",
+            "收藏 O(1) 回填与轻量倒序反查删歌：点击红心收藏直接解析 /v6/add_song 返回的 fileid 与 list_ver 即时更新本地快照与同步戳，彻底移除整表重拉「我喜欢」；删除缺失 fileId 曲目改走无富化轻量末页倒序早停扫描，0 次 userPlaylists 与 0 次 privilege_lite",
+            "蜂窝移动网络预缓存节流：新增统一 isOnMeteredCellular() 检测，手机与平板端在纯蜂窝流量下自动跳过下一首 512KB–1MB 投机性音频流头预拉（Wi-Fi 与车机防隧道断流策略不变），并新增 PlaylistTrafficOptimizationTest 专项回归套件"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、歌单版本指纹持久化、按需跳过与双发并发消除",
+                points = listOf(
+                    "为 Playlist 新增 listVersion（解析 /v7/get_all_list 的 list_ver）与 updateTimeSec（update_time）字段并接入零反射 FastModelTypeAdapters.playlistAdapter 稀疏持久化，100% 向后兼容旧版磁盘快照",
+                    "在 DiscoverLocalCache 中新增轻量持久化同步戳 PlaylistSyncStamp，并在 LibraryViewModel 建立统一的 shouldSkipPlaylistFullSync 判定：冷启动 loadMusicLibrary、refreshPlaylistsOnly 及重复进入普通歌单 loadSectionSongsOnly 在版本与曲目数未变化时 0 流量跳过整表重拉，跨端增删/替换曲目或用户手动下拉强刷则立刻精准回源",
+                    "重构 loadMusicLibrary 歌单加载编排，移除在 userPlaylists() 之前提前并发启动的 extSongsDef，彻底消除查看云端歌单时并行触发双倍全量曲目拉取的流量浪费"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、大歌单增量元数据复用与 privilegeLiteObjCache 防抖动",
+                points = listOf(
+                    "新增 PlaylistTrackReuseIndex 与 enrichPlaylistPageIncremental，在私有云 /v4/get_list_all_file_v3、/pubsongs/v2/get_other_list_file_nofilt、备用通道及拖拽排序回拉全链路透传 existingTracksHint；已存在于本地 SWR 快照且专辑/曲目兼容的旧曲目直接复用多档音质 hash、体积、专辑与版权元数据，仅对新增曲目调用 /v2/get_res_privilege/lite 与 /kmr/v2/albums",
+                    "将 MusicApiRepository.privilegeLiteObjCache 容量由 2,500 提升至 5,000（后台裁剪至 256），且全局 LRU 仅索引直接响应主 hash 与请求 hash，不再把单曲 5~9 条 relate_goods 全量写入全局缓存，根治数千首歌单单次扫描即挤出自身前段条目的 LRU 缓存抖动与跨专辑共享 FLAC 串味"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、单曲收藏去全量重拉、轻量删歌反查与蜂窝预缓存节流",
+                points = listOf(
+                    "新增 addSongToPlaylistDetailed 解析 /v6/add_song 返回的 fileid 与 list_ver，toggleFavoriteImpl 收藏成功后即时回填并更新本地快照与同步戳，彻底移除每次点红心后全量拉取整张「我喜欢」造成的数千首曲目流量风暴",
+                    "新增 resolveCloudPlaylistFileIdsLightweight 轻量反查引擎：单删或批量删除缺失 fileId 的云端曲目时不再请求 userPlaylists() 或调用带 privilege_lite 的全量歌单接口，而是直连 /v4/get_list_all_file_v3 在探完第 1 页后从末页倒序扫描并早停，压降反查流量 95%+",
+                    "抽出统一的 PlaybackCoordinator.isOnMeteredCellular() 网络判定，手机/平板端处于纯蜂窝移动网络时跳过投机性下一首 512KB–1MB 音频流头预缓存（保留 Wi-Fi 秒切与车机 2–8MB 防隧道断流预缓存），并新增 PlaylistTrafficOptimizationTest 覆盖三端回归"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.6.2",
         date = "2026-12-16",
         tag = "正式版 · 真·双轨 DSP 交叉淡入淡出、三气团液态丝绸流体极光、手机/平板极简英文界面与光晕水彩精修",

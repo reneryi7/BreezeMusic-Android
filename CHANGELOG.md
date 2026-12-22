@@ -8,6 +8,28 @@
 
 ---
 
+## [1.6.3] - 2026-12-22
+
+### 优化 (Changed)
+- **歌单版本指纹持久化与全链路按需跳过（解决 Issue #7 大歌单高频同步流量问题）**：
+  - 为 `Playlist` 新增 `listVersion`（解析 `/v7/get_all_list` 中的 `list_ver`）与 `updateTimeSec`（`update_time`）字段，并同步扩展零反射 `FastModelTypeAdapters.playlistAdapter` 稀疏持久化（100% 兼容历史缓存）。
+  - 在 `DiscoverLocalCache` 中新增轻量持久化同步戳 `PlaylistSyncStamp`，并在 `LibraryViewModel` 构建统一的 `shouldSkipPlaylistFullSync` 决策矩阵：冷启动 `loadMusicLibrary(forceRefresh = false)`、`refreshPlaylistsOnly()` 及反复进出普通歌单 `loadSectionSongsOnly("歌单:...")` 在云端版本与曲目数未变（含屏蔽槽位精准对齐）时 **0 网络请求直接秒开**，跨端增删/替换曲目或用户手动下拉刷新（`forceRefresh = true`）则立刻精准回源。
+- **大歌单同步增量元数据复用与 `privilegeLiteObjCache` 防 LRU 抖动**：
+  - 新增 `PlaylistTrackReuseIndex` 与 `enrichPlaylistPageIncremental`，贯通私有云 `/v4/get_list_all_file_v3`、`/pubsongs/v2/get_other_list_file_nofilt`、备用通道及拖拽排序回拉全链路透传 `existingTracksHint`；同步数千首大歌单时，已命中本地 SWR 快照且曲目/专辑兼容的旧曲目 100% 复用已有音质与专辑元数据，**仅对新增/未富化曲目调用 `/v2/get_res_privilege/lite` 与 `/kmr/v2/albums`**。
+  - 将 `privilegeLiteObjCache` 容量由 `2,500` 扩至 `5,000`（后台温和裁剪至 `256`），且全局 LRU 仅按直接响应主 `hash` 与请求 `hash` 建索引，不再将单曲全部 `relate_goods` 塞入全局缓存，彻底根除千首歌单单次扫描即发生缓存雪崩抖动与跨专辑共享 FLAC 串味。
+- **蜂窝移动网络抑制投机性下一首预缓存流量**：
+  - 抽出统一的 `PlaybackCoordinator.isOnMeteredCellular()` 检测逻辑；手机版与平板版处于纯蜂窝移动网络时自动跳过下一首 `512KB–1MB` 投机性音频流头预缓存，避免高频切歌或播完即停场景浪费移动流量（Wi-Fi/以太网秒切与车机版 `2–8MB` 防隧道断流预缓存保持不变）。
+
+### 修复 (Fixed)
+- **彻底移除单曲收藏红心后全量重拉「我喜欢」歌单的流量风暴**：
+  - 新增 `addSongToPlaylistDetailed` 直接解析 `/v6/add_song` 返回的 `fileid` 与 `list_ver`；`LibraryPlaylistCrudExt.toggleFavoriteImpl` 收藏成功后即时回填并同步更新本地快照与同步戳，彻底移除原先每次点红心后后台全量拉取整张「我喜欢」曲目的冗余请求。
+- **修复缺失 `fileId` 删歌触发整表全量拉取与元数据富化**：
+  - 新增 `resolveCloudPlaylistFileIdsLightweight`，在单删与批量删除缺失 `fileId` 曲目时不再调用 `userPlaylists()` 或触发 `enrichSongsPrivilegeLite`，直接请求 `/v4/get_list_all_file_v3` 探测第 1 页获知总页数后从末页倒序扫描并即刻早停。
+- **消除 `LibraryViewModel.loadMusicLibrary()` 查看云端歌单时的双发并发全量拉取**：
+  - 移除 `userPlaylists()` 之前提前并发启动的 `extSongsDef`，改为拿到云端歌单归属后按需单路径拉取（仅在主链路返回空时回退备用通道），并新增 `PlaylistTrafficOptimizationTest` 专项回归测试套件覆盖三端验证。
+
+---
+
 ## [1.6.2] - 2026-12-16
 
 ### 新增 (Added)
@@ -410,7 +432,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.5.6...v1.6.0
