@@ -342,6 +342,41 @@ open class PlaybackHistoryRepository(private val context: Context?) {
  * - 歌单详情缓存拆分为独立 JSON 文件，防止单 SharedPreferences XML 膨胀引发 Activity.onStop() ANR；
  * - 支持 allowEmpty=true 覆盖写入空列表，修复取消最后一条收藏或删除最后一个歌单后重启复活的 Bug。
  */
+/**
+ * 歌单云端同步版本指纹（持久化在 `concept_discover_swr_cache_v3` 轻量偏好中）：
+ * - 精准记录上次完整拉取时的 `listVersion`、`updateTimeSec`、`totalVersion`、云端曲目数与同步时间戳；
+ * - 支撑冷启动、重复进入大歌单与单曲收藏时的 O(1) 版本比对跳过，避免对几千首大歌单反复全量回源。
+ */
+data class PlaylistSyncStamp(
+    val listVersion: Long = 0L,
+    val updateTimeSec: Long = 0L,
+    val totalVersion: Long = 0L,
+    val reportedTrackCount: Int = 0,
+    val cachedSongCount: Int = 0,
+    val isComplete: Boolean = false,
+    val syncedAtMs: Long = 0L
+) {
+    fun encodeCompact(): String =
+        "v1|$listVersion|$updateTimeSec|$totalVersion|$reportedTrackCount|$cachedSongCount|${if (isComplete) 1 else 0}|$syncedAtMs"
+
+    companion object {
+        fun decodeCompact(raw: String?): PlaylistSyncStamp? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split('|')
+            if (parts.size < 8 || parts[0] != "v1") return null
+            return PlaylistSyncStamp(
+                listVersion = parts[1].toLongOrNull() ?: 0L,
+                updateTimeSec = parts[2].toLongOrNull() ?: 0L,
+                totalVersion = parts[3].toLongOrNull() ?: 0L,
+                reportedTrackCount = parts[4].toIntOrNull() ?: 0,
+                cachedSongCount = parts[5].toIntOrNull() ?: 0,
+                isComplete = parts[6] == "1",
+                syncedAtMs = parts[7].toLongOrNull() ?: 0L
+            )
+        }
+    }
+}
+
 class DiscoverLocalCache(context: Context? = null) {
     private val appCtx: Context? = try { context?.applicationContext } catch (_: Exception) { null }
     private val prefs: SharedPreferences? by lazy {
@@ -376,6 +411,7 @@ class DiscoverLocalCache(context: Context? = null) {
     private val memoryPurchasedSongList = ConcurrentHashMap<String, List<PurchasedSongItem>>()
     private val memoryCloudDiskSummary = ConcurrentHashMap<String, CloudDiskSummary>()
     private val memoryDailyHistoryIndex = ConcurrentHashMap<String, List<String>>()
+    private val memorySyncStampMap = ConcurrentHashMap<String, PlaylistSyncStamp>()
     // 按缓存键粒度的单飞读锁：冷启动 VipManager 预热与 HomeViewModel 水合并发命中同一文件时仅反序列化 1 次
     private val keyLoadLocks = ConcurrentHashMap<String, Any>()
     private val swrWriteCounter = java.util.concurrent.atomic.AtomicInteger(0)
@@ -394,6 +430,7 @@ class DiscoverLocalCache(context: Context? = null) {
         memoryPurchasedSongList.clear()
         memoryCloudDiskSummary.clear()
         memoryDailyHistoryIndex.clear()
+        memorySyncStampMap.clear()
         if (keyLoadLocks.size > 64) {
             keyLoadLocks.clear()
         }
@@ -743,6 +780,60 @@ class DiscoverLocalCache(context: Context? = null) {
     fun savePlaylistSongs(playlistId: String, songs: List<Song>, allowEmpty: Boolean = true) =
         saveSongList("playlist_songs_$playlistId", songs, allowEmpty = allowEmpty, useDedicatedFile = true)
 
+    private fun getSyncStampByKey(key: String): PlaylistSyncStamp? {
+        memorySyncStampMap[key]?.let { return it }
+        val raw = runCatching { prefs?.getString(key, null) }.getOrNull() ?: return null
+        val parsed = PlaylistSyncStamp.decodeCompact(raw) ?: return null
+        memorySyncStampMap[key] = parsed
+        return parsed
+    }
+
+    private fun saveSyncStampByKey(key: String, stamp: PlaylistSyncStamp) {
+        if (memorySyncStampMap[key] == stamp) return
+        memorySyncStampMap[key] = stamp
+        cacheIoScope.launch {
+            runCatching {
+                prefs?.edit()?.putString(key, stamp.encodeCompact())?.apply()
+            }
+        }
+    }
+
+    private fun clearSyncStampByKey(key: String) {
+        memorySyncStampMap.remove(key)
+        cacheIoScope.launch {
+            runCatching {
+                prefs?.edit()?.remove(key)?.apply()
+            }
+        }
+    }
+
+    fun getPlaylistSyncStamp(playlistId: String): PlaylistSyncStamp? {
+        val clean = playlistId.trim()
+        if (clean.isEmpty()) return null
+        return getSyncStampByKey("pl_sync_stamp_$clean")
+    }
+
+    fun savePlaylistSyncStamp(playlistId: String, stamp: PlaylistSyncStamp) {
+        val clean = playlistId.trim()
+        if (clean.isEmpty()) return
+        saveSyncStampByKey("pl_sync_stamp_$clean", stamp)
+    }
+
+    fun clearPlaylistSyncStamp(playlistId: String) {
+        val clean = playlistId.trim()
+        if (clean.isEmpty()) return
+        clearSyncStampByKey("pl_sync_stamp_$clean")
+    }
+
+    fun getLikedSyncStamp(userId: String?): PlaylistSyncStamp? =
+        getSyncStampByKey("liked_sync_stamp_${userId ?: "guest"}")
+
+    fun saveLikedSyncStamp(userId: String?, stamp: PlaylistSyncStamp) =
+        saveSyncStampByKey("liked_sync_stamp_${userId ?: "guest"}", stamp)
+
+    fun clearLikedSyncStamp(userId: String?) =
+        clearSyncStampByKey("liked_sync_stamp_${userId ?: "guest"}")
+
     fun getUserPlaylists(userId: String?): List<Playlist> {
         val key = "user_playlists_${userId ?: "guest"}"
         memoryPlaylistList[key]?.let { list -> return list }
@@ -847,6 +938,7 @@ class DiscoverLocalCache(context: Context? = null) {
         memoryPurchasedSongList.clear()
         memoryCloudDiskSummary.clear()
         memoryDailyHistoryIndex.clear()
+        memorySyncStampMap.clear()
         cacheIoScope.launch {
             runCatching { prefs?.edit()?.clear()?.apply() }
             runCatching {

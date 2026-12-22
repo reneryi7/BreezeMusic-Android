@@ -1888,27 +1888,35 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                         }
                         player.addMediaItem(nextItem)
                         if (playerOverride == null && !resolvedNextSong.isLocalSong) {
-                            // 全端（手机/平板/车机）下一首音频流头预缓存入 SimpleCache：
-                            // 车机预缓存 2~8MB 防隧道断流；手机/平板 4 秒后静默预缓存 512KB~1MB 流头，手动切下一首或自然无缝切歌 <30ms 秒出声！
+                            // 全端下一首音频流头预缓存入 SimpleCache：
+                            // - 车机端保持 2~8MB 防隧道/地库断流预缓存；
+                            // - 手机/平板端在 Wi-Fi/以太网下 4 秒后静默预缓存 512KB~1MB 实现 <30ms 秒切；
+                            // - 手机/平板端处于蜂窝移动网络时自动跳过投机性流头预拉，避免频繁切歌或听完单曲停播浪费流量。
                             val precacheUrl = nextResult.url
                             val precacheKey = nextCacheKey
                             val isCar = com.concept.music.BuildConfig.IS_CAR_FLAVOR
-                            val precacheDelayMs = if (isCar) 12_000L else 4_000L
-                            val precacheLimit = when {
-                                isCar -> if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
-                                resolvedQuality >= AudioQuality.LOSSLESS -> 1024L * 1024L
-                                else -> 512L * 1024L
-                            }
+                            val skipCellularSpeculativePrecache = !isCar &&
+                                PlaybackCoordinator.isOnMeteredCellular(getApplication())
                             carPrecacheJob?.cancel()
-                            carPrecacheJob = viewModelScope.launch(Dispatchers.IO) {
-                                delay(precacheDelayMs)
-                                if (mutableState.value.isPlaying) {
-                                    AudioCacheManager.precacheAudioStream(
-                                        context = getApplication(),
-                                        url = precacheUrl,
-                                        cacheKey = precacheKey,
-                                        maxBytes = precacheLimit
-                                    )
+                            if (!skipCellularSpeculativePrecache) {
+                                val precacheDelayMs = if (isCar) 12_000L else 4_000L
+                                val precacheLimit = when {
+                                    isCar -> if (stNow.wifiOnlyLossless) 2L * 1024L * 1024L else 8L * 1024L * 1024L
+                                    resolvedQuality >= AudioQuality.LOSSLESS -> 1024L * 1024L
+                                    else -> 512L * 1024L
+                                }
+                                carPrecacheJob = viewModelScope.launch(Dispatchers.IO) {
+                                    delay(precacheDelayMs)
+                                    if (mutableState.value.isPlaying &&
+                                        (isCar || !PlaybackCoordinator.isOnMeteredCellular(getApplication()))
+                                    ) {
+                                        AudioCacheManager.precacheAudioStream(
+                                            context = getApplication(),
+                                            url = precacheUrl,
+                                            cacheKey = precacheKey,
+                                            maxBytes = precacheLimit
+                                        )
+                                    }
                                 }
                             }
                         }

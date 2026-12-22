@@ -468,15 +468,19 @@ internal fun LibraryViewModel.reorderPlaylistSongsImpl(
         }
         val ok = result.getOrDefault(false)
         if (ok && accountState.value.currentId == uid) {
-            // 从权威私有云接口回拉一次最新曲序与真实 fileId，确保后续再次排序或进入页面时与云端 100% 同步
-            val refreshedCloudTracks = resolvedPlaylist.resolveEffectiveListId().takeIf { it > 0L }?.let { lid ->
+            // 从权威私有云接口回拉一次最新曲序与真实 fileId（复用已有曲目音质元数据，0 privilege_lite 额外流量）
+            val refreshedPair = resolvedPlaylist.resolveEffectiveListId().takeIf { it > 0L }?.let { lid ->
                 suspendRunCatching {
                     VipManager.music.fetchCloudPlaylistTracksWithVer(
                         listId = lid,
-                        type = if (resolvedPlaylist.isCreatedByMe || resolvedPlaylist.isLiked) 0 else 1
-                    ).second
-                }.getOrNull()?.takeIf { it.size == cloudOnlyOrdered.size }
-            } ?: cloudOnlyOrdered.mapIndexed { idx, s -> s.copy(cloudSortOrder = (idx + 1).toLong()) }
+                        type = if (resolvedPlaylist.isCreatedByMe || resolvedPlaylist.isLiked) 0 else 1,
+                        existingTracksHint = cloudOnlyOrdered
+                    )
+                }.getOrNull()?.takeIf { it.second.size == cloudOnlyOrdered.size }
+            }
+            val refreshedVer = refreshedPair?.first ?: 0L
+            val refreshedCloudTracks = refreshedPair?.second
+                ?: cloudOnlyOrdered.mapIndexed { idx, s -> s.copy(cloudSortOrder = (idx + 1).toLong()) }
 
             if (hasLocalAttached) {
                 VipManager.localPlaylists.saveCloudPlaylistMergedOrder(uid, resolvedPlaylist, orderedSongs)
@@ -503,6 +507,15 @@ internal fun LibraryViewModel.reorderPlaylistSongsImpl(
             if (resolvedPlaylist.isLiked) {
                 _likedSongs.value = refreshedCloudTracks
                 VipManager.discoverCache.saveLikedSongs(uid, refreshedCloudTracks)
+                VipManager.discoverCache.saveLikedSyncStamp(
+                    uid,
+                    updateSyncStampAfterLocalMutation(
+                        previous = VipManager.discoverCache.getLikedSyncStamp(uid),
+                        newTrackCount = refreshedCloudTracks.size,
+                        newCachedSongCount = refreshedCloudTracks.size,
+                        newListVersion = refreshedVer
+                    )
+                )
             } else {
                 buildSet {
                     if (resolvedPlaylist.id.isNotBlank()) add(resolvedPlaylist.id.trim())
@@ -513,6 +526,15 @@ internal fun LibraryViewModel.reorderPlaylistSongsImpl(
                     }
                 }.forEach { cacheKey ->
                     VipManager.discoverCache.savePlaylistSongs(cacheKey, refreshedCloudTracks)
+                    VipManager.discoverCache.savePlaylistSyncStamp(
+                        cacheKey,
+                        updateSyncStampAfterLocalMutation(
+                            previous = VipManager.discoverCache.getPlaylistSyncStamp(cacheKey),
+                            newTrackCount = refreshedCloudTracks.size,
+                            newCachedSongCount = refreshedCloudTracks.size,
+                            newListVersion = refreshedVer
+                        )
+                    )
                 }
             }
         }

@@ -162,9 +162,11 @@ internal suspend fun MusicApiRepository.fetchCloudPlaylistTracksDetailed(
     listId: Long,
     type: Int = 0,
     sessionOverride: KugouSession? = null,
-    onProgress: ((List<Song>) -> Unit)? = null
+    onProgress: ((List<Song>) -> Unit)? = null,
+    existingTracksHint: List<Song> = emptyList()
 ): CloudPlaylistTracksFetchResult {
     if (listId <= 0L) return CloudPlaylistTracksFetchResult()
+    val reuseIndex = PlaylistTrackReuseIndex.fromTracks(existingTracksHint)
 
     suspend fun fetchWithSession(session: KugouSession): CloudPlaylistTracksFetchResult {
         if (session.token.isBlank()) return CloudPlaylistTracksFetchResult()
@@ -294,7 +296,9 @@ internal suspend fun MusicApiRepository.fetchCloudPlaylistTracksDetailed(
                 }
             }
             if (rawPageSongs.isNotEmpty()) {
-                val enriched = suspendRunCatching { enrichSongsPrivilegeLite(rawPageSongs) }.getOrDefault(rawPageSongs)
+                val enriched = suspendRunCatching {
+                    enrichPlaylistPageIncremental(rawPageSongs, reuseIndex)
+                }.getOrDefault(rawPageSongs)
                 var addedInPage = 0
                 enriched.forEachIndexed { idx, s ->
                     val meta = pageCloudMeta.getOrNull(idx)
@@ -349,15 +353,150 @@ suspend fun MusicApiRepository.fetchCloudPlaylistTracksWithVer(
     listId: Long,
     type: Int = 0,
     sessionOverride: KugouSession? = null,
-    onProgress: ((List<Song>) -> Unit)? = null
+    onProgress: ((List<Song>) -> Unit)? = null,
+    existingTracksHint: List<Song> = emptyList()
 ): Pair<Long, List<Song>> {
     val detailed = fetchCloudPlaylistTracksDetailed(
         listId = listId,
         type = type,
         sessionOverride = sessionOverride,
-        onProgress = onProgress
+        onProgress = onProgress,
+        existingTracksHint = existingTracksHint
     )
     return detailed.listVer to detailed.songs
+}
+
+/**
+ * 轻量反查云歌单曲目真实 `fileId`（用于删除缺少 `fileId` 的曲目）：
+ * - 直连 `/v4/get_list_all_file_v3` 且完全跳过 `enrichSongsPrivilegeLite` 与 `/kmr/v2/albums`；
+ * - 酷狗云歌单按插入顺序升序分页，新收藏/刚添加的歌曲位于末尾页，因此在探测第 1 页获知总页数后立即从末页倒序扫描，
+ *   一旦找齐所有目标曲目的 `fileId` 即刻早停，将几千首歌单删歌时的反查流量压低 95%+。
+ */
+internal suspend fun MusicApiRepository.resolveCloudPlaylistFileIdsLightweight(
+    listId: Long,
+    targetSongs: List<Song>,
+    session: KugouSession,
+    type: Int = 0
+): Map<String, Long> {
+    if (listId <= 0L || targetSongs.isEmpty() || session.token.isBlank()) return emptyMap()
+    val remaining = LinkedHashMap<String, Song>(targetSongs.size)
+    for (s in targetSongs) {
+        val k = playlistFileIdLookupKey(s)
+        if (k.isNotEmpty()) remaining[k] = s
+    }
+    if (remaining.isEmpty()) return emptyMap()
+
+    val resolved = HashMap<String, Long>(remaining.size)
+    val pageSize = 300
+
+    suspend fun fetchRawPage(page: Int): Pair<Int, JsonArray?> {
+        val body = json(
+            "listid" to listId,
+            "userid" to session.userId,
+            "type" to type,
+            "page" to page,
+            "pagesize" to pageSize,
+            "area_code" to 1,
+            "allplatform" to 1,
+            "show_cover" to 0,
+            "token" to session.token
+        )
+        val resp = suspendRunCatching {
+            transport.callAdvanced(
+                path = "/v4/get_list_all_file_v3",
+                session = session,
+                method = "POST",
+                body = body,
+                headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
+                sign = true,
+                includeDefaultParams = true,
+                idempotent = true
+            ).throwIfInvalidSession()
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull() ?: return 0 to null
+        if (!resp.success) return 0 to null
+        val dataObj = resp.data.obj("data") ?: resp.data
+        val expected = dataObj.number("count") ?: dataObj.number("total") ?: resp.data.number("count") ?: 0
+        val arr = dataObj.arr("info")
+            ?: dataObj.arr("list")
+            ?: dataObj.arr("lists")
+            ?: dataObj.arr("songs")
+            ?: resp.data.arr("info")
+            ?: resp.data.arr("list")
+        return expected to arr
+    }
+
+    fun scanArray(arr: JsonArray?) {
+        if (arr == null || arr.size() == 0 || remaining.isEmpty()) return
+        for (el in arr) {
+            val obj = el.asSafeJsonObject() ?: continue
+            val fid = obj.longVal("fileid") ?: obj.longVal("file_id") ?: 0L
+            if (fid <= 0L) continue
+            val rawHashes = listOfNotNull(
+                obj.nonBlankText("hash"),
+                obj.nonBlankText("FileHash"),
+                obj.nonBlankText("320hash"),
+                obj.nonBlankText("sqhash"),
+                obj.nonBlankText("highhash")
+            ).map { it.lowercase(Locale.ROOT) }.toSet()
+            val mixId = obj.longVal("mixsongid") ?: obj.longVal("album_audio_id") ?: obj.longVal("audio_id") ?: 0L
+            val songId = obj.nonBlankText("id") ?: obj.nonBlankText("songid") ?: ""
+
+            val matchedKeys = mutableListOf<String>()
+            for ((k, target) in remaining) {
+                val tHashes = listOf(target.hash, target.hash128, target.mp3Hash128, target.hash320, target.hashFlac, target.hashHiRes)
+                    .map { it.trim().lowercase(Locale.ROOT) }
+                    .filter { it.isNotEmpty() }
+                val hashHit = rawHashes.isNotEmpty() && tHashes.any { it in rawHashes }
+                val mixHit = mixId > 0L && (target.albumAudioId == mixId || target.audioId == mixId || target.mixSongId == mixId.toString())
+                val idHit = songId.isNotEmpty() && target.id == songId
+                if (hashHit || mixHit || idHit) {
+                    resolved[k] = fid
+                    matchedKeys.add(k)
+                }
+            }
+            for (k in matchedKeys) remaining.remove(k)
+            if (remaining.isEmpty()) return
+        }
+    }
+
+    val (expectedCount, firstArr) = fetchRawPage(1)
+    scanArray(firstArr)
+    if (remaining.isEmpty() || firstArr == null || firstArr.size() == 0) return resolved
+
+    val effectivePageSize = if (firstArr.size() in 1 until pageSize && expectedCount > firstArr.size()) {
+        firstArr.size()
+    } else {
+        pageSize
+    }
+    if (expectedCount > effectivePageSize) {
+        val totalPages = ((expectedCount + effectivePageSize - 1) / effectivePageSize).coerceIn(1, 40)
+        // 从最后一页倒序扫描（新添加且缺失 fileId 的曲目优先命中末尾页）
+        for (page in totalPages downTo 2) {
+            currentCoroutineContext().ensureActive()
+            val (_, arr) = fetchRawPage(page)
+            scanArray(arr)
+            if (remaining.isEmpty()) break
+        }
+    } else if (expectedCount <= 0 && firstArr.size() >= effectivePageSize) {
+        for (page in 2..40) {
+            currentCoroutineContext().ensureActive()
+            val (_, arr) = fetchRawPage(page)
+            if (arr == null || arr.size() == 0) break
+            scanArray(arr)
+            if (remaining.isEmpty() || arr.size() < effectivePageSize) break
+        }
+    }
+    return resolved
+}
+
+internal fun playlistFileIdLookupKey(song: Song): String {
+    val primaryHash = song.hash128.ifBlank { song.hash }.trim().lowercase(Locale.ROOT)
+    return when {
+        primaryHash.isNotEmpty() -> "h:$primaryHash"
+        song.albumAudioId > 0L -> "m:${song.albumAudioId}"
+        song.id.isNotBlank() -> "id:${song.id.trim()}"
+        else -> ""
+    }
 }
 
 // =========================================================================

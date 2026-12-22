@@ -103,7 +103,8 @@ class MusicApiRepository(
     internal val inFlightPlayback = ConcurrentHashMap<String, Deferred<PlaybackResult>>()
     internal val playbackResultCache = ConcurrentHashMap<String, CacheEntry<PlaybackResult>>()
     internal val playbackCacheTtlMs = 20 * 60 * 1000L
-    internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(2500)
+    // 容量提升至 5,000 且仅按主 hash / 请求 hash 建索引（避免单曲写入 5~9 条 relate_goods 引发大歌单 LRU 抖动）
+    internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(5000)
 
     // 记录每个电台与随心听的漫游偏移游标与已推去重池，确保每次刷新/换一批/继续漫游都获取 20 首全新曲目
     internal val fmChannelCursorMap = ConcurrentHashMap<String, AtomicInteger>()
@@ -744,7 +745,7 @@ class MusicApiRepository(
      * 当应用退入后台 (`TRIM_MEMORY_UI_HIDDEN`) 且未播放音频时温和修剪非核心大体积元数据缓存，降低后台驻留内存。
      */
     fun trimNonEssentialRuntimeCaches() {
-        privilegeLiteObjCache.trimToSize(120)
+        privilegeLiteObjCache.trimToSize(256)
         songTechMetaCache.trimToSize(300)
         albumNameCache.trimToSize(300)
         albumPublishDateCache.trimToSize(300)
@@ -762,31 +763,37 @@ class MusicApiRepository(
     suspend fun collectPlaylist(playlist: Playlist): Boolean = collectPlaylistImpl(playlist)
     suspend fun deleteOrUncollectPlaylist(playlist: Playlist): Boolean = deleteOrUncollectPlaylistImpl(playlist)
     suspend fun addSongToPlaylist(playlistId: Long, song: Song): Boolean = addSongToPlaylistImpl(playlistId, song)
+    internal suspend fun addSongToPlaylistDetailed(playlistId: Long, song: Song): AddPlaylistSongResult =
+        addSongToPlaylistDetailedImpl(playlistId, song)
     suspend fun addSongsToPlaylistBatch(playlistId: Long, songs: List<Song>): Int = addSongsToPlaylistBatchImpl(playlistId, songs)
     suspend fun removeSongFromPlaylist(playlistId: Long, song: Song): Boolean = removeSongFromPlaylistImpl(playlistId, song)
     suspend fun removeSongsFromPlaylistBatch(playlistId: Long, songs: List<Song>): Boolean = removeSongsFromPlaylistBatchImpl(playlistId, songs)
     suspend fun playlistSongs(
-    playlist: Playlist,
-    onProgress: ((List<Song>) -> Unit)? = null
-): List<Song> = playlistSongsImpl(playlist, onProgress)
+        playlist: Playlist,
+        onProgress: ((List<Song>) -> Unit)? = null,
+        existingTracksHint: List<Song> = emptyList()
+    ): List<Song> = playlistSongsImpl(playlist, onProgress, existingTracksHint)
     internal suspend fun playlistSongsDetailed(
-    playlist: Playlist,
-    onProgress: ((List<Song>) -> Unit)? = null
-): PlaylistSongsFetchResult = playlistSongsDetailedImpl(playlist, onProgress)
+        playlist: Playlist,
+        onProgress: ((List<Song>) -> Unit)? = null,
+        existingTracksHint: List<Song> = emptyList()
+    ): PlaylistSongsFetchResult = playlistSongsDetailedImpl(playlist, onProgress, existingTracksHint)
     suspend fun fetchPlaylistSongsAll(
-    collectionId: String,
-    session: KugouSession? = accounts.context()?.session,
-    onProgress: ((List<Song>) -> Unit)? = null,
-    specialIdHint: String = "",
-    maxPages: Int = 100
-): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint, maxPages)
+        collectionId: String,
+        session: KugouSession? = accounts.context()?.session,
+        onProgress: ((List<Song>) -> Unit)? = null,
+        specialIdHint: String = "",
+        maxPages: Int = 100,
+        existingTracksHint: List<Song> = emptyList()
+    ): List<Song> = fetchPlaylistSongsAllImpl(collectionId, session, onProgress, specialIdHint, maxPages, existingTracksHint)
     internal suspend fun fetchPlaylistSongsAllDetailed(
-    collectionId: String,
-    session: KugouSession? = accounts.context()?.session,
-    onProgress: ((List<Song>) -> Unit)? = null,
-    specialIdHint: String = "",
-    maxPages: Int = 100
-): PlaylistSongsFetchResult = fetchPlaylistSongsAllDetailedImpl(collectionId, session, onProgress, specialIdHint, maxPages)
+        collectionId: String,
+        session: KugouSession? = accounts.context()?.session,
+        onProgress: ((List<Song>) -> Unit)? = null,
+        specialIdHint: String = "",
+        maxPages: Int = 100,
+        existingTracksHint: List<Song> = emptyList()
+    ): PlaylistSongsFetchResult = fetchPlaylistSongsAllDetailedImpl(collectionId, session, onProgress, specialIdHint, maxPages, existingTracksHint)
     suspend fun playlistInfo(playlistId: String): Playlist? = playlistInfoImpl(playlistId)
     suspend fun enrichSongsPrivilegeLite(songs: List<Song>): List<Song> = enrichSongsPrivilegeLiteImpl(songs)
     suspend fun enrichSongsAlbumNamesBatch(songs: List<Song>): List<Song> = enrichSongsAlbumNamesBatchImpl(songs)

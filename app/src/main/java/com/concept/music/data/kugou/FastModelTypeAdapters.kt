@@ -603,6 +603,8 @@ internal object FastModelTypeAdapters {
             out.name("specialId").value(value.specialId)
             out.name("isLocalOnly").value(value.isLocalOnly)
             out.name("hasCustomCover").value(value.hasCustomCover)
+            if (value.listVersion > 0L) out.name("listVersion").value(value.listVersion)
+            if (value.updateTimeSec > 0L) out.name("updateTimeSec").value(value.updateTimeSec)
             out.endObject()
         }
 
@@ -634,6 +636,8 @@ internal object FastModelTypeAdapters {
             var specialId = ""
             var isLocalOnly = false
             var hasCustomCover = false
+            var listVersion = 0L
+            var updateTimeSec = 0L
             reader.beginObject()
             while (reader.hasNext()) {
                 when (reader.nextName()) {
@@ -656,6 +660,8 @@ internal object FastModelTypeAdapters {
                     "specialId" -> specialId = readSafeString(reader)
                     "isLocalOnly" -> isLocalOnly = readSafeBoolean(reader)
                     "hasCustomCover" -> hasCustomCover = readSafeBoolean(reader)
+                    "listVersion" -> listVersion = readSafeLong(reader)
+                    "updateTimeSec" -> updateTimeSec = readSafeLong(reader)
                     else -> reader.skipValue()
                 }
             }
@@ -679,7 +685,9 @@ internal object FastModelTypeAdapters {
                 listCreateGid = listCreateGid,
                 specialId = specialId,
                 isLocalOnly = isLocalOnly || id.startsWith("local_pl_"),
-                hasCustomCover = hasCustomCover || Playlist.isCustomPlaylistCoverUrl(coverUrl)
+                hasCustomCover = hasCustomCover || Playlist.isCustomPlaylistCoverUrl(coverUrl),
+                listVersion = listVersion.coerceAtLeast(0L),
+                updateTimeSec = updateTimeSec.coerceAtLeast(0L)
             )
         }
     }

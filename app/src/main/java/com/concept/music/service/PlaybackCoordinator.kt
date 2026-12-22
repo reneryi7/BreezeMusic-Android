@@ -149,6 +149,24 @@ object PlaybackCoordinator {
     }
 
     /**
+     * 判断当前是否明确处于蜂窝移动网络（且未连接 Wi-Fi / 以太网）。
+     * 用于「仅 Wi-Fi 无损」音质降级与移动网络下抑制非必要的下一首预缓存流量消耗。
+     */
+    fun isOnMeteredCellular(context: Context?): Boolean {
+        if (context == null) return false
+        return runCatching {
+            val appCtx = context.applicationContext ?: context
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return@runCatching false
+            val net = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        }.getOrDefault(false)
+    }
+
+    /**
      * 统一的网络感知有效音质解析（仅在明确处于蜂窝移动网络且未连接 Wi-Fi/以太网时按开关将无损降级为 320K）：
      * 规避 VPN 隧道或冷启动瞬态 activeNetwork 为空导致的音质误降级与预热失配。
      */
@@ -160,17 +178,7 @@ object PlaybackCoordinator {
         if (!wifiOnlyLossless || preferred <= AudioQuality.HIGH || context == null) {
             return preferred
         }
-        return runCatching {
-            val appCtx = context.applicationContext ?: context
-            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-                ?: return@runCatching preferred
-            val net = cm.activeNetwork ?: return@runCatching preferred
-            val caps = cm.getNetworkCapabilities(net) ?: return@runCatching preferred
-            val isMeteredCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
-                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
-            if (isMeteredCellular) AudioQuality.HIGH else preferred
-        }.getOrDefault(preferred)
+        return if (isOnMeteredCellular(context)) AudioQuality.HIGH else preferred
     }
 
     private fun resolveQueueStorageDir(context: Context?): java.io.File? {

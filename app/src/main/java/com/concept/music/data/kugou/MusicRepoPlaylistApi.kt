@@ -27,7 +27,14 @@ internal data class PlaylistSongsFetchResult(
     val reportedTotal: Int = 0,
     val rawSlotCount: Int = 0,
     val shieldedCount: Int = 0,
-    val isComplete: Boolean = true
+    val isComplete: Boolean = true,
+    val listVersion: Long = 0L
+)
+
+internal data class AddPlaylistSongResult(
+    val success: Boolean,
+    val fileId: Long = 0L,
+    val listVersion: Long = 0L
 )
 
 internal fun isShieldedPlaylistEntry(obj: JsonObject): Boolean {
@@ -202,6 +209,13 @@ internal suspend fun MusicApiRepository.userPlaylistsImpl(): List<Playlist> = au
                     Playlist.isCustomPlaylistCoverUrl(rawPic) ||
                     Playlist.isCustomPlaylistCoverUrl(resolvedCoverUrl)
                 )
+            val itemListVer = item.longVal("list_ver")
+                ?: item.longVal("ver")
+                ?: 0L
+            val itemUpdateTimeSec = item.longVal("update_time")
+                ?: item.longVal("updatetime")
+                ?: item.longVal("m_time")
+                ?: 0L
             val basePl = Playlist(
                 id = global.ifBlank { listCreateListid.ifBlank { listId.toString() } },
                 title = name,
@@ -216,7 +230,9 @@ internal suspend fun MusicApiRepository.userPlaylistsImpl(): List<Playlist> = au
                 listCreateUserid = listCreateUserid,
                 listCreateListid = listCreateListid,
                 listCreateGid = listCreateGid,
-                hasCustomCover = isExplicitCustomCover
+                hasCustomCover = isExplicitCustomCover,
+                listVersion = itemListVer.coerceAtLeast(0L),
+                updateTimeSec = itemUpdateTimeSec.coerceAtLeast(0L)
             )
             val resolvedPl = if (!isFav) {
                 basePl
@@ -496,8 +512,42 @@ internal suspend fun MusicApiRepository.deleteOrUncollectPlaylistImpl(playlist: 
 
 // 向歌单添加歌曲 (对齐 MakcRe/KuGouMusicApi module/playlist_tracks_add.js，补齐歌手-歌名标准格式与双路由同步)
 
-internal suspend fun MusicApiRepository.addSongToPlaylistImpl(playlistId: Long, song: Song): Boolean = auth { ctx ->
-    if (playlistId <= 0L || song.isLocalSong) return@auth false
+private fun parseAddPlaylistSongResult(response: ApiResponse): AddPlaylistSongResult {
+    val ok = response.status == 1 || response.code == 0
+    if (!ok) return AddPlaylistSongResult(success = false)
+    val dataObj = response.data.obj("data") ?: response.data
+    val firstItem = (dataObj.arr("add_songs")
+        ?: dataObj.arr("info")
+        ?: dataObj.arr("list")
+        ?: dataObj.arr("data")
+        ?: response.data.arr("info")
+        ?: response.body.arr("info"))
+        ?.firstOrNull()
+        ?.asSafeJsonObject()
+    val fileId = firstItem?.longVal("fileid")
+        ?: firstItem?.longVal("file_id")
+        ?: dataObj.longVal("fileid")
+        ?: dataObj.longVal("file_id")
+        ?: response.data.longVal("fileid")
+        ?: response.body.longVal("fileid")
+        ?: 0L
+    val listVer = dataObj.longVal("list_ver")
+        ?: dataObj.longVal("ver")
+        ?: response.data.longVal("list_ver")
+        ?: response.body.longVal("list_ver")
+        ?: 0L
+    return AddPlaylistSongResult(
+        success = true,
+        fileId = fileId.coerceAtLeast(0L),
+        listVersion = listVer.coerceAtLeast(0L)
+    )
+}
+
+internal suspend fun MusicApiRepository.addSongToPlaylistImpl(playlistId: Long, song: Song): Boolean =
+    addSongToPlaylistDetailedImpl(playlistId, song).success
+
+internal suspend fun MusicApiRepository.addSongToPlaylistDetailedImpl(playlistId: Long, song: Song): AddPlaylistSongResult = auth { ctx ->
+    if (playlistId <= 0L || song.isLocalSong) return@auth AddPlaylistSongResult(success = false)
     val session = ctx.session
     val clientTime = System.currentTimeMillis() / 1000
     val query = mapOf(
@@ -536,7 +586,7 @@ internal suspend fun MusicApiRepository.addSongToPlaylistImpl(playlistId: Long, 
         addProperty("scene", "false;null")
         add("data", dataArr)
     }
-    val primaryOk = suspendRunCatching {
+    val primaryRes = suspendRunCatching {
         val response = transport.call(
             path = "/cloudlist.service/v6/add_song",
             session = session,
@@ -544,9 +594,9 @@ internal suspend fun MusicApiRepository.addSongToPlaylistImpl(playlistId: Long, 
             body = body,
             method = "POST"
         ).throwIfInvalidSession()
-        response.status == 1 || response.code == 0
-    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
-    if (primaryOk) return@auth true
+        parseAddPlaylistSongResult(response)
+    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(AddPlaylistSongResult(success = false))
+    if (primaryRes.success) return@auth primaryRes
 
     suspendRunCatching {
         val response = transport.call(
@@ -557,8 +607,8 @@ internal suspend fun MusicApiRepository.addSongToPlaylistImpl(playlistId: Long, 
             headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
             method = "POST"
         ).throwIfInvalidSession()
-        response.status == 1 || response.code == 0
-    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(false)
+        parseAddPlaylistSongResult(response)
+    }.onFailure { if (it is ApiFailure) throw it }.getOrDefault(AddPlaylistSongResult(success = false))
 }
 
 // 批量向歌单添加歌曲 (对齐 MakcRe/KuGouMusicApi module/playlist_tracks_add.js，单次请求批量提交曲目数组)
@@ -648,17 +698,15 @@ internal suspend fun MusicApiRepository.removeSongFromPlaylistImpl(playlistId: L
     var resolvedFileId = song.fileId
     if (resolvedFileId <= 0L) {
         suspendRunCatching {
-            val targetPl = userPlaylists().firstOrNull { it.listId == playlistId }
-            if (targetPl != null) {
-                val tracks = fetchPlaylistSongsAll(targetPl.globalCollectionId.ifBlank { targetPl.id }, session)
-                val matched = tracks.firstOrNull { t ->
-                    (t.hash.isNotBlank() && t.hash.equals(song.hash, ignoreCase = true)) ||
-                        (t.albumAudioId > 0L && t.albumAudioId == song.albumAudioId) ||
-                        (t.id.isNotBlank() && t.id == song.id)
-                }
-                if (matched != null && matched.fileId > 0L) {
-                    resolvedFileId = matched.fileId
-                }
+            val lookupMap = resolveCloudPlaylistFileIdsLightweight(
+                listId = playlistId,
+                targetSongs = listOf(song),
+                session = session
+            )
+            val key = playlistFileIdLookupKey(song)
+            val matchedFid = lookupMap[key] ?: 0L
+            if (matchedFid > 0L) {
+                resolvedFileId = matchedFid
             }
         }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }
     }
@@ -722,39 +770,26 @@ internal suspend fun MusicApiRepository.removeSongsFromPlaylistBatchImpl(playlis
         "token" to session.token
     )
 
-    // 若存在 fileId 缺失曲目，仅拉取一次歌单完整曲目表批量补齐 fileid
-    var remoteTracks: List<Song>? = null
-    if (cloudSongs.any { it.fileId <= 0L }) {
-        remoteTracks = suspendRunCatching {
-            val targetPl = userPlaylists().firstOrNull { it.listId == playlistId }
-            if (targetPl != null) {
-                fetchPlaylistSongsAll(targetPl.globalCollectionId.ifBlank { targetPl.id }, session)
-            } else null
-        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
-    }
-
-    val remoteByHash = HashMap<String, Song>()
-    val remoteByAlbumAudioId = HashMap<Long, Song>()
-    val remoteById = HashMap<String, Song>()
-    if (!remoteTracks.isNullOrEmpty()) {
-        for (t in remoteTracks) {
-            if (t.fileId <= 0L) continue
-            if (t.hash.isNotBlank()) remoteByHash.putIfAbsent(t.hash.lowercase(), t)
-            if (t.albumAudioId > 0L) remoteByAlbumAudioId.putIfAbsent(t.albumAudioId, t)
-            if (t.id.isNotBlank()) remoteById.putIfAbsent(t.id, t)
-        }
-    }
+    // 若存在 fileId 缺失曲目，直接轻量扫描私有云歌单（不调 userPlaylists、不做 privilege_lite 富化，找到即早停）
+    val missingFileIdTargets = cloudSongs.filter { it.fileId <= 0L }
+    val resolvedFileIdMap: Map<String, Long> = if (missingFileIdTargets.isNotEmpty()) {
+        suspendRunCatching {
+            resolveCloudPlaylistFileIdsLightweight(
+                listId = playlistId,
+                targetSongs = missingFileIdTargets,
+                session = session
+            )
+        }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrDefault(emptyMap())
+    } else emptyMap()
 
     val dataArr = JsonArray()
     val seenKeys = HashSet<String>(cloudSongs.size * 2)
     cloudSongs.forEach { song ->
         var resolvedFileId = song.fileId
-        if (resolvedFileId <= 0L && !remoteTracks.isNullOrEmpty()) {
-            val matched = (song.hash.takeIf { it.isNotBlank() }?.let { remoteByHash[it.lowercase()] })
-                ?: (song.albumAudioId.takeIf { it > 0L }?.let { remoteByAlbumAudioId[it] })
-                ?: (song.id.takeIf { it.isNotBlank() }?.let { remoteById[it] })
-            if (matched != null && matched.fileId > 0L) {
-                resolvedFileId = matched.fileId
+        if (resolvedFileId <= 0L && resolvedFileIdMap.isNotEmpty()) {
+            val matchedFid = resolvedFileIdMap[playlistFileIdLookupKey(song)] ?: 0L
+            if (matchedFid > 0L) {
+                resolvedFileId = matchedFid
             }
         }
         val dedup = if (resolvedFileId > 0L) "f:$resolvedFileId" else "h:${song.hash.lowercase()}|${song.id}"
@@ -811,12 +846,14 @@ internal suspend fun MusicApiRepository.removeSongsFromPlaylistBatchImpl(playlis
 
 internal suspend fun MusicApiRepository.playlistSongsImpl(
     playlist: Playlist,
-    onProgress: ((List<Song>) -> Unit)? = null
-): List<Song> = playlistSongsDetailedImpl(playlist, onProgress).songs
+    onProgress: ((List<Song>) -> Unit)? = null,
+    existingTracksHint: List<Song> = emptyList()
+): List<Song> = playlistSongsDetailedImpl(playlist, onProgress, existingTracksHint).songs
 
 internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
     playlist: Playlist,
-    onProgress: ((List<Song>) -> Unit)? = null
+    onProgress: ((List<Song>) -> Unit)? = null,
+    existingTracksHint: List<Song> = emptyList()
 ): PlaylistSongsFetchResult = auth { ctx ->
     if (playlist.isFavorite || !playlist.isCreatedByMe) {
         cacheCollectedPlaylistMeta(playlist)
@@ -837,7 +874,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
                     listId = ownListId,
                     type = 0,
                     sessionOverride = ctx.session,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    existingTracksHint = existingTracksHint
                 )
             }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
             if (cloudRes != null && cloudRes.songs.isNotEmpty()) {
@@ -849,7 +887,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
                     reportedTotal = cloudRes.reportedTotal,
                     rawSlotCount = cloudRes.rawSlotCount,
                     shieldedCount = cloudRes.shieldedCount,
-                    isComplete = cloudRes.isComplete
+                    isComplete = cloudRes.isComplete,
+                    listVersion = cloudRes.listVer
                 )
             }
             // 若自建歌单确实无 collection_* GID，绝不可将本地 listId 误作公开 specialid 请求 CDN
@@ -859,7 +898,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
                     reportedTotal = cloudRes?.reportedTotal ?: 0,
                     rawSlotCount = cloudRes?.rawSlotCount ?: 0,
                     shieldedCount = cloudRes?.shieldedCount ?: 0,
-                    isComplete = cloudRes?.isComplete ?: true
+                    isComplete = cloudRes?.isComplete ?: true,
+                    listVersion = cloudRes?.listVer ?: 0L
                 )
             }
         }
@@ -869,7 +909,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
         collectionId = collectionId,
         session = ctx.session,
         onProgress = onProgress,
-        specialIdHint = playlist.specialId
+        specialIdHint = playlist.specialId,
+        existingTracksHint = existingTracksHint
     )
 
     // 2. 收藏歌单（isFavorite && listId > 0）：若公共 pubsongs 返回为空、分页不完整、或扣除已识别下架/屏蔽槽位后仍少于歌单标称总数，
@@ -886,7 +927,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
                 listId = playlist.listId,
                 type = 1,
                 sessionOverride = ctx.session,
-                onProgress = if (result.songs.isEmpty()) onProgress else null
+                onProgress = if (result.songs.isEmpty()) onProgress else null,
+                existingTracksHint = existingTracksHint.ifEmpty { result.songs }
             )
         }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
         if (cloudFav != null && cloudFav.songs.isNotEmpty()) {
@@ -896,7 +938,8 @@ internal suspend fun MusicApiRepository.playlistSongsDetailedImpl(
                     reportedTotal = maxOf(cloudFav.reportedTotal, result.reportedTotal),
                     rawSlotCount = maxOf(cloudFav.rawSlotCount, result.rawSlotCount),
                     shieldedCount = cloudFav.shieldedCount,
-                    isComplete = cloudFav.isComplete
+                    isComplete = cloudFav.isComplete,
+                    listVersion = cloudFav.listVer
                 )
             } else {
                 val existingFileIds = HashSet<Long>(result.songs.size * 2)
@@ -949,13 +992,15 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllImpl(
     session: KugouSession? = accounts.context()?.session,
     onProgress: ((List<Song>) -> Unit)? = null,
     specialIdHint: String = "",
-    maxPages: Int = 100
+    maxPages: Int = 100,
+    existingTracksHint: List<Song> = emptyList()
 ): List<Song> = fetchPlaylistSongsAllDetailedImpl(
     collectionId = collectionId,
     session = session,
     onProgress = onProgress,
     specialIdHint = specialIdHint,
-    maxPages = maxPages
+    maxPages = maxPages,
+    existingTracksHint = existingTracksHint
 ).songs
 
 internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
@@ -963,9 +1008,11 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
     session: KugouSession? = accounts.context()?.session,
     onProgress: ((List<Song>) -> Unit)? = null,
     specialIdHint: String = "",
-    maxPages: Int = 100
+    maxPages: Int = 100,
+    existingTracksHint: List<Song> = emptyList()
 ): PlaylistSongsFetchResult {
     if (collectionId.isBlank()) return PlaylistSongsFetchResult()
+    val reuseIndex = PlaylistTrackReuseIndex.fromTracks(existingTracksHint)
 
     // 若传入的是纯数字 specialid，先尝试通过 playlistInfo 解析其 global_collection_id
     var effectiveGid = decodeGcidIfNeeded(collectionId.trim())
@@ -989,7 +1036,8 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
                     listId = embeddedListId,
                     type = 0,
                     sessionOverride = session,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    existingTracksHint = existingTracksHint
                 )
             }.onFailure { if (it is ApiFailure && it.invalidSession) throw it }.getOrNull()
             if (cloudDetailed != null && cloudDetailed.songs.isNotEmpty()) {
@@ -998,7 +1046,8 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
                     reportedTotal = cloudDetailed.reportedTotal,
                     rawSlotCount = cloudDetailed.rawSlotCount,
                     shieldedCount = cloudDetailed.shieldedCount,
-                    isComplete = cloudDetailed.isComplete
+                    isComplete = cloudDetailed.isComplete,
+                    listVersion = cloudDetailed.listVer
                 )
             }
         }
@@ -1155,7 +1204,7 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
             }
         }
         val enrichedFirst = if (rawFirst.isNotEmpty()) {
-            suspendRunCatching { enrichSongsPrivilegeLite(rawFirst) }.getOrDefault(rawFirst)
+            suspendRunCatching { enrichPlaylistPageIncremental(rawFirst, reuseIndex) }.getOrDefault(rawFirst)
         } else emptyList()
         var addedFirst = 0
         enrichedFirst.forEachIndexed { idx, song ->
@@ -1210,7 +1259,7 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
                             if (page.songs.isEmpty()) {
                                 page to emptyList<Song>()
                             } else {
-                                val enriched = suspendRunCatching { enrichSongsPrivilegeLite(page.songs) }
+                                val enriched = suspendRunCatching { enrichPlaylistPageIncremental(page.songs, reuseIndex) }
                                     .getOrDefault(page.songs)
                                 page to enriched
                             }
@@ -1268,7 +1317,7 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
                 consumedRawSlots += page.rawSlotCount
                 totalShielded += page.shieldedCount
                 val batch = if (page.songs.isNotEmpty()) {
-                    suspendRunCatching { enrichSongsPrivilegeLite(page.songs) }.getOrDefault(page.songs)
+                    suspendRunCatching { enrichPlaylistPageIncremental(page.songs, reuseIndex) }.getOrDefault(page.songs)
                 } else emptyList()
                 var addedInBatch = 0
                 batch.forEachIndexed { idx, song ->
@@ -1335,7 +1384,7 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
         if (pagePair.second > v4ExpectedTotal) v4ExpectedTotal = pagePair.second
         if (rawBatch.isEmpty()) break
         val metas = captureOriginMetas(rawBatch)
-        val batch = suspendRunCatching { enrichSongsPrivilegeLite(rawBatch) }.getOrDefault(rawBatch)
+        val batch = suspendRunCatching { enrichPlaylistPageIncremental(rawBatch, reuseIndex) }.getOrDefault(rawBatch)
         var added = 0
         batch.forEachIndexed { idx, s ->
             val meta = metas.getOrNull(idx)
@@ -1402,7 +1451,7 @@ internal suspend fun MusicApiRepository.fetchPlaylistSongsAllDetailedImpl(
             if (pagePair.second > cdnExpectedTotal) cdnExpectedTotal = pagePair.second
             if (rawBatch.isEmpty()) break
             val metas = captureOriginMetas(rawBatch)
-            val batch = suspendRunCatching { enrichSongsPrivilegeLite(rawBatch) }.getOrDefault(rawBatch)
+            val batch = suspendRunCatching { enrichPlaylistPageIncremental(rawBatch, reuseIndex) }.getOrDefault(rawBatch)
             var added = 0
             batch.forEachIndexed { idx, s ->
                 val meta = metas.getOrNull(idx)

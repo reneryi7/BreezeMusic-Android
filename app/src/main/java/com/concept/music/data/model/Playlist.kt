@@ -22,7 +22,9 @@ data class Playlist(
     val listCreateGid: String = "",
     val specialId: String = "",
     val isLocalOnly: Boolean = false,
-    val hasCustomCover: Boolean = false
+    val hasCustomCover: Boolean = false,
+    val listVersion: Long = 0L,
+    val updateTimeSec: Long = 0L
 ) {
     val songCount: Int get() = trackCount
 

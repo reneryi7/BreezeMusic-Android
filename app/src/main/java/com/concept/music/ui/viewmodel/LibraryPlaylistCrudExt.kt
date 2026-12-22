@@ -322,11 +322,20 @@ internal fun LibraryViewModel.toggleFavoriteImpl(song: Song, onResult: (Boolean,
                 val success = suspendRunCatching { VipManager.music.removeSongFromPlaylist(likedPl.listId, matchedInLiked) }.getOrDefault(false)
                 if (!isSameAccountContext(uid, gen)) return@launch
                 if (success) {
+                    val newLikedCount = (likedPl.trackCount - 1).coerceAtLeast(0)
                     val updatedCloud = latestCloudPlaylists.map {
-                        if (it.isLiked) it.copy(trackCount = (it.trackCount - 1).coerceAtLeast(0)) else it
+                        if (it.isLiked) it.copy(trackCount = newLikedCount) else it
                     }
                     publishCloudPlaylists(uid, updatedCloud, persistToCache = true)
                     VipManager.discoverCache.saveLikedSongs(uid, _likedSongs.value)
+                    VipManager.discoverCache.saveLikedSyncStamp(
+                        uid,
+                        updateSyncStampAfterLocalMutation(
+                            previous = VipManager.discoverCache.getLikedSyncStamp(uid),
+                            newTrackCount = newLikedCount,
+                            newCachedSongCount = _likedSongs.value.size
+                        )
+                    )
                     syncCloudPlaylistCoverAfterTrackRemoval(
                         uid = uid,
                         targetPlaylist = likedPl,
@@ -348,42 +357,68 @@ internal fun LibraryViewModel.toggleFavoriteImpl(song: Song, onResult: (Boolean,
                     onResult(false, true, "取消喜欢失败，请稍后重试")
                 }
             } else {
-                val addedSong = song.copy(isFavorite = true)
+                val addedSong = song.copy(
+                    isFavorite = true,
+                    addTimeSec = if (song.addTimeSec > 0L) song.addTimeSec else System.currentTimeMillis() / 1000L
+                )
                 _likedSongs.value = listOf(addedSong) + prevLikedList
                 if (_librarySection.value == "我喜欢") {
                     _librarySongs.value = listOf(addedSong) + _librarySongs.value
                 }
-                val success = suspendRunCatching { VipManager.music.addSongToPlaylist(likedPl.listId, song) }.getOrDefault(false)
+                val addRes = suspendRunCatching {
+                    VipManager.music.addSongToPlaylistDetailed(likedPl.listId, song)
+                }.getOrDefault(AddPlaylistSongResult(success = false))
                 if (!isSameAccountContext(uid, gen)) return@launch
-                if (success) {
+                if (addRes.success) {
+                    val finalAddedSong = if (addRes.fileId > 0L && addRes.fileId != addedSong.fileId) {
+                        addedSong.copy(fileId = addRes.fileId)
+                    } else {
+                        addedSong
+                    }
+                    if (finalAddedSong !== addedSong) {
+                        _likedSongs.value = _likedSongs.value.map { cur ->
+                            if (isSameSong(cur, finalAddedSong) && cur.fileId <= 0L) finalAddedSong else cur
+                        }
+                        if (_librarySection.value == "我喜欢") {
+                            _librarySongs.value = _librarySongs.value.map { cur ->
+                                if (isSameSong(cur, finalAddedSong) && cur.fileId <= 0L) finalAddedSong else cur
+                            }
+                        }
+                    }
+                    val newLikedCount = likedPl.trackCount + 1
                     val updatedCloud = latestCloudPlaylists.map {
-                        if (it.isLiked) it.copy(trackCount = it.trackCount + 1) else it
+                        if (it.isLiked) {
+                            it.copy(
+                                trackCount = newLikedCount,
+                                listVersion = if (addRes.listVersion > 0L) addRes.listVersion else it.listVersion
+                            )
+                        } else it
                     }
                     publishCloudPlaylists(uid, updatedCloud, persistToCache = true)
                     VipManager.discoverCache.saveLikedSongs(uid, _likedSongs.value)
+                    VipManager.discoverCache.saveLikedSyncStamp(
+                        uid,
+                        updateSyncStampAfterLocalMutation(
+                            previous = VipManager.discoverCache.getLikedSyncStamp(uid),
+                            newTrackCount = newLikedCount,
+                            newCachedSongCount = _likedSongs.value.size,
+                            newListVersion = addRes.listVersion
+                        )
+                    )
                     syncCloudPlaylistAutoCoverIfNeeded(
                         uid = uid,
                         targetPlaylist = likedPl,
-                        candidateSongs = listOf(addedSong),
+                        candidateSongs = listOf(finalAddedSong),
                         onlyWhenBlank = false
                     )
                     val inFmPool = VipManager.discoverCache.getPersonalFm(uid).any { isSameSong(it, song) }
                     com.concept.music.data.recommendation.PersonalFmFeedbackBridge.onFavoriteToggled(
-                        song = addedSong,
+                        song = finalAddedSong,
                         isLikedNow = true,
                         isFromPersonalFm = inFmPool
                     )
-                    launch {
-                        suspendRunCatching { VipManager.music.playlistSongs(likedPl) }.getOrNull()?.let { fresh ->
-                            if (isSameAccountContext(uid, gen)) {
-                                _likedSongs.value = fresh
-                                VipManager.discoverCache.saveLikedSongs(uid, fresh)
-                                if (_librarySection.value == "我喜欢") {
-                                    _librarySongs.value = fresh
-                                }
-                            }
-                        }
-                    }
+                    // 彻底消除收藏单曲后全量拉取整张「我喜欢」（数千首歌单 × privilege_lite 流量风暴）：
+                    // 已即时完成本地乐观前置插入 + fileId/listVersion 精确回填 + 同步戳更新，无需整表重拉。
                     onResult(true, true, "已收藏到「我喜欢的音乐」")
                 } else {
                     _likedSongs.value = prevLikedList
@@ -500,8 +535,17 @@ internal fun LibraryViewModel.addSongsToPlaylistBatchImpl(
                 }
             }
             if (canonicalUpdatedCache != null) {
+                val updatedTrackCount = targetPlaylist.trackCount + cloudAdded
                 for (key in cacheKeys) {
                     VipManager.discoverCache.savePlaylistSongs(key, canonicalUpdatedCache)
+                    VipManager.discoverCache.savePlaylistSyncStamp(
+                        key,
+                        updateSyncStampAfterLocalMutation(
+                            previous = VipManager.discoverCache.getPlaylistSyncStamp(key),
+                            newTrackCount = updatedTrackCount,
+                            newCachedSongCount = canonicalUpdatedCache.size
+                        )
+                    )
                 }
             }
             syncCloudPlaylistAutoCoverIfNeeded(
@@ -724,11 +768,20 @@ internal fun LibraryViewModel.removeSongsFromPlaylistBatchImpl(
             if (targetPlaylist.isLiked && cloudRemovedOk) {
                 _likedSongs.value = _likedSongs.value.filterNot { c -> cloudRemoveIdx.contains(c) }
                 VipManager.discoverCache.saveLikedSongs(uid, _likedSongs.value)
+                VipManager.discoverCache.saveLikedSyncStamp(
+                    uid,
+                    updateSyncStampAfterLocalMutation(
+                        previous = VipManager.discoverCache.getLikedSyncStamp(uid),
+                        newTrackCount = (targetPlaylist.trackCount - cloudSongs.size).coerceAtLeast(0),
+                        newCachedSongCount = _likedSongs.value.size
+                    )
+                )
             }
             if (cloudRemovedOk) {
+                val newCloudCount = (targetPlaylist.trackCount - cloudSongs.size).coerceAtLeast(0)
                 val updatedCloud = latestCloudPlaylists.map {
                     if (it.isSamePlaylistAs(targetPlaylist)) {
-                        it.copy(trackCount = (it.trackCount - cloudSongs.size).coerceAtLeast(0))
+                        it.copy(trackCount = newCloudCount)
                     } else it
                 }
                 publishCloudPlaylists(uid, updatedCloud, persistToCache = true)
@@ -746,6 +799,14 @@ internal fun LibraryViewModel.removeSongsFromPlaylistBatchImpl(
                 if (remainingCached != null) {
                     for (key in cacheKeys) {
                         VipManager.discoverCache.savePlaylistSongs(key, remainingCached, allowEmpty = true)
+                        VipManager.discoverCache.savePlaylistSyncStamp(
+                            key,
+                            updateSyncStampAfterLocalMutation(
+                                previous = VipManager.discoverCache.getPlaylistSyncStamp(key),
+                                newTrackCount = newCloudCount,
+                                newCachedSongCount = remainingCached.size
+                            )
+                        )
                     }
                 }
                 val remainingCloudTracks = when {

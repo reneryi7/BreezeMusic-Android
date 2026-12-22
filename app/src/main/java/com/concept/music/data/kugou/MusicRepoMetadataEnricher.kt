@@ -12,6 +12,172 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * 判断本地缓存中的曲目是否已具备完整音质/版权富化元数据，可在歌单同步时直接复用而无需重复请求 `/v2/get_res_privilege/lite` 与 `/kmr/v2/albums`。
+ */
+internal fun isReusableEnrichedTrack(song: Song): Boolean {
+    if (song.availableQualities.isEmpty()) return false
+    val hasAnyHash = song.hash128.isNotBlank() || song.hash.isNotBlank()
+    if (!hasAnyHash) return false
+    return song.copyrightUnavailable ||
+        song.fileSizeByte > 0L ||
+        song.fileSize128 > 0L ||
+        song.fileSize320 > 0L ||
+        song.fileSizeFlac > 0L ||
+        song.hash320.isNotBlank() ||
+        song.hashFlac.isNotBlank() ||
+        song.hashHiRes.isNotBlank() ||
+        song.album.isNotBlank()
+}
+
+/**
+ * 歌单同步增量元数据复用索引：
+ * - 建索引 O(N)，单曲匹配 O(1)，确保大歌单（如 2,000~5,000 首）同步或下拉刷新时，
+ *   已有且未变更的旧曲目 100% 复用本地 SWR 缓存中的多档音质 hash、文件大小、专辑名、发行日期与版权标记，
+ *   仅对真正新增/未富化的曲目发起 `/v2/get_res_privilege/lite` 与 `/kmr/v2/albums`。
+ */
+internal class PlaylistTrackReuseIndex private constructor(
+    private val byFileId: HashMap<Long, Song>,
+    private val byHash: HashMap<String, MutableList<Song>>
+) {
+    val isEmpty: Boolean get() = byFileId.isEmpty() && byHash.isEmpty()
+
+    private fun songKnownHashes(song: Song): Set<String> {
+        val set = HashSet<String>(6)
+        fun addIfValid(raw: String) {
+            val clean = raw.trim().lowercase(java.util.Locale.ROOT)
+            if (clean.length >= 16) set.add(clean)
+        }
+        addIfValid(song.hash)
+        addIfValid(song.hash128)
+        addIfValid(song.mp3Hash128)
+        addIfValid(song.hash320)
+        addIfValid(song.hashFlac)
+        addIfValid(song.hashHiRes)
+        return set
+    }
+
+    private fun isAlbumCompatible(raw: Song, cached: Song): Boolean {
+        if (raw.albumAudioId > 0L && cached.albumAudioId > 0L && raw.albumAudioId != cached.albumAudioId) {
+            return false
+        }
+        val rawAid = raw.albumId.trim()
+        val cachedAid = cached.albumId.trim()
+        if (rawAid.isNotEmpty() && rawAid != "0" && cachedAid.isNotEmpty() && cachedAid != "0" && rawAid != cachedAid) {
+            return false
+        }
+        return true
+    }
+
+    fun findReusableMatch(raw: Song): Song? {
+        if (isEmpty) return null
+        val rawHashes = songKnownHashes(raw)
+        if (raw.fileId > 0L) {
+            val byFid = byFileId[raw.fileId]
+            if (byFid != null && isAlbumCompatible(raw, byFid)) {
+                val cachedHashes = songKnownHashes(byFid)
+                val identityOk = rawHashes.isEmpty() ||
+                    rawHashes.any { it in cachedHashes } ||
+                    (raw.albumAudioId > 0L && raw.albumAudioId == byFid.albumAudioId) ||
+                    (raw.title.isNotBlank() && raw.title.equals(byFid.title, ignoreCase = true))
+                if (identityOk) return byFid
+            }
+        }
+        for (h in rawHashes) {
+            val candidates = byHash[h] ?: continue
+            for (cand in candidates) {
+                if (isAlbumCompatible(raw, cand)) {
+                    return cand
+                }
+            }
+        }
+        return null
+    }
+
+    fun mergeIntoRaw(raw: Song, cached: Song): Song {
+        val freshTitle = raw.title.takeIf { it.isNotBlank() && it != "未知歌曲" } ?: cached.title
+        val freshArtist = raw.artist.takeIf { it.isNotBlank() && it != "未知歌手" } ?: cached.artist
+        val freshAlbumId = raw.albumId.takeIf { it.isNotBlank() && it != "0" } ?: cached.albumId
+        val freshAlbumAudioId = if (raw.albumAudioId > 0L) raw.albumAudioId else cached.albumAudioId
+        val freshAudioId = if (raw.audioId > 0L) raw.audioId else cached.audioId
+        return cached.copy(
+            id = raw.id.ifBlank { cached.id },
+            title = freshTitle,
+            artist = freshArtist,
+            artistId = raw.artistId.ifBlank { cached.artistId },
+            album = cached.album.ifBlank { raw.album },
+            albumId = freshAlbumId,
+            coverUrl = cached.coverUrl.ifBlank { raw.coverUrl },
+            durationMs = if (raw.durationMs > 0L) raw.durationMs else cached.durationMs,
+            albumAudioId = freshAlbumAudioId,
+            audioId = freshAudioId,
+            mixSongId = raw.mixSongId.ifBlank { cached.mixSongId },
+            fileId = if (raw.fileId > 0L) raw.fileId else cached.fileId,
+            addTimeSec = if (raw.addTimeSec > 0L) raw.addTimeSec else cached.addTimeSec,
+            cloudSortOrder = raw.cloudSortOrder,
+            hash = cached.hash.ifBlank { raw.hash },
+            hash128 = cached.hash128.ifBlank { raw.hash128.ifBlank { raw.hash } }
+        )
+    }
+
+    companion object {
+        val EMPTY = PlaylistTrackReuseIndex(HashMap(0), HashMap(0))
+
+        fun fromTracks(existingTracks: List<Song>): PlaylistTrackReuseIndex {
+            if (existingTracks.isEmpty()) return EMPTY
+            val byFileId = HashMap<Long, Song>(existingTracks.size)
+            val byHash = HashMap<String, MutableList<Song>>(existingTracks.size * 2)
+            for (song in existingTracks) {
+                if (!isReusableEnrichedTrack(song)) continue
+                if (song.fileId > 0L) {
+                    byFileId.putIfAbsent(song.fileId, song)
+                }
+                val keys = arrayOf(song.hash128, song.mp3Hash128, song.hash, song.hash320, song.hashFlac, song.hashHiRes)
+                for (rawKey in keys) {
+                    val clean = rawKey.trim().lowercase(java.util.Locale.ROOT)
+                    if (clean.length >= 16) {
+                        val bucket = byHash.getOrPut(clean) { ArrayList(2) }
+                        if (bucket.size < 4 && bucket.none { it === song }) {
+                            bucket.add(song)
+                        }
+                    }
+                }
+            }
+            return if (byFileId.isEmpty() && byHash.isEmpty()) EMPTY else PlaylistTrackReuseIndex(byFileId, byHash)
+        }
+    }
+}
+
+internal suspend fun MusicApiRepository.enrichPlaylistPageIncremental(
+    rawSongs: List<Song>,
+    reuseIndex: PlaylistTrackReuseIndex?
+): List<Song> {
+    if (rawSongs.isEmpty()) return rawSongs
+    if (reuseIndex == null || reuseIndex.isEmpty) {
+        return enrichSongsPrivilegeLite(rawSongs)
+    }
+    val mergedSlots = arrayOfNulls<Song>(rawSongs.size)
+    val pendingIndices = ArrayList<Int>(rawSongs.size)
+    val pendingSongs = ArrayList<Song>(rawSongs.size)
+    for (i in rawSongs.indices) {
+        val raw = rawSongs[i]
+        val reusable = reuseIndex.findReusableMatch(raw)
+        if (reusable != null) {
+            mergedSlots[i] = reuseIndex.mergeIntoRaw(raw, reusable)
+        } else {
+            pendingIndices.add(i)
+            pendingSongs.add(raw)
+        }
+    }
+    if (pendingSongs.isNotEmpty()) {
+        val enrichedPending = suspendRunCatching { enrichSongsPrivilegeLite(pendingSongs) }.getOrDefault(pendingSongs)
+        for (k in pendingIndices.indices) {
+            mergedSlots[pendingIndices[k]] = enrichedPending.getOrNull(k) ?: pendingSongs[k]
+        }
+    }
+    return List(rawSongs.size) { idx -> mergedSlots[idx] ?: rawSongs[idx] }
+}
+
+/**
  * 对齐 MakcRe/KuGouMusicApi module/privilege_lite.js:
  * 批量调用 /v2/get_res_privilege/lite (x-router: media.store.kugou.com)
  * 补全专辑或已购曲目中缺失的音质标签 (level 2=128, 4=320, 5=flac/SQ, 6=Hi-Res)
@@ -120,10 +286,9 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
                             item.objects("relate_goods").forEach { rg ->
                                 val rgH = (rg.text("hash") ?: "").lowercase()
                                 if (rgH.isNotBlank()) {
+                                    // 仅写入当前批次映射表 enrichedByHash，不再把每首歌 5~9 个 relate_goods 全量塞入全局 LRU，
+                                    // 彻底消除千首歌单单次扫描即挤出自身前段条目的 LRU 缓存抖动（Cache Thrashing）与跨专辑 shared-FLAC 串味。
                                     enrichedByHash.putIfAbsent(rgH, item)
-                                    if (privilegeLiteObjCache[rgH] == null) {
-                                        privilegeLiteObjCache[rgH] = item
-                                    }
                                 }
                             }
                         }
