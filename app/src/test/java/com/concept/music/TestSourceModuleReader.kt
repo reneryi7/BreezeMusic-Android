@@ -48,7 +48,9 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "service/NativeDesktopLyricView.kt"
     ),
     "service/AudioEffectManager.kt" to listOf(
-        "service/AudioEffectPresetsAndModels.kt"
+        "service/AudioEffectPresetsAndModels.kt",
+        "service/OfficialEffectAssetStore.kt",
+        "service/PartitionedFftConvolver.kt"
     ),
     "service/ConceptMasteringAudioProcessor.kt" to listOf(
         "service/BiquadStereoFilter.kt"
@@ -150,6 +152,7 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/components/PlayerMoreControlSheet.kt"
     ),
     "ui/components/AudioEffectDialog.kt" to listOf(
+        "ui/components/SoundEffectTuningScreen.kt",
         "ui/components/AcousticFieldTuningTab.kt",
         "ui/components/ProfessionalEqualizerPage.kt"
     ),

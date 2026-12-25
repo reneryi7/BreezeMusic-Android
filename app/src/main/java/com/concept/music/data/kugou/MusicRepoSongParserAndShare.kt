@@ -661,71 +661,21 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
 
 internal suspend fun MusicApiRepository.fetchViperSoundEffectsImpl(): Map<String, com.concept.music.service.ViperOnlineEffectMeta> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     val result = LinkedHashMap<String, com.concept.music.service.ViperOnlineEffectMeta>()
-    val session = accounts.context()?.session
+    val (_, items) = suspendRunCatching {
+        fetchCommunitySoundEffects(page = 1, pageSize = 30, sort = 3)
+    }.getOrDefault(0 to emptyList())
 
-    // 1. 尝试调用酷狗音效社区与音效详情网关 (get_model / get_mode_info)
-    suspendRunCatching {
-        val resp = transport.call(
-            path = "/v1/get_model",
-            session = session,
-            query = mapOf("page" to "1", "pagesize" to "30"),
-            headers = mapOf("x-router" to "ksyx.kugou.com")
+    items.forEach { item ->
+        val rawId = item.effectId.removePrefix("community_")
+        result[rawId] = com.concept.music.service.ViperOnlineEffectMeta(
+            modeId = rawId,
+            name = item.name,
+            description = item.description,
+            usageText = item.usageText,
+            authorName = item.authorName,
+            tuningSummary = item.tagName
         )
-        val list = resp.data.objects("list").ifEmpty { resp.data.objects("info") }
-        list.forEach { item ->
-            val id = item.text("mode_id") ?: item.text("id") ?: return@forEach
-            val name = item.text("name") ?: item.text("mode_name") ?: return@forEach
-            val intro = item.text("intro") ?: item.text("desc") ?: ""
-            val count = item.number("use_count") ?: item.number("user_count") ?: 0
-            val author = item.text("author_name") ?: item.text("username") ?: "酷狗认证调音师"
-            val usageStr = if (count >= 100_000_000) String.format("%.1f亿人使用", count / 100_000_000.0)
-            else if (count >= 10_000) "${count / 10_000}万人使用"
-            else "官方精调"
-            result[id] = com.concept.music.service.ViperOnlineEffectMeta(
-                modeId = id,
-                name = name,
-                description = intro,
-                usageText = usageStr,
-                authorName = author,
-                tuningSummary = item.text("param_desc").orEmpty()
-            )
-        }
     }
-
-    // 2. 并发补充拉取指定模式详情 (get_mode_info)，将 6 次串行网络往返压缩为 1 个 RTT
-    val missingIds = listOf("1001", "1002", "1003", "1004", "1005", "1006").filterNot { result.containsKey(it) }
-    if (missingIds.isNotEmpty()) {
-        val fetchedExtra = coroutineScope {
-            missingIds.map { modeId ->
-                async {
-                    suspendRunCatching {
-                        val infoResp = transport.call(
-                            path = "/v1/get_mode_info",
-                            session = session,
-                            query = mapOf("mode_id" to modeId),
-                            headers = mapOf("x-router" to "ksyx.kugou.com")
-                        )
-                        val d = infoResp.data
-                        val name = d.text("name") ?: d.text("mode_name")
-                        if (!name.isNullOrBlank()) {
-                            modeId to com.concept.music.service.ViperOnlineEffectMeta(
-                                modeId = modeId,
-                                name = name,
-                                description = d.text("intro") ?: d.text("desc") ?: "",
-                                usageText = d.text("use_count_str") ?: "官方旗舰",
-                                authorName = d.text("author_name") ?: "蝰蛇声学实验室",
-                                tuningSummary = d.text("eq_summary") ?: ""
-                            )
-                        } else null
-                    }.getOrNull()
-                }
-            }.mapNotNull { it.await() }
-        }
-        for ((id, meta) in fetchedExtra) {
-            result[id] = meta
-        }
-    }
-
     result
 }
 

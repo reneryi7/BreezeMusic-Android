@@ -506,6 +506,75 @@ enum class EffectPreset(
 }
 
 /**
+ * 酷狗官方在线音效来源分类（精选社区热门 / 通用耳机 / 热门耳机型号）
+ */
+enum class OfficialEffectSourceCategory {
+    COMMUNITY,
+    EARPHONE_COMMON,
+    EARPHONE_BRAND
+}
+
+/**
+ * 酷狗官方在线音效条目（携带 .irs/.wav 脉冲响应直链与/或 814 字节 .vpf 声学配置直链）
+ */
+data class OfficialSoundEffectItem(
+    val effectId: String,
+    val name: String,
+    val description: String,
+    val authorName: String = "酷狗声学实验室",
+    val userCount: Int = 0,
+    val usageText: String = "官方精调",
+    val tagName: String = "其他",
+    val labels: List<String> = emptyList(),
+    val iconUrl: String = "",
+    val sourceCategory: OfficialEffectSourceCategory = OfficialEffectSourceCategory.COMMUNITY,
+    val brandName: String = "",
+    val irsUrls: List<String> = emptyList(),
+    val vpfUrls: List<String> = emptyList()
+) {
+    val supportsIrsConvolution: Boolean get() = irsUrls.isNotEmpty()
+    val supportsVpfProfile: Boolean get() = vpfUrls.isNotEmpty()
+}
+
+/**
+ * 酷狗官方耳机品牌目录项
+ */
+data class OfficialEarphoneBrand(
+    val brandId: Int,
+    val brandName: String,
+    val logoUrl: String = "",
+    val modelCount: Int = 0
+)
+
+/**
+ * 当前生效的互斥音效源类型：
+ * - BUILTIN_PRESET：内置精调王牌/风格预设
+ * - OFFICIAL_ONLINE：酷狗官方社区/通用耳机/热门耳机真实 .irs/.vpf 音效
+ * - CUSTOM_EQ：用户在「调音台 → 参数均衡」自调或保存的专属自制音效
+ */
+enum class SoundEffectSourceType {
+    BUILTIN_PRESET,
+    OFFICIAL_ONLINE,
+    CUSTOM_EQ
+}
+
+/**
+ * 用户在「参数均衡」工坊命名保存的自制专属音效（同步展示于「音效中心 → 我的」）
+ */
+data class SavedCustomSoundEffect(
+    val id: String,
+    val name: String,
+    val tenBandLevels: List<Int>,
+    val tenBandQFactors: List<Float>,
+    val tenBandCenterHz: List<Float>,
+    val tenBandFilterTypes: List<PeqFilterType>,
+    val preampGainDb: Float = 0f,
+    val highPassHz: Int = 0,
+    val lowPassHz: Int = 20000,
+    val updatedAtMs: Long = 0L
+)
+
+/**
  * 酷狗 API 在线获取到的音效扩展元数据（对齐 KuGouMusicApi get_mode_info / get_model）
  */
 data class ViperOnlineEffectMeta(
@@ -559,8 +628,47 @@ data class AudioEffectState(
     val isAbBypassActive: Boolean = false,   // 一键 A/B 原音对比瞬时旁路开关
     val customPeqSlots: List<CustomPeqSlot> = emptyList(),
     val onlineEffectMeta: Map<String, ViperOnlineEffectMeta> = emptyMap(),
-    val syncingOnlineEffects: Boolean = false
-)
+    val syncingOnlineEffects: Boolean = false,
+    val activeSourceType: SoundEffectSourceType = SoundEffectSourceType.BUILTIN_PRESET,
+    val activeOfficialEffect: OfficialSoundEffectItem? = null,
+    val activeCustomEffectId: String? = null,
+    val irsWetMix: Int = 850,
+    val isSoundFieldModified: Boolean = false,
+    val savedCustomEffects: List<SavedCustomSoundEffect> = emptyList(),
+    val favoriteOfficialEffects: List<OfficialSoundEffectItem> = emptyList(),
+    val communityEffects: List<OfficialSoundEffectItem> = emptyList(),
+    val communityTotalCount: Int = 0,
+    val communitySort: Int = 3,
+    val communityPage: Int = 0,
+    val communityHasMore: Boolean = true,
+    val loadingCommunityEffects: Boolean = false,
+    val commonEarphoneEffect: OfficialSoundEffectItem? = null,
+    val hotEarphoneBrands: List<OfficialEarphoneBrand> = emptyList(),
+    val earphoneModelsByBrand: Map<Int, List<OfficialSoundEffectItem>> = emptyMap(),
+    val loadingEarphoneCatalog: Boolean = false,
+    val loadingEarphoneBrandId: Int? = null,
+    val loadingOfficialAssetId: String? = null,
+    val officialAssetError: String? = null
+) {
+    val activeDisplayName: String
+        get() = when {
+            !isEnabled -> "直通原声"
+            activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && activeOfficialEffect != null ->
+                activeOfficialEffect.name.ifBlank { "官方音效" }
+            activeSourceType == SoundEffectSourceType.CUSTOM_EQ ->
+                savedCustomEffects.firstOrNull { it.id == activeCustomEffectId }?.name?.ifBlank { "自定义均衡" }
+                    ?: "自定义均衡"
+            currentPreset == EffectPreset.OFF -> "直通原声"
+            else -> currentPreset.label
+        }
+
+    val isOfficialIrsActive: Boolean
+        get() = isEnabled &&
+            activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
+            activeOfficialEffect != null &&
+            AudioEffectManager.activeImpulseResponse != null &&
+            AudioEffectManager.activeImpulseResponseId == activeOfficialEffect.effectId
+}
 
 /**
  * 64-bit 车载座舱实时声学叠加层配置（不污染用户日常 Viper 预设与自定义 PEQ 槽位）

@@ -120,6 +120,32 @@ internal fun resolveAmbientBackgroundTargetFps(
     return if (isPowerSaveMode) 24 else 0
 }
 
+/**
+ * 统一判定播放页 4 款动态背景的歌词页压暗态：
+ * - 仅竖屏全屏歌词页（showLyricView && !effectiveLandscape）叠加歌词压暗层与自定义暗度；
+ * - 横屏播放页与竖屏封面页保持一致清晰度与辉光通透感（不影响横屏歌词自身的景深模糊）。
+ */
+internal data class NowPlayingBackgroundLyricDimState(
+    val applyLyricDimOverlay: Boolean,
+    val dimAlpha: Float
+)
+
+internal fun resolveNowPlayingBackgroundLyricDimState(
+    showLyricView: Boolean,
+    effectiveLandscape: Boolean,
+    lyricBackgroundDim: Float
+): NowPlayingBackgroundLyricDimState {
+    val applyDim = showLyricView && !effectiveLandscape
+    val dimAlpha = if (applyDim) lyricBackgroundDim.coerceIn(0.40f, 0.92f) else 0.78f
+    return NowPlayingBackgroundLyricDimState(
+        applyLyricDimOverlay = applyDim,
+        dimAlpha = dimAlpha
+    )
+}
+
+internal const val RHYTHM_HALO_LANDSCAPE_SCRIM_MID_ALPHA = 0.18f
+internal const val RHYTHM_HALO_LANDSCAPE_SCRIM_EDGE_ALPHA = 0.26f
+
 private val coverBlurScrimCacheLock = Any()
 private val coverBlurScrimCache = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 12
@@ -3331,9 +3357,9 @@ internal fun NowPlayingSelectableBackground(
                     val landscapeRightScrim = remember {
                         Brush.horizontalGradient(
                             0.0f to Color.Transparent,
-                            0.42f to Color.Transparent,
-                            0.68f to Color(0xFF040710).copy(alpha = 0.44f),
-                            1.0f to Color(0xFF040710).copy(alpha = 0.52f)
+                            0.46f to Color.Transparent,
+                            0.72f to Color(0xFF040710).copy(alpha = RHYTHM_HALO_LANDSCAPE_SCRIM_MID_ALPHA),
+                            1.0f to Color(0xFF040710).copy(alpha = RHYTHM_HALO_LANDSCAPE_SCRIM_EDGE_ALPHA)
                         )
                     }
                     Canvas(modifier = Modifier.fillMaxSize()) {

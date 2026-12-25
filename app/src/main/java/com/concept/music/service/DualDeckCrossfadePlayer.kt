@@ -290,12 +290,15 @@ internal class DualDeckCrossfadePlayer(
     private var configuredClimaxMode: Boolean = false
     @Volatile
     private var configuredSleepStopAtTrackEnd: Boolean = false
+    @Volatile
+    private var usbExclusiveActive: Boolean = false
 
     // 跨 Deck 同步维护的播放属性与外部主音量（与交叉包络正交乘法合成）
     private var externalMasterVolume: Float = 1f
     private var cachedWakeMode: Int = C.WAKE_MODE_NONE
     private var cachedHandleBecomingNoisy: Boolean = false
     private var cachedAuxEffectInfo: AuxEffectInfo? = null
+    private var cachedPreferredAudioDevice: android.media.AudioDeviceInfo? = null
     private var cachedRepeatMode: Int = Player.REPEAT_MODE_OFF
     private var cachedShuffleMode: Boolean = false
     private var cachedPlaybackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
@@ -345,7 +348,32 @@ internal class DualDeckCrossfadePlayer(
     internal fun getCurrentAudioSessionId(): Int = primaryDeck.exoPlayer.audioSessionId
 
     private fun isAnyCrossfadeFeatureEnabled(): Boolean =
-        configuredCrossfadeSeconds > 0 || configuredManualSkipCrossfade
+        !usbExclusiveActive && (configuredCrossfadeSeconds > 0 || configuredManualSkipCrossfade)
+
+    fun setUsbExclusiveActive(active: Boolean) {
+        if (released || usbExclusiveActive == active) return
+        usbExclusiveActive = active
+        if (active) {
+            cancelScheduledAutoCrossfade()
+            clearPreloadedSecondaryState()
+            if (outgoingFadeDeck == null) {
+                releaseSecondaryDeckIfIdle()
+            }
+        } else if (isAnyCrossfadeFeatureEnabled()) {
+            scheduleLazySecondaryInitOnIdle()
+            rescheduleAutoCrossfadeAlarm()
+        }
+    }
+
+    fun setPreferredAudioDevice(deviceInfo: android.media.AudioDeviceInfo?) {
+        cachedPreferredAudioDevice = deviceInfo
+        runCatching { primaryDeck.exoPlayer.setPreferredAudioDevice(deviceInfo) }
+        secondaryDeck?.let { sec ->
+            if (sec !== primaryDeck) {
+                runCatching { sec.exoPlayer.setPreferredAudioDevice(deviceInfo) }
+            }
+        }
+    }
 
     /**
      * 更新交叉淡入淡出配置与互斥状态标志（由 PlaybackService 在主线程调用）。
@@ -482,6 +510,7 @@ internal class DualDeckCrossfadePlayer(
             created.exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
             created.exoPlayer.playbackParameters = cachedPlaybackParameters
             cachedAuxEffectInfo?.let { info -> runCatching { created.exoPlayer.setAuxEffectInfo(info) } }
+            cachedPreferredAudioDevice?.let { dev -> runCatching { created.exoPlayer.setPreferredAudioDevice(dev) } }
             attachDeckListener(created)
             secondaryDeck = created
             created
@@ -626,7 +655,7 @@ internal class DualDeckCrossfadePlayer(
     private fun rescheduleAutoCrossfadeAlarm() {
         cancelScheduledAutoCrossfade()
         if (released) return
-        if (configuredCrossfadeSeconds <= 0) return
+        if (usbExclusiveActive || configuredCrossfadeSeconds <= 0) return
         if (configuredClimaxMode || configuredSleepStopAtTrackEnd) return
         if (cachedRepeatMode == Player.REPEAT_MODE_ONE) return
 
@@ -1310,7 +1339,7 @@ internal class DualDeckCrossfadePlayer(
         val targetItem = mediaItems.firstOrNull()
         val currentId = primaryDeck.exoPlayer.currentMediaItem?.mediaId
         if (CrossfadePolicy.shouldTriggerManualSkipCrossfade(
-                manualSkipEnabled = configuredManualSkipCrossfade,
+                manualSkipEnabled = configuredManualSkipCrossfade && !usbExclusiveActive,
                 isPrimaryActivelyPlaying = primaryDeck.exoPlayer.isPlaying,
                 currentMediaId = currentId,
                 targetMediaId = targetItem?.mediaId,
@@ -1342,7 +1371,7 @@ internal class DualDeckCrossfadePlayer(
         val targetItem = mediaItems.getOrNull(safeIdx)
         val currentId = primaryDeck.exoPlayer.currentMediaItem?.mediaId
         if (CrossfadePolicy.shouldTriggerManualSkipCrossfade(
-                manualSkipEnabled = configuredManualSkipCrossfade,
+                manualSkipEnabled = configuredManualSkipCrossfade && !usbExclusiveActive,
                 isPrimaryActivelyPlaying = primaryDeck.exoPlayer.isPlaying,
                 currentMediaId = currentId,
                 targetMediaId = targetItem?.mediaId,
@@ -1485,7 +1514,7 @@ internal class DualDeckCrossfadePlayer(
             val targetItem = p.getMediaItemAt(mediaItemIndex)
             val currentId = p.currentMediaItem?.mediaId
             if (CrossfadePolicy.shouldTriggerManualSkipCrossfade(
-                    manualSkipEnabled = configuredManualSkipCrossfade,
+                    manualSkipEnabled = configuredManualSkipCrossfade && !usbExclusiveActive,
                     isPrimaryActivelyPlaying = p.isPlaying,
                     currentMediaId = currentId,
                     targetMediaId = targetItem.mediaId,

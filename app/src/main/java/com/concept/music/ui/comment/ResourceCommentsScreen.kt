@@ -1,22 +1,29 @@
 package com.concept.music.ui.comment
 
-import androidx.compose.animation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
+import android.widget.Toast
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import com.concept.music.data.kugou.deleteComment
+import com.concept.music.data.kugou.fetchResourceCommentReplies
 import com.concept.music.data.kugou.fetchResourceComments
+import com.concept.music.data.kugou.likeResourceComment
 import com.concept.music.data.kugou.postResourceComment
 import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
 import com.concept.music.data.vip.VipManager
+import com.concept.music.ui.components.extractCoverMeshColors
+import com.concept.music.ui.components.resolveCachedCoverPaletteSync
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 歌单 / 专辑通用评论页 (Tier 1 #6)：
- * 复用与歌曲评论完全一致的视觉排版、最热/最新切换、分页加载、发评论、回复以及删除自己评论能力。
+ * 歌单 / 专辑通用评论页：
+ * 完整对齐歌曲评论区体验（最热/最新排序切换、分页加载、楼中楼 1~4 级树状分支与「查看对话」、
+ * 首页一级回复预览预取、主评与楼层点赞、多级楼层回复以及删除自己评论能力）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,6 +37,7 @@ fun ResourceCommentsScreen(
     isBackHandlerEnabled: Boolean = true,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accountState by VipManager.accounts.state.collectAsState()
     val currentUserId = accountState.currentId.orEmpty()
@@ -42,38 +50,73 @@ fun ResourceCommentsScreen(
     var errorMsg by remember(targetType, resourceId) { mutableStateOf<String?>(null) }
     var page by remember(targetType, resourceId) { mutableIntStateOf(1) }
     var hasMore by remember(targetType, resourceId) { mutableStateOf(true) }
+    val loadJobRef = remember(targetType, resourceId) { arrayOfNulls<Job>(1) }
+    val inFlightReplyIds = remember(targetType, resourceId) { mutableSetOf<String>() }
 
-    fun loadPage(targetPage: Int, reset: Boolean) {
-        if (loading && !reset) return
-        scope.launch {
+    // 预热歌单/专辑封面动态色板，保障与歌曲评论区一致的低饱和动态主题视觉体验
+    LaunchedEffect(resourceCoverUrl, dynamicCoverAccentEnabled) {
+        val url = resourceCoverUrl.trim()
+        if (dynamicCoverAccentEnabled && url.isNotBlank() && resolveCachedCoverPaletteSync(url) == null) {
+            withContext(Dispatchers.IO) {
+                runCatching { extractCoverMeshColors(context, url) }
+            }
+        }
+    }
+
+    fun loadPage(targetPage: Int, reset: Boolean, activeType: String = commentType) {
+        if (!reset && (loading || !hasMore)) return
+        if (reset) {
+            loadJobRef[0]?.cancel()
+            loadJobRef[0] = null
+        }
+        val launched = scope.launch {
+            val selfJob = coroutineContext[Job]
             loading = true
             errorMsg = null
-            runCatching {
+            if (reset) {
+                page = 1
+                hasMore = true
+            }
+            try {
                 val (cnt, list) = VipManager.music.fetchResourceComments(
                     targetType = targetType,
                     resourceId = resourceId,
-                    type = commentType,
+                    type = activeType,
                     page = targetPage,
                     pageSize = 30
                 )
-                val prevCount = comments.size
+                val prevCount = if (reset) 0 else comments.size
                 val merged = if (reset) list else (comments + list).distinctBy { it.id }
                 comments = merged
                 totalCount = maxOf(cnt, merged.size)
                 page = targetPage
                 hasMore = list.size >= 8 && (reset || merged.size > prevCount)
-            }.onFailure { err ->
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (err: Throwable) {
                 hasMore = false
                 if (comments.isEmpty()) {
                     errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "评论加载失败，请稍后重试"
                 }
+            } finally {
+                if (loadJobRef[0] === selfJob) {
+                    loadJobRef[0] = null
+                    loading = false
+                }
             }
-            loading = false
         }
+        loadJobRef[0] = launched
     }
 
     LaunchedEffect(targetType, resourceId, commentType) {
-        loadPage(targetPage = 1, reset = true)
+        loadPage(targetPage = 1, reset = true, activeType = commentType)
+    }
+
+    DisposableEffect(targetType, resourceId) {
+        onDispose {
+            loadJobRef[0]?.cancel()
+            loadJobRef[0] = null
+        }
     }
 
     val pseudoSong = remember(targetType, resourceId, resourceTitle, resourceSubtitle, resourceCoverUrl) {
@@ -95,8 +138,8 @@ fun ResourceCommentsScreen(
         currentUserAvatar = currentUserAvatar,
         currentUserId = currentUserId,
         headerTag = if (targetType == CommentTargetType.ALBUM) "专辑评论" else "歌单评论",
-        enableLike = false,
-        enableFloorDetail = false,
+        enableLike = true,
+        enableFloorDetail = true,
         dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
         errorMessage = errorMsg,
         onRetry = { loadPage(targetPage = 1, reset = true) },
@@ -104,6 +147,12 @@ fun ResourceCommentsScreen(
         onBack = onBack,
         onTabSelected = { newType ->
             if (commentType != newType) {
+                loadJobRef[0]?.cancel()
+                loadJobRef[0] = null
+                comments = emptyList()
+                loading = false
+                hasMore = true
+                page = 1
                 commentType = newType
             }
         },
@@ -115,23 +164,101 @@ fun ResourceCommentsScreen(
         onRefresh = {
             loadPage(targetPage = 1, reset = true)
         },
+        onLoadReplies = { commentId ->
+            if (commentId.isNotBlank() && inFlightReplyIds.add(commentId)) {
+                val targetSpecialChildId = comments.firstOrNull { it.id == commentId }?.specialChildId.orEmpty()
+                scope.launch {
+                    try {
+                        val replies = runCatching {
+                            withContext(Dispatchers.IO) {
+                                VipManager.music.fetchResourceCommentReplies(
+                                    targetType = targetType,
+                                    resourceId = resourceId,
+                                    commentId = commentId,
+                                    page = 1,
+                                    pageSize = 30,
+                                    specialChildId = targetSpecialChildId,
+                                    fastPreviewOnly = true
+                                )
+                            }
+                        }.getOrDefault(emptyList())
+                        if (replies.isNotEmpty()) {
+                            comments = comments.map { cmt ->
+                                if (cmt.id == commentId) {
+                                    val mergedReplies = (cmt.replies + replies).distinctBy { it.id }
+                                    cmt.copy(
+                                        replies = mergedReplies,
+                                        replyCount = maxOf(cmt.replyCount, mergedReplies.size)
+                                    )
+                                } else cmt
+                            }
+                        }
+                    } finally {
+                        inFlightReplyIds.remove(commentId)
+                    }
+                }
+            }
+        },
+        onFetchFloorReplies = { rootCmt, floorPage, floorPageSize ->
+            withContext(Dispatchers.IO) {
+                VipManager.music.fetchResourceCommentReplies(
+                    targetType = targetType,
+                    resourceId = resourceId,
+                    commentId = rootCmt.id,
+                    page = floorPage,
+                    pageSize = floorPageSize,
+                    specialChildId = rootCmt.specialChildId,
+                    fastPreviewOnly = false
+                )
+            }
+        },
+        onSyncReplyCount = { commentId, actualCount, latestReplies ->
+            if (commentId.isNotBlank() && actualCount >= 0) {
+                comments = comments.map { cmt ->
+                    if (cmt.id == commentId) {
+                        val mergedReplies = if (!latestReplies.isNullOrEmpty()) {
+                            (cmt.replies + latestReplies).distinctBy { it.id }
+                        } else cmt.replies
+                        cmt.copy(
+                            replyCount = actualCount,
+                            replies = mergedReplies
+                        )
+                    } else cmt
+                }
+            }
+        },
         onPostComment = { content, replyToId, replyToUser, onResult ->
             scope.launch {
                 runCatching {
+                    val directRoot = replyToId?.let { id -> comments.firstOrNull { it.id == id } }
+                    val parentRoot = directRoot ?: replyToId?.let { id ->
+                        comments.firstOrNull { root -> root.replies.any { r -> r.id == id } }
+                    }
+                    val targetSubReply = if (directRoot == null && replyToId != null) {
+                        parentRoot?.replies?.firstOrNull { it.id == replyToId }
+                    } else null
+
                     val created = VipManager.music.postResourceComment(
                         targetType = targetType,
                         resourceId = resourceId,
                         resourceName = resourceTitle,
                         content = content,
                         replyToCommentId = replyToId,
-                        replyToUserName = replyToUser
+                        replyToUserName = replyToUser,
+                        rootCommentId = parentRoot?.id ?: replyToId,
+                        replyToContent = targetSubReply?.content
                     )
-                    val updatedList = if (replyToId != null && comments.any { it.id == replyToId }) {
+                    val updatedList = if (parentRoot != null) {
                         comments.map { item ->
-                            if (item.id == replyToId) {
+                            if (item.id == parentRoot.id) {
+                                val enrichedReply = created.copy(
+                                    parentId = replyToId,
+                                    rootId = parentRoot.id,
+                                    replyTargetCommentId = if (replyToId != null && replyToId != parentRoot.id) replyToId else null
+                                )
                                 item.copy(
                                     replyCount = item.replyCount + 1,
-                                    replies = listOf(created) + item.replies
+                                    replies = item.replies + enrichedReply
                                 )
                             } else item
                         }
@@ -146,7 +273,54 @@ fun ResourceCommentsScreen(
                 }
             }
         },
-        onLikeComment = {},
+        onLikeComment = { commentId ->
+            if (currentUserId.isBlank()) {
+                Toast.makeText(context, "请先登录酷狗账号后再点赞", Toast.LENGTH_SHORT).show()
+            } else {
+                var nextLikedState: Boolean? = null
+                var targetSpecialId = ""
+                comments = comments.map { comment ->
+                    if (comment.id == commentId) {
+                        val nextLiked = !comment.isLiked
+                        nextLikedState = nextLiked
+                        targetSpecialId = comment.specialChildId
+                        val delta = if (nextLiked) 1 else -1
+                        comment.copy(
+                            isLiked = nextLiked,
+                            likeCount = (comment.likeCount + delta).coerceAtLeast(0)
+                        )
+                    } else {
+                        val updatedReplies = comment.replies.map { reply ->
+                            if (reply.id == commentId) {
+                                val nextLiked = !reply.isLiked
+                                nextLikedState = nextLiked
+                                targetSpecialId = reply.specialChildId.ifBlank { comment.specialChildId }
+                                val delta = if (nextLiked) 1 else -1
+                                reply.copy(
+                                    isLiked = nextLiked,
+                                    likeCount = (reply.likeCount + delta).coerceAtLeast(0)
+                                )
+                            } else reply
+                        }
+                        comment.copy(replies = updatedReplies)
+                    }
+                }
+                val liked = nextLikedState
+                if (liked != null) {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            VipManager.music.likeResourceComment(
+                                targetType = targetType,
+                                resourceId = resourceId,
+                                commentId = commentId,
+                                like = liked,
+                                specialChildId = targetSpecialId
+                            )
+                        }
+                    }
+                }
+            }
+        },
         onDeleteComment = { cid, tid, onResult ->
             scope.launch {
                 val ok = runCatching {

@@ -81,6 +81,7 @@ fun CommentsScreen(
     onLoadMore: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onLoadReplies: (commentId: String) -> Unit = {},
+    onFetchFloorReplies: (suspend (rootComment: SongComment, page: Int, pageSize: Int) -> List<SongComment>)? = null,
     onSyncReplyCount: (commentId: String, actualCount: Int, latestReplies: List<SongComment>?) -> Unit = { _, _, _ -> },
     onPostComment: (content: String, replyToCommentId: String?, replyToUserName: String?, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, cb -> cb(true, "评论已发布") },
     onLikeComment: (commentId: String) -> Unit = {},
@@ -704,6 +705,7 @@ fun CommentsScreen(
                         currentUserAvatar = currentUserAvatar,
                         currentUserId = currentUserId,
                         onBack = { activeFloorCommentId = null },
+                        onFetchFloorReplies = onFetchFloorReplies,
                         onOpenConversationChain = { chain -> activeConversationChainRaw = chain },
                         onSyncReplyCount = { actualCnt, latestReplies ->
                             onSyncReplyCount(floorComment.id, actualCnt, latestReplies)

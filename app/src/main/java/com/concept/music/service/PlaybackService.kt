@@ -328,10 +328,12 @@ class PlaybackService : MediaLibraryService() {
             focusDuckGain: Float,
             crossfadeSeconds: Int,
             climaxFadeActive: Boolean,
-            isScreenInteractive: Boolean
+            isScreenInteractive: Boolean,
+            usbExclusiveActive: Boolean = false
         ): Boolean {
             if (sdkInt < Build.VERSION_CODES.R) return false
             if (isCarFlavor) return false
+            if (usbExclusiveActive) return false
             if (isScreenInteractive) return false
             if (!isPureBypass || telemetrySamplingEnabled) return false
             if (!playbackSpeed.isFinite() || !playbackPitch.isFinite()) return false
@@ -1141,6 +1143,7 @@ class PlaybackService : MediaLibraryService() {
         val duckGain = audioFocusDuckGain
         val crossfadeSec = if (exo.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot
         val climaxActive = climaxModeEnabledSnapshot
+        val usbExclusiveActive = UsbExclusiveAudioManager.state.value.isExclusiveActive
         val wantOffload = shouldEnableDynamicAudioOffload(
             isPureBypass = isPureBypass,
             telemetrySamplingEnabled = telemetryActive,
@@ -1149,7 +1152,8 @@ class PlaybackService : MediaLibraryService() {
             focusDuckGain = duckGain,
             crossfadeSeconds = crossfadeSec,
             climaxFadeActive = climaxActive,
-            isScreenInteractive = isScreenInteractive
+            isScreenInteractive = isScreenInteractive,
+            usbExclusiveActive = usbExclusiveActive
         )
         if (!wantOffload) {
             offloadEnterDebounceRunnable?.let { mainHandler?.removeCallbacks(it) }
@@ -1157,6 +1161,7 @@ class PlaybackService : MediaLibraryService() {
             if (lastAppliedAudioOffloadEnabled) {
                 val hardMustExit = !isPureBypass ||
                     telemetryActive ||
+                    usbExclusiveActive ||
                     kotlin.math.abs(params.speed - 1.0f) >= 0.005f ||
                     kotlin.math.abs(params.pitch - 1.0f) >= 0.005f ||
                     duckGain < 0.99f ||
@@ -1190,7 +1195,8 @@ class PlaybackService : MediaLibraryService() {
                     focusDuckGain = audioFocusDuckGain,
                     crossfadeSeconds = if (curPlayer.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot,
                     climaxFadeActive = climaxModeEnabledSnapshot,
-                    isScreenInteractive = isScreenInteractive
+                    isScreenInteractive = isScreenInteractive,
+                    usbExclusiveActive = UsbExclusiveAudioManager.state.value.isExclusiveActive
                 )
                 if (stillWant) {
                     applyAudioOffloadModeToPlayer(curPlayer, enable = true)
@@ -1353,6 +1359,12 @@ class PlaybackService : MediaLibraryService() {
                             isInitialBoot = false
                         )
                     }
+                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
+                        (eventSeq == audioDeviceEventSeq.get() || newlyAddedWired)
+                    ) {
+                        val outputsNow = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+                        UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, outputsNow)
+                    }
                     // 若新增蓝牙/车机总线设备已归属车机响应链路，严格交由车载专属自动续播开关 (`autoPlayOnCarConnect`) 独立控制
                     val handledByCarPolicy = newlyAddedCarSink &&
                         CarSessionManager.state.value.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH
@@ -1396,6 +1408,10 @@ class PlaybackService : MediaLibraryService() {
                         newlyAddedBluetooth = false,
                         isInitialBoot = false
                     )
+                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                        val outputsNow = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+                        UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, outputsNow)
+                    }
                     withContext(Dispatchers.Main.immediate) {
                         if (activeServiceInstance !== this@PlaybackService) return@withContext
                         refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
@@ -1412,8 +1428,10 @@ class PlaybackService : MediaLibraryService() {
             val initBt = LinkedHashSet<Int>()
             val initCarBus = LinkedHashSet<Int>()
             var btConnected = false
+            var initOutputs: Array<AudioDeviceInfo>? = null
             runCatching {
                 val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                initOutputs = outputs
                 for (dev in outputs) {
                     if (!dev.isSink) continue
                     if (isWiredHeadsetDeviceType(dev.type)) initWired.add(dev.id)
@@ -1421,6 +1439,9 @@ class PlaybackService : MediaLibraryService() {
                     if (isCarBusAudioDeviceType(dev.type)) initCarBus.add(dev.id)
                 }
                 btConnected = resolveActiveBluetoothAudioOutput(am, initBt.isNotEmpty())
+            }
+            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, initOutputs)
             }
             withContext(Dispatchers.Main.immediate) {
                 if (activeServiceInstance !== this@PlaybackService || player == null) return@withContext
@@ -1557,6 +1578,11 @@ class PlaybackService : MediaLibraryService() {
         val buildDeckSlot: (Int, Boolean) -> CrossfadeDeckSlot = { slotId, initialPrimary ->
             val masteringProcessor = ConceptMasteringAudioProcessor().apply {
                 isTelemetryPrimary = initialPrimary
+                if (!isStandaloneCar) {
+                    onPrimaryInputAudioFormatConfigured = { sr, enc ->
+                        UsbExclusiveAudioManager.onTrackAudioFormatChanged(appCtx, sr, enc)
+                    }
+                }
             }
             val renderersFactory = object : DefaultRenderersFactory(this) {
                 override fun buildAudioSink(
@@ -1748,6 +1774,19 @@ class PlaybackService : MediaLibraryService() {
         }
         AudioRhythmTelemetry.onTelemetryActiveChanged = {
             postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
+        }
+        if (!isStandaloneCar) {
+            UsbExclusiveAudioManager.onRoutingStateChanged = { preferredDevice, exclusiveActive ->
+                runOnMainThread {
+                    val activeP = player ?: return@runOnMainThread
+                    activeP.setPreferredAudioDevice(preferredDevice)
+                    activeP.setUsbExclusiveActive(exclusiveActive)
+                    syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
+                }
+            }
+            serviceIoScope.launch {
+                runCatching { UsbExclusiveAudioManager.init(appCtx) }
+            }
         }
 
         exoPlayer.addListener(object : Player.Listener {
@@ -3091,6 +3130,10 @@ class PlaybackService : MediaLibraryService() {
         offloadEnterDebounceRunnable = null
         AudioEffectManager.onDspBypassStateChanged = null
         AudioRhythmTelemetry.onTelemetryActiveChanged = null
+        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            UsbExclusiveAudioManager.onRoutingStateChanged = null
+            UsbExclusiveAudioManager.releaseAndClear(applicationContext)
+        }
         SystemLyricBridge.onDesktopLyricNotificationStateChanged = null
         val staleCarControllers = verifiedCarControllers.toList()
         verifiedCarControllers.clear()

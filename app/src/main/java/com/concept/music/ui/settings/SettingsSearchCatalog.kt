@@ -30,6 +30,7 @@ internal data class SettingsSearchEntry(
     val icon: ImageVector,
     val accentColor: Color,
     val phoneOnly: Boolean = false,
+    val hideOnCarFlavor: Boolean = false,
     val requiresDownloadEnabled: Boolean = false,
     val englishTitle: String = title,
     val englishBreadcrumb: String = category.englishTitle
@@ -172,15 +173,28 @@ internal object SettingsSearchCatalog {
         // ==================== 4. 音质与音效 ====================
         SettingsSearchEntry(
             id = "viper_effect",
-            title = "蝰蛇音效与 10 段均衡器",
-            subtitle = "声效预设、声场环绕、超重低音与参数均衡器",
+            title = "音效中心与调音台",
+            subtitle = "酷狗官方社区音效、热门耳机校准、声场微调与自制均衡",
             breadcrumb = "音质与音效",
-            keywords = listOf("蝰蛇", "音效", "均衡器", "调音", "声场", "低音", "环绕", "混响", "eq", "peq", "dsp", "viper", "equalizer"),
+            keywords = listOf("音效中心", "蝰蛇", "音效", "调音台", "均衡器", "调音", "声场", "低音", "环绕", "混响", "耳机音效", "eq", "peq", "dsp", "viper", "equalizer", "irs", "sound center"),
             category = SettingsCategory.AUDIO_QUALITY,
             targetSectionIndex = 0,
             icon = Icons.Rounded.GraphicEq,
             accentColor = ConceptMintAccent,
-            englishTitle = "EQ & Audio Effects"
+            englishTitle = "Sound Center & Studio"
+        ),
+        SettingsSearchEntry(
+            id = "usb_exclusive",
+            title = "USB 独占播放（外接 DAC 源码直通）",
+            subtitle = "Android 14+ Bit-Perfect 独占与 USB 高精度直连，自动旁路音效",
+            breadcrumb = "音质与音效",
+            keywords = listOf("usb", "独占", "dac", "小尾巴", "耳放", "bit-perfect", "源码", "直通", "直连", "音频输出", "exclusive", "bitperfect"),
+            category = SettingsCategory.AUDIO_QUALITY,
+            targetSectionIndex = 1,
+            icon = Icons.Rounded.Usb,
+            accentColor = ConceptCyanAccent,
+            hideOnCarFlavor = true,
+            englishTitle = "USB Exclusive Audio (DAC Direct)"
         ),
         SettingsSearchEntry(
             id = "loudness_norm",
@@ -409,7 +423,8 @@ internal object SettingsSearchCatalog {
     fun filter(
         rawQuery: String,
         musicDownloadEnabled: Boolean,
-        isTabletFlavor: Boolean = BuildConfig.IS_TABLET_FLAVOR
+        isTabletFlavor: Boolean = BuildConfig.IS_TABLET_FLAVOR,
+        isCarFlavor: Boolean = BuildConfig.IS_CAR_FLAVOR
     ): List<SettingsSearchEntry> {
         val tokens = rawQuery
             .trim()
@@ -419,7 +434,10 @@ internal object SettingsSearchCatalog {
         if (tokens.isEmpty()) return emptyList()
 
         return entries.filter { entry ->
-            if ((entry.phoneOnly && isTabletFlavor) || (entry.requiresDownloadEnabled && !musicDownloadEnabled)) {
+            if ((entry.phoneOnly && isTabletFlavor) ||
+                (entry.hideOnCarFlavor && isCarFlavor) ||
+                (entry.requiresDownloadEnabled && !musicDownloadEnabled)
+            ) {
                 false
             } else {
                 val haystack = buildString {

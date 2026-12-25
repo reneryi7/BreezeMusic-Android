@@ -63,6 +63,12 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
     private val stereoReverb = StereoSchroederReverb()
 
+    // 官方 `.irs`/`.wav` 分段 FFT 卷积引擎（仅在启用官方脉冲响应音效时按需懒加载，切离/关闭立即释放）
+    private var fftConvolver: PartitionedFftConvolver? = null
+    private var lastIrsAssetVersion: Long = -1L
+    private var hasActiveConvolver: Boolean = false
+    private var cachedIrsWetMix: Double = 0.85
+
     private var lastConfigVersion: Long = -1L
     private var lastConfiguredSampleRate: Int = -1
 
@@ -137,6 +143,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     // 双轨交叉淡入淡出实例隔离与 48kHz 样本级等功率（Equal-Power）包络状态
     @Volatile
     var isTelemetryPrimary: Boolean = true
+    @Volatile
+    var onPrimaryInputAudioFormatConfigured: ((sampleRateHz: Int, media3PcmEncoding: Int) -> Unit)? = null
     private val crossfadeCmdSeq = AtomicLong(0L)
     @Volatile
     private var pendingCrossfadeMode: Int = XFADE_NONE
@@ -159,6 +167,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     private var wetMixStepPerFrame: Double = 0.0
     private var lastCarCabinActiveForXfade: Boolean = false
     private var lastSpatialStageActiveForXfade: Boolean = false
+    private var lastConvolverSignatureForXfade: String = ""
     private var cachedAntiClipForXfade: Boolean = false
     private var cachedCarRightGainForXfade: Float = 1.0f
     private var cachedPhaseStepForXfade: Double = 0.0
@@ -205,6 +214,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val validChannels = inputAudioFormat.channelCount == 1 || inputAudioFormat.channelCount == 2
         return if (validEncoding && validChannels) {
             lastConfigVersion = -1L
+            if (isTelemetryPrimary) {
+                onPrimaryInputAudioFormatConfigured?.invoke(inputAudioFormat.sampleRate, inputAudioFormat.encoding)
+            }
             inputAudioFormat
         } else {
             AudioProcessor.AudioFormat.NOT_SET
@@ -248,6 +260,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         carDriverItdWriteIdx = 0
         carDriverItdBufferL.fill(0f)
         stereoReverb.resetAll()
+        fftConvolver?.resetState()
         hasProcessedFramesSinceFlush = false
         lastPipelineMode = PIPELINE_NONE
         currentWetMix = 0.0
@@ -255,6 +268,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         wetMixStepPerFrame = 0.0
         lastCarCabinActiveForXfade = false
         lastSpatialStageActiveForXfade = false
+        lastConvolverSignatureForXfade = ""
         cachedAntiClipForXfade = false
         cachedCarRightGainForXfade = 1.0f
         cachedPhaseStepForXfade = 0.0
@@ -354,6 +368,10 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     override fun onReset() {
         hasProcessedFramesSinceFlush = false
         onFlush()
+        fftConvolver?.release()
+        fftConvolver = null
+        hasActiveConvolver = false
+        lastIrsAssetVersion = -1L
         lastConfigVersion = -1L
         lastConfiguredSampleRate = -1
     }
@@ -550,6 +568,12 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         if (isTelemetryPrimary) {
             AudioRhythmTelemetry.limiterGainReductionDb = 0f
         }
+        if (fftConvolver != null) {
+            fftConvolver?.release()
+            fftConvolver = null
+            hasActiveConvolver = false
+            lastIrsAssetVersion = -1L
+        }
         cachedAntiClipForXfade = false
         cachedCarRightGainForXfade = 1.0f
         cachedPhaseStepForXfade = 0.0
@@ -557,17 +581,43 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
     private fun updateDspCoefficientsIfNeeded(
         versionSnapshot: Long,
+        irsVersionSnapshot: Long,
         state: AudioEffectState,
         carOverlay: CarCabinDspOverlay,
         sampleRate: Int
     ) {
-        if (versionSnapshot == lastConfigVersion && sampleRate == lastConfiguredSampleRate) return
+        if (versionSnapshot == lastConfigVersion &&
+            irsVersionSnapshot == lastIrsAssetVersion &&
+            sampleRate == lastConfiguredSampleRate
+        ) return
         lastConfigVersion = versionSnapshot
+        lastIrsAssetVersion = irsVersionSnapshot
         lastConfiguredSampleRate = sampleRate
 
         val sr = sampleRate.coerceIn(8000, 384000)
-        val dspActive = state.isEnabled && state.currentPreset != EffectPreset.OFF && !state.isAbBypassActive
+        val hasOfficialOnline = state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && state.activeOfficialEffect != null
+        val dspActive = state.isEnabled && (state.currentPreset != EffectPreset.OFF || hasOfficialOnline) && !state.isAbBypassActive
         val carCabinActive = carOverlay.active && !state.isAbBypassActive
+
+        // 官方 `.irs` 分段 FFT 卷积引擎按需加载与即时释放
+        val activeIr = if (dspActive && hasOfficialOnline) AudioEffectManager.activeImpulseResponse else null
+        val activeIrId = if (activeIr != null) AudioEffectManager.activeImpulseResponseId else ""
+        if (activeIr != null && activeIrId.isNotEmpty() && activeIrId == state.activeOfficialEffect?.effectId) {
+            val conv = fftConvolver ?: PartitionedFftConvolver().also { fftConvolver = it }
+            if (!conv.isConfiguredFor(activeIrId, sr)) {
+                hasActiveConvolver = conv.configure(activeIrId, activeIr, sr)
+            } else {
+                hasActiveConvolver = conv.isReady
+            }
+            cachedIrsWetMix = (state.irsWetMix / 1000.0).coerceIn(0.0, 1.0)
+        } else {
+            if (fftConvolver != null) {
+                fftConvolver?.release()
+                fftConvolver = null
+            }
+            hasActiveConvolver = false
+            cachedIrsWetMix = 0.0
+        }
 
         if (!dspActive && !carCabinActive && !state.equalLoudnessCompensation) {
             eqFilters.forEach { it.setBypass() }
@@ -955,14 +1005,17 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
         // Acquire-Release 严格定序：先读版本哨兵再读 state 与 carCabinOverlay，根除参数更新永久丢失
         val versionSnapshot = AudioEffectManager.dspConfigVersion.get()
+        val irsVersionSnapshot = AudioEffectManager.irsAssetVersion.get()
+        val usbHardwareBypass = AudioEffectManager.usbExclusiveHardwareBypass
         val state = AudioEffectManager.state.value
         val carOverlay = AudioEffectManager.carCabinOverlay
-        val balance = if (state.channelBalance.isFinite()) state.channelBalance.coerceIn(-1f, 1f) else 0f
-        val dspActive = state.isEnabled && state.currentPreset != EffectPreset.OFF && !state.isAbBypassActive
-        val carCabinActive = carOverlay.active && !state.isAbBypassActive
-        val eqLoudnessComp = state.equalLoudnessCompensation && !state.isAbBypassActive
-        val volNorm = state.volumeNormalizationEnabled && !state.isAbBypassActive
-        val antiClip = state.antiClippingEnabled && (dspActive || carCabinActive || eqLoudnessComp || volNorm)
+        val balance = if (!usbHardwareBypass && state.channelBalance.isFinite()) state.channelBalance.coerceIn(-1f, 1f) else 0f
+        val hasOfficialActive = state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && state.activeOfficialEffect != null
+        val dspActive = !usbHardwareBypass && state.isEnabled && (state.currentPreset != EffectPreset.OFF || hasOfficialActive) && !state.isAbBypassActive
+        val carCabinActive = !usbHardwareBypass && carOverlay.active && !state.isAbBypassActive
+        val eqLoudnessComp = !usbHardwareBypass && state.equalLoudnessCompensation && !state.isAbBypassActive
+        val volNorm = !usbHardwareBypass && state.volumeNormalizationEnabled && !state.isAbBypassActive
+        val antiClip = !usbHardwareBypass && state.antiClippingEnabled && (dspActive || carCabinActive || eqLoudnessComp || volNorm)
         val focusDuckGain = PlaybackService.audioFocusDuckGain.let { if (it.isFinite()) it.coerceIn(0.15f, 1.0f) else 1.0f }
 
         val carInterconnect = CarSessionManager.state.value
@@ -1322,26 +1375,28 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        // 3. 完整 64-bit 母带管线（含直通/快路径热切入、立体声拓宽/PEQ/车载声学热切换 64ms 干湿平滑过渡）
+        // 3. 完整 64-bit 母带管线（含直通/快路径热切入、立体声拓宽/PEQ/官方卷积/车载声学热切换 64ms 干湿平滑过渡）
         if (fadingOutFromFullDsp) {
             // 正在从完整母带平滑淡出到直通态：先保留旧滤波器系数完成 64ms 干湿淡出，归零后再清状态切直通
             targetWetMix = 0.0
             wetMixStepPerFrame = xfadeStep
         } else {
             val prevMode = lastPipelineMode
-            updateDspCoefficientsIfNeeded(versionSnapshot, state, carOverlay, sampleRate)
+            updateDspCoefficientsIfNeeded(versionSnapshot, irsVersionSnapshot, state, carOverlay, sampleRate)
             val nextSpatialStage = channels == 2 && (cachedWidthFactor > 0.01f || cachedCrossfeedMix > 0.01f || cachedDepthMix > 0.01f)
+            val nextConvolverSig = if (hasActiveConvolver) AudioEffectManager.activeImpulseResponseId else ""
             val modeEnteredFullDsp = hasProcessedFramesSinceFlush && (prevMode == PIPELINE_BYPASS || prevMode == PIPELINE_FAST_VOL_NORM)
             val majorTopologyToggled = hasProcessedFramesSinceFlush && prevMode == PIPELINE_FULL_DSP && (
                 carCabinActive != lastCarCabinActiveForXfade ||
-                    nextSpatialStage != lastSpatialStageActiveForXfade
+                    nextSpatialStage != lastSpatialStageActiveForXfade ||
+                    nextConvolverSig != lastConvolverSignatureForXfade
                 )
             if (modeEnteredFullDsp) {
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
             } else if (majorTopologyToggled) {
-                // 立体声拓宽器或车载声学中途热开关：平滑干湿过渡消除延迟线阶跃感
+                // 立体声拓宽器、官方 `.irs` 卷积核或车载声学中途热切换：平滑干湿过渡消除延迟线阶跃感
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
@@ -1355,6 +1410,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
             lastCarCabinActiveForXfade = carCabinActive
             lastSpatialStageActiveForXfade = nextSpatialStage
+            lastConvolverSignatureForXfade = nextConvolverSig
         }
         lastPipelineMode = PIPELINE_FULL_DSP
         hasProcessedFramesSinceFlush = true
@@ -1517,6 +1573,12 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
 
             if (dspPipelineEnabled) {
+                // 2.5 酷狗官方 `.irs`/`.wav` 分段 FFT 实时卷积（纯 64-bit UPOLS，相位对齐干湿混音）
+                val activeConv = fftConvolver
+                if (hasActiveConvolver && activeConv != null && activeConv.isReady) {
+                    activeConv.processBlockStereo(bL, bR, n, cachedIrsWetMix)
+                }
+
                 // 3. 连续运行全部活跃 64-bit Biquad 滤波器（纯双精度寄存器块主序级联）
                 val count = activeBiquadCount
                 var fIdx = 0

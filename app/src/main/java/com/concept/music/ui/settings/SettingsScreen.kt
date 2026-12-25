@@ -98,7 +98,7 @@ enum class SettingsCategory(
     ),
     AUDIO_QUALITY(
         title = "音质与音效",
-        subtitle = "默认音质 · 蝰蛇调音 · 音量均衡",
+        subtitle = "默认音质 · 音效中心 · USB 独占 · 音量均衡",
         englishTitle = "Audio & EQ"
     ),
     PLAYBACK_CONTROL(
@@ -1101,16 +1101,16 @@ fun SettingsScreen(
                                                     Spacer(modifier = Modifier.width(10.dp))
                                                     Column {
                                                         Text(
-                                                            text = if (isEn) "EQ & Audio Effects" else "蝰蛇音效与调音台",
+                                                            text = if (isEn) "Sound Center" else "音效中心",
                                                             fontWeight = FontWeight.ExtraBold,
                                                             fontSize = 14.sp,
                                                             color = MaterialTheme.colorScheme.onSurface
                                                         )
                                                         Text(
                                                             text = if (isEn) {
-                                                                if (audioEffectState.isEnabled) "Active: ${audioEffectState.currentPreset.label}" else "Presets · Spatial · 10-band EQ"
+                                                                if (audioEffectState.isEnabled) "Active: ${audioEffectState.activeDisplayName}" else "Official Effects · Studio · Custom EQ"
                                                             } else {
-                                                                if (audioEffectState.isEnabled) "已开启：${audioEffectState.currentPreset.label}" else "丰富声效预设 · 环绕声场 · 10段均衡器"
+                                                                if (audioEffectState.isEnabled) "已开启：${audioEffectState.activeDisplayName}" else "官方社区与耳机音效 · 独立调音台 · 自制均衡"
                                                             },
                                                             fontSize = 11.sp,
                                                             color = if (audioEffectState.isEnabled) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1147,6 +1147,142 @@ fun SettingsScreen(
                                             checked = audioEffectState.equalLoudnessCompensation,
                                             onCheckedChange = { AudioEffectManager.setEqualLoudnessCompensation(it) }
                                         )
+                                    }
+                                }
+
+                                if (!BuildConfig.IS_CAR_FLAVOR) {
+                                    item {
+                                        val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
+                                        LaunchedEffect(Unit) {
+                                            com.concept.music.service.UsbExclusiveAudioManager.refreshConnectedDevices(context)
+                                        }
+                                        val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
+                                        val isDirectFallback = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
+                                        val badgeColor = when {
+                                            isBitPerfect -> ConceptMintAccent
+                                            isDirectFallback -> ConceptCyanAccent
+                                            usbState.connectedUsbDevice != null -> ConceptPrimary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        val badgeLabel = when {
+                                            isBitPerfect -> if (isEn) "Bit-Perfect" else "源码独占"
+                                            isDirectFallback -> if (isEn) "USB Direct" else "USB 高精度直连"
+                                            usbState.connectedUsbDevice != null -> if (isEn) "DAC Ready" else "已连接"
+                                            else -> if (isEn) "Not Connected" else "未接入"
+                                        }
+                                        SettingsSectionCard(
+                                            title = if (isEn) "USB Exclusive Playback" else "USB 独占播放",
+                                            icon = Icons.Rounded.Usb
+                                        ) {
+                                            SettingToggleRow(
+                                                title = if (isEn) "USB DAC Exclusive Output" else "USB DAC 独占直通模式",
+                                                subtitle = if (isEn) {
+                                                    "Prioritize Android 14+ Bit-Perfect USB output and auto-bypass DSP while connected"
+                                                } else {
+                                                    "Android 14+ 优先请求硬件 Bit-Perfect 源码独占，低版本/受限机型自动降级 USB 专属直连；生效时自动旁路软件音效与交叉淡变，拔出即自动还原"
+                                                },
+                                                checked = usbState.isPreferenceEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    com.concept.music.service.UsbExclusiveAudioManager.setPreferenceEnabled(context, enabled)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (enabled) {
+                                                            if (isEn) "USB exclusive mode enabled" else "已开启 USB 独占播放（接入 USB DAC 自动生效）"
+                                                        } else {
+                                                            if (isEn) "USB exclusive mode disabled" else "已关闭 USB 独占播放并恢复原有音效"
+                                                        },
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            )
+
+                                            Spacer(modifier = Modifier.height(10.dp))
+
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = conceptElevatedSurfaceColor(),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = usbState.connectedUsbDevice?.productName
+                                                                ?: if (isEn) "No USB DAC detected" else "未检测到外接 USB DAC / 耳机",
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 13.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .padding(end = 8.dp)
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = badgeColor.copy(alpha = 0.16f)
+                                                        ) {
+                                                            Text(
+                                                                text = badgeLabel,
+                                                                color = badgeColor,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                softWrap = false,
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                                                            )
+                                                        }
+                                                    }
+
+                                                    val rateStr = com.concept.music.service.UsbExclusiveAudioManager.formatSampleRateShortLabel(
+                                                        usbState.negotiatedSampleRateHz.takeIf { it > 0 } ?: usbState.trackSampleRateHz
+                                                    )
+                                                    val encStr = usbState.negotiatedEncodingLabel.ifBlank { usbState.trackEncodingLabel }
+                                                    val formatLine = listOf(rateStr, encStr).filter { it.isNotBlank() }.joinToString(" · ")
+                                                    if (usbState.isExclusiveActive && formatLine.isNotBlank()) {
+                                                        Text(
+                                                            text = if (isEn) "Output format: $formatLine · DSP bypassed" else "当前输出格式：$formatLine · 已自动旁路软件音效",
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = badgeColor,
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                                                        )
+                                                    }
+
+                                                    val hwRates = usbState.connectedUsbDevice?.supportedSampleRates.orEmpty()
+                                                    if (hwRates.isNotEmpty()) {
+                                                        val hwText = hwRates.take(6).joinToString(" / ") {
+                                                            com.concept.music.service.UsbExclusiveAudioManager.formatSampleRateShortLabel(it)
+                                                        }
+                                                        Text(
+                                                            text = if (isEn) "DAC rates: $hwText" else "硬件支持采样率：$hwText",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+
+                                                    if (usbState.statusReason.isNotBlank()) {
+                                                        Text(
+                                                            text = usbState.statusReason,
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 15.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

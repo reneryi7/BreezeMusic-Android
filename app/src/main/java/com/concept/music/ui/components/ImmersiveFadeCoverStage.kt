@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -575,9 +576,11 @@ internal fun ImmersivePortraitTopBar(
     val configuration = LocalConfiguration.current
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
+    val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
+    val showUsbExclusiveCapsule = !showCarCapsule && usbState.isExclusiveActive
     var outputRouteLabel by remember(isEn) { mutableStateOf(if (isEn) "Speaker" else "立体声扬声器") }
     LaunchedEffect(context, isEn) {
         outputRouteLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -760,6 +763,42 @@ internal fun ImmersivePortraitTopBar(
                             color = topAccent,
                             fontSize = if (isLargeScreen) 12.sp else 10.sp,
                             fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            } else if (showUsbExclusiveCapsule) {
+                val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
+                Surface(
+                    shape = capsuleShape,
+                    color = topAccentBg,
+                    modifier = Modifier.softCardClickable(
+                        shape = capsuleShape,
+                        onClick = {
+                            val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
+                            Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(
+                            horizontal = if (isLargeScreen) 10.dp else 7.5.dp,
+                            vertical = if (isLargeScreen) 3.5.dp else 2.dp
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Usb,
+                            contentDescription = "USB 独占输出",
+                            tint = topAccent,
+                            modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = usbCapsuleText,
+                            color = topAccent,
+                            fontSize = if (isLargeScreen) 12.sp else 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                         )
                     }
                 }

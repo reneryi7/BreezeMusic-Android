@@ -4059,4 +4059,68 @@ class UiAlignmentRegressionTest {
         assertFalse("BottomNavBar 手机/平板底栏滑块严禁使用 pillBorderColor 描边线", bottomNavCode.contains("pillBorderColor"))
         assertFalse("BottomNavBar 不应引入未使用的 foundation.border", bottomNavCode.contains("androidx.compose.foundation.border"))
     }
+
+    @Test
+    fun testSoundCenterLandscapeClarityUsbAndCommentsContracts() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        // 1. 横屏背景去压暗且不碰横屏歌词模糊
+        val nowPlayingCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "NowPlayingSheet 应通过 resolveNowPlayingBackgroundLyricDimState 解除横屏动态背景整屏压暗",
+            nowPlayingCode.contains("resolveNowPlayingBackgroundLyricDimState(")
+        )
+        val landscapeCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "LandscapePlayerPage 必须保持歌词模糊 lyricBlurEnabled 独立控制不受背景清晰度改动影响",
+            landscapeCode.contains("lyricBlurEnabled")
+        )
+
+        // 2. 歌单/专辑资源评论区全量拉齐歌曲评论交互能力
+        val resCommentsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/comment/ResourceCommentsScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "ResourceCommentsScreen 应开启 enableLike = true 与 enableFloorDetail = true 并接入楼中楼拉取",
+            resCommentsCode.contains("enableLike = true") &&
+                resCommentsCode.contains("enableFloorDetail = true") &&
+                resCommentsCode.contains("fetchResourceCommentReplies(") &&
+                resCommentsCode.contains("likeResourceComment(")
+        )
+
+        // 3. 音效中心与独立二级调音台无边框、无 ModalBottomSheet/DropdownMenu、返回键门控与减弱动画契约
+        val audioCenterCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "音效中心应包含 SoundEffectTuningScreen 独立二级下钻、LocalGlobalOverlayCoversNavContent 返回键守卫与 LocalReducedMotionEnabled 降级",
+            audioCenterCode.contains("SoundEffectTuningScreen(") &&
+                audioCenterCode.contains("LocalGlobalOverlayCoversNavContent") &&
+                audioCenterCode.contains("LocalReducedMotionEnabled") &&
+                audioCenterCode.contains("SmoothCollapsibleSectionContainer(")
+        )
+        assertFalse("音效中心与调音台严禁使用原生 ModalBottomSheet", audioCenterCode.contains("ModalBottomSheet("))
+        assertFalse("音效中心与调音台严禁使用原生 DropdownMenu", audioCenterCode.contains("DropdownMenu("))
+        assertFalse("音效中心与调音台严禁使用 BorderStroke", audioCenterCode.contains("BorderStroke"))
+
+        // 4. USB 独占播放车机变体物理隔离契约
+        val settingsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SettingsScreen USB 独占配置卡必须受 !BuildConfig.IS_CAR_FLAVOR 物理隔离门控",
+            settingsCode.contains("!BuildConfig.IS_CAR_FLAVOR") &&
+                settingsCode.contains("UsbExclusiveAudioManager")
+        )
+    }
 }

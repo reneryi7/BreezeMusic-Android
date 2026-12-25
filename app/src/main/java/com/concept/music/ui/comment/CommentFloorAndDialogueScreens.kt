@@ -58,6 +58,7 @@ fun CommentFloorDetailScreen(
     currentUserAvatar: String = "",
     currentUserId: String = "",
     onBack: () -> Unit,
+    onFetchFloorReplies: (suspend (rootComment: SongComment, page: Int, pageSize: Int) -> List<SongComment>)? = null,
     onOpenConversationChain: (CommentConversationChain) -> Unit = {},
     onSyncReplyCount: (actualCount: Int, latestReplies: List<SongComment>) -> Unit = { _, _ -> },
     onPostReply: (content: String, replyToCommentId: String?, replyToUserName: String?, onResult: (Boolean, String) -> Unit) -> Unit,
@@ -87,6 +88,7 @@ fun CommentFloorDetailScreen(
     var pendingDeleteReply by remember { mutableStateOf<SongComment?>(null) }
     val latestSong by rememberUpdatedState(song)
     val latestRootComment by rememberUpdatedState(rootComment)
+    val latestOnFetchFloorReplies by rememberUpdatedState(onFetchFloorReplies)
     val fetchRepliesJobRef = remember { arrayOfNulls<Job>(1) }
 
     LaunchedEffect(rootComment.replies) {
@@ -103,7 +105,9 @@ fun CommentFloorDetailScreen(
     }
 
     fun fetchFloorReplies(page: Int) {
-        val targetSong = latestSong ?: return
+        val customFetcher = latestOnFetchFloorReplies
+        val targetSong = latestSong
+        if (customFetcher == null && targetSong == null) return
         val requestRoot = latestRootComment
         val requestRootId = requestRoot.id
         if (floorLoading && fetchRepliesJobRef[0]?.isActive == true) return
@@ -112,13 +116,17 @@ fun CommentFloorDetailScreen(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val fetched = suspendRunCatching {
-                    VipManager.music.songCommentReplies(
-                        song = targetSong,
-                        commentId = requestRootId,
-                        page = page,
-                        pageSize = 30,
-                        specialChildId = requestRoot.specialChildId
-                    )
+                    if (customFetcher != null) {
+                        customFetcher(requestRoot, page, 30)
+                    } else {
+                        VipManager.music.songCommentReplies(
+                            song = targetSong!!,
+                            commentId = requestRootId,
+                            page = page,
+                            pageSize = 30,
+                            specialChildId = requestRoot.specialChildId
+                        )
+                    }
                 }.getOrDefault(emptyList())
                 if (latestRootComment.id != requestRootId) return@launch
                 val prevSize = floorReplies.size
